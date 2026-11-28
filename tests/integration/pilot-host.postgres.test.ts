@@ -277,9 +277,7 @@ describe.skipIf(!adminUrl || !pgBin)(
       } finally {
         await operator.close();
         await database.close();
-        await admin.query(
-          `DROP DATABASE IF EXISTS "${sourceName}"`,
-        );
+        await admin.query(`DROP DATABASE IF EXISTS "${sourceName}"`);
         await admin.end();
         await rm(root, { recursive: true, force: true });
       }
@@ -464,12 +462,8 @@ describe.skipIf(!adminUrl || !pgBin)(
           }
         } finally {
           await database.close().catch(() => {});
-          await admin.query(
-            `DROP DATABASE IF EXISTS "${sourceName}"`,
-          );
-          await admin.query(
-            `DROP DATABASE IF EXISTS "${targetName}"`,
-          );
+          await admin.query(`DROP DATABASE IF EXISTS "${sourceName}"`);
+          await admin.query(`DROP DATABASE IF EXISTS "${targetName}"`);
           await admin.end();
           await rm(root, { recursive: true, force: true });
         }
