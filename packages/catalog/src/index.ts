@@ -16165,6 +16165,8 @@ export class SharedProjectCatalog {
 
     let jobId: string | undefined;
     let idempotencyKey: string | undefined;
+    let terminalJobError: TranscriptionBatchItem["error"];
+    let attempt = 0;
     let languageGate: LanguageGate | undefined;
     let languageDecision: LanguageDecisionSnapshot | undefined;
     let creatorReportedLanguage: string | undefined;
@@ -16210,6 +16212,7 @@ export class SharedProjectCatalog {
       | "queued"
       | "ready_for_review"
       | "blocked"
+      | "failed"
       | "canceled"
       | "needs_language_confirmation";
     if (persistedItem.status === "ready" && catalogVideoId) {
@@ -16238,6 +16241,7 @@ export class SharedProjectCatalog {
           ...(creatorReportedLanguage ? { creatorReportedLanguage } : {}),
           ...(languageDecision ? { languageDecision } : {}),
         });
+        state = "queued";
         const equivalent = await this.database.query<DbRow>(
           `SELECT id, idempotency_key
            FROM jobs
@@ -16306,18 +16310,33 @@ export class SharedProjectCatalog {
             jobId = String(insertedJob.rows[0].id);
           } else {
             const existingJob = await this.database.query<DbRow>(
-              "SELECT id FROM jobs WHERE idempotency_key = $1",
+              `SELECT id, state, attempt, payload->'lastError' AS last_error
+               FROM jobs WHERE idempotency_key = $1 FOR UPDATE`,
               [idempotencyKey],
             );
-            if (!existingJob.rows[0]) {
+            const reused = existingJob.rows[0];
+            if (!reused) {
               throw new CatalogConflictError(
                 "The transcription job could not be resolved after deduplication.",
               );
             }
-            jobId = String(existingJob.rows[0].id);
+            jobId = String(reused.id);
+            // A submission is not a retry. Keep the terminal state and the
+            // worker's recorded error instead of attaching an unclaimable
+            // queued item to a failed or canceled job.
+            if (reused.state === "failed" || reused.state === "canceled") {
+              state = reused.state;
+              attempt = Number(reused.attempt);
+              if (state === "failed") {
+                const error =
+                  TranscriptionBatchItemSchema.shape.error.safeParse(
+                    jsonRecord(reused.last_error),
+                  );
+                if (error.success) terminalJobError = error.data;
+              }
+            }
           }
         }
-        state = "queued";
       }
     } else if (persistedItem.status === "existing-transcript") {
       state = "ready_for_review";
@@ -16335,10 +16354,11 @@ export class SharedProjectCatalog {
           processing_need, duplicate_of_input_index, state, review_status,
           job_id, idempotency_key, error_code, error_message, attempt,
          language_gate, language_decision_id, language_decision_video_id,
-          version, created_at, updated_at, source_provider, provider_media_id)
+          version, created_at, updated_at, source_provider, provider_media_id,
+          error_retryable)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                $13, $14, $15, $16, 'unreviewed', $17, $18, $19, $20,
-               0, $21, $22, $23, 1, $24, $24, $25, $26)`,
+               $27, $21, $22, $23, 1, $24, $24, $25, $26, $28)`,
       [
         randomUUID(),
         batchId,
@@ -16358,8 +16378,8 @@ export class SharedProjectCatalog {
         state,
         jobId ?? null,
         idempotencyKey ?? null,
-        persistedItem.error?.code ?? null,
-        persistedItem.error?.message ?? null,
+        terminalJobError?.code ?? persistedItem.error?.code ?? null,
+        terminalJobError?.message ?? persistedItem.error?.message ?? null,
         languageGate ? JSON.stringify(languageGate) : null,
         languageDecision?.decisionId ?? null,
         languageDecision ? catalogVideoId : null,
@@ -16369,6 +16389,8 @@ export class SharedProjectCatalog {
         persistedItem.sourceIdentity?.providerMediaId ??
           persistedItem.youtubeVideoId ??
           null,
+        attempt,
+        terminalJobError?.retryable ?? null,
       ],
     );
     return catalogVideoId;

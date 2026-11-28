@@ -417,6 +417,110 @@ for (const source of ["caption", "asr", "failed"] as const) {
   });
 }
 
+test("resubmitting a failed video stops immediate polling and offers explicit Retry", async ({
+  page,
+}) => {
+  const secondBatch = "019fbb95-cd76-7920-93fa-e23ba755ee45";
+  const jobId = "019fbb95-cd76-7920-93fa-e23ba755ee46";
+  const failed = (batchId: string) => {
+    const result = fakeBatch(liveProject, batchId, liveVideo, "failed", {
+      jobId,
+      attempt: 1,
+      error: {
+        code: "worker_execution_failed",
+        message: "Synthetic failure",
+        retryable: true,
+      },
+    });
+    result.progress.retryableFailed = 1;
+    return result;
+  };
+  let submits = 0;
+  let secondPolls = 0;
+  let retryRequests = 0;
+  let showBatch = false;
+  let retried = false;
+  const second = failed(secondBatch);
+  const retryResult = fakeBatch(
+    liveProject,
+    secondBatch,
+    liveVideo,
+    "transcribing",
+    {
+      jobId,
+      attempt: 2,
+    },
+  );
+  retryResult.batch.version = 2;
+  await page.route("**/cloud-api/api/projects/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/review-inbox"))
+      return route.fulfill({ json: { items: [] } });
+    if (path.endsWith("/transcription-batches") && request.method() === "GET") {
+      const current = retried ? retryResult : second;
+      return route.fulfill({
+        json: {
+          batches: showBatch
+            ? [{ batch: current.batch, progress: current.progress }]
+            : [],
+        },
+      });
+    }
+    if (
+      path.endsWith("/transcription-batches") &&
+      request.method() === "POST"
+    ) {
+      submits += 1;
+      expect(request.postDataJSON().inputs).toEqual([
+        `https://www.youtube.com/watch?v=${liveVideo}`,
+      ]);
+      return route.fulfill({
+        json: submits === 1 ? failed(liveBatch) : second,
+      });
+    }
+    if (path.endsWith(`/transcription-batches/${secondBatch}/control`)) {
+      retryRequests += 1;
+      expect(request.postDataJSON()).toEqual({
+        action: "retry_failed",
+        expectedVersion: 1,
+      });
+      retried = true;
+      return route.fulfill({ json: retryResult });
+    }
+    if (path.endsWith(`/transcription-batches/${secondBatch}`)) {
+      secondPolls += 1;
+      return route.fulfill({ json: retried ? retryResult : second });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await connectFakeProject(page);
+  await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
+  const load = page.getByRole("button", { name: "Load video" });
+  const failure = page
+    .locator(".loader")
+    .getByText(
+      "Transcript processing failed; check the local worker and retry.",
+    );
+  await load.click();
+  await expect(failure).toBeVisible();
+  await load.click();
+  await expect.poll(() => submits).toBe(2);
+  await expect(failure).toBeVisible();
+  // The immediate flow polls every second only for a nonterminal item.
+  // The independent batch workspace is intentionally empty until this check.
+  await page.waitForTimeout(1200);
+  expect(secondPolls).toBe(0);
+  expect(retryRequests).toBe(0);
+  showBatch = true;
+  const retry = page.getByRole("button", { name: "Retry failed" });
+  await expect(retry).toBeVisible({ timeout: 10_000 });
+  await retry.click();
+  await expect.poll(() => retryRequests).toBe(1);
+  await expect(retry).toHaveCount(0);
+  expect(submits).toBe(2);
+});
+
 test("switching project and video discards late transcript responses", async ({
   page,
 }) => {
