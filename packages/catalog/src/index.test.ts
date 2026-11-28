@@ -1257,6 +1257,134 @@ describe("safe project membership", () => {
 });
 
 describe("transcription batch retry and archive", () => {
+  it.each(["retryable", "permanent", "canceled"] as const)(
+    "resubmits a %s terminal job without silently starting another attempt",
+    async (terminal) => {
+      const { database, catalog } = await authorityCatalog();
+      const owner = authorityActor("resubmit-owner");
+      await catalog.registerUser(owner, "Resubmit Owner", "resubmit_owner");
+      const project = await catalog.createProject(owner, {
+        name: "Resubmission fixture",
+      });
+      const submit = () =>
+        catalog.createTranscriptionBatch(owner, {
+          projectId: project.id,
+          name: "Immediate fixture",
+          options: {
+            targetLanguage: "en",
+            transcriptionProfile: "default",
+            sourcePolicy: "prefer-existing",
+            executionLocation: "local",
+            priority: "normal",
+          },
+          items: [
+            {
+              inputIndex: 0,
+              input: "https://youtu.be/RetryItem01",
+              status: "ready",
+              processingNeed: "transcription",
+              youtubeVideoId: "RetryItem01",
+              canonicalUrl: "https://www.youtube.com/watch?v=RetryItem01",
+              title: "Resubmission fixture",
+              sourceLanguage: "en",
+            },
+          ],
+        });
+      const original = await submit();
+      const jobId = original.items[0]!.jobId;
+      const retryable = terminal === "retryable";
+      const error = {
+        code: "temporary_caption_failure",
+        message: "Synthetic caption failure.",
+        retryable,
+      };
+      let attempt = 0;
+      if (terminal === "canceled") {
+        await catalog.controlTranscriptionBatch(
+          owner,
+          project.id,
+          original.batch.id,
+          { action: "cancel_all", expectedVersion: original.batch.version },
+        );
+      } else {
+        expect((await submit()).items[0]).toMatchObject({
+          jobId,
+          state: "queued",
+        });
+        const claim = await catalog.claimTranscriptionJob(owner, "local", 120);
+        expect(claim?.job.id).toBe(jobId);
+        attempt = claim!.lease.attempt;
+        expect((await submit()).items[0]).toMatchObject({
+          jobId,
+          state: "queued",
+        });
+        expect(
+          await catalog.claimTranscriptionJob(owner, "local", 120),
+        ).toBeUndefined();
+        await catalog.failTranscriptionJob(owner, claim!.job.id, {
+          attempt,
+          ...error,
+        });
+      }
+      const state = terminal === "canceled" ? "canceled" : "failed";
+      const resubmitted = await submit();
+      const item = resubmitted.items[0]!;
+      expect(item).toMatchObject({ jobId, state, attempt });
+      expect(item.error).toEqual(state === "failed" ? error : undefined);
+      expect(resubmitted.progress).toMatchObject({
+        queued: 0,
+        failed: state === "failed" ? 1 : 0,
+        canceled: state === "canceled" ? 1 : 0,
+        retryableFailed: retryable ? 1 : 0,
+      });
+      expect(
+        (
+          await catalog.getTranscriptionBatch(
+            owner,
+            project.id,
+            resubmitted.batch.id,
+          )
+        ).items[0],
+      ).toEqual(item);
+      expect(
+        (
+          await database.query(
+            "SELECT state, attempt FROM jobs WHERE project_id=$1 AND kind='transcription'",
+            [project.id],
+          )
+        ).rows,
+      ).toEqual([{ state, attempt }]);
+      expect(
+        await catalog.claimTranscriptionJob(owner, "local", 120),
+      ).toBeUndefined();
+      const retry = catalog.retryTranscriptionBatchItem(
+        owner,
+        project.id,
+        resubmitted.batch.id,
+        item.id,
+        {
+          idempotencyKey: "explicit-resubmit-retry",
+          expectedVersion: item.version,
+        },
+      );
+      if (!retryable) {
+        await expect(retry).rejects.toMatchObject({ code: "conflict" });
+        return;
+      }
+      await expect(retry).resolves.toMatchObject({
+        outcome: "queued",
+        item: { id: item.id, state: "queued" },
+      });
+      const reclaimed = await catalog.claimTranscriptionJob(
+        owner,
+        "local",
+        120,
+      );
+      expect(reclaimed?.job.id).toBe(jobId);
+      expect(reclaimed?.lease.attempt).toBe(attempt + 1);
+    },
+  );
+
   it("retries one exact failed item and archives only after every item is canceled", async () => {
     const { catalog } = await authorityCatalog();
     const owner = authorityActor("batch-repair-owner");
