@@ -113,6 +113,9 @@ async function research(
       updatedAt: now,
     }),
   );
+  // Deliberately differ from UUID order: the browser must preserve server order.
+  [sources[0], sources[1]] = [sources[1]!, sources[0]!];
+  const sourceQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
   const markReadRequests: string[] = [];
   const replies: { sourceId: string; id: string; body: string }[] = [];
@@ -154,7 +157,8 @@ async function research(
         ],
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
-    if (path === "/sources" && method === "GET")
+    if (path === "/sources" && method === "GET") {
+      sourceQueries.push(query);
       return route.fulfill({
         json: sources
           .filter(
@@ -171,6 +175,7 @@ async function research(
           )
           .slice(offset, offset + limit),
       });
+    }
     if (path === "/items" && method === "GET")
       return route.fulfill({
         json: items
@@ -299,17 +304,24 @@ async function research(
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
-  return { sent, sources, replies, markReadRequests };
+  return { sent, sources, replies, markReadRequests, sourceQueries };
 }
 
 test("pages mixed Sources, filters by Topic and notices a newly arrived source", async ({
   page,
 }) => {
-  const { sources } = await research(page);
+  const { sources, sourceQueries } = await research(page);
   const catalog = page.getByRole("region", { name: "Research sources" });
   await expect(
     catalog.getByRole("button", { name: "A fixture article" }),
   ).toBeVisible();
+  await expect(catalog.locator("[data-research-source]")).toHaveText(
+    sources.slice(0, 30).map((source) => source.bibliography.title!.value),
+  );
+  expect(sourceQueries.length).toBeGreaterThan(0);
+  expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
+    true,
+  );
   for (let index = 0; index < 3; index += 1)
     await catalog.getByRole("button", { name: "Next" }).click();
   await expect(
@@ -327,10 +339,17 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     catalog.getByRole("button", { name: "A fixture article" }),
   ).toBeVisible();
   sources.unshift({
-    ...sources[0]!,
+    ...sources.find((source) => source.id === articleId)!,
     id: id(900),
     bibliography: { title: confirmed("Extension arrival") },
   });
+  await expect(catalog.locator("[data-research-source]").first()).toHaveText(
+    "Extension arrival",
+    { timeout: 8_000 },
+  );
+  expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
+    true,
+  );
   const arrival = catalog
     .getByRole("listitem")
     .filter({ hasText: "Extension arrival" });

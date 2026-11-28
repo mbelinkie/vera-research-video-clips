@@ -354,6 +354,19 @@ describe("cloud migrations", () => {
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
       (
+        await database.query(
+          `SELECT is_nullable, column_default FROM information_schema.columns
+         WHERE table_name='library_sources' AND column_name='recent_sort_at'`,
+        )
+      ).rows,
+    ).toEqual([{ is_nullable: "YES", column_default: "now()" }]);
+    expect(
+      (await database.query("SELECT count(*)::int AS n FROM library_sources"))
+        .rows,
+    ).toEqual([{ n: 0 }]);
+
+    expect(
+      (
         await database.query<{ table_name: string }>(
           `SELECT table_name FROM information_schema.tables
            WHERE table_name IN (

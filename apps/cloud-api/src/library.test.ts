@@ -153,62 +153,206 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
 describe("project Library API", () => {
   it("orders historical sources by surviving project evidence, not the migration timestamp", async () => {
     const { database, register } = createFixture();
-    await migrateBefore(database, "0063_");
+    await migrateBefore(database, "0053_");
     const owner = await register("recent-history-fixture");
     const project = await owner.read("POST", "/api/projects", {
       name: "Chronology fixture",
     });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Other chronology fixture",
+    });
     const base = `/api/projects/${project.id}`;
-    const old = "10000000-0000-4000-8000-000000000001";
-    const recent = "10000000-0000-4000-8000-000000000002";
-    const unknown = "10000000-0000-4000-8000-000000000003";
-    for (const [id, title] of [
-      [old, "Older"],
-      [recent, "More recent"],
-      [unknown, "Unknown"],
-    ] as const) {
+    const legacy = await owner.read(
+      "POST",
+      `${base}/clips`,
+      clipFixture("chronology:unlinked"),
+    );
+    const {
+      rows: [clip],
+    } = await database.query<{ video_id: string }>(
+      "SELECT video_id FROM clip_candidates WHERE id=$1",
+      [legacy.id],
+    );
+    if (!clip) throw new Error("Missing legacy fixture");
+    const unlinked = clip.video_id;
+    await database.query(
+      "UPDATE clip_candidates SET created_at='2019-01-01', updated_at='2025-01-01' WHERE id=$1",
+      [legacy.id],
+    );
+    await database.query(
+      "DELETE FROM project_videos WHERE project_id=$1 AND video_id=$2",
+      [project.id, unlinked],
+    );
+    await migrateBefore(database, "0063_");
+    const id = (n: number) =>
+      `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const old = id(1),
+      recent = id(2),
+      unknown = id(3),
+      tied = id(4),
+      late = id(5);
+    const capture = id(6),
+      submission = id(7),
+      moment = id(8),
+      reason = id(9),
+      linked = id(10),
+      freshVideo = id(11);
+    const historical = [
+      old,
+      recent,
+      unknown,
+      tied,
+      late,
+      capture,
+      submission,
+      moment,
+      reason,
+      linked,
+      unlinked,
+    ];
+    const addSource = async (
+      sourceId: string,
+      kind: string,
+      title: string,
+      projectId = project.id,
+    ) => {
       await database.query(
-        "INSERT INTO library_sources(project_id,id,kind,bibliography,details) VALUES($1,$2,'offline',$3,$4)",
+        "INSERT INTO library_sources(project_id,id,kind,bibliography,details) VALUES($1,$2,$3,$4,$5)",
         [
-          project.id,
-          id,
-          JSON.stringify({ title: confirmed(title) }),
-          JSON.stringify({ subtype: "book" }),
+          projectId,
+          sourceId,
+          kind,
+          JSON.stringify({
+            title: confirmed(title),
+            ...(kind === "web_page"
+              ? { url: confirmed("https://example.org/history") }
+              : {}),
+          }),
+          JSON.stringify(kind === "offline" ? { subtype: "book" } : {}),
         ],
       );
-    }
-    for (const [sourceId, date] of [
-      [old, "2020-01-01T00:00:00Z"],
-      [recent, "2021-01-01T00:00:00Z"],
-    ] as const) {
+    };
+    for (const [sourceId, kind, title] of [
+      [old, "offline", "Older"],
+      [recent, "offline", "More recent"],
+      [unknown, "offline", "Unknown"],
+      [tied, "offline", "Tied"],
+      [late, "offline", "Late only"],
+      [capture, "web_page", "Captured page"],
+      [submission, "youtube", "Submitted video"],
+      [moment, "youtube", "Video moment"],
+      [reason, "youtube", "Video reason"],
+    ] as const)
+      await addSource(sourceId, kind, title);
+    await addSource(unknown, "offline", "Other project known", other.id);
+    const quote = async (
+      sourceId: string,
+      date: string,
+      projectId = project.id,
+    ) => {
+      const itemId = randomUUID();
       await database.query(
         `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
-         VALUES($1,$2,$3,'quote',$4,$5,$6,$6)`,
+         VALUES($1,$2,$3,'quote',$4,$5,$6,'2025-01-01')`,
         [
-          randomUUID(),
-          project.id,
+          itemId,
+          projectId,
           sourceId,
           JSON.stringify({ text: "Synthetic quotation" }),
           owner.id,
           date,
         ],
       );
-    }
+      return itemId;
+    };
+    const oldItem = await quote(old, "2020-01-01T00:00:00Z");
+    const recentItem = await quote(recent, "2021-01-01T00:00:00Z");
+    const tiedItem = await quote(tied, "2021-01-01T00:00:00Z");
+    await quote(unknown, "2010-01-01T00:00:00Z", other.id);
+    const tagId = randomUUID();
+    await database.query(
+      "INSERT INTO clip_tags(id,project_id,name,normalized_name) VALUES($1,$2,'Archive','archive')",
+      [tagId, project.id],
+    );
+    for (const itemId of [oldItem, recentItem, tiedItem])
+      await database.query(
+        "INSERT INTO library_item_topics(project_id,item_id,tag_id) VALUES($1,$2,$3)",
+        [project.id, itemId, tagId],
+      );
+    const addVideo = async (videoId: string, mediaId: string) => {
+      await database.query(
+        "INSERT INTO videos(id,youtube_video_id,source_provider,provider_media_id,canonical_url,title,created_at) VALUES($1,$2,'youtube',$2,$3,'Linked fixture','2001-01-01')",
+        [videoId, mediaId, `https://www.youtube.com/watch?v=${mediaId}`],
+      );
+    };
+    const linkVideo = async (
+      projectId: string,
+      videoId: string,
+      date?: string,
+    ) => {
+      await database.query(
+        "INSERT INTO project_videos(project_id,video_id,created_at) VALUES($1,$2,COALESCE($3::timestamptz,now()))",
+        [projectId, videoId, date ?? null],
+      );
+    };
+    await addVideo(linked, "F1xTur3A-03");
+    await linkVideo(project.id, linked, "2018-01-01");
+    await linkVideo(other.id, linked, "2009-01-01");
+    const pageReceipt = async (sourceId: string, date: string) =>
+      database.query(
+        `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,page_url,created_at)
+         VALUES($1,$2,$3,'page',$4,$5,'https://example.org/history',$6)`,
+        [project.id, randomUUID(), owner.id, "a".repeat(64), sourceId, date],
+      );
+    await pageReceipt(capture, "2022-01-01");
+    await pageReceipt(old, "2024-01-01"); // earliest evidence wins across receipt types
+    const batchId = randomUUID();
+    await database.query(
+      "INSERT INTO transcription_batches(id,project_id,name,execution_location,created_by) VALUES($1,$2,'Synthetic batch','local',$3)",
+      [batchId, project.id, owner.id],
+    );
+    await database.query(
+      "INSERT INTO chrome_video_submissions(id,project_id,source_id,created_by,request_id,batch_id,created_at) VALUES($1,$2,$3,$4,$5,$6,'2023-01-01')",
+      [randomUUID(), project.id, submission, owner.id, randomUUID(), batchId],
+    );
+    await database.query(
+      "INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,created_by,created_at) VALUES($1,$2,$3,500,$4,'2017-01-01')",
+      [randomUUID(), project.id, moment, owner.id],
+    );
+    await database.query(
+      "UPDATE library_sources SET youtube_reason='Fixture reason',youtube_reason_updated_by=$3,youtube_reason_updated_at='2016-01-01' WHERE project_id=$1 AND id=$2",
+      [project.id, reason, owner.id],
+    );
     await migrateBefore(database, "0065_");
     expect(
       (
         await database.query(
           `SELECT count(*)::int AS n FROM library_sources s
        JOIN schema_migrations m ON m.version='0063_research_source_workspace'
-       WHERE s.project_id=$1 AND s.created_at=m.applied_at`,
-          [project.id],
+       WHERE s.created_at=m.applied_at`,
         )
       ).rows,
-    ).toEqual([{ n: 3 }]);
+    ).toEqual([{ n: historical.length + 2 }]);
     const newer = await owner.read("POST", `${base}/sources`, {
       kind: "offline",
       bibliography: { title: confirmed("Newer source") },
       details: { subtype: "book" },
+    });
+    await database.query(
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
+       SELECT $1,$2,$3,'quote',$4,$5,applied_at,applied_at FROM schema_migrations WHERE version='0063_research_source_workspace'`,
+      [
+        randomUUID(),
+        project.id,
+        late,
+        JSON.stringify({ text: "At marker only" }),
+        owner.id,
+      ],
+    );
+    await owner.read("POST", `${base}/items`, {
+      sourceId: late,
+      kind: "quote",
+      content: { text: "After marker only" },
     });
     expect(
       (
@@ -220,49 +364,193 @@ describe("project Library API", () => {
         )
       ).rows,
     ).toEqual([{ later: true }]);
+    const snapshot = async () => ({
+      sources: (
+        await database.query(
+          "SELECT (to_jsonb(s)-'recent_sort_at')::text AS row FROM library_sources s ORDER BY project_id,id",
+        )
+      ).rows,
+      items: (
+        await database.query(
+          "SELECT to_jsonb(i)::text AS row FROM library_items i ORDER BY id",
+        )
+      ).rows,
+      clips: (
+        await database.query(
+          "SELECT to_jsonb(c)::text AS row FROM clip_candidates c ORDER BY id",
+        )
+      ).rows,
+      captures: (
+        await database.query(
+          "SELECT to_jsonb(c)::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
+        )
+      ).rows,
+      submissions: (
+        await database.query(
+          "SELECT to_jsonb(v)::text AS row FROM chrome_video_submissions v ORDER BY id",
+        )
+      ).rows,
+      moments: (
+        await database.query(
+          "SELECT to_jsonb(m)::text AS row FROM youtube_source_moments m ORDER BY id",
+        )
+      ).rows,
+    });
+    const before = await snapshot();
+    const itemsBefore = await owner.read<VersionedRecord[]>(
+      "GET",
+      `${base}/items`,
+    );
+    expect(itemsBefore.map(({ id }) => id).slice(-4)).toEqual([
+      ...[recentItem, tiedItem].sort(),
+      oldItem,
+      legacy.id,
+    ]);
     await runCloudMigrations(database);
+    expect(await snapshot()).toEqual(before);
+    expect(await owner.read("GET", `${base}/items`)).toEqual(itemsBefore);
     const listIds = async (query: string) =>
       (
         await owner.read<VersionedRecord[]>("GET", `${base}/sources?${query}`)
       ).map(({ id }) => id);
-    expect(await listIds("sort=recent")).toEqual([
+    const expected = [
+      newer.id,
+      submission,
+      capture,
+      recent,
+      tied,
+      old,
+      unlinked,
+      linked,
+      moment,
+      reason,
+      unknown,
+      late,
+    ];
+    expect(await listIds("sort=recent")).toEqual(expected);
+    expect(await listIds("sort=recent&limit=3&offset=3")).toEqual([
+      recent,
+      tied,
+      old,
+    ]);
+    expect(await listIds("sort=recent&kind=offline")).toEqual([
       newer.id,
       recent,
+      tied,
       old,
       unknown,
+      late,
     ]);
-    expect(await listIds("sort=recent&limit=2&offset=2")).toEqual([
+    expect(await listIds("sort=recent&topic=archive")).toEqual([
+      recent,
+      tied,
       old,
-      unknown,
     ]);
-    expect(await listIds("kind=offline")).toEqual(
-      [old, recent, unknown, newer.id].sort(),
-    );
+    expect(await listIds("sort=recent&q=recent")).toEqual([recent]);
+    expect(await listIds("")).toEqual([...expected].sort());
+    const dates: [string, string | null][] = [
+      [old, "2020-01-01"],
+      [recent, "2021-01-01"],
+      [tied, "2021-01-01"],
+      [unknown, null],
+      [late, null],
+      [capture, "2022-01-01"],
+      [submission, "2023-01-01"],
+      [unlinked, "2019-01-01"],
+      [linked, "2018-01-01"],
+      [moment, "2017-01-01"],
+      [reason, "2016-01-01"],
+    ];
+    for (const [sourceId, date] of dates) {
+      expect(
+        (
+          await database.query(
+            "SELECT recent_sort_at IS NOT DISTINCT FROM $3::timestamptz AS correct FROM library_sources WHERE project_id=$1 AND id=$2",
+            [project.id, sourceId, date],
+          )
+        ).rows,
+      ).toEqual([{ correct: true }]);
+    }
     expect(
       (
         await database.query(
-          `SELECT id, CASE id
-             WHEN $2::uuid THEN recent_sort_at = '2020-01-01T00:00:00Z'::timestamptz
-             WHEN $3::uuid THEN recent_sort_at = '2021-01-01T00:00:00Z'::timestamptz
-             WHEN $4::uuid THEN recent_sort_at IS NULL
-             ELSE recent_sort_at = created_at END AS correct
-           FROM library_sources WHERE project_id=$1 ORDER BY id`,
-          [project.id, old, recent, unknown],
+          "SELECT id,recent_sort_at=CASE WHEN id=$2 THEN '2009-01-01'::timestamptz ELSE '2010-01-01'::timestamptz END AS correct FROM library_sources WHERE project_id=$1 ORDER BY id",
+          [other.id, linked],
+        )
+      ).rows,
+    ).toEqual([
+      { id: unknown, correct: true },
+      { id: linked, correct: true },
+    ]);
+    const rankSnapshot = async () =>
+      (
+        await database.query(
+          "SELECT project_id,id,created_at::text,recent_sort_at::text FROM library_sources ORDER BY project_id,id",
+        )
+      ).rows;
+    const ranks = await rankSnapshot();
+    expect(await runCloudMigrations(database)).toEqual([]);
+    expect(await rankSnapshot()).toEqual(ranks);
+    expect(await snapshot()).toEqual(before);
+    const fresh = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+      details: { subtype: "book" },
+    });
+    await addVideo(freshVideo, "F1xTur3A-04");
+    await linkVideo(project.id, freshVideo);
+    expect(
+      (
+        await database.query(
+          "SELECT id,recent_sort_at=created_at AS correct FROM library_sources WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY id",
+          [project.id, [newer.id, fresh.id, freshVideo]],
         )
       ).rows,
     ).toEqual(
-      [old, recent, unknown, newer.id]
+      [newer.id, fresh.id, freshVideo]
         .sort()
         .map((id) => ({ id, correct: true })),
     );
-    expect(await runCloudMigrations(database)).toEqual([]);
     expect(await listIds("sort=recent")).toEqual([
-      newer.id,
-      recent,
-      old,
-      unknown,
+      freshVideo,
+      fresh.id,
+      ...expected,
     ]);
-  }, 60_000);
+    const articleInput = {
+      kind: "web_page",
+      bibliography: {
+        url: confirmed("https://example.org/history?utm_source=fixture"),
+      },
+      idempotencyKey: "history-reuse",
+    };
+    expect((await owner.read("POST", `${base}/sources`, articleInput)).id).toBe(
+      capture,
+    );
+    await owner.read("PATCH", `${base}/sources/${capture}`, {
+      expectedVersion: 1,
+      bibliography: { title: confirmed("Edited page") },
+    });
+    expect((await owner.read("POST", `${base}/sources`, articleInput)).id).toBe(
+      capture,
+    );
+    await owner.read("POST", `${base}/items`, {
+      sourceId: old,
+      kind: "quote",
+      content: { text: "New item, old source" },
+    });
+    expect(await listIds("sort=recent")).toEqual([
+      freshVideo,
+      fresh.id,
+      ...expected,
+    ]);
+    expect(
+      (
+        await database.query(
+          "SELECT project_id,id,created_at::text,recent_sort_at::text FROM library_sources WHERE NOT (project_id=$1 AND id=ANY($2::uuid[])) ORDER BY project_id,id",
+          [project.id, [fresh.id, freshVideo]],
+        )
+      ).rows,
+    ).toEqual(ranks);
+  }, 120_000);
 
   it("keeps source discussion counts, read receipts and reply rights scoped by actor and source", async () => {
     const { database, register } = createFixture();
