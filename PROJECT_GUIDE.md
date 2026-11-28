@@ -1100,6 +1100,15 @@ A source represents one YouTube video, web page, PDF, offline work, image, audio
 
 To log quotes from a web page, POST a `web_page` source with `bibliography.url`, then POST each quote with the returned `sourceId`. Source creation reuses an existing web page in that project when its URL differs only in recognized tracking parameters such as `utm_source` or `fbclid`. The source keeps its saved bibliography and URL. A URL edit changes the address used for future matches, and an edit that would take another source's address returns HTTP 409. Existing source IDs and their items stay in place.
 
+Sources requested with `sort=recent` use a stable internal chronology rank, not
+last activity. Migration 0065 preserves actual creation timestamps for sources
+created after 0063 and uses the earliest surviving pre-0063 project-local
+membership, logged item/clip, capture, submission, moment or server-authored
+reason receipt for historical sources. This is evidence of existence, not an
+exact creation date; absent evidence stays NULL and sorts last, with source ID
+as the deterministic tie-breaker. Later edits, reuse and logging do not change
+the rank. Library item ordering is unchanged.
+
 The Mac agent imports pages through `POST /api/projects/:projectId/web-page-sources` with a project bearer credential. Send `{ mode: "public_url", url }` to read an anonymous public HTML document or `{ mode: "extension", url, html, metadata?, idempotencyKey? }` to submit a page already in the browser. Optional metadata keys are `title`, `authors`, `publication`, `date` and `url` (canonical). The agent checks project write permission before fetching and saves through the ordinary project source API, which checks permission again. The extension path parses the supplied HTML in memory and makes no requests to the page or to its resources.
 
 The response is a Library source. The entered address is kept in `details.submittedUrl` if it passes URL validation. Canonical metadata is accepted from the article's host (including its `www` variant). Missing citation values are omitted, and users can confirm or edit each one through the regular source PATCH. `details.extraction` holds either `{ status: "ready", text }` or `{ status: "failed", reason }`. Failures still return a source ID for typed quotes. Callers can map reasons to the hints in `webPageExtractionMessages`. A match under the existing canonical URL reuse rule returns the saved source and preserves its bibliography and text.
