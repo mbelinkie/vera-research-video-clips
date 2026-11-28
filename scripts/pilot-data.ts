@@ -190,6 +190,9 @@ async function readSnapshot(pool: Pool) {
       "0059_extension_capture_assets",
     );
     const hasStills = schemaVersions.includes("0055_library_still_assets");
+    const hasReferencePictures = schemaVersions.includes(
+      "0062_library_reference_pictures",
+    );
     const references =
       await client.query<Ref>(`SELECT object_key, object_version_id, sha256, byte_size::text
        FROM transcript_artifacts ORDER BY object_key, object_version_id`);
@@ -243,6 +246,7 @@ async function readSnapshot(pool: Pool) {
       ...(schemaVersions.includes("0061_youtube_source_moments")
         ? ["youtube_source_moments"]
         : []),
+      ...(hasReferencePictures ? ["library_reference_pictures"] : []),
     ];
     for (const table of snapshotTables) {
       const result = await client.query<{ total: string }>(
@@ -276,6 +280,13 @@ async function readSnapshot(pool: Pool) {
           )
         ).rows
       : [];
+    const pictureReferences = hasReferencePictures
+      ? (
+          await client.query<Ref>(
+            `SELECT object_key,object_version_id,sha256,byte_size::text FROM library_reference_pictures ORDER BY object_key,object_version_id`,
+          )
+        ).rows
+      : [];
     await client.query("COMMIT");
     return {
       schemaVersions,
@@ -283,6 +294,7 @@ async function readSnapshot(pool: Pool) {
         ...references.rows,
         ...stillReferences,
         ...captureReferences,
+        ...pictureReferences,
       ],
       tableCounts: counts,
       tableDigests,

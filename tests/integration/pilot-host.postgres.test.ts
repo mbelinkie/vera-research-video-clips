@@ -12,6 +12,7 @@
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -47,6 +48,7 @@ import {
   OperatorCounters,
   PilotWriteGate,
 } from "../../apps/cloud-api/src/pilot-operations.ts";
+import { backupPilot, restorePilot } from "../../scripts/pilot-data.ts";
 import { createKeyFile } from "../../scripts/pilot-host/backup-crypto.ts";
 import {
   collectStatus,
@@ -275,12 +277,198 @@ describe.skipIf(!adminUrl || !pgBin)(
       } finally {
         await operator.close();
         await database.close();
-        await admin.query(
-          `DROP DATABASE IF EXISTS "${sourceName}" WITH (FORCE)`,
-        );
+        await admin.query(`DROP DATABASE IF EXISTS "${sourceName}"`);
         await admin.end();
         await rm(root, { recursive: true, force: true });
       }
     }, 180_000);
+  },
+);
+
+describe.skipIf(!adminUrl || !pgBin)(
+  "Ordinary pilot backup of retained library objects (real PostgreSQL)",
+  () => {
+    it.each([false, true])(
+      "round trips retained library objects (reference picture migration applied: %s)",
+      async (hasPictures) => {
+        process.env.PATH = `${pgBin}:${process.env.PATH ?? ""}`;
+        const root = await mkdtemp(join(tmpdir(), "vera129-pg-"));
+        const suffix = randomBytes(6).toString("hex");
+        const sourceName = `vera50_test_src_${suffix}`;
+        const targetName = `vera50_test_dst_${suffix}`;
+        const admin = new Pool({ connectionString: adminUrl, max: 1 });
+        const sourceUrl = new URL(adminUrl!);
+        sourceUrl.pathname = `/${sourceName}`;
+        const targetUrl = new URL(adminUrl!);
+        targetUrl.pathname = `/${targetName}`;
+        const database = createPostgresDatabase(sourceUrl.toString());
+        const objectRoot = join(root, "objects");
+        const backupRoot = join(root, "backup");
+        const targetRoot = join(root, "restored");
+        const store = new LocalTranscriptObjectStore(objectRoot);
+        const expected: Array<Awaited<ReturnType<typeof store.put>>> = [];
+        try {
+          await admin.query(`CREATE DATABASE "${sourceName}"`);
+          await admin.query(`CREATE DATABASE "${targetName}"`);
+          if (hasPictures) {
+            await runCloudMigrations(database);
+          } else {
+            // Apply the genuine historical migration sequence.
+            const migrations = new URL(
+              "../../packages/db-cloud/migrations/",
+              import.meta.url,
+            );
+            const old = join(root, "old-migrations");
+            await mkdir(old);
+            for (const file of await readdir(migrations)) {
+              if (/^\d{4}_.*\.sql$/u.test(file) && file < "0062")
+                await copyFile(new URL(file, migrations), join(old, file));
+            }
+            await runCloudMigrations(database, old);
+          }
+          const actor = {
+            userId: randomUUID(),
+            externalSubject: "synthetic:vera129",
+          };
+          const catalog = new SharedProjectCatalog(database, store);
+          await catalog.registerUser(actor, "Synthetic fixture");
+          const project = await catalog.createProject(actor, {
+            name: "Synthetic backup fixture",
+          });
+          const source = randomUUID();
+          const quote = randomUUID();
+          const still = randomUUID();
+          const capture = randomUUID();
+          await database.query(
+            "INSERT INTO library_sources(project_id,id,kind) VALUES($1,$2,'offline')",
+            [project.id, source],
+          );
+          await database.query(
+            "INSERT INTO library_items(id,project_id,source_id,kind,content,created_by) VALUES($1,$2,$3,'quote','{}',$4),($5,$2,$3,'still','{}',$4)",
+            [quote, project.id, source, actor.userId, still],
+          );
+          await database.query(
+            "INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,item_id) VALUES($1,$2,$3,'quote',$4,$5,$6)",
+            [project.id, capture, actor.userId, "a".repeat(64), source, quote],
+          );
+          const keep = async (family: string, owner: string, role: string) => {
+            const bytes = Buffer.from(
+              role === "original" || role === "top"
+                ? "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII="
+                : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "base64",
+            );
+            const object = await store.put({
+              key: `projects/${project.id}/library/${family}/${owner}/${role}/${digest(bytes)}`,
+              bytes,
+              sha256: digest(bytes),
+              contentType: "image/png",
+            });
+            expected.push(object);
+            return [object.key, object.versionId, object.sha256, bytes.length];
+          };
+          for (const role of ["original", "display", "thumbnail"]) {
+            const ref = await keep("stills", still, role);
+            await database.query(
+              `INSERT INTO library_still_assets(project_id,item_id,role,object_key,object_version_id,sha256,byte_size,mime_type,width,height,provenance)
+               VALUES($1,$2,$3,$4,$5,$6,$7,'image/png',1,1,$8)`,
+              [
+                project.id,
+                still,
+                role,
+                ...ref,
+                role === "original" ? "{}" : null,
+              ],
+            );
+          }
+          for (const role of ["top", "passage"]) {
+            const ref = await keep("captures", capture, role);
+            await database.query(
+              `INSERT INTO extension_capture_assets(project_id,capture_id,role,source_id,item_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height,provenance)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'image/png',1,1,'{}')`,
+              [project.id, capture, role, source, quote, ...ref],
+            );
+          }
+          if (hasPictures) {
+            for (const kind of ["source", "quote"]) {
+              const owner = kind === "source" ? source : quote;
+              const revision = randomUUID();
+              for (const role of ["original", "display", "thumbnail"]) {
+                const ref = await keep(
+                  `reference-pictures/${kind}`,
+                  owner,
+                  role,
+                );
+                await database.query(
+                  `INSERT INTO library_reference_pictures(project_id,owner_kind,owner_id,source_id,item_id,role,revision_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height)
+                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'image/png',1,1)`,
+                  [
+                    project.id,
+                    kind,
+                    owner,
+                    kind === "source" ? owner : null,
+                    kind === "quote" ? owner : null,
+                    role,
+                    revision,
+                    ...ref,
+                  ],
+                );
+              }
+            }
+          }
+          await database.close();
+          const backup = await backupPilot(
+            sourceUrl.toString(),
+            objectRoot,
+            backupRoot,
+            { offline: true, apiOrigin: "http://127.0.0.1" },
+          );
+          const manifest = JSON.parse(
+            await readFile(join(backupRoot, "manifest.json"), "utf8"),
+          );
+          // Remove only this test's original store before restoring.
+          await rm(objectRoot, { recursive: true });
+          const restored = await restorePilot(
+            backupRoot,
+            targetUrl.toString(),
+            targetRoot,
+          );
+          const target = new LocalTranscriptObjectStore(targetRoot);
+          for (const object of expected) {
+            const actual = await target.get(object.key, object.versionId);
+            expect(actual?.bytes, object.key).toEqual(
+              new Uint8Array(object.bytes),
+            );
+            expect(actual?.sha256).toBe(object.sha256);
+            expect(digest(actual!.bytes)).toBe(object.sha256);
+          }
+          expect(backup.objects).toBe(expected.length);
+          expect(restored.objects).toBe(expected.length);
+          expect(manifest.references).toHaveLength(expected.length);
+          expect(manifest.tableCounts.library_still_assets).toBe(3);
+          expect(manifest.tableCounts.extension_capture_assets).toBe(2);
+          if (hasPictures) {
+            expect(manifest.tableCounts.library_reference_pictures).toBe(6);
+            expect(manifest.tableDigests.library_reference_pictures).toMatch(
+              /^[a-f0-9]{64}$/u,
+            );
+          } else {
+            expect(manifest.tableCounts).not.toHaveProperty(
+              "library_reference_pictures",
+            );
+            expect(manifest.tableDigests).not.toHaveProperty(
+              "library_reference_pictures",
+            );
+          }
+        } finally {
+          await database.close().catch(() => {});
+          await admin.query(`DROP DATABASE IF EXISTS "${sourceName}"`);
+          await admin.query(`DROP DATABASE IF EXISTS "${targetName}"`);
+          await admin.end();
+          await rm(root, { recursive: true, force: true });
+        }
+      },
+      180_000,
+    );
   },
 );
