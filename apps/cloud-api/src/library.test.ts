@@ -132,7 +132,138 @@ function clipFixture(idempotencyKey: string, identity = sourceIdentity) {
   };
 }
 
+async function migrateBefore(database: PGlite, upperExclusive: string) {
+  const migrations = fileURLToPath(
+    new URL("../../../packages/db-cloud/migrations/", import.meta.url),
+  );
+  const dir = await mkdtemp(join(tmpdir(), "source-recent-history-"));
+  try {
+    const names = (await readdir(migrations)).filter(
+      (name) => /^\d{4}_.*\.sql$/u.test(name) && name < upperExclusive,
+    );
+    for (const name of names) {
+      await copyFile(join(migrations, name), join(dir, name));
+    }
+    return await runCloudMigrations(database, dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 describe("project Library API", () => {
+  it("orders historical sources by surviving project evidence, not the migration timestamp", async () => {
+    const { database, register } = createFixture();
+    await migrateBefore(database, "0063_");
+    const owner = await register("recent-history-fixture");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Chronology fixture",
+    });
+    const base = `/api/projects/${project.id}`;
+    const old = "10000000-0000-4000-8000-000000000001";
+    const recent = "10000000-0000-4000-8000-000000000002";
+    const unknown = "10000000-0000-4000-8000-000000000003";
+    for (const [id, title] of [
+      [old, "Older"],
+      [recent, "More recent"],
+      [unknown, "Unknown"],
+    ] as const) {
+      await database.query(
+        "INSERT INTO library_sources(project_id,id,kind,bibliography,details) VALUES($1,$2,'offline',$3,$4)",
+        [
+          project.id,
+          id,
+          JSON.stringify({ title: confirmed(title) }),
+          JSON.stringify({ subtype: "book" }),
+        ],
+      );
+    }
+    for (const [sourceId, date] of [
+      [old, "2020-01-01T00:00:00Z"],
+      [recent, "2021-01-01T00:00:00Z"],
+    ] as const) {
+      await database.query(
+        `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
+         VALUES($1,$2,$3,'quote',$4,$5,$6,$6)`,
+        [
+          randomUUID(),
+          project.id,
+          sourceId,
+          JSON.stringify({ text: "Synthetic quotation" }),
+          owner.id,
+          date,
+        ],
+      );
+    }
+    await migrateBefore(database, "0065_");
+    expect(
+      (
+        await database.query(
+          `SELECT count(*)::int AS n FROM library_sources s
+       JOIN schema_migrations m ON m.version='0063_research_source_workspace'
+       WHERE s.project_id=$1 AND s.created_at=m.applied_at`,
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ n: 3 }]);
+    const newer = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+      bibliography: { title: confirmed("Newer source") },
+      details: { subtype: "book" },
+    });
+    expect(
+      (
+        await database.query(
+          `SELECT s.created_at > m.applied_at AS later FROM library_sources s
+       JOIN schema_migrations m ON m.version='0063_research_source_workspace'
+       WHERE s.project_id=$1 AND s.id=$2`,
+          [project.id, newer.id],
+        )
+      ).rows,
+    ).toEqual([{ later: true }]);
+    await runCloudMigrations(database);
+    const listIds = async (query: string) =>
+      (
+        await owner.read<VersionedRecord[]>("GET", `${base}/sources?${query}`)
+      ).map(({ id }) => id);
+    expect(await listIds("sort=recent")).toEqual([
+      newer.id,
+      recent,
+      old,
+      unknown,
+    ]);
+    expect(await listIds("sort=recent&limit=2&offset=2")).toEqual([
+      old,
+      unknown,
+    ]);
+    expect(await listIds("kind=offline")).toEqual(
+      [old, recent, unknown, newer.id].sort(),
+    );
+    expect(
+      (
+        await database.query(
+          `SELECT id, CASE id
+             WHEN $2::uuid THEN recent_sort_at = '2020-01-01T00:00:00Z'::timestamptz
+             WHEN $3::uuid THEN recent_sort_at = '2021-01-01T00:00:00Z'::timestamptz
+             WHEN $4::uuid THEN recent_sort_at IS NULL
+             ELSE recent_sort_at = created_at END AS correct
+           FROM library_sources WHERE project_id=$1 ORDER BY id`,
+          [project.id, old, recent, unknown],
+        )
+      ).rows,
+    ).toEqual(
+      [old, recent, unknown, newer.id]
+        .sort()
+        .map((id) => ({ id, correct: true })),
+    );
+    expect(await runCloudMigrations(database)).toEqual([]);
+    expect(await listIds("sort=recent")).toEqual([
+      newer.id,
+      recent,
+      old,
+      unknown,
+    ]);
+  }, 60_000);
+
   it("keeps source discussion counts, read receipts and reply rights scoped by actor and source", async () => {
     const { database, register } = createFixture();
     await runCloudMigrations(database);

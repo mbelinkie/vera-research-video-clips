@@ -89,7 +89,7 @@ export async function listLibrarySources(
            AND t.normalized_name = $3
        ))
        AND ($4::text IS NULL OR ${sourceTextMatches})
-     ORDER BY CASE WHEN $7::boolean THEN record.created_at END DESC, s.id
+     ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`,
     [
       projectId,
