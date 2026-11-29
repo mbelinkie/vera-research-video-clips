@@ -19,7 +19,11 @@ const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
 async function research(
   page: Page,
-  options: { reader?: boolean; markReadFailures?: number } = {},
+  options: {
+    reader?: boolean;
+    markReadFailures?: number;
+    quoteSaveFailures?: number;
+  } = {},
 ) {
   const article = LibrarySourceSchema.parse({
     projectId,
@@ -192,6 +196,8 @@ async function research(
     if (path === "/items" && method === "POST") {
       const draft = req.postDataJSON();
       sent.push(draft);
+      if (sent.length <= (options.quoteSaveFailures ?? 0))
+        return route.fulfill({ status: 503, json: {} });
       const item = LibraryItemSchema.parse({
         kind: "quote",
         id: id(350),
@@ -427,6 +433,75 @@ test("logs the exact article selection, confirms citation fields, and opens the 
       .getByRole("complementary", { name: "Saved quotes" })
       .getByRole("button", { name: /Literal/ }),
   ).toBeVisible();
+});
+
+test("discards cancelled quote metadata but retains the next draft on failed save and retry", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { quoteSaveFailures: 1 });
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .press("Enter");
+  const text = page.getByLabel("Clean article text");
+  await expect(text).toContainText("Literal <strong>markup</strong>");
+  async function selectPassage(quote: string) {
+    await text.evaluate((element, quote) => {
+      const node = element.firstChild!;
+      const start = node.textContent!.indexOf(quote);
+      const selection = window.getSelection()!;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + quote.length);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }, quote);
+    await expect(page.locator(".research-quote-form blockquote")).toHaveText(
+      quote,
+    );
+  }
+  const topics = page.getByLabel("Topics", { exact: true });
+  const note = page.getByRole("textbox", { name: "Note", exact: true });
+  await selectPassage("Literal <strong>markup</strong>");
+  await topics.fill("Cancelled topic");
+  await note.fill("Cancelled note");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(topics).toHaveCount(0);
+  expect(sent).toEqual([]);
+
+  const passage = "followed by a quote.";
+  await selectPassage(passage);
+  await expect(topics).toHaveValue("");
+  await expect(note).toHaveValue("");
+  await topics.fill("Intended topic, Second topic");
+  await note.fill("Intended note");
+  const log = page.getByRole("button", { name: "Log quote", exact: true });
+  await log.click();
+  await expect(
+    page.locator(".research-quote-form").getByRole("alert"),
+  ).toBeVisible();
+  await expect(topics).toHaveValue("Intended topic, Second topic");
+  await expect(note).toHaveValue("Intended note");
+  await expect(page.locator(".research-quote-form blockquote")).toHaveText(
+    passage,
+  );
+  expect(sent).toEqual([
+    expect.objectContaining({
+      kind: "quote",
+      sourceId: articleId,
+      content: expect.objectContaining({ text: passage }),
+      topics: ["Intended topic", "Second topic"],
+      notes: "Intended note",
+      idempotencyKey: expect.any(String),
+    }),
+  ]);
+  await log.click();
+  await expect(
+    page
+      .getByRole("complementary", { name: "Saved quotes" })
+      .getByRole("button", { name: /followed by a quote/ }),
+  ).toBeVisible();
+  expect(sent).toEqual([sent[0], sent[0]]);
+  await expect(topics).toHaveCount(0);
 });
 
 test("shows the same read counts on sources and workspaces and retains the article reply draft", async ({

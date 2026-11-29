@@ -329,6 +329,8 @@ export function WebPageWorkspace({
                       onClick={() => {
                         window.getSelection()?.removeAllRanges();
                         setPending(undefined);
+                        setTopics("");
+                        setNotes("");
                         setError(undefined);
                       }}
                     >
