@@ -13,12 +13,6 @@ const warningMarker = "<!-- vera-issue-policy:bug-classification -->";
 const policyLabels = [
   ["type:design", "5319e7", "Product design story"],
   [PENDING, "fbca04", "Shipped product design verification pending"],
-  [VERIFIED, "0e8a16", "Retained design scope verified in the shipped product"],
-  [
-    EXCLUDED,
-    "c5def5",
-    "Design verification exemption or retirement recorded on the issue",
-  ],
   ["type:bug", "d73a4a", "Confirmed product defect"],
   ["source:audit", "5319e7", "Defect confirmed from a recorded audit finding"],
   [
@@ -34,45 +28,12 @@ const policyLabels = [
   [priorities[3], "e4e669", "Low urgency"],
 ];
 
-export function isDesignEvent(event) {
+export function shouldEnrollDesign(event, labels) {
   return (
-    event.action === "opened" ||
-    event.action === "reopened" ||
-    (event.action === "labeled" &&
-      [...designClassifiers, PENDING].includes(event.label?.name))
+    event.action === "opened" &&
+    designClassifiers.some((label) => labels.has(label)) &&
+    ![PENDING, VERIFIED, EXCLUDED].some((label) => labels.has(label))
   );
-}
-
-export function designChanges(event, labels, history = []) {
-  if (!isDesignEvent(event) || labels.has(EXCLUDED)) return {};
-  if (
-    ![...designClassifiers, PENDING, VERIFIED].some((label) =>
-      labels.has(label),
-    )
-  )
-    return {};
-
-  if (!labels.has(VERIFIED)) return { addPending: !labels.has(PENDING) };
-
-  const revisionSignal =
-    event.action === "labeled" &&
-    event.label?.name === PENDING &&
-    labels.has(PENDING);
-  if (event.action !== "reopened" && !revisionSignal) return {};
-
-  // GitHub's event order distinguishes a revision from a later verification, even in the same second.
-  const verifiedAt = history.findLastIndex(
-    ({ event, label }) => event === "labeled" && label?.name === VERIFIED,
-  );
-  const invalidatedAt = history.findLastIndex(({ event, label, actor }) =>
-    revisionSignal
-      ? event === "labeled" &&
-        label?.name === PENDING &&
-        actor?.login !== "github-actions[bot]"
-      : event === "reopened",
-  );
-  if (verifiedAt === -1 || invalidatedAt <= verifiedAt) return {};
-  return { addPending: !labels.has(PENDING), removeVerified: true };
 }
 
 export function bugProblems(labels, body, projectPriority = null) {
@@ -171,25 +132,10 @@ export function reconcileIssue(api, repoPath, event) {
   if (issue.pull_request) return;
   const labels = new Set(issue.labels.map(({ name }) => name));
 
-  let changes = designChanges(event, labels);
-  if (
-    labels.has(VERIFIED) &&
-    !labels.has(EXCLUDED) &&
-    (event.action === "reopened" ||
-      (event.label?.name === PENDING && labels.has(PENDING)))
-  ) {
-    changes = designChanges(
-      event,
-      labels,
-      api("GET", `${endpoint}/events`, undefined, true),
-    );
-  }
-  if (changes.addPending) {
+  if (issue.state === "open" && shouldEnrollDesign(event, labels)) {
     ensureLabels(api, repoPath);
     api("POST", `${endpoint}/labels`, { labels: [PENDING] });
   }
-  if (changes.removeVerified)
-    api("DELETE", `${endpoint}/labels/${encodeURIComponent(VERIFIED)}`);
 
   const problems = bugProblems(labels, issue.body);
   if (problems.length || issue.comments > 0)
