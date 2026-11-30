@@ -1,0 +1,50 @@
+name: Research catalog diagnostics
+on:
+  push:
+    branches: [codex/research-catalog-validation-diagnostics]
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: fdd43b97f41242c2c6b2e3d00438eb35672db922
+      CATALOG_CASES: 'original owner to close pinned failures|after more than one hundred older incompatible|authorized bounded Clip Library|bounded authorized artifact history|legacy success with unknown origin|authorizes retry writers|cancels queued unaccepted'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies and pin unchanged source
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/research-base" "$BASE"
+          cd "$RUNNER_TEMP/research-base"
+          git rev-parse HEAD
+          git status --porcelain
+          uname -sm
+          nproc
+          node --version
+          npm --version
+          npm ci
+          npm ls @electric-sql/pglite vitest
+      - name: Run seven unchanged catalog tests
+        working-directory: ${{ runner.temp }}/research-base
+        run: |
+          echo 'npx --no-install vitest run --maxWorkers=1 packages/catalog/src/index.test.ts -t "$CATALOG_CASES" --reporter=verbose'
+          /usr/bin/time -p npx --no-install vitest run --maxWorkers=1 packages/catalog/src/index.test.ts -t "$CATALOG_CASES" --reporter=verbose > "$RUNNER_TEMP/catalog-base.log" 2>&1 || result=$?
+          awk '!/ ↓ /' "$RUNNER_TEMP/catalog-base.log"
+          echo "BASE_FOCUSED_EXIT=${result:-0}"
+      - name: Profile ready, migration, high-count requests, fixture and teardown
+        working-directory: ${{ runner.temp }}/research-base
+        run: |
+          python "$GITHUB_WORKSPACE/profile-catalog.py"
+          /usr/bin/time -p npx --no-install vitest run --maxWorkers=1 packages/catalog/src/index.test.ts -t "$CATALOG_CASES" --reporter=verbose > "$RUNNER_TEMP/catalog-profile.log" 2>&1 || result=$?
+          awk '!/ ↓ /' "$RUNNER_TEMP/catalog-profile.log"
+          echo "PROFILE_FOCUSED_EXIT=${result:-0}"
+      - name: Compare bootstrap and empty migrated template in fresh instances
+        working-directory: ${{ runner.temp }}/research-base
+        run: node --import tsx "$GITHUB_WORKSPACE/profile-pglite.mjs" "$PWD"
