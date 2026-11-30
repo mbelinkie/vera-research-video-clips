@@ -14,36 +14,32 @@ const design = "type:design";
 const claude = "owner:claude";
 const labels = (...names) => new Set(names);
 const labeled = (name) => ({ action: "labeled", label: { name } });
-test("opening or classifying a design enrolls it once", () => {
+test("opening an already classified design enrolls it once", () => {
+  const opened = { action: "opened" };
   assert.equal(
-    shouldEnrollDesign(
-      { action: "opened" },
-      labels(design, "type:implementation"),
-    ),
+    shouldEnrollDesign(opened, labels(design, "type:implementation")),
     true,
   );
-  assert.equal(shouldEnrollDesign(labeled(claude), labels(claude)), true);
+  assert.equal(shouldEnrollDesign(opened, labels(claude)), true);
   assert.equal(
-    shouldEnrollDesign(labeled(design), labels("type:implementation")),
+    shouldEnrollDesign(opened, labels("type:implementation")),
     false,
   );
   for (const status of [PENDING, VERIFIED, EXCLUDED]) {
-    assert.equal(
-      shouldEnrollDesign(labeled(design), labels(design, status)),
-      false,
-    );
+    assert.equal(shouldEnrollDesign(opened, labels(design, status)), false);
   }
 });
 
-test("reopening or changing a status label does not enroll a design", () => {
+test("later classification and other events do not re-enroll a design", () => {
   for (const event of [
     { action: "reopened" },
     { action: "edited" },
     { action: "closed" },
     labeled(PENDING),
-    labeled("type:bug"),
+    labeled(claude),
+    labeled(design),
   ]) {
-    assert.equal(shouldEnrollDesign(event, labels(design)), false);
+    assert.equal(shouldEnrollDesign(event, labels(design, claude)), false);
   }
 });
 
@@ -56,7 +52,7 @@ function fakeGitHub(initialLabels = []) {
   const current = labels(...initialLabels);
   const writes = [];
   const comments = new Map();
-  const state = { body: "" };
+  const state = { body: "", status: "open" };
   let nextId = 10;
   function api(method, path, body) {
     if (method === "GET") {
@@ -65,6 +61,7 @@ function fakeGitHub(initialLabels = []) {
           labels: [...current].map((name) => ({ name })),
           comments: comments.size,
           body: state.body,
+          state: state.status,
         };
       }
       if (path === `${endpoint}/comments`) return [...comments.values()];
@@ -109,12 +106,20 @@ test("label setup only creates missing labels and keeps existing descriptions", 
 });
 
 test("reopen and explicit pending preserve existing verification labels", () => {
-  const { api, repository, current, writes } = fakeGitHub([claude, VERIFIED]);
+  const { api, repository, current, writes, state } = fakeGitHub([
+    claude,
+    VERIFIED,
+  ]);
   const issue = { number: 7 };
   reconcileIssue(api, repository, { action: "reopened", issue });
   current.add(PENDING);
   reconcileIssue(api, repository, { ...labeled(PENDING), issue });
   assert.deepEqual(current, labels(claude, VERIFIED, PENDING));
+  current.delete(PENDING);
+  current.delete(VERIFIED);
+  state.status = "closed";
+  reconcileIssue(api, repository, { action: "opened", issue });
+  assert.deepEqual(current, labels(claude));
   assert.deepEqual(writes, []);
 });
 

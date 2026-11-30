@@ -29,12 +29,8 @@ const policyLabels = [
 ];
 
 export function shouldEnrollDesign(event, labels) {
-  const enrollEvent =
-    event.action === "opened" ||
-    (event.action === "labeled" &&
-      designClassifiers.includes(event.label?.name));
   return (
-    enrollEvent &&
+    event.action === "opened" &&
     designClassifiers.some((label) => labels.has(label)) &&
     ![PENDING, VERIFIED, EXCLUDED].some((label) => labels.has(label))
   );
@@ -136,7 +132,7 @@ export function reconcileIssue(api, repoPath, event) {
   if (issue.pull_request) return;
   const labels = new Set(issue.labels.map(({ name }) => name));
 
-  if (shouldEnrollDesign(event, labels)) {
+  if (issue.state === "open" && shouldEnrollDesign(event, labels)) {
     ensureLabels(api, repoPath);
     api("POST", `${endpoint}/labels`, { labels: [PENDING] });
   }
