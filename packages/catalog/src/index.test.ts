@@ -79,8 +79,12 @@ it("isolates catalog writes across databases loaded from the same template", asy
   await first.catalog.createProject(actor, { name: "First project" });
 
   const second = await authorityCatalog();
-  expect((await second.database.query("SELECT id FROM users")).rows).toEqual([]);
-  expect((await second.database.query("SELECT id FROM projects")).rows).toEqual([]);
+  expect((await second.database.query("SELECT id FROM users")).rows).toEqual(
+    [],
+  );
+  expect((await second.database.query("SELECT id FROM projects")).rows).toEqual(
+    [],
+  );
   await second.catalog.registerUser(actor, "Second database");
   expect(await second.catalog.getCurrentUser(actor)).toMatchObject({
     displayName: "Second database",
