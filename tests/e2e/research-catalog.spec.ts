@@ -378,8 +378,15 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
     true,
   );
-  for (let index = 0; index < 3; index += 1)
+  for (let index = 0; index < 3; index += 1) {
     await catalog.getByRole("button", { name: "Next" }).click();
+    // Wait for the requested page, rather than clicking through a pending read.
+    await expect(catalog.locator("[data-research-source]")).toHaveText(
+      sources
+        .slice((index + 1) * 30, (index + 2) * 30)
+        .map((source) => source.bibliography.title!.value),
+    );
+  }
   await expect(
     catalog.getByRole("button", { name: "More source 100" }),
   ).toBeVisible();
@@ -756,7 +763,17 @@ for (const edit of ["numeric", "player"] as const) {
     };
     const save = async (name: string) => {
       await form.getByLabel("Selection name").fill(name);
+      const response = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname.endsWith("/items"),
+      );
       await form.getByRole("button", { name: "Save selection" }).click();
+      expect((await response).status()).toBe(201);
+      await expect(workspace.getByRole("status")).toHaveText(
+        "Audio selection saved.",
+      );
+      await expect(form.getByLabel("Selection name")).toHaveValue("");
       await expect(
         saved.getByRole("button", { name, exact: true }),
       ).toBeVisible();
