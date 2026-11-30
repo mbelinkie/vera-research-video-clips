@@ -2,7 +2,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -106,6 +106,7 @@ export const BrowserYouTubePlayer = forwardRef<
 ) {
   const mountRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YouTubePlayerInstance | undefined>(undefined);
+  const readyRef = useRef(false);
   const playingRef = useRef(false);
   const pausedRef = useRef(false);
   const rangeRef = useRef<PlaybackRange | undefined>(undefined);
@@ -116,7 +117,7 @@ export const BrowserYouTubePlayer = forwardRef<
     () => ({
       seekTo(milliseconds) {
         const player = playerRef.current;
-        if (!player) return false;
+        if (!readyRef.current || !player) return false;
         const range = rangeRef.current;
         if (range) {
           if (milliseconds < range.startMs || milliseconds >= range.endMs) {
@@ -138,7 +139,7 @@ export const BrowserYouTubePlayer = forwardRef<
       },
       playRange(startMilliseconds, endMilliseconds) {
         const player = playerRef.current;
-        if (!player) return false;
+        if (!readyRef.current || !player) return false;
         const range = { startMs: startMilliseconds, endMs: endMilliseconds };
         rangeRef.current = range;
         loadRange(player, videoId, range);
@@ -146,19 +147,19 @@ export const BrowserYouTubePlayer = forwardRef<
         return true;
       },
       play() {
-        if (!playerRef.current) return false;
+        if (!readyRef.current || !playerRef.current) return false;
         playerRef.current.playVideo();
         return true;
       },
       pause() {
-        if (!playerRef.current) return false;
+        if (!readyRef.current || !playerRef.current) return false;
         rangeRef.current = undefined;
         playerRef.current.pauseVideo();
         return true;
       },
       requestDuration() {
         const player = playerRef.current;
-        if (!player) return false;
+        if (!readyRef.current || !player) return false;
         reportDuration(player.getDuration());
         return true;
       },
@@ -175,10 +176,27 @@ export const BrowserYouTubePlayer = forwardRef<
     onDurationChange?.(undefined);
   }, [onDurationChange, videoId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let disposed = false;
+    let failed = false;
+    readyRef.current = false;
+    setState("loading");
+    const container = mountRef.current;
+    const mount = document.createElement("div");
+    mount.className = "player-mount";
+    container?.append(mount);
+    function fail() {
+      if (disposed) return;
+      failed = true;
+      readyRef.current = false;
+      playingRef.current = false;
+      pausedRef.current = false;
+      rangeRef.current = undefined;
+      setState("error");
+    }
     const interval = window.setInterval(() => {
-      if (!playingRef.current || !playerRef.current) return;
+      if (!readyRef.current || !playingRef.current || !playerRef.current)
+        return;
       onTimeChange(
         Math.max(0, Math.round(playerRef.current.getCurrentTime() * 1_000)),
       );
@@ -186,8 +204,8 @@ export const BrowserYouTubePlayer = forwardRef<
 
     void loadYouTubeApi()
       .then((youtube) => {
-        if (disposed || !mountRef.current) return;
-        playerRef.current = new youtube.Player(mountRef.current, {
+        if (disposed || !container) return;
+        playerRef.current = new youtube.Player(mount, {
           videoId,
           playerVars: {
             playsinline: 1,
@@ -195,12 +213,16 @@ export const BrowserYouTubePlayer = forwardRef<
           },
           events: {
             onReady: () => {
+              if (disposed || failed || readyRef.current || !playerRef.current)
+                return;
+              readyRef.current = true;
               setState("ready");
-              if (playerRef.current)
+              if (typeof playerRef.current.getDuration === "function")
                 reportDuration(playerRef.current.getDuration());
               onReady?.();
             },
             onStateChange: (event) => {
+              if (disposed || failed || !readyRef.current) return;
               playingRef.current = event.data === youtube.PlayerState.PLAYING;
               pausedRef.current = event.data === youtube.PlayerState.PAUSED;
               if (event.data !== youtube.PlayerState.ENDED) return;
@@ -216,20 +238,22 @@ export const BrowserYouTubePlayer = forwardRef<
               loadRange(player, videoId, range);
               onTimeChange(range.startMs);
             },
-            onError: () => setState("error"),
+            onError: fail,
           },
         });
       })
-      .catch(() => setState("error"));
+      .catch(fail);
 
     return () => {
       disposed = true;
+      readyRef.current = false;
       window.clearInterval(interval);
       playingRef.current = false;
       pausedRef.current = false;
       rangeRef.current = undefined;
       playerRef.current?.destroy();
       playerRef.current = undefined;
+      container?.replaceChildren();
     };
   }, [onReady, onTimeChange, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
