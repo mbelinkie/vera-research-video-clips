@@ -72,28 +72,6 @@ function authorityActor(name: string): AuthenticatedActor {
   };
 }
 
-it("isolates catalog writes across databases loaded from the same template", async () => {
-  const actor = authorityActor("isolation");
-  const first = await authorityCatalog();
-  await first.catalog.registerUser(actor, "First database");
-  await first.catalog.createProject(actor, { name: "First project" });
-
-  const second = await authorityCatalog();
-  expect((await second.database.query("SELECT id FROM users")).rows).toEqual(
-    [],
-  );
-  expect((await second.database.query("SELECT id FROM projects")).rows).toEqual(
-    [],
-  );
-  await second.catalog.registerUser(actor, "Second database");
-  expect(await second.catalog.getCurrentUser(actor)).toMatchObject({
-    displayName: "Second database",
-  });
-  expect(await first.catalog.getCurrentUser(actor)).toMatchObject({
-    displayName: "First database",
-  });
-});
-
 describe("identity and project authority foundation", () => {
   it("normalizes requested handles, rejects case-equivalent collisions, and preserves an omitted handle", async () => {
     const { database, catalog } = await authorityCatalog();
@@ -711,6 +689,28 @@ describe("hosted transcription approval", () => {
         )
       ).rows[0]!.count,
     ).toBe("3");
+  });
+});
+
+it("isolates catalog writes when reusing the migrated template", async () => {
+  const actor = authorityActor("isolation");
+  const first = await authorityCatalog();
+  await first.catalog.registerUser(actor, "First database");
+  await first.catalog.createProject(actor, { name: "First project" });
+
+  const second = await authorityCatalog();
+  expect((await second.database.query("SELECT id FROM users")).rows).toEqual(
+    [],
+  );
+  expect((await second.database.query("SELECT id FROM projects")).rows).toEqual(
+    [],
+  );
+  await second.catalog.registerUser(actor, "Second database");
+  expect(await second.catalog.getCurrentUser(actor)).toMatchObject({
+    displayName: "Second database",
+  });
+  expect(await first.catalog.getCurrentUser(actor)).toMatchObject({
+    displayName: "First database",
   });
 });
 
