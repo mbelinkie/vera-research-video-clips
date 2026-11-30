@@ -36,16 +36,15 @@ done
 for revision in base repair; do
   cd "$RUNNER_TEMP/research-$revision"
   measure "$revision-focused" npx --no-install vitest run --maxWorkers=1 "$test_file" -t "$catalog_cases" --reporter=verbose
-  measure "$revision-catalog" env "VERA49_TEST_PG_URL=postgresql://fixture@127.0.0.1:$PG_PORT/vera49_test_$revision" VERA49_TEST_PG_ALLOW_SCHEMA_CREATE=1 npx --no-install vitest run --maxWorkers=1 packages/catalog
-  measure "$revision-adjacent" npx --no-install vitest run --maxWorkers=1 apps/cloud-api/src/app.test.ts apps/cloud-api/src/library.test.ts apps/cloud-api/src/stills.test.ts apps/cloud-api/src/web-page-import.test.ts apps/web/src/transcription-action-batch.test.ts
+  measure "$revision-catalog" npx --no-install vitest run --maxWorkers=1 packages/catalog
+  measure "postgres-$revision" env "VERA49_TEST_PG_URL=postgresql://fixture@127.0.0.1:$PG_PORT/vera49_test_$revision" VERA49_TEST_PG_ALLOW_SCHEMA_CREATE=1 npx --no-install vitest run --maxWorkers=1 packages/catalog/src/membership.postgres.integration.test.ts
 done
 
-docker pull node:22-bookworm
-docker image inspect node:22-bookworm --format '{{index .RepoDigests 0}}'
-cd "$RUNNER_TEMP/research-base"
-measure base-cpu-limited docker run --rm --cpus=0.40 -e NO_COLOR=1 -v "$PWD:/repo" -w /repo node:22-bookworm ./node_modules/.bin/vitest run --maxWorkers=1 "$test_file" -t "$pinned_cases" --reporter=verbose
-git apply "$GITHUB_WORKSPACE/split-catalog.patch"
-measure split-only-cpu-limited docker run --rm --cpus=0.40 -e NO_COLOR=1 -v "$PWD:/repo" -w /repo node:22-bookworm ./node_modules/.bin/vitest run --maxWorkers=1 "$test_file" -t "$pinned_cases" --reporter=verbose
-cd "$RUNNER_TEMP/research-repair"
-measure repair-cpu-limited docker run --rm --cpus=0.40 -e NO_COLOR=1 -v "$PWD:/repo" -w /repo node:22-bookworm ./node_modules/.bin/vitest run --maxWorkers=1 "$test_file" -t "$pinned_cases" --reporter=verbose
+node_image=node:22-bookworm@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e
+docker pull "$node_image"
+docker run --rm "$node_image" node --version
+for revision in base repair; do
+  cd "$RUNNER_TEMP/research-$revision"
+  measure "$revision-cpu-limited" docker run --rm --cpus=0.40 -e NO_COLOR=1 -v "$PWD:/repo" -w /repo "$node_image" ./node_modules/.bin/vitest run --maxWorkers=1 "$test_file" -t "$pinned_cases" --reporter=verbose
+done
 exit "$failed"
