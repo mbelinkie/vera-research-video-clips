@@ -64,7 +64,7 @@ const actor = (name: string): AuthenticatedActor => ({
 
 describe("shared transcript store", () => {
   async function verifyPublishedTranscript(
-    fixtureKind: "word" | "auto-caption",
+    fixtureKind: "word" | "auto-caption" | "disjoint-auto-caption",
   ) {
     const cloud = new PGlite();
     databases.add(cloud);
@@ -86,7 +86,7 @@ describe("shared transcript store", () => {
       youtubeVideoId: "fixture-english",
       canonicalUrl: "https://www.youtube.com/watch?v=fixture-english",
       title: "Fixture video",
-      durationMs: 4_000,
+      durationMs: fixtureKind === "disjoint-auto-caption" ? 23_000 : 4_000,
       sourceLanguage: "en",
     });
 
@@ -99,11 +99,13 @@ describe("shared transcript store", () => {
       artifactTypes: ["english-normalized", "english-srt"],
     });
     const normalizedTranscript =
-      fixtureKind === "auto-caption"
+      fixtureKind !== "word"
         ? await normalizeWebVttCaption({
             contents: await readFile(
               new URL(
-                "../fixtures/transcripts/auto-word-timed.vtt",
+                fixtureKind === "auto-caption"
+                  ? "../fixtures/transcripts/auto-word-timed.vtt"
+                  : "../fixtures/transcripts/youtube-auto-disjoint-repeat.vtt",
                 import.meta.url,
               ),
             ),
@@ -250,6 +252,15 @@ describe("shared transcript store", () => {
     expect(firstResolution.transcript.track.timingPrecision).toBe(
       normalizedTranscript.track.timingPrecision,
     );
+    if (fixtureKind === "disjoint-auto-caption") {
+      expect(firstResolution.transcript.segments).toMatchObject([
+        { ordinal: 0, startMs: 1_000, endMs: 2_000, text: "Yes indeed" },
+        { ordinal: 1, startMs: 20_000, endMs: 21_000, text: "Yes indeed" },
+        { ordinal: 2, startMs: 22_000, endMs: 23_000, text: "Next thought" },
+      ]);
+      expect(firstResolution.transcript.track.timingPrecision).toBe("cue");
+      expect(firstResolution.transcript).toEqual(normalizedTranscript);
+    }
     if (fixtureKind === "auto-caption") {
       expect(firstResolution.transcript.tokens[1]).toMatchObject({
         text: "closely",
@@ -293,6 +304,15 @@ describe("shared transcript store", () => {
         endTiming: "derived",
       });
     }
+    if (fixtureKind === "disjoint-auto-caption") {
+      expect(secondResolution.transcript).toEqual(firstResolution.transcript);
+      expect(
+        new LocalTranscriptIndex(localDatabase).get(
+          transcriptVersionId,
+          "english",
+        ),
+      ).toEqual(normalizedTranscript);
+    }
     expect(downloadCount).toBe(downloadsAfterPromotion);
     const cacheRow = localDatabase
       .prepare(
@@ -307,7 +327,7 @@ describe("shared transcript store", () => {
     ).rejects.toBeInstanceOf(AuthorizationError);
   }
 
-  it.each(["word", "auto-caption"] as const)(
+  it.each(["word", "auto-caption", "disjoint-auto-caption"] as const)(
     "publishes %s transcript on workstation A and reuses a pinned, verified bundle on workstation B",
     verifyPublishedTranscript,
   );
