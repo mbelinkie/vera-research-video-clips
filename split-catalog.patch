@@ -1,0 +1,39 @@
+--- a/packages/catalog/src/index.test.ts
++++ b/packages/catalog/src/index.test.ts
+@@ -10018,9 +10018,9 @@
+       ),
+     ).rejects.toThrow(/immutable/u);
+   });
+ 
+-  it("permits the original owner to close pinned failures after expiry, revocation, or a newer registration epoch", async () => {
++  it("permits the original owner to close pinned failures after expiry", async () => {
+     const expiredClock = { now: new Date("2026-08-20T12:00:00.000Z") };
+     const expired = await createAcceptedLoggedExportResultFixture(expiredClock);
+     expiredClock.now = new Date("2026-08-20T12:01:01.000Z");
+     expect(
+@@ -10030,9 +10030,11 @@
+           reconcileFailureCommand(expired),
+         )
+       ).result.requestId,
+     ).toBe(expired.accepted.request.id);
+-
++  });
++
++  it("permits the original owner to close pinned failures after revocation", async () => {
+     const revoked = await createAcceptedLoggedExportResultFixture();
+     await revoked.catalog.revokeExportWorker(revoked.owner, {
+       workerId: revoked.worker.workerId,
+       epoch: revoked.worker.epoch,
+@@ -10047,9 +10049,11 @@
+         revoked.owner,
+         revokedCommand,
+       ),
+     ).toEqual(revokedResult);
+-
++  });
++
++  it("permits the original owner to close pinned failures after a newer registration epoch", async () => {
+     const advanced = await createAcceptedLoggedExportResultFixture();
+     await advanced.catalog.registerExportWorker(advanced.owner, {
+       ...advanced.worker,
+       epoch: advanced.worker.epoch + 1,

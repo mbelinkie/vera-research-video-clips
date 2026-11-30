@@ -1,0 +1,40 @@
+name: Research catalog comparison
+on:
+  push:
+    branches: [codex/research-catalog-validation-diagnostics]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U fixture"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      BASE: fdd43b97f41242c2c6b2e3d00438eb35672db922
+      REPAIR: 121dd797ab4547851116f0fa1af11f166b3ec013
+      PG_CONTAINER: ${{ job.services.postgres.id }}
+      PG_PORT: ${{ job.services.postgres.ports[5432] }}
+      NO_COLOR: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          cache: npm
+      - name: Compare exact commits in disposable Linux worktrees
+        run: bash compare-catalog.sh
