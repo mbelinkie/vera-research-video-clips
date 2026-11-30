@@ -16,7 +16,10 @@ const labels = (...names) => new Set(names);
 const labeled = (name) => ({ action: "labeled", label: { name } });
 test("opening or classifying a design enrolls it once", () => {
   assert.equal(
-    shouldEnrollDesign({ action: "opened" }, labels(design, "type:implementation")),
+    shouldEnrollDesign(
+      { action: "opened" },
+      labels(design, "type:implementation"),
+    ),
     true,
   );
   assert.equal(shouldEnrollDesign(labeled(claude), labels(claude)), true);

@@ -31,7 +31,8 @@ const policyLabels = [
 export function shouldEnrollDesign(event, labels) {
   const enrollEvent =
     event.action === "opened" ||
-    (event.action === "labeled" && designClassifiers.includes(event.label?.name));
+    (event.action === "labeled" &&
+      designClassifiers.includes(event.label?.name));
   return (
     enrollEvent &&
     designClassifiers.some((label) => labels.has(label)) &&
