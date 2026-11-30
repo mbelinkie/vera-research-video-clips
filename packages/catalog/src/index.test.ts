@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -14,7 +14,6 @@ import {
   type NormalizedTranscript,
   type TranscriptManifest,
 } from "@research-video/contracts";
-import { runCloudMigrations } from "@research-video/db-cloud";
 import {
   canonicalJson,
   currentExportWorkerAdvertisement,
@@ -26,9 +25,17 @@ import {
   type TranscriptObjectStore,
 } from "@research-video/storage";
 
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+
 import { CatalogConflictError, SharedProjectCatalog } from "./index.ts";
 
 const databases = new Set<PGlite>();
+
+async function createCatalogTestDatabase() {
+  const database = await createMigratedCloudTestDatabase();
+  databases.add(database);
+  return database;
+}
 
 afterEach(async () => {
   await Promise.all([...databases].map((database) => database.close()));
@@ -49,10 +56,8 @@ function sourceRightsForVideo(youtubeVideoId: string) {
 }
 
 async function authorityCatalog(now: () => Date = () => new Date()) {
-  const database = new PGlite();
+  const database = await createCatalogTestDatabase();
   const store = new MemoryTranscriptObjectStore();
-  databases.add(database);
-  await runCloudMigrations(database);
   return {
     database,
     store,
@@ -66,6 +71,24 @@ function authorityActor(name: string): AuthenticatedActor {
     externalSubject: `fixture:authority:${name}`,
   };
 }
+
+it("isolates catalog writes across databases loaded from the same template", async () => {
+  const actor = authorityActor("isolation");
+  const first = await authorityCatalog();
+  await first.catalog.registerUser(actor, "First database");
+  await first.catalog.createProject(actor, { name: "First project" });
+
+  const second = await authorityCatalog();
+  expect((await second.database.query("SELECT id FROM users")).rows).toEqual([]);
+  expect((await second.database.query("SELECT id FROM projects")).rows).toEqual([]);
+  await second.catalog.registerUser(actor, "Second database");
+  expect(await second.catalog.getCurrentUser(actor)).toMatchObject({
+    displayName: "Second database",
+  });
+  expect(await first.catalog.getCurrentUser(actor)).toMatchObject({
+    displayName: "First database",
+  });
+});
 
 describe("identity and project authority foundation", () => {
   it("normalizes requested handles, rejects case-equivalent collisions, and preserves an omitted handle", async () => {
@@ -688,9 +711,7 @@ describe("hosted transcription approval", () => {
 });
 
 async function membershipFixture() {
-  const database = new PGlite();
-  databases.add(database);
-  await runCloudMigrations(database);
+  const database = await createCatalogTestDatabase();
   const catalog = new SharedProjectCatalog(
     database,
     new MemoryTranscriptObjectStore(),
@@ -5212,9 +5233,7 @@ describe("project-video review coordination", () => {
   });
 
   it("renews, explicitly takes over, expires, releases, and replays soft claims", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const clock = { now: new Date("2026-08-24T12:00:00.000Z") };
     const catalog = new SharedProjectCatalog(
       database,
@@ -6187,9 +6206,7 @@ describe("project-video review coordination", () => {
 
 describe("project-video language decisions", () => {
   it("finalizes a timed-import candidate without moving the active transcript pointer", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
     const actor: AuthenticatedActor = {
@@ -7252,9 +7269,7 @@ describe("project-video language decisions", () => {
   });
 
   it("blocks unknown language, preserves exact confirmation replays, and exposes the current gate", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -7379,9 +7394,7 @@ describe("project-video language decisions", () => {
   });
 
   it("blocks unknown worker evidence and lets a confirmed decision supersede stale creator metadata", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -7656,9 +7669,7 @@ describe("project-video language decisions", () => {
 
 describe("claimed transcript finalization", () => {
   it("atomically activates the version, completes the claimed job, and readies linked items", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
     const actor: AuthenticatedActor = {
@@ -7943,9 +7954,7 @@ describe("claimed transcript finalization", () => {
 
 describe("claimed cloud translation source", () => {
   it("persists consent and reloads only the exact versioned upload bytes", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
     const actor: AuthenticatedActor = {
@@ -8287,9 +8296,7 @@ const editingSettings = {
 
 describe("versioned export preset catalogs", () => {
   it("keeps personal revisions/defaults fixed and replays durable receipts after CAS advances", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -8383,9 +8390,7 @@ describe("versioned export preset catalogs", () => {
   });
 
   it("keeps a queued export's resolved settings stable after its project default advances", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -8508,9 +8513,7 @@ describe("versioned export preset catalogs", () => {
   });
 
   it("authorizes project discovery/writes and never exposes another member's personal presets", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -8595,9 +8598,7 @@ describe("versioned export preset catalogs", () => {
 
 describe("registered local export workers", () => {
   it("keeps immutable epochs, bounded owner heartbeats, revocation, and project-authorized availability", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     let now = new Date("2026-08-20T12:00:00.000Z");
     const catalog = new SharedProjectCatalog(
       database,
@@ -8795,9 +8796,7 @@ describe("registered local export workers", () => {
 
 describe("logged export delivery", () => {
   it("does not reserve or replay legacy queued work without exact source rights", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -8842,9 +8841,7 @@ describe("logged export delivery", () => {
   });
 
   it("atomically reserves once, accepts idempotently, and does not replay accepted work as a new claim", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     let now = new Date("2026-08-20T12:00:00.000Z");
     const catalog = new SharedProjectCatalog(
       database,
@@ -8996,9 +8993,7 @@ describe("logged export delivery", () => {
   });
 
   it("uses one stable delivery ID with a new generation/token after expiry and rejects stale acceptance", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     let now = new Date("2026-08-20T12:00:00.000Z");
     const catalog = new SharedProjectCatalog(
       database,
@@ -9090,9 +9085,7 @@ describe("logged export delivery", () => {
   });
 
   it("finds a compatible request after more than one hundred older incompatible requests", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -10019,7 +10012,7 @@ describe("logged export delivery", () => {
     ).rejects.toThrow(/immutable/u);
   });
 
-  it("permits the original owner to close pinned failures after expiry, revocation, or a newer registration epoch", async () => {
+  it("permits the original owner to close pinned failures after expiry", async () => {
     const expiredClock = { now: new Date("2026-08-20T12:00:00.000Z") };
     const expired = await createAcceptedLoggedExportResultFixture(expiredClock);
     expiredClock.now = new Date("2026-08-20T12:01:01.000Z");
@@ -10031,7 +10024,9 @@ describe("logged export delivery", () => {
         )
       ).result.requestId,
     ).toBe(expired.accepted.request.id);
+  });
 
+  it("permits the original owner to close pinned failures after revocation", async () => {
     const revoked = await createAcceptedLoggedExportResultFixture();
     await revoked.catalog.revokeExportWorker(revoked.owner, {
       workerId: revoked.worker.workerId,
@@ -10048,7 +10043,9 @@ describe("logged export delivery", () => {
         revokedCommand,
       ),
     ).toEqual(revokedResult);
+  });
 
+  it("permits the original owner to close pinned failures after a newer registration epoch", async () => {
     const advanced = await createAcceptedLoggedExportResultFixture();
     await advanced.catalog.registerExportWorker(advanced.owner, {
       ...advanced.worker,
@@ -10837,9 +10834,7 @@ describe("logged export delivery", () => {
   }, 60_000);
 
   it("cancels queued unaccepted work atomically and excludes it from delivery", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -11209,9 +11204,7 @@ describe("logged export delivery", () => {
 
 describe("Clip Library export creation", () => {
   it("adopts an exact lost-response replay but rejects a second independent request", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -11263,9 +11256,7 @@ describe("Clip Library export creation", () => {
 
 describe("logged export batches", () => {
   it("creates and replays one atomic sanitized batch with isolated derived status", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -11391,9 +11382,7 @@ describe("logged export batches", () => {
   });
 
   it("rolls back invalid siblings and keeps retry lineage on its batch item", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -11491,9 +11480,7 @@ describe("logged export batches", () => {
   });
 
   it("batches and retries attested no-speech requests without changing selection evidence", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -11940,9 +11927,7 @@ async function createAcceptedLoggedExportResultFixture(
   clock: { now: Date } = { now: new Date("2026-08-20T12:00:00.000Z") },
   sourceLanguageClass: "confirmed_english" | "foreign" = "confirmed_english",
 ) {
-  const database = new PGlite();
-  databases.add(database);
-  await runCloudMigrations(database);
+  const database = await createCatalogTestDatabase();
   const catalog = new SharedProjectCatalog(
     database,
     new MemoryTranscriptObjectStore(),
