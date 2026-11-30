@@ -14,7 +14,7 @@ type Source = {
   projectId: string;
   kind: string;
   bibliography: { title: { value: string; state: string } };
-  details: object;
+  details: { submittedUrl?: string; [key: string]: unknown };
   version: number;
 };
 type Quote = {
@@ -226,7 +226,9 @@ async function fixture(
       return route.fulfill({
         json: sources
           .filter((item) =>
-            item.bibliography.title.value.toLowerCase().includes(search),
+            [item.bibliography.title.value, item.details.submittedUrl].some(
+              (field) => field?.toLowerCase().includes(search),
+            ),
           )
           .slice(offset, offset + limit),
       });
@@ -253,7 +255,7 @@ async function fixture(
           "offline",
         ),
         bibliography: payload.bibliography as Source["bibliography"],
-        details: payload.details as object,
+        details: payload.details as Source["details"],
       };
       sources.unshift(created);
       return route.fulfill({ status: 201, json: created });
@@ -507,7 +509,9 @@ test("searches and pages existing sources, then adds a quote to a failed-extract
   await expect(
     workspace.getByRole("button", { name: /Research book 20/ }),
   ).toBeVisible();
-  await workspace.getByLabel("Search existing sources").fill("Paywall");
+  await workspace
+    .getByLabel("Search existing sources")
+    .fill("EXAMPLE.ORG/PAYWALL");
   await workspace.getByRole("button", { name: "Search", exact: true }).click();
   await expect(
     workspace.getByRole("button", { name: /Paywalled archive/ }),
