@@ -54,10 +54,11 @@ export function containedImageRect(box: Rect, natural: Size): Rect | undefined {
   };
 }
 
-/** Clamp client coordinates to the visible raster, not the letterboxed element. */
+/** Normalize against the visible raster; draws and moves clamp by default. */
 export function normalizedPoint(
   client: Point,
   content: Rect,
+  clampToRaster = true,
 ): Point | undefined {
   if (
     !finitePoint(client) ||
@@ -67,10 +68,9 @@ export function normalizedPoint(
   )
     return undefined;
 
-  return {
-    x: clamp((client.x - content.left) / content.width, 0, 1),
-    y: clamp((client.y - content.top) / content.height, 0, 1),
-  };
+  const x = (client.x - content.left) / content.width;
+  const y = (client.y - content.top) / content.height;
+  return clampToRaster ? { x: clamp(x, 0, 1), y: clamp(y, 0, 1) } : { x, y };
 }
 
 /** New pointer selections must cover a source pixel and three display pixels. */
@@ -150,5 +150,30 @@ export function resizedCrop(
     width: x === start.x && newRight === right ? start.width : newRight - x,
     height:
       y === start.y && newBottom === bottom ? start.height : newBottom - y,
+  };
+}
+
+/** Keep the handle's grab offset; clamp the corner, not the pointer. */
+export function resizedCropByDelta(
+  start: Crop,
+  corner: Corner,
+  delta: Point,
+  min: Point,
+): Crop | undefined {
+  const next = resizedCrop(
+    start,
+    corner,
+    {
+      x: start.x + (corner.endsWith("e") ? start.width : 0) + delta.x,
+      y: start.y + (corner.startsWith("s") ? start.height : 0) + delta.y,
+    },
+    min,
+  );
+  if (!next) return undefined;
+  return {
+    x: delta.x === 0 ? start.x : next.x,
+    y: delta.y === 0 ? start.y : next.y,
+    width: delta.x === 0 ? start.width : next.width,
+    height: delta.y === 0 ? start.height : next.height,
   };
 }
