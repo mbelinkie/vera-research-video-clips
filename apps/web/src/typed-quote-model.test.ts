@@ -285,6 +285,16 @@ describe("typed quote create payload", () => {
 });
 
 describe("typed quote edit payload", () => {
+  it("round-trips a comma-containing Topic when only the page changes", () => {
+    const item = { ...savedExtensionQuote(), topics: ["History, Politics"] };
+    const draft = typedQuoteDraftFromItem(item);
+    draft.page = "p. 100";
+    const patch = updateTypedQuoteRequest(item, draft);
+    expect(patch.topics).toEqual(["History, Politics"]);
+    expect(patch.content).toMatchObject({ location: "p. 100" });
+    expect(item.topics).toEqual(["History, Politics"]);
+  });
+
   it("loads an extension quote into the same editable draft", () => {
     const item = savedExtensionQuote();
     const draft = typedQuoteDraftFromItem(item);
