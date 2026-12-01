@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { AuthorizationError } from "@research-video/auth";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type {
@@ -21,7 +21,6 @@ import {
   openLocalDatabase,
   runLocalMigrations,
 } from "@research-video/db-local";
-import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   CachedTranscriptDocumentReader,
@@ -40,10 +39,17 @@ import {
   type ProjectKeywordScanControlPlane,
 } from "../../apps/worker/src/keyword-scan.ts";
 import { afterEach, describe, expect, it } from "vitest";
+import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 
 const databases = new Set<PGlite>();
 const temporaryDirectories = new Set<string>();
+
+async function createCloudFixture() {
+  const cloud = await createMigratedCloudTestDatabase();
+  databases.add(cloud);
+  return cloud;
+}
 
 afterEach(async () => {
   await Promise.all([...databases].map((database) => database.close()));
@@ -66,9 +72,7 @@ describe("shared transcript store", () => {
   async function verifyPublishedTranscript(
     fixtureKind: "word" | "auto-caption" | "disjoint-auto-caption",
   ) {
-    const cloud = new PGlite();
-    databases.add(cloud);
-    await runCloudMigrations(cloud);
+    const cloud = await createCloudFixture();
     const objectStore = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(cloud, objectStore);
     const owner = actor("owner");
@@ -333,9 +337,7 @@ describe("shared transcript store", () => {
   );
 
   it("runs an exact keyword scan and lets a second authorized client verify the pinned artifact", async () => {
-    const cloud = new PGlite();
-    databases.add(cloud);
-    await runCloudMigrations(cloud);
+    const cloud = await createCloudFixture();
     const objectStore = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(cloud, objectStore);
     const workerCatalog = new SharedProjectCatalog(cloud, objectStore);
@@ -797,9 +799,7 @@ describe("shared transcript store", () => {
   });
 
   it("activates a corrected bilingual candidate and freezes its clip and export provenance", async () => {
-    const cloud = new PGlite();
-    databases.add(cloud);
-    await runCloudMigrations(cloud);
+    const cloud = await createCloudFixture();
     const objectStore = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(cloud, objectStore);
     const owner = actor("corrected-owner");
