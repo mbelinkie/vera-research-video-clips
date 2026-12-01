@@ -38,7 +38,7 @@ import {
   ClaimingProjectKeywordScanWorker,
   type ProjectKeywordScanControlPlane,
 } from "../../apps/worker/src/keyword-scan.ts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 
@@ -69,6 +69,13 @@ const actor = (name: string): AuthenticatedActor => ({
 });
 
 describe("shared transcript store", () => {
+  beforeAll(async () => {
+    // Build the empty migrated snapshot once as suite setup, so the first
+    // behavioral case has the same fixture cost and timeout as the others.
+    const templateDatabase = await createMigratedCloudTestDatabase();
+    await templateDatabase.close();
+  }, 60_000);
+
   async function verifyPublishedTranscript(
     fixtureKind: "word" | "auto-caption" | "disjoint-auto-caption",
   ) {
