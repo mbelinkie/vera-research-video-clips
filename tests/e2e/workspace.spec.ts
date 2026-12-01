@@ -706,6 +706,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     class MockPlayer {
       private currentTime = 0;
+      private ready = false;
 
       constructor(
         _element: HTMLElement,
@@ -718,7 +719,23 @@ test.beforeEach(async ({ page }) => {
           };
         },
       ) {
-        queueMicrotask(() => options.events.onReady());
+        const ready = () => {
+          this.ready = true;
+          options.events.onReady();
+        };
+        const controls = (Reflect.get(window, "__mockPlayers") ?? []) as {
+          videoId: string;
+          ready(): void;
+          fail(): void;
+        }[];
+        controls.push({
+          videoId: options.videoId,
+          ready,
+          fail: () => options.events.onError({ data: 100 }),
+        });
+        Object.assign(window, { __mockPlayers: controls });
+        if (!new URLSearchParams(location.search).has("delayPlayer"))
+          queueMicrotask(ready);
         Object.assign(window, {
           __triggerYouTubeEnded: () =>
             options.events.onStateChange({ data: 0 }),
@@ -749,6 +766,13 @@ test.beforeEach(async ({ page }) => {
         return this.currentTime;
       }
       seekTo(seconds: number) {
+        if (!this.ready) {
+          Object.assign(window, { __earlyPlayerCommand: "seekTo" });
+          return;
+        }
+        const calls = (Reflect.get(window, "__seekCalls") ?? []) as number[];
+        calls.push(seconds);
+        Object.assign(window, { __seekCalls: calls });
         this.currentTime = seconds;
         Object.assign(window, { __lastSeekSeconds: seconds });
       }
@@ -758,6 +782,10 @@ test.beforeEach(async ({ page }) => {
         });
       }
       playVideo() {
+        if (!this.ready) {
+          Object.assign(window, { __earlyPlayerCommand: "playVideo" });
+          return;
+        }
         Object.assign(window, {
           __playCalls: Number(Reflect.get(window, "__playCalls") ?? 0) + 1,
         });
@@ -799,6 +827,114 @@ test("loads a canonical YouTube video and seeks from its transcript", async ({
   await expect(page.getByText("1 of 1")).toBeVisible();
   await page.getByRole("button", { name: "Next match", exact: true }).click();
   await expect(page.getByText("Cue requested 0:00.")).toBeVisible();
+});
+
+async function loadDelayedHostedPlayer(page: Page) {
+  await page.goto("/?fixture=english-word&delayPlayer=1");
+  await page.getByRole("button", { name: "Load video" }).click();
+  await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
+  await expect
+    .poll(() =>
+      page.evaluate(() => Reflect.get(window, "__mockPlayers")?.length),
+    )
+    .toBeGreaterThan(0);
+  await expect(page.locator(".player-frame")).toHaveAttribute(
+    "data-player-state",
+    "loading",
+  );
+}
+
+async function finishMockPlayer(page: Page, action: "ready" | "fail") {
+  await page.evaluate((action) => {
+    Reflect.get(window, "__mockPlayers").at(-1)[action]();
+  }, action);
+}
+
+test("#167 hosted transcript replays only the latest seek after readiness", async ({
+  page,
+}) => {
+  await loadDelayedHostedPlayer(page);
+  await page.getByRole("button", { name: "Seek to 0:01" }).click();
+  await page.getByRole("button", { name: "any word", exact: true }).click();
+  await expect(page.getByText("Word requested 0:02.")).toBeVisible();
+  await expect(page.locator(".video-details strong")).toHaveText("0:00");
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__earlyPlayerCommand")),
+  ).toBeUndefined();
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
+  ).toBeUndefined();
+  await finishMockPlayer(page, "ready");
+  await waitForHostedPlayer(page);
+  await expect(page.locator(".video-details strong")).toHaveText("0:02");
+  expect(await page.evaluate(() => Reflect.get(window, "__seekCalls"))).toEqual(
+    [2.2],
+  );
+  expect(await page.evaluate(() => Reflect.get(window, "__playCalls"))).toBe(1);
+  await page.getByRole("button", { name: "Seek to 0:01" }).click();
+  await expect(page.locator(".video-details strong")).toHaveText("0:01");
+  expect(await page.evaluate(() => Reflect.get(window, "__seekCalls"))).toEqual(
+    [2.2, 1.8],
+  );
+  expect(await page.evaluate(() => Reflect.get(window, "__playCalls"))).toBe(1);
+});
+
+test("#167 hosted video switch discards pending seek and stale readiness", async ({
+  page,
+}) => {
+  await loadDelayedHostedPlayer(page);
+  await page.getByRole("button", { name: "any word", exact: true }).click();
+  await page.evaluate(() => {
+    Object.assign(window, {
+      __oldMockPlayer: Reflect.get(window, "__mockPlayers").at(-1),
+    });
+  });
+  await page.getByLabel("YouTube URL or video ID").fill("abcdefghijk");
+  await page.getByRole("button", { name: "Load video" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Reflect.get(window, "__mockPlayers").at(-1).videoId),
+    )
+    .toBe("abcdefghijk");
+  await page.evaluate(() => Reflect.get(window, "__oldMockPlayer").ready());
+  await expect(page.locator(".player-frame")).toHaveAttribute(
+    "data-player-state",
+    "loading",
+  );
+  await finishMockPlayer(page, "ready");
+  await waitForHostedPlayer(page);
+  await expect(page.locator(".video-details strong")).toHaveText("0:00");
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
+  ).toBeUndefined();
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__playCalls")),
+  ).toBeUndefined();
+});
+
+test("#167 unavailable hosted player does not report or replay a seek", async ({
+  page,
+}) => {
+  await loadDelayedHostedPlayer(page);
+  await page.getByRole("button", { name: "any word", exact: true }).click();
+  await finishMockPlayer(page, "fail");
+  await expect(
+    page.getByText("Player unavailable", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Seek to 0:01" }).click();
+  await expect(page.locator(".video-details strong")).toHaveText("0:00");
+  await expect(page.getByText("Seek has not been applied.")).toBeVisible();
+  await finishMockPlayer(page, "ready");
+  await expect(page.locator(".player-frame")).toHaveAttribute(
+    "data-player-state",
+    "error",
+  );
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
+  ).toBeUndefined();
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__earlyPlayerCommand")),
+  ).toBeUndefined();
 });
 
 test("onboards a first Cognito desktop user, creates a project, and persists setup", async ({
