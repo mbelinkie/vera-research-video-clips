@@ -59,7 +59,8 @@ function articleSchema(document: Document) {
         : Array.isArray(graph)
           ? [data, ...graph.slice(0, 100)]
           : [data];
-      for (const entry of candidates.slice(0, 100)) {
+      const nodes = candidates.slice(0, 100);
+      for (const entry of nodes) {
         const item = record(entry);
         const types = item?.["@type"];
         if (
@@ -70,8 +71,17 @@ function articleSchema(document: Document) {
                 type,
               ),
           )
-        )
-          return item;
+        ) {
+          const namesById = new Map<string, string>();
+          for (const node of nodes) {
+            const candidate = record(node);
+            const id = candidate?.["@id"];
+            const name = text(candidate?.name, 500);
+            if (typeof id === "string" && name && !namesById.has(id))
+              namesById.set(id, name);
+          }
+          return { item, namesById };
+        }
       }
     } catch {
       // A malformed metadata block does not invalidate the article.
@@ -86,7 +96,17 @@ export function extractArticle(
   publicFetch = false,
 ): { bibliography: Bibliography; extraction: WebPageExtraction } {
   const { document } = parseHTML(html);
-  const article = articleSchema(document);
+  const schema = articleSchema(document);
+  const article = schema?.item;
+  // Resolve only direct references within the selected metadata block.
+  const schemaName = (value: unknown) => {
+    const node = record(value);
+    const id = node?.["@id"];
+    return (
+      node?.name ??
+      (typeof id === "string" ? schema?.namesById.get(id) : undefined)
+    );
+  };
   const meta = (key: string) =>
     document
       .querySelector(`meta[property="${key}"], meta[name="${key}"]`)
@@ -94,7 +114,7 @@ export function extractArticle(
   const authors = (values: unknown[]) => [
     ...new Set(
       values.slice(0, 50).flatMap((value) => {
-        const author = text(record(value)?.name ?? value, 300);
+        const author = text(schemaName(value) ?? value, 300);
         return author ? [author] : [];
       }),
     ),
@@ -107,9 +127,16 @@ export function extractArticle(
     (pageAuthors.length
       ? pageAuthors
       : authors(
-          [...document.querySelectorAll('meta[name="author"]')].map((node) =>
-            node.getAttribute("content"),
-          ),
+          [...document.querySelectorAll("meta")].flatMap((node) => {
+            // LinkeDOM also preserves the original casing of attribute names.
+            const attribute = (key: string) =>
+              [...node.attributes].find(
+                (attr) => attr.name.toLowerCase() === key,
+              )?.value;
+            return attribute("name")?.toLowerCase() === "author"
+              ? [attribute("content")]
+              : [];
+          }),
         ));
   const title =
     supplied.title ??
@@ -119,7 +146,7 @@ export function extractArticle(
   const publication =
     supplied.publication ??
     text(meta("og:site_name"), 500) ??
-    text(record(article?.publisher)?.name, 500);
+    text(schemaName(article?.publisher), 500);
   const date =
     supplied.date ??
     text(meta("article:published_time"), 100) ??
