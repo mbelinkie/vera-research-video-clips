@@ -61,6 +61,7 @@ type CropGesture = {
   mode: "draw" | "move" | "resize";
   corner?: Corner;
   start: Point;
+  startRaster: Rect;
   original: Crop;
   minimum: Point;
   previewUrl: string;
@@ -639,7 +640,7 @@ export function StillsWorkspace({
       raster &&
       normalizedPoint(
         { x: event.clientX, y: event.clientY },
-        raster,
+        active.mode === "resize" ? active.startRaster : raster,
         active.mode !== "resize",
       );
     if (!point) return undefined;
@@ -695,7 +696,7 @@ export function StillsWorkspace({
     const start =
       raster &&
       normalizedPoint({ x: event.clientX, y: event.clientY }, raster, !corner);
-    if (!start || !minimum) return;
+    if (!raster || !start || !minimum) return;
     const inside = Boolean(target?.closest(".stills-crop-box"));
     const full =
       crop.x === 0 && crop.y === 0 && crop.width === 1 && crop.height === 1;
@@ -709,6 +710,7 @@ export function StillsWorkspace({
       mode,
       ...(corner ? { corner } : {}),
       start,
+      startRaster: raster,
       original: crop,
       minimum,
       previewUrl: cropPreviewUrl,
