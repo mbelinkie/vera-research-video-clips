@@ -216,21 +216,34 @@
     });
   }
 
-  function scrollableArticlePanel(start) {
+  function articleAncestors(start) {
+    const ancestors = [];
     for (
       let element = start;
       element && element !== document.scrollingElement;
       element = element.parentElement
     ) {
-      const { overflowY } = getComputedStyle(element);
-      if (
-        /^(auto|scroll|overlay)$/.test(overflowY) &&
-        element.scrollHeight > element.clientHeight + 1
-      ) {
-        return element;
+      ancestors.push(element);
+    }
+    return ancestors;
+  }
+
+  function clipToAncestors(rect, ancestors) {
+    for (const element of ancestors) {
+      const { overflowX, overflowY } = getComputedStyle(element);
+      const bounds = element.getBoundingClientRect();
+      const left = bounds.left + element.clientLeft;
+      const top = bounds.top + element.clientTop;
+      if (/^(auto|scroll|hidden|overlay|clip)$/.test(overflowX)) {
+        rect.left = Math.max(rect.left, left);
+        rect.right = Math.min(rect.right, left + element.clientWidth);
+      }
+      if (/^(auto|scroll|hidden|overlay|clip)$/.test(overflowY)) {
+        rect.top = Math.max(rect.top, top);
+        rect.bottom = Math.min(rect.bottom, top + element.clientHeight);
       }
     }
-    return null;
+    return rect;
   }
 
   function topScrollRect(element) {
@@ -253,8 +266,12 @@
     };
   }
 
-  function startTopCapture(element) {
-    topCaptureState = { element, rect: topScrollRect(element) };
+  function startTopCapture(element, clipAncestors = []) {
+    topCaptureState = {
+      element,
+      clipAncestors,
+      rect: clipToAncestors(topScrollRect(element), clipAncestors),
+    };
   }
 
   // The first screenshot has already been captured. Scroll *only* the content
@@ -262,7 +279,7 @@
   // image-level seam check in the extension worker.
   async function nextTopViewport() {
     if (!topCaptureState) return { delta: 0 };
-    const { element, rect } = topCaptureState;
+    const { element, rect, clipAncestors } = topCaptureState;
     const height = rect.bottom - rect.top;
     if (rect.right - rect.left < 80 || height < 100) return { delta: 0 };
     const before = element ? element.scrollTop : window.scrollY;
@@ -286,7 +303,7 @@
     }
     await stablePaint();
     const actual = (element ? element.scrollTop : window.scrollY) - before;
-    const afterRect = topScrollRect(element);
+    const afterRect = clipToAncestors(topScrollRect(element), clipAncestors);
     if (
       !Number.isFinite(actual) ||
       actual < 40 ||
@@ -618,32 +635,86 @@
       document.querySelector("[itemprop='articleBody']") ??
       document.querySelector("article") ??
       document.querySelector("main,[role='main']");
-    const element = scrollableArticlePanel(preferred);
+    const ancestors = articleAncestors(preferred);
+    const scrollContainers = ancestors
+      .filter(
+        (element) =>
+          /^(auto|scroll|hidden|overlay)$/.test(
+            getComputedStyle(element).overflowY,
+          ) && element.scrollHeight > element.clientHeight + 1,
+      )
+      .map((element) => ({
+        element,
+        left: element.scrollLeft,
+        top: element.scrollTop,
+      }));
+    const panel =
+      scrollContainers.find(({ element }) =>
+        /^(auto|scroll|overlay)$/.test(getComputedStyle(element).overflowY),
+      )?.element ?? null;
     pageScrollState = {
       x: window.scrollX,
       y: window.scrollY,
-      element,
-      left: element?.scrollLeft ?? 0,
-      top: element?.scrollTop ?? 0,
+      scrollContainers,
     };
-    if (element) element.scrollTo({ left: 0, top: 0, behavior: "instant" });
-    window.scrollTo({ left: 0, top: 0, behavior: "instant" });
-    await stablePaint();
-    startTopCapture(element);
-    return pageIdentity();
+    topCaptureState = null;
+    try {
+      for (const { element } of scrollContainers)
+        element.scrollTo({ left: 0, top: 0, behavior: "instant" });
+      window.scrollTo({ left: 0, top: 0, behavior: "instant" });
+      await stablePaint();
+      let atTop =
+        Math.abs(window.scrollY) < 1 &&
+        scrollContainers.every(
+          ({ element }) =>
+            element.isConnected && Math.abs(element.scrollTop) < 1,
+        );
+      if (preferred) {
+        const bounds = preferred.getBoundingClientRect();
+        const top = bounds.top + preferred.clientTop;
+        const visible = clipToAncestors(
+          topScrollRect(null),
+          ancestors.slice(1),
+        );
+        atTop &&=
+          preferred.isConnected &&
+          bounds.width > 0 &&
+          bounds.height > 0 &&
+          visible.bottom > visible.top &&
+          visible.right > visible.left &&
+          top >= visible.top &&
+          top < visible.bottom &&
+          bounds.left < visible.right &&
+          bounds.left + bounds.width > visible.left;
+      }
+      if (!atTop) {
+        await pageRestore();
+        return { ...pageIdentity(), atTop: false };
+      }
+      startTopCapture(
+        panel,
+        panel ? ancestors.slice(ancestors.indexOf(panel) + 1) : [],
+      );
+      return { ...pageIdentity(), atTop: true };
+    } catch (error) {
+      await pageRestore();
+      throw error;
+    }
   }
 
-  async function pageRestore() {
+  async function pageRestore(expectedNavigationKey) {
+    if (
+      expectedNavigationKey !== undefined &&
+      expectedNavigationKey !== navigationKey()
+    )
+      return pageIdentity();
     topCaptureState = null;
     if (pageScrollState) {
       const original = pageScrollState;
       pageScrollState = null;
-      if (original.element?.isConnected) {
-        original.element.scrollTo({
-          left: original.left,
-          top: original.top,
-          behavior: "instant",
-        });
+      for (const { element, left, top } of original.scrollContainers) {
+        if (element.isConnected)
+          element.scrollTo({ left, top, behavior: "instant" });
       }
       window.scrollTo({
         left: original.x,
@@ -774,7 +845,7 @@
         case "vera.capture.top-next":
           return { ok: true, value: await nextTopViewport() };
         case "vera.capture.page-restore":
-          return { ok: true, value: await pageRestore() };
+          return { ok: true, value: await pageRestore(message.navigationKey) };
         case "vera.capture.still":
           return { ok: true, value: await fetchImage(message.url) };
         case "vera.capture.identity":

@@ -130,7 +130,10 @@ function createFixture(
             },
           };
         }
-        if (message.type === "vera.capture.scroll-top") {
+        if (
+          message.type === "vera.capture.scroll-top" ||
+          message.type === "vera.capture.page-top"
+        ) {
           return { ok: true, value: { atTop: true } };
         }
         if (message.type === "vera.capture.page") {
@@ -314,6 +317,31 @@ describe("capture worker", () => {
     expect(draft.passage).toMatchObject({ width: 2, height: 3 });
     expect(draft.articleText).toBe("Article text only");
   }, 10_000);
+
+  it("omits an unreachable page top but saves the passage and restores", async () => {
+    const fixture = createFixture({
+      onContent: (_tab, message) => {
+        if (message.type === "vera.capture.page-top")
+          return { ok: true, value: { atTop: false } };
+      },
+    });
+    await loadWorker(fixture.chrome);
+    const start = await runtimeMessage(
+      fixture,
+      { type: "vera.capture.start", kind: "page" },
+      { url: fixture.chrome.runtime.getURL("popup.html") },
+    );
+    expect(start.ok).toBe(true);
+    const draft = await readDraft(fixture, start, 100);
+    expect(draft).not.toHaveProperty("top");
+    expect(draft.passage).toBeDefined();
+    expect(fixture.chrome.tabs.captureVisibleTab).toHaveBeenCalledTimes(1);
+    expect(
+      fixture.chrome.tabs.sendMessage.mock.calls.map(
+        ([, message]: any[]) => message.type,
+      ),
+    ).toContain("vera.capture.page-restore");
+  });
 
   it("preserves quote geometry and captures both views", async () => {
     const fixture = createFixture();
