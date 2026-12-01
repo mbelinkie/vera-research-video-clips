@@ -290,8 +290,8 @@ describe("typed quote edit payload", () => {
     const draft = typedQuoteDraftFromItem(item);
     draft.page = "p. 100";
     const patch = updateTypedQuoteRequest(item, draft);
-    expect(patch.topics).toEqual(["History, Politics"]);
-    expect(patch.content).toMatchObject({ location: "p. 100" });
+    expect(patch).toHaveProperty("topics", ["History, Politics"]);
+    expect(patch).toHaveProperty("content.location", "p. 100");
     expect(item.topics).toEqual(["History, Politics"]);
   });
 
