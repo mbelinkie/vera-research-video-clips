@@ -1,3 +1,4 @@
+import { parseHTML } from "linkedom";
 import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
@@ -88,6 +89,57 @@ function sourceDetails(
   return { ...(submittedUrl && { submittedUrl }), extraction };
 }
 
+function declaredCharset(contentType: string) {
+  return /;\s*charset\s*=\s*["']?([^;"'\s]+)/iu.exec(contentType)?.[1];
+}
+
+function sniffMetaCharset(body: Buffer): string | undefined {
+  // HTML encoding declarations belong in the first 1024 bytes. Interpret
+  // that prefix byte-for-byte so ASCII markup survives legacy encodings.
+  const { document } = parseHTML(body.subarray(0, 1024).toString("latin1"));
+  for (const meta of document.querySelectorAll("meta")) {
+    // LinkeDOM preserves attribute spelling; HTML charset attributes are
+    // ASCII case-insensitive. Use the first matching attribute.
+    const attribute = (name: string) => {
+      const key = meta
+        .getAttributeNames()
+        .find((key) => key.toLowerCase() === name);
+      return key === undefined ? null : meta.getAttribute(key);
+    };
+    const label =
+      attribute("charset") ??
+      (attribute("http-equiv")?.trim().toLowerCase() === "content-type"
+        ? declaredCharset(attribute("content") ?? "")
+        : undefined);
+    if (!label) continue;
+    try {
+      // Unsupported meta declarations are ignored. HTML cannot declare
+      // UTF-16 via an ASCII meta tag; a UTF-16 BOM is handled separately.
+      if (label.trim().toLowerCase() === "x-user-defined")
+        return "windows-1252";
+      const encoding = new TextDecoder(label).encoding;
+      return encoding === "utf-16le" || encoding === "utf-16be"
+        ? "utf-8"
+        : encoding;
+    } catch {
+      // Continue looking for a supported declaration within the prefix.
+    }
+  }
+}
+
+function decodePublicHtml(body: Buffer, contentType: string): string {
+  const bom = body.subarray(0, 3);
+  const charset =
+    bom[0] === 0xef && bom[1] === 0xbb && bom[2] === 0xbf
+      ? "utf-8"
+      : bom[0] === 0xff && bom[1] === 0xfe
+        ? "utf-16le"
+        : bom[0] === 0xfe && bom[1] === 0xff
+          ? "utf-16be"
+          : (declaredCharset(contentType) ?? sniffMetaCharset(body) ?? "utf-8");
+  return new TextDecoder(charset).decode(body);
+}
+
 export async function buildWebPageSource(
   input: ImportWebPageRequest,
   readPublicPage: ReturnType<typeof createPublicPageReader>,
@@ -128,10 +180,8 @@ export async function buildWebPageSource(
       encoding !== "identity"
     )
       return failed("not_html");
-    const charset =
-      /;\s*charset\s*=\s*["']?([^;"'\s]+)/iu.exec(type)?.[1] ?? "utf-8";
     try {
-      html = new TextDecoder(charset).decode(response.body);
+      html = decodePublicHtml(response.body, type);
     } catch {
       return failed("not_html");
     }

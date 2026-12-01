@@ -558,16 +558,21 @@ async function capturePage(context) {
     await assertContext(context);
     passage = await capturePng(context);
     await assertContext(context);
-    await sendContent(context.tabId, { type: "vera.capture.page-top" });
-    top = await captureTallTop(context);
+    const scrolled = await sendContent(context.tabId, {
+      type: "vera.capture.page-top",
+    });
+    if (scrolled.value.atTop) top = await captureTallTop(context);
   } finally {
     try {
       await assertContext(context);
-      await sendContent(context.tabId, { type: "vera.capture.page-restore" });
     } catch (error) {
       if (isCaptureSafetyError(error)) throw error;
-      // The safety check above aborts on tab/navigation changes; restoration is
-      // best-effort when Chrome has already discarded the source document.
+    } finally {
+      // Restore the original document even if the reader switches tabs.
+      await sendContent(context.tabId, {
+        type: "vera.capture.page-restore",
+        navigationKey: context.navigationKey,
+      }).catch(() => undefined);
     }
   }
   return {

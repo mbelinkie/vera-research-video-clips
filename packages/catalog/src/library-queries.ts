@@ -63,6 +63,8 @@ const sourceTextMatches = `EXISTS (
            s.bibliography #>> '{publication,value}',
            s.bibliography #>> '{publisher,value}',
            s.bibliography #>> '{credit,value}',
+           s.bibliography #>> '{url,value}',
+           s.details ->> 'submittedUrl',
            s.details ->> 'channel'
          ]) AS field(value) WHERE strpos(lower(field.value), lower($4)) > 0
          UNION ALL
