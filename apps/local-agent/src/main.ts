@@ -66,6 +66,7 @@ import {
 import { withInstalledExportWorkerAvailability } from "@research-video/export-settings";
 
 import { createLibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
+import { LocalFileLocations } from "@research-video/db-local";
 import { createLocalAgent } from "./app.ts";
 import { createClipCutRunner } from "./clip-cut-runtime.ts";
 import { createWebPageImporter } from "./web-page/import.ts";
@@ -468,12 +469,23 @@ const localSpeech =
           ffmpeg: process.env.FFMPEG_PATH ?? ffmpegPath,
         }
       : undefined;
+const audioTranscriber = localSpeech
+  ? createLibraryAudioTranscriber(localSpeech)
+  : undefined;
+const fileCatalogOrigin = process.env.DESKTOP_FILE_CATALOG_ORIGIN;
 app = createLocalAgent({
+  ...(isDesktopRuntime &&
+    fileCatalogOrigin && {
+      localFiles: {
+        cloudOrigin: fileCatalogOrigin,
+        locations: new LocalFileLocations(database),
+        tools: { ffmpeg: ffmpegPath, ffprobe: ffprobePath },
+        ...(audioTranscriber && { transcribe: audioTranscriber }),
+      },
+    }),
   audioSpeech: {
     cloudOrigin: cloudApiUrl,
-    ...(localSpeech
-      ? { transcribe: createLibraryAudioTranscriber(localSpeech) }
-      : {}),
+    ...(audioTranscriber && { transcribe: audioTranscriber }),
   },
   importWebPage: createWebPageImporter(cloudApiUrl),
   cutLoggedClips: createClipCutRunner(

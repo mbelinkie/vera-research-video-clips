@@ -1,0 +1,86 @@
+import { z } from "zod";
+
+export const LocalFileIdentitySchema = z.strictObject({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  byteSize: z.number().int().positive(),
+});
+export type LocalFileIdentity = z.infer<typeof LocalFileIdentitySchema>;
+
+export function sameLocalFile(a: LocalFileIdentity, b: LocalFileIdentity) {
+  return a.sha256 === b.sha256 && a.byteSize === b.byteSize;
+}
+
+export const LocalFileFormatSchema = z.enum([
+  "mp4",
+  "mov",
+  "mkv",
+  "webm",
+  "jpeg",
+  "png",
+  "webp",
+  "mp3",
+  "wav",
+  "m4a",
+  "flac",
+  "ogg",
+]);
+export const LocalFileDetailsSchema = LocalFileIdentitySchema.extend({
+  format: LocalFileFormatSchema,
+});
+export type LocalFileDetails = z.infer<typeof LocalFileDetailsSchema>;
+
+export const LocalFilePickerRequestSchema = z.strictObject({
+  projectId: z.uuid(),
+  sourceId: z.uuid().optional(),
+});
+
+export const LocalFileAvailabilitySchema = z.strictObject({
+  status: z.enum(["available", "relink_required"]),
+});
+
+export const LocalFileThumbnailMaxBytes = 160 * 1024;
+export const LocalFileThumbnailUploadMaxBytes = 420 * 1024;
+export const LocalFileVideoPreviewMaxBytes = 1024 * 1024;
+export const LocalFileVideoPreviewLimitMs = 15_000;
+export const LocalFilePublicationMaxBodyBytes = 2_000_000;
+
+export const LocalFilePreviewPath =
+  /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/preview$/iu;
+export const LocalFileOriginalPath =
+  /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/original$/iu;
+export const LocalFileNativeSelectionPath =
+  /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/native-selection$/iu;
+
+const Title = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .regex(/^[^/\\\u0000-\u001f]+$/u);
+const Dimension = z.number().int().positive().max(32_768);
+const VisualFields = {
+  title: Title,
+  identity: LocalFileDetailsSchema,
+  width: Dimension,
+  height: Dimension,
+  thumbnail: z
+    .base64()
+    .min(4)
+    .max(Math.ceil(LocalFileThumbnailUploadMaxBytes / 3) * 4),
+};
+export const LocalFileVisualRegistrationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ ...VisualFields, kind: z.literal("image") }),
+  z.strictObject({
+    ...VisualFields,
+    kind: z.literal("local_video"),
+    durationMs: z.number().int().positive(),
+    preview: z
+      .base64()
+      .min(4)
+      .max(Math.ceil(LocalFileVideoPreviewMaxBytes / 3) * 4),
+  }),
+]);
+
+export function localFileRegistrationKey(identity: LocalFileIdentity) {
+  return `local-file-${identity.sha256}-${identity.byteSize}`;
+}

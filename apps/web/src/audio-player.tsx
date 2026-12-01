@@ -75,6 +75,7 @@ export function AudioPlayer({
   path,
   manifest,
   file,
+  originalUrl,
   range,
   player,
 }: {
@@ -82,12 +83,14 @@ export function AudioPlayer({
   path: string;
   manifest: AudioAssetManifest;
   file?: File | undefined;
+  originalUrl?: string | undefined;
   range?: AudioRange | undefined;
   player: RefObject<HTMLAudioElement | null>;
 }) {
   const [playback, setPlayback] = useState<{
     path: string;
     file: File | undefined;
+    originalUrl?: string | undefined;
     url?: string | undefined;
     failed?: boolean;
   }>();
@@ -96,9 +99,14 @@ export function AudioPlayer({
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const stopAt = useRef<number | undefined>(undefined);
-  const playableMs = file ? manifest.durationMs : manifest.playbackDurationMs;
+  const playableMs =
+    file || originalUrl ? manifest.durationMs : manifest.playbackDurationMs;
   const current =
-    playback?.path === path && playback.file === file ? playback : undefined;
+    playback?.path === path &&
+    playback.file === file &&
+    playback.originalUrl === originalUrl
+      ? playback
+      : undefined;
   useEffect(() => {
     const abort = new AbortController();
     let url: string | undefined;
@@ -107,6 +115,10 @@ export function AudioPlayer({
     setReady(false);
     setError("");
     stopAt.current = undefined;
+    if (originalUrl) {
+      setPlayback({ path, file, originalUrl, url: originalUrl });
+      return;
+    }
     const audio = file
       ? Promise.resolve(file)
       : request(`${path}/playback`, { signal: abort.signal }).then(
@@ -128,7 +140,7 @@ export function AudioPlayer({
       abort.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [file, path, request, retry]);
+  }, [file, originalUrl, path, request, retry]);
 
   function playRange() {
     if (!range || !player.current) return;
@@ -181,7 +193,7 @@ export function AudioPlayer({
       )}
       {!current && <p role="status">Loading audio…</p>}
       {error && <p role="alert">{error}</p>}
-      {manifest.origin.kind === "file" && !file && (
+      {manifest.origin.kind === "file" && !file && !originalUrl && (
         <p className="muted">
           Shared preview · {audioTime(playableMs)}. Relink the original for
           full-quality playback.

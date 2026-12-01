@@ -7,6 +7,8 @@ import {
   AudioUrlImportSchema,
   CreateSourceRequestSchema,
   MaxAudioBytes,
+  localFileRegistrationKey,
+  type LocalFileDetails,
   type AudioAssetManifest,
   type AuthenticatedActor,
 } from "@research-video/contracts";
@@ -147,11 +149,13 @@ export function registerAudioRoutes(
       role,
       idempotencyKey,
       url,
+      localFile,
     }: {
       title: string;
       role?: z.infer<typeof AudioFileImportSchema>["role"];
       idempotencyKey: string;
       url?: string;
+      localFile?: LocalFileDetails | undefined;
     },
     analysis: Omit<AudioAssetManifest, "playbackSha256">,
     bytes: Buffer,
@@ -169,8 +173,14 @@ export function registerAudioRoutes(
           title: { value: title, state: "confirmed" },
           ...(url && { url: { value: url, state: "confirmed" } }),
         },
-        details: { role, durationMs: analysis.durationMs },
-        idempotencyKey,
+        details: {
+          role,
+          durationMs: analysis.durationMs,
+          ...(localFile && { localFile }),
+        },
+        idempotencyKey: localFile
+          ? localFileRegistrationKey(localFile)
+          : idempotencyKey,
       }),
       analysis,
       bytes,
@@ -184,6 +194,14 @@ export function registerAudioRoutes(
       const { peaks, durationMs, originalSha256, previewBase64, ...metadata } =
         AudioFileImportSchema.parse(request.body);
       const preview = Buffer.from(previewBase64, "base64");
+      if (
+        metadata.localFile &&
+        (metadata.localFile.sha256 !== originalSha256 ||
+          !["mp3", "wav", "m4a", "flac", "ogg", "webm"].includes(
+            metadata.localFile.format,
+          ))
+      )
+        throw new AudioImportError(400, "Invalid original audio identity.");
       const source = await publish(
         request,
         metadata,

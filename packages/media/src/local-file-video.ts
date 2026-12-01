@@ -1,0 +1,388 @@
+import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  LocalFileThumbnailUploadMaxBytes,
+  LocalFileVideoPreviewLimitMs,
+  LocalFileVideoPreviewMaxBytes,
+  MaxAudioBytes,
+  MaxAudioDurationMs,
+} from "@research-video/contracts";
+import { z } from "zod";
+import { SpawnMediaCommandRunner } from "./index.ts";
+
+type Tools = { ffmpeg: string; ffprobe: string };
+const runner = new SpawnMediaCommandRunner();
+const inputOptions = ["-protocol_whitelist", "fd"];
+const environment = {
+  PATH: "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+  LC_ALL: "C",
+};
+const scale =
+  "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+const imageScale =
+  "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease,setsar=1";
+const imageDemuxers = "png_pipe,jpeg_pipe,webp_pipe";
+const ProbeSchema = z.object({
+  format: z.object({ format_name: z.string(), duration: z.coerce.number() }),
+  streams: z.array(
+    z.object({
+      codec_type: z.string(),
+      codec_name: z.string(),
+      width: z.number().int().positive().optional(),
+      height: z.number().int().positive().optional(),
+      disposition: z.object({ attached_pic: z.number().optional() }).optional(),
+    }),
+  ),
+});
+
+async function scratch<T>(work: (dir: string) => Promise<T>) {
+  const dir = await mkdtemp(join(tmpdir(), "research-file-preview-"));
+  try {
+    return await work(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function readOutput(path: string, max: number) {
+  const { size } = await stat(path);
+  if (size <= 0 || size > max) throw new Error("Invalid preview size.");
+  return readFile(path);
+}
+
+export async function probeReferenceImage(
+  fd: number,
+  tools: Tools,
+  signal?: AbortSignal,
+) {
+  const { stdout } = await runner.run(
+    tools.ffprobe,
+    [
+      "-v",
+      "error",
+      "-max_alloc",
+      "67108864",
+      ...inputOptions,
+      "-format_whitelist",
+      imageDemuxers,
+      "-show_entries",
+      "stream=codec_name,width,height",
+      "-of",
+      "json",
+      "fd:",
+    ],
+    { inputFd: fd, timeoutMs: 20_000, environment, ...(signal && { signal }) },
+  );
+  const {
+    streams: [image],
+  } = z
+    .object({
+      streams: z
+        .array(
+          z.object({
+            codec_name: z.enum(["mjpeg", "png", "webp"]),
+            width: z.number().int().positive().max(32_768),
+            height: z.number().int().positive().max(32_768),
+          }),
+        )
+        .length(1),
+    })
+    .parse(JSON.parse(stdout));
+  if (!image || image.width * image.height > 25_000_000)
+    throw new Error("The image exceeds the maximum dimensions.");
+  return {
+    width: image.width,
+    height: image.height,
+    format: image.codec_name === "mjpeg" ? ("jpeg" as const) : image.codec_name,
+  };
+}
+
+export async function renderReferenceImage(
+  fd: number,
+  tools: Tools,
+  signal?: AbortSignal,
+  jpeg = false,
+) {
+  return scratch(async (dir) => {
+    const thumbnail = join(dir, jpeg ? "thumbnail.jpg" : "thumbnail.png");
+    await runner.run(
+      tools.ffmpeg,
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        ...inputOptions,
+        "-format_whitelist",
+        imageDemuxers,
+        "-i",
+        "fd:",
+        "-map",
+        "0:v:0",
+        "-map_metadata",
+        "-1",
+        "-vf",
+        imageScale,
+        "-frames:v",
+        "1",
+        ...(jpeg
+          ? ["-c:v", "mjpeg", "-q:v", "5"]
+          : ["-c:v", "png", "-pix_fmt", "rgba"]),
+        thumbnail,
+      ],
+      {
+        inputFd: fd,
+        timeoutMs: 20_000,
+        environment,
+        ...(signal && { signal }),
+      },
+    );
+    return readOutput(thumbnail, LocalFileThumbnailUploadMaxBytes);
+  });
+}
+
+export async function probeReferenceVideo(
+  fd: number,
+  tools: Tools,
+  signal?: AbortSignal,
+) {
+  const { stdout } = await runner.run(
+    tools.ffprobe,
+    [
+      "-v",
+      "error",
+      "-max_alloc",
+      "67108864",
+      ...inputOptions,
+      "-format_whitelist",
+      "mov,matroska,webm",
+      "-show_entries",
+      "format=format_name,duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic",
+      "-of",
+      "json",
+      "fd:",
+    ],
+    { inputFd: fd, timeoutMs: 20_000, environment, ...(signal && { signal }) },
+  );
+  const { format, streams } = ProbeSchema.parse(JSON.parse(stdout));
+  const video = streams.find(
+    (stream) =>
+      stream.codec_type === "video" && !stream.disposition?.attached_pic,
+  );
+  const durationMs = Math.round(format.duration * 1000);
+  if (
+    !video?.width ||
+    !video.height ||
+    video.width > 32_768 ||
+    video.height > 32_768 ||
+    !Number.isSafeInteger(durationMs) ||
+    durationMs <= 0
+  )
+    throw new Error("No supported video track was found.");
+  return {
+    width: video.width,
+    height: video.height,
+    durationMs,
+    container: format.format_name,
+    streams,
+  };
+}
+
+export async function renderReferenceVideo(
+  fd: number,
+  tools: Tools,
+  signal?: AbortSignal,
+  renderPoster = true,
+) {
+  return scratch(async (dir) => {
+    const thumbnail = join(dir, "thumbnail.png");
+    const preview = join(dir, "preview.mp4");
+    await runner.run(
+      tools.ffmpeg,
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        ...inputOptions,
+        "-format_whitelist",
+        "mov,matroska,webm",
+        "-i",
+        "fd:",
+        "-map",
+        "0:V:0",
+        "-map",
+        "0:a:0?",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-vf",
+        scale,
+        "-t",
+        String((LocalFileVideoPreviewLimitMs - 100) / 1000),
+        "-r",
+        "15",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "veryfast",
+        "-b:v",
+        "260k",
+        "-maxrate",
+        "300k",
+        "-bufsize",
+        "300k",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "24k",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-movflags",
+        "+faststart",
+        "-fs",
+        String(LocalFileVideoPreviewMaxBytes),
+        preview,
+        ...(renderPoster
+          ? [
+              "-map",
+              "0:V:0",
+              "-map_metadata",
+              "-1",
+              "-vf",
+              scale,
+              "-frames:v",
+              "1",
+              "-c:v",
+              "png",
+              thumbnail,
+            ]
+          : []),
+      ],
+      {
+        inputFd: fd,
+        timeoutMs: 45_000,
+        environment,
+        ...(signal && { signal }),
+      },
+    );
+    return {
+      preview: await readOutput(preview, LocalFileVideoPreviewMaxBytes),
+      thumbnail: renderPoster
+        ? await readOutput(thumbnail, LocalFileThumbnailUploadMaxBytes)
+        : undefined,
+    };
+  });
+}
+
+export async function verifyReferencePreview(
+  bytes: Buffer,
+  tools: Tools,
+  originalDurationMs: number,
+  signal?: AbortSignal,
+) {
+  if (
+    bytes.length > LocalFileVideoPreviewMaxBytes ||
+    bytes.toString("ascii", 4, 8) !== "ftyp"
+  )
+    throw new Error("Invalid MP4 preview.");
+  return scratch(async (dir) => {
+    const path = join(dir, "supplied.mp4");
+    await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+    const input = await open(path);
+    try {
+      const { width, height, durationMs, streams } = await probeReferenceVideo(
+        input.fd,
+        tools,
+        signal,
+      );
+      const audio = streams.filter(({ codec_type }) => codec_type === "audio");
+      if (
+        width > 320 ||
+        height > 320 ||
+        durationMs >
+          Math.min(LocalFileVideoPreviewLimitMs, originalDurationMs) + 100 ||
+        streams.length !== 1 + audio.length ||
+        audio.length > 1 ||
+        !streams.some(
+          ({ codec_type, codec_name }) =>
+            codec_type === "video" && codec_name === "h264",
+        ) ||
+        audio.some(({ codec_name }) => codec_name !== "aac")
+      )
+        throw new Error("Invalid MP4 preview tracks or bounds.");
+    } finally {
+      await input.close();
+    }
+    // Re-encode the admitted tracks so container attachments, metadata and
+    // trailing bytes from the submitted file can never reach shared storage.
+    const renderInput = await open(path);
+    try {
+      return (await renderReferenceVideo(renderInput.fd, tools, signal, false))
+        .preview;
+    } finally {
+      await renderInput.close();
+    }
+  });
+}
+
+export async function extractReferenceSpeech(
+  fd: number,
+  tools: Tools,
+  durationMs: number,
+  signal?: AbortSignal,
+) {
+  if (durationMs > MaxAudioDurationMs)
+    throw new Error(
+      "Local speech transcription supports recordings up to 30 minutes.",
+    );
+  return scratch(async (dir) => {
+    const path = join(dir, "speech.wav");
+    await runner.run(
+      tools.ffmpeg,
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        ...inputOptions,
+        "-format_whitelist",
+        "mov,matroska,webm",
+        "-i",
+        "fd:",
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+        "-t",
+        String(durationMs / 1000),
+        "-c:a",
+        "pcm_s16le",
+        "-ar",
+        "8000",
+        "-ac",
+        "1",
+        path,
+      ],
+      {
+        inputFd: fd,
+        timeoutMs: 90_000,
+        environment,
+        ...(signal && { signal }),
+      },
+    );
+    return readOutput(path, MaxAudioBytes);
+  });
+}

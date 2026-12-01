@@ -191,6 +191,7 @@ import {
   type OperatorCounters,
 } from "./pilot-operations.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
+import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
 
 export interface CloudApiDependencies {
@@ -2000,6 +2001,9 @@ export function createCloudApi(
   });
   app.register(async (stillRoutes) => {
     registerStillRoutes(stillRoutes, dependencies);
+  });
+  app.register(async (localFiles) => {
+    registerLocalFilePublication(localFiles, dependencies);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);

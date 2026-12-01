@@ -41,6 +41,12 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
+import {
+  LocalOriginalStatus,
+  localFilePath,
+  registeredFile,
+  useLocalOriginal,
+} from "./local-file-player.tsx";
 
 const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
 
@@ -279,6 +285,13 @@ export function AudioWorkspace({
   onLogged(): void;
 }) {
   const { id, projectId } = source;
+  const reference = registeredFile(source);
+  const original = useLocalOriginal(
+    request,
+    projectId,
+    reference ? id : undefined,
+  );
+  const fullPlayback = Boolean(file || original.url);
   const sourceRole = AudioRoleSchema.safeParse(
     "role" in source.details ? source.details.role : undefined,
   ).data;
@@ -427,6 +440,17 @@ export function AudioWorkspace({
   function transcribe() {
     if (!manifest) return;
     void mutate("speech", async (signal) => {
+      if (reference) {
+        await readResearch(
+          request,
+          localFilePath(projectId, id) + "/transcript",
+          AudioSpeechTranscriptSchema,
+          { method: "POST", signal },
+          "local",
+        );
+        if (!signal.aborted) setTranscriptRefresh((value) => value + 1);
+        return;
+      }
       let input:
         | { mode: "url" }
         | {
@@ -482,7 +506,7 @@ export function AudioWorkspace({
     if (
       player.current &&
       manifest &&
-      ms <= (file ? manifest.durationMs : manifest.playbackDurationMs)
+      ms <= (fullPlayback ? manifest.durationMs : manifest.playbackDurationMs)
     ) {
       player.current.currentTime = ms / 1000;
     }
@@ -583,9 +607,19 @@ export function AudioWorkspace({
             manifest={manifest}
             player={player}
             file={file}
+            originalUrl={original.url}
             range={validRange ? selection : undefined}
           />
-          {manifest.origin.kind === "file" && (
+          {reference && (
+            <>
+              <p className="muted">
+                {reference.format.toUpperCase()} ·{" "}
+                {audioTime(manifest.durationMs)}
+              </p>
+              <LocalOriginalStatus original={original} canWrite={canWrite} />
+            </>
+          )}
+          {manifest.origin.kind === "file" && !reference && (
             <>
               <label>
                 {file ? "Relink original again" : "Relink original"}
@@ -681,7 +715,8 @@ export function AudioWorkspace({
               ) : (
                 transcript.loaded &&
                 canWrite &&
-                (manifest.origin.kind === "file" && !localSpeech ? (
+                (manifest.origin.kind === "file" &&
+                (reference ? !original.path : !localSpeech) ? (
                   <p>
                     Open this source in Research on your workstation to
                     transcribe the original.
@@ -691,7 +726,7 @@ export function AudioWorkspace({
                     type="button"
                     disabled={
                       Boolean(busy) ||
-                      (manifest.origin.kind === "file" && !file)
+                      (manifest.origin.kind === "file" && !fullPlayback)
                     }
                     onClick={transcribe}
                   >

@@ -7,6 +7,12 @@ import {
 } from "react";
 import { z } from "zod";
 import {
+  LocalVideoPlayer,
+  localFilePath,
+  registeredFile,
+  useLocalOriginal,
+} from "./local-file-player.tsx";
+import {
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
   type ItemKind,
@@ -517,6 +523,16 @@ function ItemSummary({
     [projectId, request, sourceId],
   );
   const { data: source } = useResearchRead(loadSource);
+  const reference = registeredFile(source);
+  const filePath = localFilePath(projectId, sourceId);
+  const original = useLocalOriginal(
+    request,
+    projectId,
+    detail && reference && (item.kind === "clip" || item.kind === "audio")
+      ? sourceId
+      : undefined,
+  );
+  const localPlayer = useRef<HTMLVideoElement>(null);
   const sourceName = source && sourceTitle(source);
   const player = useRef<YouTubePlayerHandle>(null);
   const [ready, setReady] = useState(false);
@@ -560,7 +576,11 @@ function ItemSummary({
       {item.kind === "still" && (
         <ResearchImage
           request={request}
-          path={`${projectPath(projectId)}/stills/${item.id}/assets/${detail ? "display" : "thumbnail"}`}
+          path={
+            reference && source?.kind === "image"
+              ? filePath + "/thumbnail"
+              : `${projectPath(projectId)}/stills/${item.id}/assets/${detail ? "display" : "thumbnail"}`
+          }
           alt={title}
         />
       )}
@@ -590,11 +610,34 @@ function ItemSummary({
               Play saved range
             </button>
           </>
+        ) : source?.kind === "local_video" && reference ? (
+          <LocalVideoPlayer
+            request={request}
+            path={filePath}
+            originalUrl={original.url}
+            player={localPlayer}
+            range={item.content}
+          />
         ) : (
           <p className="muted">Clip preview unavailable.</p>
         ))}
+      {item.kind === "clip" &&
+        !detail &&
+        source?.kind === "local_video" &&
+        reference && (
+          <ResearchImage
+            request={request}
+            path={filePath + "/thumbnail"}
+            alt={title}
+          />
+        )}
       {item.kind === "audio" && detail && (
-        <AudioItemPlayer item={item} request={request} file={audioFile} />
+        <AudioItemPlayer
+          item={item}
+          request={request}
+          file={audioFile}
+          originalUrl={original.url}
+        />
       )}
       {item.kind === "audio" && (
         <>
@@ -624,10 +667,12 @@ function AudioItemPlayer({
   item,
   request,
   file,
+  originalUrl,
 }: {
   item: Extract<LibraryItem, { kind: "audio" }>;
   request: ResearchRequest;
   file: File | undefined;
+  originalUrl: string | undefined;
 }) {
   const player = useRef<HTMLAudioElement>(null);
   const path = `${projectPath(item.projectId)}/audio/${item.sourceId}`;
@@ -645,6 +690,7 @@ function AudioItemPlayer({
       path={path}
       manifest={data}
       file={file}
+      originalUrl={originalUrl}
       player={player}
       range={item.content}
     />

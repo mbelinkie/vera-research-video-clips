@@ -120,6 +120,7 @@ export interface MediaCommandRunner {
       timeoutMs?: number;
       cwd?: string;
       environment?: Readonly<Record<string, string>>;
+      inputFd?: number;
     },
   ): Promise<MediaCommandResult>;
 }
@@ -133,6 +134,7 @@ export class SpawnMediaCommandRunner implements MediaCommandRunner {
       timeoutMs?: number;
       cwd?: string;
       environment?: Readonly<Record<string, string>>;
+      inputFd?: number;
     } = {},
   ): Promise<MediaCommandResult> {
     validateExecutable(executable);
@@ -150,7 +152,7 @@ export class SpawnMediaCommandRunner implements MediaCommandRunner {
       try {
         child = spawn(executable, [...args], {
           shell: false,
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: [options.inputFd ?? "ignore", "pipe", "pipe"],
           ...(options.cwd ? { cwd: options.cwd } : {}),
           ...(options.environment ? { env: { ...options.environment } } : {}),
         });
