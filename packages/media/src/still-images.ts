@@ -52,6 +52,23 @@ function isAnimatedPng(bytes: Buffer) {
   return false;
 }
 
+function snapPixelEdge(value: number) {
+  const nearest = Math.round(value);
+  // Normalized addition and pixel scaling can introduce a few ULPs of error.
+  return Math.abs(value - nearest) <= 2 * Number.EPSILON * Math.abs(value)
+    ? nearest
+    : value;
+}
+
+function outwardPixelRange(start: number, end: number, limit: number) {
+  const left = Math.floor(snapPixelEdge(start));
+  const right = Math.min(limit, Math.ceil(snapPixelEdge(end)));
+  // Do not collapse an otherwise valid, extremely narrow fractional crop.
+  return right > left
+    ? ([left, right] as const)
+    : ([Math.floor(start), Math.min(limit, Math.ceil(end))] as const);
+}
+
 function cropPixels(crop: NormalizedCrop, width: number, height: number) {
   const { x, y, width: w, height: h } = crop;
   if (
@@ -64,10 +81,8 @@ function cropPixels(crop: NormalizedCrop, width: number, height: number) {
     y + h > 1
   )
     throw new InvalidStillImage("Crop must fit within the image.");
-  const left = Math.floor(x * width);
-  const top = Math.floor(y * height);
-  const right = Math.min(width, Math.ceil((x + w) * width));
-  const bottom = Math.min(height, Math.ceil((y + h) * height));
+  const [left, right] = outwardPixelRange(x * width, (x + w) * width, width);
+  const [top, bottom] = outwardPixelRange(y * height, (y + h) * height, height);
   if (right <= left || bottom <= top)
     throw new InvalidStillImage("Crop must contain at least one pixel.");
   return { left, top, width: right - left, height: bottom - top };

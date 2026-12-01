@@ -11,6 +11,8 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
 const fixtures: { app: ReturnType<typeof createCloudApi>; database: PGlite }[] =
@@ -23,8 +25,7 @@ afterEach(async () => {
   }
 });
 
-function createFixture() {
-  const database = new PGlite();
+function createFixture(database: PGlite) {
   const app = createCloudApi({
     catalog: new SharedProjectCatalog(
       database,
@@ -67,6 +68,10 @@ function createFixture() {
       return { id, read, request };
     },
   };
+}
+
+async function createMigratedFixture() {
+  return createFixture(await createMigratedCloudTestDatabase());
 }
 
 type VersionedRecord = { id: string; version: number };
@@ -152,7 +157,7 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
 
 describe("project Library API", () => {
   it("orders historical sources by surviving project evidence, not the migration timestamp", async () => {
-    const { database, register } = createFixture();
+    const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0053_");
     const owner = await register("recent-history-fixture");
     const project = await owner.read("POST", "/api/projects", {
@@ -553,8 +558,7 @@ describe("project Library API", () => {
   }, 120_000);
 
   it("keeps source discussion counts, read receipts and reply rights scoped by actor and source", async () => {
-    const { database, register } = createFixture();
-    await runCloudMigrations(database);
+    const { register } = await createMigratedFixture();
     const owner = await register("discussion-owner");
     const viewer = await register("discussion-viewer");
     const outsider = await register("discussion-outsider");
@@ -638,8 +642,7 @@ describe("project Library API", () => {
   });
 
   it("stores exact offline quotes and edits display text independently through deletion", async () => {
-    const { database, register } = createFixture();
-    await runCloudMigrations(database);
+    const { register } = await createMigratedFixture();
     const { id: logger, request, read } = await register("quote-logger");
     const viewer = await register("quote-viewer");
     const { id: projectId } = await read("POST", "/api/projects", {
@@ -782,8 +785,7 @@ describe("project Library API", () => {
   });
 
   it("reuses legacy and concurrent article sources within a project and honors URL edits", async () => {
-    const { database, register } = createFixture();
-    await runCloudMigrations(database);
+    const { database, register } = await createMigratedFixture();
     const { read, request } = await register("article-logger");
     const { id } = await read("POST", "/api/projects", {
       name: "Article fixture",
@@ -888,8 +890,7 @@ describe("project Library API", () => {
   });
 
   it("finds existing sources by saved bibliography and submitted URLs", async () => {
-    const { database, register } = createFixture();
-    await runCloudMigrations(database);
+    const { register } = await createMigratedFixture();
     const owner = await register("URL search owner");
     const project = await owner.read("POST", "/api/projects", {
       name: "URL search project",
@@ -952,8 +953,7 @@ describe("project Library API", () => {
   });
 
   it("logs and edits each kind with project-scoped lookup and optimistic versions", async () => {
-    const { database, register } = createFixture();
-    await runCloudMigrations(database);
+    const { register } = await createMigratedFixture();
     const { id: ownerId, read, request } = await register("library-owner");
     const viewer = await register("library-viewer");
     const outsider = await register("library-outsider");
@@ -1204,8 +1204,7 @@ describe("project Library API", () => {
   }, 45_000);
 
   it("shares YouTube source identity and transcript-backed clips with the legacy API", async () => {
-    const { database, register } = createFixture();
-    await runCloudMigrations(database);
+    const { database, register } = await createMigratedFixture();
     const { read } = await register("shared-library-owner");
     const project = await read("POST", "/api/projects", {
       name: "Shared YouTube Library",
@@ -1308,7 +1307,7 @@ describe("project Library API", () => {
   });
 
   it("upgrades legacy clips and preserves their snapshots, dependents and shared version", async () => {
-    const { database, register } = createFixture();
+    const { database, register } = createFixture(new PGlite());
     const migrations = fileURLToPath(
       new URL("../../../packages/db-cloud/migrations/", import.meta.url),
     );

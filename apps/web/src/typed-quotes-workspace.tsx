@@ -542,10 +542,7 @@ export function TypedQuotesWorkspace({
       if (savedPendingPictures.current) {
         // A previous HTTP write has already succeeded. Only pictures remain.
       } else if (editingItem) {
-        editBody = updateTypedQuoteRequest(editingItem, {
-          ...quoteDraft,
-          topics: topicsFromText(topicsText),
-        });
+        editBody = updateTypedQuoteRequest(editingItem, quoteDraft);
       } else if (!nextSource && sourceMode === "new") {
         sourceRequestBody = createOfflineSourceRequest(
           sourceDraft,
@@ -555,13 +552,13 @@ export function TypedQuotesWorkspace({
           // Validate before the source exists; the server-generated source ID
           // replaces this placeholder before the quote POST.
           crypto.randomUUID(),
-          { ...quoteDraft, topics: topicsFromText(topicsText) },
+          quoteDraft,
           quoteIntentKey.current,
         );
       } else if (nextSource) {
         quoteRequestBody = createTypedQuoteRequest(
           nextSource.id,
-          { ...quoteDraft, topics: topicsFromText(topicsText) },
+          quoteDraft,
           quoteIntentKey.current,
         );
       } else
@@ -1093,7 +1090,13 @@ export function TypedQuotesWorkspace({
                   disabled={saving || Boolean(savedPendingPictures.current)}
                   value={topicsText}
                   onChange={(event) => {
-                    setTopicsText(event.target.value);
+                    const value = event.target.value;
+                    setTopicsText(value);
+                    // Only deliberate input edits may split saved Topic names.
+                    setQuoteDraft((current) => ({
+                      ...current,
+                      topics: topicsFromText(value),
+                    }));
                     quoteIntentKey.current = crypto.randomUUID();
                     setError(undefined);
                     setMessage(undefined);

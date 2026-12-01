@@ -74,6 +74,7 @@ async function fixture(
     failedFirstPicture?: boolean;
     staleFirstEdit?: boolean;
     extensionQuote?: boolean;
+    extensionQuoteTopics?: string[];
     manyQuotes?: boolean;
     manySources?: boolean;
     twoProjects?: boolean;
@@ -102,7 +103,7 @@ async function fixture(
           kind: "quote",
           version: 1,
           notes: "Original extension note",
-          topics: ["Archive"],
+          topics: options.extensionQuoteTopics ?? ["Archive"],
           content: {
             text: "  Exact extension capture.  ",
             latestDisplayText: "Placed script wording",
@@ -519,6 +520,9 @@ test("searches and pages existing sources, then adds a quote to a failed-extract
   await workspace.getByRole("button", { name: /Paywalled archive/ }).click();
   await workspace.getByLabel("Quote text").fill("A reader's typed citation");
   await workspace.getByLabel("Speaker name").fill("Witness");
+  await workspace
+    .getByLabel("Topics (comma-separated)")
+    .fill("History, Evidence");
   await workspace.getByRole("button", { name: "Save", exact: true }).click();
   await expect(
     workspace.getByText("Quote saved to this source."),
@@ -527,6 +531,7 @@ test("searches and pages existing sources, then adds a quote to a failed-extract
   expect(quotePosts).toHaveLength(1);
   expect(quotePosts[0]?.sourceId).toBe(webSourceId);
   expect(quotePosts[0]?.content).toMatchObject({ speaker: "Witness" });
+  expect(quotePosts[0]?.topics).toEqual(["History", "Evidence"]);
 });
 
 test("a failed quote POST retries with the same intent key and never duplicates a successfully created source", async ({
@@ -667,6 +672,61 @@ test("edits extension quotes without replacing retained capture geometry, attrib
     "  Corrected exact text.  ",
   );
   await expect(workspace.getByLabel("Speaker name")).toHaveValue("");
+});
+
+test("preserves a saved comma-containing Topic on a page-only edit and reload", async ({
+  page,
+}) => {
+  const originalTopics = ["History, Politics"];
+  const { workspace, patches, quotes, quotePosts } = await fixture(page, {
+    extensionQuote: true,
+    extensionQuoteTopics: originalTopics,
+  });
+  await workspace.getByRole("button", { name: /Paywalled archive/ }).click();
+  const edit = workspace.getByRole("button", {
+    name: /Edit quote:.*Exact extension/,
+  });
+  const topics = workspace.getByLabel("Topics (comma-separated)");
+  await edit.click();
+  await expect(topics).toHaveValue("History, Politics");
+  await workspace.getByLabel("Page / location").fill("p. 100");
+  await workspace.getByRole("button", { name: "Save changes" }).click();
+  await expect(workspace.getByText("Quote changes saved.")).toBeVisible();
+  expect(patches).toHaveLength(1);
+  expect(patches[0]?.topics).toEqual(originalTopics);
+  expect(quotes).toHaveLength(1);
+  expect(quotes[0]?.topics).toEqual(originalTopics);
+  expect(quotePosts).toHaveLength(0);
+
+  // Reopen through the fresh item GET, not just the retained input text.
+  const readback = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/items/${firstQuoteId}`) &&
+      response.request().method() === "GET",
+  );
+  await edit.click();
+  expect(await (await readback).json()).toMatchObject({
+    id: firstQuoteId,
+    version: 2,
+    topics: originalTopics,
+    content: { location: "p. 100" },
+  });
+  await expect(workspace.getByLabel("Page / location")).toHaveValue("p. 100");
+  await expect(topics).toHaveValue("History, Politics");
+
+  // Deliberate edits retain the existing comma-separated parsing behavior.
+  await topics.fill("Evidence, Context, Evidence");
+  await workspace.getByRole("button", { name: "Save changes" }).click();
+  await expect(workspace.getByText("Quote changes saved.")).toBeVisible();
+  expect(patches[1]?.topics).toEqual(["Evidence", "Context"]);
+  await edit.click();
+  await expect(topics).toHaveValue("Evidence, Context");
+  await topics.fill("");
+  await workspace.getByRole("button", { name: "Save changes" }).click();
+  await expect(workspace.getByText("Quote changes saved.")).toBeVisible();
+  expect(patches[2]?.topics).toEqual([]);
+  expect(quotes.map((quote) => quote.id)).toEqual([firstQuoteId]);
+  expect(quotePosts).toHaveLength(0);
 });
 
 test("a version conflict retains the unsaved correction until explicit reload, then saves a fresh version", async ({
