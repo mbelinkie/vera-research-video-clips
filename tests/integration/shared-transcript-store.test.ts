@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { AuthorizationError } from "@research-video/auth";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type {
@@ -21,7 +21,6 @@ import {
   openLocalDatabase,
   runLocalMigrations,
 } from "@research-video/db-local";
-import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   CachedTranscriptDocumentReader,
@@ -39,11 +38,18 @@ import {
   ClaimingProjectKeywordScanWorker,
   type ProjectKeywordScanControlPlane,
 } from "../../apps/worker/src/keyword-scan.ts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 
 const databases = new Set<PGlite>();
 const temporaryDirectories = new Set<string>();
+
+async function createCloudFixture() {
+  const cloud = await createMigratedCloudTestDatabase();
+  databases.add(cloud);
+  return cloud;
+}
 
 afterEach(async () => {
   await Promise.all([...databases].map((database) => database.close()));
@@ -63,12 +69,17 @@ const actor = (name: string): AuthenticatedActor => ({
 });
 
 describe("shared transcript store", () => {
+  beforeAll(async () => {
+    // Build the empty migrated snapshot once as suite setup, so the first
+    // behavioral case has the same fixture cost and timeout as the others.
+    const templateDatabase = await createMigratedCloudTestDatabase();
+    await templateDatabase.close();
+  }, 60_000);
+
   async function verifyPublishedTranscript(
-    fixtureKind: "word" | "auto-caption",
+    fixtureKind: "word" | "auto-caption" | "disjoint-auto-caption",
   ) {
-    const cloud = new PGlite();
-    databases.add(cloud);
-    await runCloudMigrations(cloud);
+    const cloud = await createCloudFixture();
     const objectStore = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(cloud, objectStore);
     const owner = actor("owner");
@@ -86,7 +97,7 @@ describe("shared transcript store", () => {
       youtubeVideoId: "fixture-english",
       canonicalUrl: "https://www.youtube.com/watch?v=fixture-english",
       title: "Fixture video",
-      durationMs: 4_000,
+      durationMs: fixtureKind === "disjoint-auto-caption" ? 23_000 : 4_000,
       sourceLanguage: "en",
     });
 
@@ -99,11 +110,13 @@ describe("shared transcript store", () => {
       artifactTypes: ["english-normalized", "english-srt"],
     });
     const normalizedTranscript =
-      fixtureKind === "auto-caption"
+      fixtureKind !== "word"
         ? await normalizeWebVttCaption({
             contents: await readFile(
               new URL(
-                "../fixtures/transcripts/auto-word-timed.vtt",
+                fixtureKind === "auto-caption"
+                  ? "../fixtures/transcripts/auto-word-timed.vtt"
+                  : "../fixtures/transcripts/youtube-auto-disjoint-repeat.vtt",
                 import.meta.url,
               ),
             ),
@@ -250,6 +263,15 @@ describe("shared transcript store", () => {
     expect(firstResolution.transcript.track.timingPrecision).toBe(
       normalizedTranscript.track.timingPrecision,
     );
+    if (fixtureKind === "disjoint-auto-caption") {
+      expect(firstResolution.transcript.segments).toMatchObject([
+        { ordinal: 0, startMs: 1_000, endMs: 2_000, text: "Yes indeed" },
+        { ordinal: 1, startMs: 20_000, endMs: 21_000, text: "Yes indeed" },
+        { ordinal: 2, startMs: 22_000, endMs: 23_000, text: "Next thought" },
+      ]);
+      expect(firstResolution.transcript.track.timingPrecision).toBe("cue");
+      expect(firstResolution.transcript).toEqual(normalizedTranscript);
+    }
     if (fixtureKind === "auto-caption") {
       expect(firstResolution.transcript.tokens[1]).toMatchObject({
         text: "closely",
@@ -293,6 +315,15 @@ describe("shared transcript store", () => {
         endTiming: "derived",
       });
     }
+    if (fixtureKind === "disjoint-auto-caption") {
+      expect(secondResolution.transcript).toEqual(firstResolution.transcript);
+      expect(
+        new LocalTranscriptIndex(localDatabase).get(
+          transcriptVersionId,
+          "english",
+        ),
+      ).toEqual(normalizedTranscript);
+    }
     expect(downloadCount).toBe(downloadsAfterPromotion);
     const cacheRow = localDatabase
       .prepare(
@@ -307,15 +338,13 @@ describe("shared transcript store", () => {
     ).rejects.toBeInstanceOf(AuthorizationError);
   }
 
-  it.each(["word", "auto-caption"] as const)(
+  it.each(["word", "auto-caption", "disjoint-auto-caption"] as const)(
     "publishes %s transcript on workstation A and reuses a pinned, verified bundle on workstation B",
     verifyPublishedTranscript,
   );
 
   it("runs an exact keyword scan and lets a second authorized client verify the pinned artifact", async () => {
-    const cloud = new PGlite();
-    databases.add(cloud);
-    await runCloudMigrations(cloud);
+    const cloud = await createCloudFixture();
     const objectStore = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(cloud, objectStore);
     const workerCatalog = new SharedProjectCatalog(cloud, objectStore);
@@ -777,9 +806,7 @@ describe("shared transcript store", () => {
   });
 
   it("activates a corrected bilingual candidate and freezes its clip and export provenance", async () => {
-    const cloud = new PGlite();
-    databases.add(cloud);
-    await runCloudMigrations(cloud);
+    const cloud = await createCloudFixture();
     const objectStore = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(cloud, objectStore);
     const owner = actor("corrected-owner");

@@ -2213,15 +2213,18 @@ function normalizeCueLines(lines: readonly string[]): ParsedCueLine[] {
  * verbatim stores each spoken line about three times.
  *
  * A window's leading lines are dropped when they match the trailing lines of
- * the previous raw cue's display; a cue left with nothing new is a settle cue
- * and is dropped. A line carrying inline word timestamps is always newly
- * spoken, so a speaker's genuine repetition is retained. Cue bounds keep the provider's window timing; retained inline markers are
- * still available to normalize unambiguous word starts.
+ * the previous raw cue's display, but only if their windows touch or overlap.
+ * A cue left with nothing new is a settle cue and is dropped. A line carrying
+ * inline word timestamps is always newly spoken, so a speaker's genuine
+ * repetition is retained. Cue bounds keep the provider's window timing;
+ * retained inline markers are still available to normalize unambiguous word starts.
  */
 function mergeRollingAutoCaptionCues(cues: readonly ParsedCue[]): ParsedCue[] {
   const merged: ParsedCue[] = [];
-  let previousDisplay: readonly ParsedCueLine[] = [];
+  let previousCue: ParsedCue | undefined;
   for (const cue of cues) {
+    const previousDisplay =
+      previousCue && cue.startMs <= previousCue.endMs ? previousCue.lines : [];
     let carried = 0;
     for (
       let length = Math.min(cue.lines.length, previousDisplay.length);
@@ -2240,7 +2243,7 @@ function mergeRollingAutoCaptionCues(cues: readonly ParsedCue[]): ParsedCue[] {
         break;
       }
     }
-    previousDisplay = cue.lines;
+    previousCue = cue;
     const lines = cue.lines.slice(carried);
     if (lines.length === 0) continue;
     merged.push({

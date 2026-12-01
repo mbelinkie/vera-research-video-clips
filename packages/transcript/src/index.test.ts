@@ -1644,6 +1644,61 @@ describe("WebVTT normalization", () => {
     ]);
   });
 
+  it("preserves repeated untimed phrases in disjoint automatic cues", async () => {
+    const contents = await readFile(
+      new URL(
+        "../../../tests/fixtures/transcripts/youtube-auto-disjoint-repeat.vtt",
+        import.meta.url,
+      ),
+    );
+    const transcript = await normalizeWebVttCaption({
+      contents,
+      videoId: "M7lc1UVf-VE",
+      language: "en",
+      source: "youtube-auto",
+      provider: "yt-dlp",
+    });
+
+    expect(transcript.segments).toMatchObject([
+      { ordinal: 0, startMs: 1_000, endMs: 2_000, text: "Yes indeed" },
+      { ordinal: 1, startMs: 20_000, endMs: 21_000, text: "Yes indeed" },
+      { ordinal: 2, startMs: 22_000, endMs: 23_000, text: "Next thought" },
+    ]);
+    expect(transcript.tokens.map((token) => token.text)).toEqual([
+      "Yes",
+      "indeed",
+      "Yes",
+      "indeed",
+      "Next",
+      "thought",
+    ]);
+    expect(transcript.track.timingPrecision).toBe("cue");
+    expect(
+      transcript.tokens.every((token) => token.startMs === undefined),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["overlapping", "00:01.900", "Next thought"],
+    ["touching", "00:02.000", "Next thought"],
+    ["disjoint", "00:02.001", "Yes indeed\nNext thought"],
+  ])(
+    "only strips an untimed carried prefix from %s windows",
+    async (_label, start, expectedText) => {
+      const transcript = await normalizeWebVttCaption({
+        contents: `WEBVTT\n\n00:01.000 --> 00:02.000\nYes indeed\n\n${start} --> 00:03.000\nYes indeed\nNext thought\n`,
+        videoId: "M7lc1UVf-VE",
+        language: "en",
+        source: "youtube-auto",
+        provider: "yt-dlp",
+      });
+      expect(transcript.segments.map((segment) => segment.text)).toEqual([
+        "Yes indeed",
+        expectedText,
+      ]);
+    },
+  );
+
   it("keeps rolling-window repeats in manual captions untouched", async () => {
     const contents = await readFile(rollingAutoCaptionFixture);
     const transcript = await normalizeWebVttCaption({
