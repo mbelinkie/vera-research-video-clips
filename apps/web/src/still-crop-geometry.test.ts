@@ -7,6 +7,7 @@ import {
   movedCrop,
   normalizedPoint,
   resizedCrop,
+  resizedCropByDelta,
   type Crop,
   type Corner,
 } from "./still-crop-geometry.ts";
@@ -53,6 +54,10 @@ describe("contained still image coordinates", () => {
     expect(normalizedPoint({ x: -100, y: 500 }, raster)).toEqual({
       x: 0,
       y: 1,
+    });
+    expect(normalizedPoint({ x: 40, y: 180 }, raster, false)).toEqual({
+      x: -0.05,
+      y: 1.1,
     });
     expect(normalizedPoint({ x: Infinity, y: 100 }, raster)).toBeUndefined();
     expect(
@@ -186,6 +191,38 @@ describe("bounded still crop gestures", () => {
     const precise: Crop = { x: 0.8, y: 0.8, width: 0.002, height: 0.003 };
     expect(resizedCrop(precise, "se", { x: 0, y: 0 }, min)).toEqual(precise);
   });
+
+  it.each(["nw", "ne", "sw", "se"] as const)(
+    "resizes %s by displacement, preserving stationary dimensions exactly",
+    (corner) => {
+      const original = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+      expect(resizedCropByDelta(original, corner, { x: 0, y: 0 }, min)).toEqual(
+        original,
+      );
+      const next = resizedCropByDelta(
+        original,
+        corner,
+        { x: 0.02, y: 0 },
+        min,
+      )!;
+      expect(next.x).toBeCloseTo(corner.endsWith("w") ? 0.27 : 0.25);
+      expect(next.width).toBeCloseTo(corner.endsWith("w") ? 0.48 : 0.52);
+      expect(next.y).toBe(original.y);
+      expect(next.height).toBe(original.height);
+      const clamped = resizedCropByDelta(
+        original,
+        corner,
+        { x: -2, y: 2 },
+        min,
+      )!;
+      expect(clamped.x).toBeCloseTo(corner.endsWith("w") ? 0 : 0.25);
+      expect(clamped.width).toBeCloseTo(corner.endsWith("w") ? 0.75 : min.x);
+      expect(clamped.y).toBeCloseTo(
+        corner.startsWith("n") ? 0.75 - min.y : 0.25,
+      );
+      expect(clamped.height).toBeCloseTo(corner.startsWith("n") ? min.y : 0.75);
+    },
+  );
 
   it("rejects invalid geometry rather than emitting nonfinite/out-of-range crops", () => {
     expect(movedCrop({ ...start, x: -0.1 }, { x: 0, y: 0 })).toBeUndefined();

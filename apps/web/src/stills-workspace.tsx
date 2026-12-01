@@ -16,7 +16,7 @@ import {
   minimumPointerCrop,
   movedCrop,
   normalizedPoint,
-  resizedCrop,
+  resizedCropByDelta,
   type Corner,
   type Crop,
   type Point,
@@ -61,6 +61,7 @@ type CropGesture = {
   mode: "draw" | "move" | "resize";
   corner?: Corner;
   start: Point;
+  startRaster: Rect;
   original: Crop;
   minimum: Point;
   previewUrl: string;
@@ -636,17 +637,24 @@ export function StillsWorkspace({
     const image = cropImageRef.current;
     const raster = image && rasterBounds(image);
     const point =
-      raster && normalizedPoint({ x: event.clientX, y: event.clientY }, raster);
+      raster &&
+      normalizedPoint(
+        { x: event.clientX, y: event.clientY },
+        active.mode === "resize" ? active.startRaster : raster,
+        active.mode !== "resize",
+      );
     if (!point) return undefined;
     if (active.mode === "draw")
       return drawnCrop(active.start, point, active.minimum);
-    if (active.mode === "move")
-      return movedCrop(active.original, {
-        x: point.x - active.start.x,
-        y: point.y - active.start.y,
-      });
+    const delta = { x: point.x - active.start.x, y: point.y - active.start.y };
+    if (active.mode === "move") return movedCrop(active.original, delta);
     return active.corner
-      ? resizedCrop(active.original, active.corner, point, active.minimum)
+      ? resizedCropByDelta(
+          active.original,
+          active.corner,
+          delta,
+          active.minimum,
+        )
       : undefined;
   }
 
@@ -670,8 +678,6 @@ export function StillsWorkspace({
       return;
     const image = cropImageRef.current;
     const raster = image && rasterBounds(image);
-    const start =
-      raster && normalizedPoint({ x: event.clientX, y: event.clientY }, raster);
     const minimum =
       raster &&
       image &&
@@ -679,8 +685,6 @@ export function StillsWorkspace({
         { width: image.naturalWidth, height: image.naturalHeight },
         raster,
       );
-    if (!start || !minimum) return;
-
     const target = event.target instanceof HTMLElement ? event.target : null;
     const cornerName =
       target?.closest<HTMLElement>("[data-crop-corner]")?.dataset.cropCorner;
@@ -689,6 +693,10 @@ export function StillsWorkspace({
     )
       ? (cornerName as Corner)
       : undefined;
+    const start =
+      raster &&
+      normalizedPoint({ x: event.clientX, y: event.clientY }, raster, !corner);
+    if (!raster || !start || !minimum) return;
     const inside = Boolean(target?.closest(".stills-crop-box"));
     const full =
       crop.x === 0 && crop.y === 0 && crop.width === 1 && crop.height === 1;
@@ -702,6 +710,7 @@ export function StillsWorkspace({
       mode,
       ...(corner ? { corner } : {}),
       start,
+      startRaster: raster,
       original: crop,
       minimum,
       previewUrl: cropPreviewUrl,
