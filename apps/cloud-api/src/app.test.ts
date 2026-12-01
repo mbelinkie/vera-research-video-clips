@@ -3,12 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { HealthResponseSchema } from "@research-video/contracts";
-import { runCloudMigrations } from "@research-video/db-cloud";
 import { currentExportWorkerAdvertisement } from "@research-video/export-settings";
 import type {
   SourceSearchProvider,
@@ -23,12 +22,21 @@ import {
   buildClipLanguageEvidence,
   normalizeTranscriptFixture,
 } from "@research-video/transcript";
+
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
 const apps = new Set<ReturnType<typeof createCloudApi>>();
 const databases = new Set<PGlite>();
+
+async function createApiTestDatabase() {
+  const database = await createMigratedCloudTestDatabase();
+  databases.add(database);
+  return database;
+}
+
 const presetSettings = {
   container: "mp4",
   videoCodec: "h264",
@@ -58,10 +66,8 @@ afterEach(async () => {
 describe("cloud API", () => {
   it("enforces signed method, version and expiry on the real local binary HTTP routes", async () => {
     const root = await mkdtemp(join(tmpdir(), "research19-cloud-cap-"));
-    const database = new PGlite();
-    databases.add(database);
     try {
-      await runCloudMigrations(database);
+      const database = await createApiTestDatabase();
       let clock = Date.now();
       const issuer = new LocalStagedUploadUrlIssuer(
         "http://127.0.0.1:43111/",
@@ -2130,9 +2136,7 @@ describe("cloud API", () => {
   });
 
   it("authenticates a user and exposes only their project catalog", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -2175,9 +2179,7 @@ describe("cloud API", () => {
   });
 
   it("enforces strict handle, project-authority, summary, and member routes", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -2392,9 +2394,7 @@ describe("cloud API", () => {
   });
 
   it("serves self-only personal and authorized project preset catalogs through strict routes", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -2579,9 +2579,7 @@ describe("cloud API", () => {
   });
 
   it("atomically logs an idempotent tagged clip without creating an export job", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -3258,9 +3256,7 @@ describe("cloud API", () => {
   });
 
   it("logs and exports attested no-speech player ranges while blocking transcript-free speech exports", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -3425,9 +3421,7 @@ describe("cloud API", () => {
   });
 
   it("reuses a project-authorized Spanish derivative and freezes Romanian, English, and Spanish clip evidence", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
     const app = createCloudApi({
@@ -3780,9 +3774,7 @@ describe("cloud API", () => {
   });
 
   it("normalizes a YouTube URL, resolves metadata, and persists the project video", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -3880,9 +3872,7 @@ describe("cloud API", () => {
   });
 
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -4159,9 +4149,7 @@ describe("cloud API", () => {
   });
 
   it("queues work when verified preflight rejects a stale active transcript pointer", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -4255,9 +4243,7 @@ describe("cloud API", () => {
 
   it("claims with an expiring lease, rejects stale workers, and persists the selected source plan", async () => {
     let currentTime = new Date("2026-08-01T12:00:00.000Z");
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -4481,9 +4467,7 @@ describe("cloud API", () => {
   });
 
   it("authorizes durable pause, resume, retry, and cancel-unstarted controls", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -4917,9 +4901,7 @@ describe("cloud API", () => {
 
 describe("registered export-worker API", () => {
   it("enforces strict advertisements, owner-only heartbeat, and project membership availability", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -5441,9 +5423,7 @@ describe("logged export delivery API", () => {
   });
 
   it("enforces owner-only membership APIs and denies previously authenticated revoked members", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
@@ -5651,9 +5631,7 @@ describe("logged export delivery API", () => {
   });
 
   it("rejects malformed membership commands and never trusts a body actor", async () => {
-    const database = new PGlite();
-    databases.add(database);
-    await runCloudMigrations(database);
+    const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),

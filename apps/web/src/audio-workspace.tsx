@@ -255,7 +255,9 @@ const transcriptResponse = z.object({
   transcript: AudioSpeechTranscriptSchema.nullable(),
 });
 const itemPageSize = 30;
-type Selection = AudioRange & { text?: string | undefined };
+type Selection = AudioRange & {
+  excerpt?: (AudioRange & { text: string }) | undefined;
+};
 
 export function AudioWorkspace({
   request,
@@ -371,6 +373,15 @@ export function AudioWorkspace({
     setRange(next);
   }
   const selection = range ?? { startMs: 0, endMs: manifest?.durationMs ?? 0 };
+  // Keep the original transcript bounds separate from editable export bounds.
+  // Temporary invalid inputs must not destroy provenance when padding is restored.
+  const excerpt = selection.excerpt;
+  const selectionText =
+    excerpt &&
+    selection.startMs <= excerpt.startMs &&
+    selection.endMs >= excerpt.endMs
+      ? excerpt.text
+      : undefined;
   async function relink(selected: File) {
     if (manifest?.origin.kind !== "file" || relinkRequest.current) return;
     const controller = new AbortController();
@@ -490,7 +501,11 @@ export function AudioWorkspace({
     editRange({
       startMs: passage.exportStartMs,
       endMs: passage.exportEndMs,
-      text: passage.text,
+      excerpt: {
+        startMs: passage.transcriptStartMs,
+        endMs: passage.transcriptEndMs,
+        text: passage.text,
+      },
     });
     setRole("speech");
     seek(passage.exportStartMs);
@@ -505,7 +520,9 @@ export function AudioWorkspace({
         idempotencyKey: key.current,
         content: {
           title: name.trim(),
-          ...selection,
+          startMs: selection.startMs,
+          endMs: selection.endMs,
+          text: selectionText,
           role: (role ?? sourceRole) || undefined,
         },
         topics: topics
@@ -749,7 +766,7 @@ export function AudioWorkspace({
                   </div>
                 ))}
               </div>
-              {selection.text && <blockquote>{selection.text}</blockquote>}
+              {selectionText && <blockquote>{selectionText}</blockquote>}
               <RoleField
                 label="Selection role"
                 value={role ?? sourceRole ?? ""}
@@ -808,7 +825,15 @@ export function AudioWorkspace({
                         editRange({
                           startMs: item.content.startMs,
                           endMs: item.content.endMs,
-                          text: item.content.text,
+                          // Saved records have export bounds only. Conservatively
+                          // retain their text only while those bounds are covered.
+                          excerpt: item.content.text
+                            ? {
+                                startMs: item.content.startMs,
+                                endMs: item.content.endMs,
+                                text: item.content.text,
+                              }
+                            : undefined,
                         });
                         seek(item.content.startMs);
                       }}

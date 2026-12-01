@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import {
   LibraryItemSchema,
@@ -12,6 +13,25 @@ const projectId = id(1);
 const userId = id(2);
 const articleId = id(3);
 const videoId = id(4);
+const audioId = id(11);
+
+function generatedAudio() {
+  const rate = 8000;
+  const bytes = Buffer.alloc(44 + rate * 12 * 2);
+  bytes.write("RIFF", 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(rate, 24);
+  bytes.writeUInt32LE(rate * 2, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(bytes.length - 44, 40);
+  return bytes;
+}
 const articleText =
   "First  line.\nLiteral <strong>markup</strong> followed by a quote.\nEnd.";
 const now = "2026-11-25T12:00:00.000Z";
@@ -23,6 +43,7 @@ async function research(
     reader?: boolean;
     markReadFailures?: number;
     quoteSaveFailures?: number;
+    speech?: boolean;
   } = {},
 ) {
   const article = LibrarySourceSchema.parse({
@@ -68,7 +89,7 @@ async function research(
         id: id(10 + index),
         kind,
         version: 1,
-        details: {},
+        details: kind === "audio" && options.speech ? { role: "speech" } : {},
         bibliography: { title: confirmed(`Fixture ${kind}`) },
       }),
     ),
@@ -119,6 +140,8 @@ async function research(
   );
   // Deliberately differ from UUID order: the browser must preserve server order.
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
+  const audio = generatedAudio();
+  const audioHash = createHash("sha256").update(audio).digest("hex");
   const sourceQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
   const markReadRequests: string[] = [];
@@ -193,14 +216,41 @@ async function research(
           )
           .slice(offset, offset + limit),
       });
+    if (options.speech && path === `/audio/${audioId}`)
+      return route.fulfill({
+        json: {
+          durationMs: 12000,
+          playbackDurationMs: 12000,
+          playbackSha256: audioHash,
+          mimeType: "audio/wav",
+          origin: { kind: "url" },
+          peaks: Array(256).fill(0),
+        },
+      });
+    if (options.speech && path === `/audio/${audioId}/playback`)
+      return route.fulfill({ contentType: "audio/wav", body: audio });
+    if (options.speech && path === `/audio/${audioId}/transcript`)
+      return route.fulfill({
+        json: {
+          transcript: {
+            audioSha256: audioHash,
+            language: "en",
+            model: "fixture",
+            segments: [
+              { startMs: 2000, endMs: 4000, text: "Alpha passage" },
+              { startMs: 8000, endMs: 10000, text: "Beta passage" },
+            ],
+          },
+        },
+      });
     if (path === "/items" && method === "POST") {
       const draft = req.postDataJSON();
       sent.push(draft);
       if (sent.length <= (options.quoteSaveFailures ?? 0))
         return route.fulfill({ status: 503, json: {} });
       const item = LibraryItemSchema.parse({
-        kind: "quote",
-        id: id(350),
+        kind: draft.kind,
+        id: id(draft.kind === "audio" ? 350 + sent.length : 350),
         projectId,
         sourceId: draft.sourceId,
         createdBy: userId,
@@ -328,8 +378,15 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
     true,
   );
-  for (let index = 0; index < 3; index += 1)
+  for (let index = 0; index < 3; index += 1) {
     await catalog.getByRole("button", { name: "Next" }).click();
+    // Wait for the requested page, rather than clicking through a pending read.
+    await expect(catalog.locator("[data-research-source]")).toHaveText(
+      sources
+        .slice((index + 1) * 30, (index + 2) * 30)
+        .map((source) => source.bibliography.title!.value),
+    );
+  }
   await expect(
     catalog.getByRole("button", { name: "More source 100" }),
   ).toBeVisible();
@@ -647,3 +704,136 @@ test("dismisses source comments on read failure and retries without losing unrea
       .getByText("Comments · 2 · 1 new"),
   ).toBeVisible();
 });
+
+for (const edit of ["numeric", "player"] as const) {
+  test(`Speech excerpt follows the audio range after ${edit} edits`, async ({
+    page,
+  }) => {
+    // This scenario includes three saves and a workspace reopen.
+    test.setTimeout(90_000);
+    const { sent } = await research(page, { speech: true });
+    const openAudio = async () => {
+      await page
+        .getByRole("button", { name: "Fixture audio", exact: true })
+        .click();
+      await expect(
+        page.getByRole("region", { name: "Speech transcript" }),
+      ).toBeVisible();
+    };
+    await openAudio();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const form = workspace.locator("form.audio-form");
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    const chooseAlpha = async () => {
+      await workspace
+        .getByRole("button", { name: "Alpha", exact: true })
+        .press("Enter");
+      await workspace
+        .getByRole("button", { name: "passage", exact: true })
+        .first()
+        .press("Shift+Enter");
+      await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+    };
+    const setBounds = async (start: number, end: number) => {
+      for (const [bound, seconds] of [
+        ["out", end],
+        ["in", start],
+      ] as const) {
+        if (edit === "numeric") {
+          await form
+            .getByLabel(bound === "in" ? "In (seconds)" : "Out (seconds)")
+            .fill(String(seconds));
+        } else {
+          const player = workspace.locator("audio");
+          await expect
+            .poll(() =>
+              player.evaluate((audio: HTMLAudioElement) => audio.readyState),
+            )
+            .toBeGreaterThan(0);
+          await player.evaluate((audio: HTMLAudioElement, position) => {
+            audio.currentTime = position;
+          }, seconds);
+          await form
+            .getByRole("button", { name: `Set ${bound} from player` })
+            .click();
+        }
+      }
+    };
+    const save = async (name: string) => {
+      await form.getByLabel("Selection name").fill(name);
+      const response = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname.endsWith("/items"),
+      );
+      await form.getByRole("button", { name: "Save selection" }).click();
+      expect((await response).status()).toBe(201);
+      await expect(workspace.getByRole("status")).toHaveText(
+        "Audio selection saved.",
+      );
+      await expect(form.getByLabel("Selection name")).toHaveValue("");
+      await expect(
+        saved.getByRole("button", { name, exact: true }),
+      ).toBeVisible();
+    };
+    await chooseAlpha();
+    await setBounds(1, 5);
+    await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+    await save("Padded speech");
+    expect(sent[0]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      content: {
+        title: "Padded speech",
+        role: "speech",
+        startMs: 1000,
+        endMs: 5000,
+        text: "Alpha passage",
+      },
+    });
+
+    await setBounds(8, 10);
+    await save("Moved speech");
+    expect(sent[1]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      content: {
+        title: "Moved speech",
+        role: "speech",
+        startMs: 8000,
+        endMs: 10000,
+      },
+    });
+    expect(sent[1]).not.toHaveProperty("content.text");
+    await expect(form.locator("blockquote")).toHaveCount(0);
+    await expect(
+      saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
+    ).not.toContainText("Alpha passage");
+
+    await page.getByRole("button", { name: "Back to Sources" }).click();
+    await openAudio();
+    await expect(
+      saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
+    ).not.toContainText("Alpha passage");
+    await expect(
+      saved.getByRole("listitem").filter({ hasText: "Padded speech" }),
+    ).toContainText("Alpha passage");
+    await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
+    await form.getByLabel("Selection role").selectOption("music");
+    await setBounds(6, 7);
+    await save("Manual music");
+    expect(sent[2]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      content: {
+        title: "Manual music",
+        role: "music",
+        startMs: 6000,
+        endMs: 7000,
+      },
+    });
+    expect(sent[2]).not.toHaveProperty("content.text");
+  });
+}
