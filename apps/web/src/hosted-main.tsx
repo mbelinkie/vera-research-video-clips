@@ -125,6 +125,15 @@ function App() {
   const [matchIndex, setMatchIndex] = useState(0);
   const [currentMs, setCurrentMs] = useState(0);
   const [lastSeekMs, setLastSeekMs] = useState<number>();
+  const [seekNotApplied, setSeekNotApplied] = useState(false);
+  const pendingTranscriptSeek = useRef<
+    | {
+        videoId: string;
+        startMs: number;
+        play: boolean;
+      }
+    | undefined
+  >(undefined);
   const [follow, setFollow] = useState(true);
   const [selection, setSelection] = useState<TranscriptSelection>();
   const [selectionError, setSelectionError] = useState<string>();
@@ -161,6 +170,9 @@ function App() {
     setProjectId(receipt.projectId);
     setLoadRequest(undefined);
     setResolvedTranscript(undefined);
+    pendingTranscriptSeek.current = undefined;
+    setLastSeekMs(undefined);
+    setSeekNotApplied(false);
     setVideoId(undefined);
     setSelection(undefined);
     window.history.replaceState(
@@ -193,6 +205,9 @@ function App() {
     setLoggedClipId(undefined);
     setLoggedExportRequestId(undefined);
     setSelection(undefined);
+    pendingTranscriptSeek.current = undefined;
+    setLastSeekMs(undefined);
+    setSeekNotApplied(false);
     setVideoId(undefined);
     setLoadRequest(undefined);
     setResolvedTranscript(undefined);
@@ -578,6 +593,8 @@ function App() {
   function loadVideoUrl(nextUrl: string) {
     try {
       const normalized = normalizeYouTubeUrl(nextUrl);
+      pendingTranscriptSeek.current = undefined;
+      setSeekNotApplied(false);
       setVideoId(normalized.videoId);
       setLoadRequest({
         videoId: normalized.videoId,
@@ -925,16 +942,39 @@ function App() {
     }
   }
 
-  function seekTo(startMs: number, precision: TranscriptSeekPrecision = "cue") {
-    playerRef.current?.seekTo(startMs);
-    setCurrentMs(startMs);
+  const replayTranscriptSeek = useCallback(() => {
+    const pending = pendingTranscriptSeek.current;
+    pendingTranscriptSeek.current = undefined;
+    if (!pending || pending.videoId !== videoId) return;
+    const player = playerRef.current;
+    if (!player?.seekTo(pending.startMs)) return;
+    setSeekNotApplied(false);
+    if (pending.play) player.play();
+  }, [videoId]);
+
+  function requestTranscriptSeek(
+    startMs: number,
+    precision: TranscriptSeekPrecision,
+    play: boolean,
+  ) {
+    const player = playerRef.current;
+    const applied = player?.seekTo(startMs) ?? false;
+    // The player reports time only when it accepts the seek. Until then keep
+    // the actual playback position and retain just this video's latest request.
+    pendingTranscriptSeek.current =
+      !applied && videoId ? { videoId, startMs, play } : undefined;
+    setSeekNotApplied(!applied);
     setLastSeekMs(startMs);
     setLastSeekPrecision(precision);
+    if (applied && play) player?.play();
+  }
+
+  function seekTo(startMs: number, precision: TranscriptSeekPrecision = "cue") {
+    requestTranscriptSeek(startMs, precision, false);
   }
 
   function playFromToken(startMs: number, precision: TranscriptSeekPrecision) {
-    seekTo(startMs, precision);
-    playerRef.current?.play();
+    requestTranscriptSeek(startMs, precision, true);
   }
 
   const [lastSeekPrecision, setLastSeekPrecision] =
@@ -1289,6 +1329,7 @@ function App() {
               ref={playerRef}
               videoId={videoId}
               onRangeInterrupted={() => setPreviewingSelection(false)}
+              onReady={replayTranscriptSeek}
               onTimeChange={setCurrentMs}
             />
           ) : (
@@ -1306,6 +1347,11 @@ function App() {
                     ? `Estimated word requested ${formatTime(lastSeekMs)}.`
                     : `${lastSeekPrecision === "word" ? "Word" : "Cue"} requested ${formatTime(lastSeekMs)}.`}
             </p>
+            {seekNotApplied ? (
+              <p className="muted" role="status">
+                Seek has not been applied.
+              </p>
+            ) : null}
           </div>
           {selection ? (
             <section className="selection-panel" aria-label="Clip selection">
