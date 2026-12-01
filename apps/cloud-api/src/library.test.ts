@@ -889,6 +889,69 @@ describe("project Library API", () => {
     expect((await addSource(captured)).id).not.toBe(legacyId);
   });
 
+  it("finds existing sources by saved bibliography and submitted URLs", async () => {
+    const { register } = await createMigratedFixture();
+    const owner = await register("URL search owner");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "URL search project",
+    });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Other URL search project",
+    });
+    const base = `/api/projects/${project.id}`;
+    const offlineInput = {
+      kind: "offline",
+      bibliography: {
+        title: confirmed("Archive handbook"),
+        authors: { value: ["Ada Example"], state: "confirmed" },
+        url: confirmed("https://fixture.example/Reading-List"),
+      },
+      details: { subtype: "book" },
+    };
+    const offline = await owner.read("POST", `${base}/sources`, offlineInput);
+    const failed = await owner.read("POST", `${base}/sources`, {
+      kind: "web_page",
+      bibliography: {},
+      details: {
+        submittedUrl: "https://fixture.example/Blocked-Story",
+        extraction: { status: "failed", reason: "blocked" },
+      },
+    });
+    const unrelated = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+      bibliography: { title: confirmed("Unrelated book") },
+      details: {
+        subtype: "book",
+        notes: "https://fixture.example/Reading-List",
+      },
+    });
+    await owner.read("POST", `/api/projects/${other.id}/sources`, offlineInput);
+
+    const search = async (q: string, extra = "") =>
+      (
+        await owner.read<VersionedRecord[]>(
+          "GET",
+          `${base}/sources?q=${encodeURIComponent(q)}${extra}`,
+        )
+      ).map(({ id }) => id);
+    expect(await search("ARCHIVE HANDBOOK")).toEqual([offline.id]);
+    expect(await search("ada example")).toEqual([offline.id]);
+    expect(await search("unrelated book")).toEqual([unrelated.id]);
+    expect(await search("https://fixture.example/reading-list")).toEqual([
+      offline.id,
+    ]);
+    expect(await search("BLOCKED-STORY")).toEqual([failed.id]);
+    const matching = [offline.id, failed.id].sort();
+    expect(await search("FIXTURE.EXAMPLE")).toEqual(matching);
+    expect(await search("fixture.example", "&kind=offline")).toEqual([
+      offline.id,
+    ]);
+    expect(await search("fixture.example", "&limit=1&offset=1")).toEqual(
+      matching.slice(1),
+    );
+    expect(await search("no-matching-url")).toEqual([]);
+  });
+
   it("logs and edits each kind with project-scoped lookup and optimistic versions", async () => {
     const { register } = await createMigratedFixture();
     const { id: ownerId, read, request } = await register("library-owner");
