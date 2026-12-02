@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   AudioPeakCount,
+  AudioPreviewLimitMs,
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "@research-video/contracts";
@@ -66,6 +70,45 @@ export async function preparePublicAudio(bytes: Buffer): Promise<{
   };
 }
 
+export function monoPcmWave(pcm: Buffer, sampleRate: number) {
+  const wav = Buffer.allocUnsafe(44 + pcm.length);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(pcm.length, 40);
+  pcm.copy(wav, 44);
+  return wav;
+}
+
+export async function prepareReferenceAudio(bytes: Buffer, executable: string) {
+  const { pcm, durationMs, mimeType } = await decodeAudio(
+    bytes,
+    PCM_SAMPLE_RATE,
+    executable,
+  );
+  const samples = pcm.subarray(0, AudioPreviewLimitMs * 16);
+  let preview = monoPcmWave(samples, PCM_SAMPLE_RATE);
+  if (preview.equals(bytes)) {
+    if (samples.length > 2)
+      preview = monoPcmWave(samples.subarray(0, -2), PCM_SAMPLE_RATE);
+    else preview[44] = (preview[44] ?? 0) ^ 1;
+  }
+  return {
+    durationMs,
+    mimeType,
+    peaks: calculatePeaks(pcm, pcm.length / PCM_BYTES_PER_SAMPLE),
+    preview,
+  };
+}
+
 export async function decodeAudio(
   bytes: Buffer,
   sampleRate: number,
@@ -85,11 +128,35 @@ export async function decodeAudio(
     );
   }
 
-  if (format.mayContainVideo) await rejectVideo(bytes, format, executable);
+  // MP4/M4A may keep its index (moov) after the media data, so the demuxer
+  // must seek. Give it a private copy of the already verified bytes; stdin
+  // cannot seek. Other containers stream fine.
+  if (format.demuxer === "mp4") {
+    const dir = await mkdtemp(join(tmpdir(), "research-audio-"));
+    try {
+      const path = join(dir, "input.mp4");
+      await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+      return await decodeVerified(bytes, format, sampleRate, executable, path);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  return decodeVerified(bytes, format, sampleRate, executable);
+}
+
+async function decodeVerified(
+  bytes: Buffer,
+  format: AudioFormat,
+  sampleRate: number,
+  executable: string | undefined,
+  inputPath?: string,
+) {
+  if (format.mayContainVideo)
+    await rejectVideo(bytes, format, executable, inputPath);
 
   const result = await runFfmpeg(
     [
-      ...commonInputArgs(format),
+      ...commonInputArgs(format, inputPath),
       "-map",
       "0:a:0",
       "-vn",
@@ -208,9 +275,10 @@ function looksLikeMpegAudio(bytes: Buffer): boolean {
   return false;
 }
 
-function commonInputArgs(format: AudioFormat): string[] {
-  // The only permitted input protocol is stdin. In particular, do not let a
-  // container's metadata or an FFmpeg demuxer resolve a URL or local path.
+function commonInputArgs(format: AudioFormat, inputPath?: string): string[] {
+  // The only permitted input is stdin, or the one private file we wrote. Do
+  // not let a container's metadata or an FFmpeg demuxer resolve a URL or any
+  // other local path.
   return [
     "-hide_banner",
     "-nostdin",
@@ -219,11 +287,11 @@ function commonInputArgs(format: AudioFormat): string[] {
     "-loglevel",
     "error",
     "-protocol_whitelist",
-    "pipe",
+    inputPath ? "file" : "pipe",
     "-f",
     format.demuxer,
     "-i",
-    "pipe:0",
+    inputPath ?? "pipe:0",
   ];
 }
 
@@ -231,12 +299,13 @@ async function rejectVideo(
   bytes: Buffer,
   format: AudioFormat,
   executable?: string,
+  inputPath?: string,
 ): Promise<void> {
   const result = await runFfmpeg(
     [
-      ...commonInputArgs(format),
+      ...commonInputArgs(format, inputPath),
       "-map",
-      "0:v:0",
+      "0:V:0",
       "-frames:v",
       "1",
       "-an",
@@ -277,6 +346,7 @@ function runFfmpeg(
       child = spawn(executable, [...args], {
         shell: false,
         stdio: ["pipe", "pipe", "pipe"],
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C" },
       });
     } catch (error) {
       reject(error);

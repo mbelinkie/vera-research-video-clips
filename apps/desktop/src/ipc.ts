@@ -1,4 +1,8 @@
 import type { IpcMainInvokeEvent } from "electron";
+import {
+  LocalFileNativeSelectionPath,
+  LocalFileOriginalPath,
+} from "@research-video/contracts";
 
 export const desktopIpcChannels = {
   getStatus: "desktop:get-status",
@@ -19,7 +23,32 @@ export const desktopIpcChannels = {
   getNotificationSupport: "desktop:get-notification-support",
   notificationNavigation: "desktop:notification-navigation",
   request: "desktop:request",
+  chooseLocalFile: "desktop:choose-local-file",
 } as const;
+
+export function isPrivateLocalFilePath(path: string) {
+  const pathname = new URL(path, "https://desktop.invalid").pathname;
+  return (
+    LocalFileNativeSelectionPath.test(pathname) ||
+    LocalFileOriginalPath.test(pathname)
+  );
+}
+
+export function isLocalFileProjectRequest(input: {
+  target: string;
+  method: string;
+  path: string;
+}) {
+  if (input.target !== "local") return false;
+  const match =
+    /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/(availability|transcript)$/iu.exec(
+      input.path,
+    );
+  return (
+    (match?.[1] === "availability" && input.method === "GET") ||
+    (match?.[1] === "transcript" && input.method === "POST")
+  );
+}
 
 export function requireTrustedRenderer(event: IpcMainInvokeEvent): void {
   const frame = event.senderFrame;

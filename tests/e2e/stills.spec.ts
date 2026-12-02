@@ -8,18 +8,19 @@ const childId = "019fbb95-cd76-7920-93fa-e23ba755ee45";
 const sourceId = "019fbb95-cd76-7920-93fa-e23ba755ee43";
 const secondSourceId = "019fbb95-cd76-7920-93fa-e23ba755ee46";
 const noUrlSourceId = "019fbb95-cd76-7920-93fa-e23ba755ee47";
+const referenceSourceId = "019fbb95-cd76-7920-93fa-e23ba755ee48";
 const pageA = "https://example.org/page-a";
 const pageB = "https://example.org/page-b";
 const now = "2026-11-20T12:00:00.000Z";
 
 type Crop = { x: number; y: number; width: number; height: number };
 
-function item(id: string, title: string) {
+function item(id: string, title: string, itemSourceId = sourceId) {
   return {
     id,
     kind: "still",
     projectId,
-    sourceId,
+    sourceId: itemSourceId,
     createdBy: ownerId,
     notes: "",
     topics: ["Research", "Synthetic"],
@@ -55,7 +56,11 @@ async function savedImage() {
 
 async function connectSavedStill(
   page: Page,
-  options: { failFirstSave?: boolean; pagePictures?: boolean } = {},
+  options: {
+    failFirstSave?: boolean;
+    pagePictures?: boolean;
+    byReference?: boolean;
+  } = {},
 ) {
   const bytes = await savedImage();
   const writes: Array<{
@@ -98,7 +103,53 @@ async function connectSavedStill(
         ],
       });
     if (path === `/api/projects/${projectId}/items`)
-      return route.fulfill({ json: [item(parentId, "Synthetic saved still")] });
+      return route.fulfill({
+        json: [
+          item(
+            parentId,
+            "Synthetic saved still",
+            options.byReference ? referenceSourceId : sourceId,
+          ),
+        ],
+      });
+    if (options.byReference && path.includes("/stills/"))
+      // By-reference images have no retained still assets.
+      return route.fulfill({
+        status: 404,
+        json: {
+          error: { code: "missing", message: "No asset", retryable: false },
+        },
+      });
+    if (
+      options.byReference &&
+      path ===
+        `/api/projects/${projectId}/local-files/${referenceSourceId}/thumbnail`
+    )
+      return route.fulfill({ body: bytes, contentType: "image/png" });
+    if (
+      options.byReference &&
+      path === `/api/projects/${projectId}/sources/${referenceSourceId}`
+    )
+      return route.fulfill({
+        json: {
+          id: referenceSourceId,
+          projectId,
+          kind: "image",
+          bibliography: {
+            title: { value: "Image from this Mac", state: "confirmed" },
+          },
+          details: {
+            localFile: {
+              sha256: "a".repeat(64),
+              byteSize: 1000,
+              format: "png",
+            },
+            width: 100,
+            height: 300,
+          },
+          version: 1,
+        },
+      });
     if (path === `/api/projects/${projectId}/sources`)
       return route.fulfill({ json: options.pagePictures ? sources : [] });
     if (
@@ -563,4 +614,17 @@ test("tiny drag, cancel and unavailable kept image cannot submit a crop", async 
   ).toBeDisabled();
   await expect(bad.locator(".stills-crop-surface")).toHaveCount(0);
   expect(writes).toHaveLength(0);
+});
+
+test("shows a by-reference image from its local-file thumbnail and offers no crop", async ({
+  page,
+}) => {
+  await connectSavedStill(page, { byReference: true });
+  await expect(page.getByLabel("Thumbnail unavailable")).toHaveCount(0);
+  await expect(page.locator(".stills-thumbnail-image").first()).toBeVisible();
+  await expect(page.getByAltText("Synthetic saved still")).toBeVisible();
+  await expect(page.getByText("Saved preview unavailable")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Crop this still" }),
+  ).toHaveCount(0);
 });

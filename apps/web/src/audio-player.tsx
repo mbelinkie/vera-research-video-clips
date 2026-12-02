@@ -75,19 +75,24 @@ export function AudioPlayer({
   path,
   manifest,
   file,
+  originalUrl,
   range,
   player,
+  onOriginalError,
 }: {
   request: ResearchRequest;
   path: string;
   manifest: AudioAssetManifest;
   file?: File | undefined;
+  onOriginalError?: (() => void) | undefined;
+  originalUrl?: string | undefined;
   range?: AudioRange | undefined;
   player: RefObject<HTMLAudioElement | null>;
 }) {
   const [playback, setPlayback] = useState<{
     path: string;
     file: File | undefined;
+    originalUrl?: string | undefined;
     url?: string | undefined;
     failed?: boolean;
   }>();
@@ -95,10 +100,24 @@ export function AudioPlayer({
   const [position, setPosition] = useState(0);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
+  const [failedOriginal, setFailedOriginal] = useState<string>();
+  const [notice, setNotice] = useState("");
   const stopAt = useRef<number | undefined>(undefined);
-  const playableMs = file ? manifest.durationMs : manifest.playbackDurationMs;
+  // After the original fails, fall back to the shared preview.
+  const activeOriginal =
+    originalUrl && failedOriginal !== originalUrl ? originalUrl : undefined;
+  useEffect(() => {
+    setFailedOriginal(undefined);
+    setNotice("");
+  }, [originalUrl, path]);
+  const playableMs =
+    file || activeOriginal ? manifest.durationMs : manifest.playbackDurationMs;
   const current =
-    playback?.path === path && playback.file === file ? playback : undefined;
+    playback?.path === path &&
+    playback.file === file &&
+    playback.originalUrl === activeOriginal
+      ? playback
+      : undefined;
   useEffect(() => {
     const abort = new AbortController();
     let url: string | undefined;
@@ -107,6 +126,15 @@ export function AudioPlayer({
     setReady(false);
     setError("");
     stopAt.current = undefined;
+    if (activeOriginal) {
+      setPlayback({
+        path,
+        file,
+        originalUrl: activeOriginal,
+        url: activeOriginal,
+      });
+      return;
+    }
     const audio = file
       ? Promise.resolve(file)
       : request(`${path}/playback`, { signal: abort.signal }).then(
@@ -128,7 +156,7 @@ export function AudioPlayer({
       abort.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [file, path, request, retry]);
+  }, [activeOriginal, file, path, request, retry]);
 
   function playRange() {
     if (!range || !player.current) return;
@@ -156,9 +184,17 @@ export function AudioPlayer({
           controls
           preload="metadata"
           onLoadedMetadata={() => setReady(true)}
-          onError={() =>
-            setError("This recording could not be played by this browser.")
-          }
+          onError={() => {
+            if (activeOriginal && current.url === activeOriginal) {
+              setFailedOriginal(activeOriginal);
+              setNotice(
+                "The original could not be played. Showing the shared preview.",
+              );
+              onOriginalError?.();
+              return;
+            }
+            setError("This recording could not be played by this browser.");
+          }}
           onTimeUpdate={(event) => {
             const audio = event.currentTarget;
             const now = Math.round(audio.currentTime * 1000);
@@ -181,7 +217,8 @@ export function AudioPlayer({
       )}
       {!current && <p role="status">Loading audio…</p>}
       {error && <p role="alert">{error}</p>}
-      {manifest.origin.kind === "file" && !file && (
+      {notice && <p role="alert">{notice}</p>}
+      {manifest.origin.kind === "file" && !file && !activeOriginal && (
         <p className="muted">
           Shared preview · {audioTime(playableMs)}. Relink the original for
           full-quality playback.

@@ -1,0 +1,637 @@
+import { createHash } from "node:crypto";
+import { extname } from "node:path";
+import { Readable } from "node:stream";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import {
+  AudioSpeechTranscriptSchema,
+  LibrarySourceSchema,
+  LocalFileFormatSchema,
+  LocalVideoTranscriptSchema,
+  MaxAudioBytes,
+  MaxAudioDurationMs,
+  localFileRegistrationKey,
+  sameLocalFile,
+  type LocalFileDetails,
+  type LocalFileIdentity,
+} from "@research-video/contracts";
+import type {
+  LocalFileLocations,
+  FileLocation,
+} from "@research-video/db-local";
+import {
+  extractReferenceSpeech,
+  SpeechDurationMessage,
+  probeReferenceImage,
+  probeReferenceVideo,
+  renderReferenceImage,
+  renderReferenceVideo,
+} from "@research-video/media/local-file-video";
+import { prepareReferenceAudio } from "@research-video/providers/library-audio-media";
+import type { LibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
+import {
+  hashOriginal,
+  openOriginal,
+  OriginalUnavailable,
+  pickedLocation,
+  resolveOriginal,
+  streamVerified,
+} from "./local-file-original.ts";
+
+const Project = z.object({ projectId: z.uuid() });
+const Source = Project.extend({ sourceId: z.uuid() });
+const Selection = z.strictObject({
+  path: z.string().min(1).max(4096),
+  sourceId: z.uuid().optional(),
+});
+const base = "/api/projects/:projectId/local-files";
+type Tools = { ffmpeg: string; ffprobe: string };
+export type LocalFileDependencies = {
+  cloudOrigin: string;
+  locations: LocalFileLocations;
+  tools: Tools;
+  transcribe?: LibraryAudioTranscriber;
+  fetch?: typeof globalThis.fetch;
+};
+
+const mimeTypes = {
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  webm: "video/webm",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+} as const;
+const audioFormats = {
+  "audio/mpeg": "mp3",
+  "audio/wav": "wav",
+  "audio/mp4": "m4a",
+  "audio/ogg": "ogg",
+  "audio/flac": "flac",
+  "audio/webm": "webm",
+} as const;
+
+function fileError(statusCode: number, message: string) {
+  return Object.assign(new Error(message), {
+    statusCode,
+    code: "local_file_action_failed",
+  });
+}
+
+async function readSmallOriginal(
+  location: FileLocation,
+  identity: LocalFileIdentity,
+  limit: number,
+  signal: AbortSignal,
+) {
+  if (identity.byteSize > limit)
+    throw fileError(
+      413,
+      `This file type supports originals up to ${limit / 1024 / 1024} MiB.`,
+    );
+  const original = await openOriginal(location);
+  try {
+    const bytes = Buffer.allocUnsafe(identity.byteSize);
+    let offset = 0;
+    while (offset < bytes.length) {
+      signal.throwIfAborted();
+      const { bytesRead } = await original.file.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (!bytesRead) throw new OriginalUnavailable();
+      offset += bytesRead;
+    }
+    await original.check();
+    if (
+      original.byteSize !== identity.byteSize ||
+      createHash("sha256").update(bytes).digest("hex") !== identity.sha256
+    )
+      throw new OriginalUnavailable();
+    return bytes;
+  } finally {
+    await original.file.close();
+  }
+}
+
+async function deriveRegistration(
+  location: FileLocation,
+  identity: LocalFileIdentity,
+  tools: Tools,
+  signal: AbortSignal,
+) {
+  const extension = extname(location.filename).slice(1).toLowerCase();
+  const title =
+    location.filename
+      .replace(/[\\\x00-\x1f]/gu, " ")
+      .trim()
+      .slice(0, 500) || "Local media";
+  if (["jpeg", "jpg", "png", "webp"].includes(extension)) {
+    const withOriginal = async <T>(work: (fd: number) => Promise<T>) => {
+      const original = await resolveOriginal(location, identity, signal);
+      try {
+        const result = await work(original.file.fd);
+        await original.check();
+        return result;
+      } finally {
+        await original.file.close();
+      }
+    };
+    const { format, width, height } = await withOriginal((fd) =>
+      probeReferenceImage(fd, tools, signal),
+    );
+    let thumbnail = await withOriginal((fd) =>
+      renderReferenceImage(fd, tools, signal),
+    );
+    if (
+      createHash("sha256").update(thumbnail).digest("hex") === identity.sha256
+    )
+      thumbnail = await withOriginal((fd) =>
+        renderReferenceImage(fd, tools, signal, true),
+      );
+    return {
+      kind: "image" as const,
+      title,
+      identity: { ...identity, format },
+      width,
+      height,
+      thumbnail: thumbnail.toString("base64"),
+    };
+  }
+  if (["mp4", "mov", "mkv", "webm"].includes(extension)) {
+    let metadata: Awaited<ReturnType<typeof probeReferenceVideo>> | undefined;
+    const original = await resolveOriginal(location, identity, signal);
+    try {
+      metadata = await probeReferenceVideo(original.file.fd, tools, signal);
+      await original.check();
+    } catch (error) {
+      if (
+        error instanceof OriginalUnavailable ||
+        !["mp4", "webm"].includes(extension)
+      )
+        throw error;
+      // MP4 and WebM can also be audio-only.
+    } finally {
+      await original.file.close();
+    }
+    if (metadata) {
+      const format = LocalFileFormatSchema.parse(extension);
+      if (
+        metadata.container.startsWith("mov") !== ["mp4", "mov"].includes(format)
+      )
+        throw fileError(
+          422,
+          "The selected video's format does not match its extension.",
+        );
+      const input = await resolveOriginal(location, identity, signal);
+      try {
+        const { thumbnail, preview } = await renderReferenceVideo(
+          input.file.fd,
+          tools,
+          signal,
+        );
+        await input.check();
+        return {
+          kind: "local_video" as const,
+          title,
+          identity: { ...identity, format },
+          width: metadata.width,
+          height: metadata.height,
+          durationMs: metadata.durationMs,
+          thumbnail: thumbnail!.toString("base64"),
+          preview: preview.toString("base64"),
+        };
+      } finally {
+        await input.file.close();
+      }
+    }
+  }
+  const decoded = await prepareReferenceAudio(
+    await readSmallOriginal(location, identity, MaxAudioBytes, signal),
+    tools.ffmpeg,
+  );
+  const localFile = { ...identity, format: audioFormats[decoded.mimeType] };
+  return {
+    kind: "audio" as const,
+    title,
+    localFile,
+    originalSha256: identity.sha256,
+    durationMs: decoded.durationMs,
+    peaks: decoded.peaks,
+    previewBase64: decoded.preview.toString("base64"),
+    idempotencyKey: localFileRegistrationKey(localFile),
+  };
+}
+
+function mediaRange(range: string | undefined, size: number) {
+  if (!range) return { start: 0, end: size - 1 };
+  const match = /^bytes=(\d*)-(\d*)$/u.exec(range);
+  if (!match || (!match[1] && !match[2])) return;
+  const start = match[1]
+    ? Number(match[1])
+    : Math.max(0, size - Number(match[2]));
+  const end =
+    match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  if (
+    Number.isSafeInteger(start) &&
+    Number.isSafeInteger(end) &&
+    start <= end &&
+    start < size
+  )
+    return { start, end };
+}
+
+function disconnectSignal(reply: FastifyReply) {
+  const abort = new AbortController();
+  reply.raw.once("close", () => abort.abort());
+  return abort.signal;
+}
+
+export function registerLocalFileRoutes(
+  app: FastifyInstance,
+  dependencies: LocalFileDependencies,
+  requireNativeAction: (request: FastifyRequest) => void,
+) {
+  const { locations, tools, transcribe } = dependencies;
+  const requestCloud = dependencies.fetch ?? globalThis.fetch;
+  let registrationActive = false;
+  let speechActive = false;
+
+  async function cloud<T>(
+    request: FastifyRequest,
+    path: string,
+    schema: z.ZodType<T>,
+    signal: AbortSignal,
+    method: "GET" | "HEAD" | "POST" = "GET",
+    body?: unknown,
+  ) {
+    const authorization = request.headers.authorization;
+    if (!authorization)
+      throw fileError(401, "Sign in to access the selected project.");
+    let response: Response;
+    try {
+      response = await requestCloud(`${dependencies.cloudOrigin}${path}`, {
+        method,
+        headers: {
+          authorization,
+          ...(body !== undefined && { "content-type": "application/json" }),
+        },
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+        redirect: "error",
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(method === "POST" ? 75_000 : 10_000),
+        ]),
+      });
+    } catch {
+      throw fileError(
+        503,
+        "The project service could not be reached. Try again.",
+      );
+    }
+    if (!response.ok)
+      throw fileError(
+        response.status,
+        response.status === 401 || response.status === 403
+          ? "Sign in with access to this project."
+          : "The project service could not complete the file request. Try again.",
+      );
+    return schema.parse(method === "HEAD" ? undefined : await response.json());
+  }
+
+  async function sourceContext(
+    request: FastifyRequest,
+    projectId: string,
+    sourceId: string,
+    signal: AbortSignal,
+    owner?: string,
+  ) {
+    const [source, user] = await Promise.all([
+      cloud(
+        request,
+        `/api/projects/${projectId}/sources/${sourceId}`,
+        LibrarySourceSchema,
+        signal,
+      ),
+      owner
+        ? Promise.resolve({ id: owner })
+        : cloud(
+            request,
+            "/api/session/profile",
+            z.object({ id: z.uuid() }),
+            signal,
+          ),
+    ]);
+    const identity: LocalFileDetails | undefined =
+      "localFile" in source.details ? source.details.localFile : undefined;
+    if (!identity || source.projectId !== projectId || source.id !== sourceId)
+      throw fileError(404, "This source has no registered original.");
+    const key = { userId: user.id, projectId, sourceId };
+    return { source, identity, key, location: locations.get(key) };
+  }
+
+  app.post(
+    base + "/native-selection",
+    { bodyLimit: 8192 },
+    async (request, reply) => {
+      requireNativeAction(request);
+      const { projectId } = Project.parse(request.params);
+      const { path, sourceId } = Selection.parse(request.body);
+      if (registrationActive)
+        throw fileError(
+          429,
+          "Another file is being checked. Try again shortly.",
+        );
+      registrationActive = true;
+      const signal = disconnectSignal(reply);
+      try {
+        const [, { id: userId }] = await Promise.all([
+          cloud(
+            request,
+            `/api/projects/${projectId}/source-write-access`,
+            z.undefined(),
+            signal,
+            "HEAD",
+          ),
+          cloud(
+            request,
+            "/api/session/profile",
+            z.object({ id: z.uuid() }),
+            signal,
+          ),
+        ]);
+        const context = sourceId
+          ? await sourceContext(request, projectId, sourceId, signal, userId)
+          : undefined;
+        const location = await pickedLocation(path);
+        const original = await openOriginal(location);
+        let identity: LocalFileIdentity;
+        try {
+          identity = await hashOriginal(original, signal);
+        } finally {
+          await original.file.close();
+        }
+        if (context) {
+          if (!sameLocalFile(context.identity, identity))
+            throw new OriginalUnavailable(
+              "This file does not match the registered original.",
+            );
+          if (
+            !locations.save(context.key, location, context.location?.revision)
+          )
+            throw fileError(
+              409,
+              "The original was relinked elsewhere. Refresh before trying again.",
+            );
+          return context.source;
+        }
+        let registration: Awaited<ReturnType<typeof deriveRegistration>>;
+        try {
+          registration = await deriveRegistration(
+            location,
+            identity,
+            tools,
+            signal,
+          );
+        } catch (error) {
+          if (
+            error instanceof OriginalUnavailable ||
+            (error instanceof Error && "statusCode" in error)
+          )
+            throw error;
+          throw fileError(
+            422,
+            "Could not prepare this file. Choose a supported image, audio file or video and check FFmpeg setup.",
+          );
+        }
+        const verified = await resolveOriginal(location, identity, signal);
+        await verified.file.close();
+        const source =
+          registration.kind === "audio"
+            ? await cloud(
+                request,
+                `/api/projects/${projectId}/audio/from-file`,
+                LibrarySourceSchema,
+                signal,
+                "POST",
+                {
+                  title: registration.title,
+                  localFile: registration.localFile,
+                  originalSha256: registration.originalSha256,
+                  durationMs: registration.durationMs,
+                  peaks: registration.peaks,
+                  previewBase64: registration.previewBase64,
+                  idempotencyKey: registration.idempotencyKey,
+                },
+              )
+            : await cloud(
+                request,
+                `/api/projects/${projectId}/local-files`,
+                LibrarySourceSchema,
+                signal,
+                "POST",
+                registration,
+              );
+        if (
+          source.projectId !== projectId ||
+          source.kind !== registration.kind ||
+          !("localFile" in source.details) ||
+          !source.details.localFile ||
+          !sameLocalFile(source.details.localFile, identity)
+        )
+          throw fileError(
+            502,
+            "The project service returned a different file identity.",
+          );
+        // The cloud returns the existing source when this file was registered
+        // before, so a stale locator may already be stored: replace it.
+        const key = { userId, projectId, sourceId: source.id };
+        if (!locations.save(key, location, locations.get(key)?.revision))
+          throw fileError(
+            409,
+            "The original was relinked elsewhere. Refresh before trying again.",
+          );
+        return source;
+      } finally {
+        registrationActive = false;
+      }
+    },
+  );
+
+  app.get(base + "/:sourceId/availability", async (request, reply) => {
+    const { projectId, sourceId } = Source.parse(request.params);
+    const signal = disconnectSignal(reply);
+    const { location, identity } = await sourceContext(
+      request,
+      projectId,
+      sourceId,
+      signal,
+    );
+    reply.header("Cache-Control", "private, no-store");
+    try {
+      const original = await resolveOriginal(location, identity, signal);
+      await original.file.close();
+      return { status: "available" };
+    } catch (error) {
+      if (error instanceof OriginalUnavailable)
+        return { status: "relink_required" };
+      throw error;
+    }
+  });
+
+  app.get(base + "/:sourceId/original", async (request, reply) => {
+    requireNativeAction(request);
+    const { projectId, sourceId } = Source.parse(request.params);
+    const signal = disconnectSignal(reply);
+    const { location, identity, source } = await sourceContext(
+      request,
+      projectId,
+      sourceId,
+      signal,
+    );
+    const original = await resolveOriginal(location, identity, signal);
+    const range = mediaRange(request.headers.range, original.byteSize);
+    if (!range) {
+      await original.file.close();
+      return reply
+        .header("Content-Range", `bytes */${original.byteSize}`)
+        .code(416)
+        .send();
+    }
+    const { start, end } = range;
+    const raw = original.file.createReadStream({ start, end, signal });
+    const stream = Readable.from(streamVerified(raw, original), {
+      objectMode: false,
+    });
+    stream.once("close", () => raw.destroy());
+    reply
+      .header("Cache-Control", "private, no-store")
+      .header("Accept-Ranges", "bytes")
+      .header("Content-Length", end - start + 1)
+      .header("X-Content-Type-Options", "nosniff");
+    if (request.headers.range)
+      reply
+        .code(206)
+        .header("Content-Range", `bytes ${start}-${end}/${original.byteSize}`);
+    return reply
+      .type(
+        identity.format === "webm" && source.kind === "audio"
+          ? "audio/webm"
+          : mimeTypes[identity.format],
+      )
+      .send(stream);
+  });
+
+  app.post(base + "/:sourceId/transcript", async (request, reply) => {
+    const { projectId, sourceId } = Source.parse(request.params);
+    if (speechActive)
+      throw fileError(
+        429,
+        "Another video is being transcribed. Try again shortly.",
+      );
+    speechActive = true;
+    const signal = disconnectSignal(reply);
+    try {
+      await cloud(
+        request,
+        `/api/projects/${projectId}/source-write-access`,
+        z.undefined(),
+        signal,
+        "HEAD",
+      );
+      const { source, identity, location } = await sourceContext(
+        request,
+        projectId,
+        sourceId,
+        signal,
+      );
+      if (source.kind !== "audio" && source.kind !== "local_video")
+        throw fileError(404, "This source cannot be transcribed.");
+      const audio = source.kind === "audio";
+      const path = `/api/projects/${projectId}/${audio ? "audio" : "local-files"}/${sourceId}/transcript`;
+      const schema = z.union([
+        AudioSpeechTranscriptSchema,
+        LocalVideoTranscriptSchema,
+      ]);
+      const { transcript } = await cloud(
+        request,
+        path,
+        z.object({ transcript: schema.nullable() }),
+        signal,
+      );
+      if (transcript) return transcript;
+      if (!transcribe)
+        throw fileError(
+          503,
+          "Set up FFmpeg and local Whisper in Research before transcribing.",
+        );
+      if (
+        audio &&
+        (!("role" in source.details) || source.details.role !== "speech")
+      )
+        throw fileError(
+          409,
+          "Set the source role to Speech before transcribing.",
+        );
+      const duration =
+        "durationMs" in source.details ? source.details.durationMs : undefined;
+      if (!duration)
+        throw fileError(422, "This source has no verified duration.");
+      if (!audio && duration > MaxAudioDurationMs)
+        throw fileError(422, SpeechDurationMessage);
+      const original = await resolveOriginal(location, identity, signal);
+      let bytes: Buffer;
+      try {
+        bytes = audio
+          ? await readSmallOriginal(location!, identity, MaxAudioBytes, signal)
+          : await extractReferenceSpeech(
+              original.file.fd,
+              tools,
+              duration,
+              signal,
+            ).catch(() => {
+              throw fileError(
+                422,
+                "Could not read the video's speech track. Check its audio and local FFmpeg setup.",
+              );
+            });
+        await original.check();
+      } finally {
+        await original.file.close();
+      }
+      const { audioSha256, ...speech } = await transcribe(
+        sourceId,
+        bytes,
+        duration,
+        signal,
+      );
+      return cloud(
+        request,
+        path,
+        schema,
+        signal,
+        "POST",
+        audio
+          ? { mode: "file", transcript: { ...speech, audioSha256 } }
+          : {
+              ...speech,
+              original: {
+                sha256: identity.sha256,
+                byteSize: identity.byteSize,
+              },
+              timingPrecision: "cue",
+            },
+      );
+    } finally {
+      speechActive = false;
+    }
+  });
+}

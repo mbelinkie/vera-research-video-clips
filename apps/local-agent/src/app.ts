@@ -188,8 +188,13 @@ import {
   LibraryAudioSpeechError,
   type LibraryAudioTranscriber,
 } from "@research-video/providers/library-audio-speech";
+import {
+  registerLocalFileRoutes,
+  type LocalFileDependencies,
+} from "./local-files.ts";
 
 export interface LocalAgentDependencies {
+  localFiles?: LocalFileDependencies;
   audioSpeech?: { cloudOrigin: string; transcribe?: LibraryAudioTranscriber };
   importWebPage?: ReturnType<typeof createWebPageImporter>;
   desktopSession?: {
@@ -701,6 +706,11 @@ export function createLocalAgent(
       timestamp: new Date().toISOString(),
     }),
   );
+
+  if (dependencies?.localFiles && dependencies.desktopSession)
+    registerLocalFileRoutes(app, dependencies.localFiles, (request) =>
+      requireDesktopNativeAction(request, dependencies),
+    );
 
   if (dependencies?.audioSpeech) {
     const { cloudOrigin, transcribe } = dependencies.audioSpeech;
@@ -2493,9 +2503,13 @@ const SafeLocalMessageCodes = new Set([
   "project_clip_access_failed",
   "web_page_import_failed",
   "library_audio_speech_failed",
+  "local_file_action_failed",
+  "local_file_relink_required",
 ]);
 
 const SafeLocalErrorCodes = new Set([
+  "local_file_action_failed",
+  "local_file_relink_required",
   "artifact_identity_mismatch",
   "artifact_reexport_unavailable",
   "authentication_required",

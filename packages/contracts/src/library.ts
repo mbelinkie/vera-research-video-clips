@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LocalFileDetailsSchema } from "./local-file-identity.ts";
 
 const IdSchema = z.uuid();
 const TimestampSchema = z.iso.datetime({ offset: true });
@@ -197,6 +198,7 @@ const SourceDetailsByKind = {
   }),
   image: z.strictObject({
     ...LicenceFields,
+    localFile: LocalFileDetailsSchema.optional(),
     originalUrl: WebUrlSchema.optional(),
     pageUrl: WebUrlSchema.optional(),
     altText: TextSchema.max(2000).optional(),
@@ -205,9 +207,15 @@ const SourceDetailsByKind = {
   }),
   audio: z.strictObject({
     ...MediaDetails,
+    localFile: LocalFileDetailsSchema.optional(),
     role: AudioRoleSchema.optional(),
   }),
-  local_video: z.strictObject(MediaDetails),
+  local_video: z.strictObject({
+    ...MediaDetails,
+    localFile: LocalFileDetailsSchema.optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+  }),
 } satisfies Record<z.infer<typeof SourceKindSchema>, z.ZodType>;
 
 const SourceDetailsSchema = z.union(Object.values(SourceDetailsByKind));
@@ -311,7 +319,17 @@ function hasOrderedBounds(content: { startMs: number; endMs: number }) {
 }
 
 const ClipContentSchema = z
-  .strictObject(TimedContentFields)
+  .strictObject({
+    ...TimedContentFields,
+    transcriptSelection: z
+      .strictObject({
+        startMs: TimedContentFields.startMs,
+        endMs: TimedContentFields.endMs,
+        timingPrecision: z.literal("cue"),
+      })
+      .refine(hasOrderedBounds)
+      .optional(),
+  })
   .refine(hasOrderedBounds, {
     path: ["endMs"],
     message: "End time must be after start time.",
@@ -401,6 +419,7 @@ const AudioImportFields = {
 export const AudioFileImportSchema = AudioAnalysisSchema.extend({
   ...AudioImportFields,
   originalSha256: AudioChecksumSchema,
+  localFile: LocalFileDetailsSchema.optional(),
   previewBase64: z.base64().max(321_000),
 });
 export const AudioUrlImportSchema = z.strictObject({

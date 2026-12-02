@@ -38,6 +38,9 @@ import { getDiscussionCounts, SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
+import { desktopBridge } from "./api-client.ts";
+import { registeredFile } from "./local-file-player.tsx";
+import { LocalFilesWorkspace } from "./local-files-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 
@@ -92,6 +95,9 @@ export function ResearchProject({
     sourceId: string;
     file: File;
   }>();
+  const chooseFile = useResearchMutation();
+  const [filePending, setFilePending] = useState(false);
+  const [fileError, setFileError] = useState("");
   function audioOpened(id: string, file?: File) {
     if (file) setLocalAudio({ sourceId: id, file });
     closeIntake();
@@ -154,6 +160,30 @@ export function ResearchProject({
     bump();
   }
 
+  async function registerFile() {
+    const bridge = desktopBridge();
+    setIntake("file");
+    setFileError("");
+    if (!bridge?.chooseLocalFile || chooseFile.current) return;
+    const operation = new AbortController();
+    chooseFile.current = operation;
+    setFilePending(true);
+    try {
+      const saved = await bridge.chooseLocalFile({ projectId });
+      if (operation.signal.aborted) return;
+      closeIntake();
+      if (saved) onOpenSource(verifySource(saved, projectId).id);
+    } catch (error) {
+      if (!operation.signal.aborted)
+        setFileError(
+          researchError(error, "Research could not register this file."),
+        );
+    } finally {
+      chooseFile.current = null;
+      if (!operation.signal.aborted) setFilePending(false);
+    }
+  }
+
   function sourceChanged(updated: LibrarySource) {
     setUpdatedSource(updated);
     bump();
@@ -214,10 +244,10 @@ export function ResearchProject({
         </button>
         <button
           type="button"
-          disabled={!canWrite}
+          disabled={!canWrite || filePending}
           onClick={(event) => {
             event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("file");
+            void registerFile();
           }}
         >
           File from this Mac
@@ -300,15 +330,36 @@ export function ResearchProject({
           className="research-detail research-intake research-toolbar"
           aria-label="File type"
         >
-          <button type="button" onClick={() => setIntake("image-file")}>
-            Image file
-          </button>
-          <button type="button" onClick={() => setIntake("audio-file")}>
-            Audio file
-          </button>
-          <button type="button" onClick={closeIntake}>
-            Cancel
-          </button>
+          {filePending ? (
+            <p role="status">
+              Choose a file in the Mac picker. Research will prepare its shared
+              preview.
+            </p>
+          ) : (
+            <>
+              {fileError && <p role="alert">{fileError}</p>}
+              {desktopBridge()?.chooseLocalFile ? (
+                <button type="button" onClick={() => void registerFile()}>
+                  Choose file again
+                </button>
+              ) : (
+                <>
+                  <p>
+                    Open Research desktop to register an original by reference.
+                  </p>
+                  <button type="button" onClick={() => setIntake("image-file")}>
+                    Keep an image file copy
+                  </button>
+                  <button type="button" onClick={() => setIntake("audio-file")}>
+                    Share an audio file preview
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={closeIntake}>
+                Cancel
+              </button>
+            </>
+          )}
         </div>
       )}
       {tab === "sources" &&
@@ -338,6 +389,7 @@ export function ResearchProject({
             projectId={projectId}
             tab="library"
             active
+            canWrite={canWrite}
             refresh={refresh}
             onOpenSource={onOpenSource}
             localAudio={localAudio}
@@ -450,6 +502,17 @@ export function ResearchProject({
               onLogged={bump}
             />
           )}
+          {source &&
+            (source.kind === "image" || source.kind === "local_video") &&
+            registeredFile(source) && (
+              <LocalFilesWorkspace
+                key={source.id}
+                source={source}
+                request={request}
+                canWrite={canWrite}
+                onLogged={bump}
+              />
+            )}
           {source &&
             source.kind !== "web_page" &&
             source.kind !== "youtube" && (

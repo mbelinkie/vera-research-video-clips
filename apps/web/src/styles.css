@@ -3596,6 +3596,13 @@ h1 {
   font-variant-numeric: tabular-nums;
 }
 
+.local-video-player video {
+  display: block;
+  width: 100%;
+  max-width: 52rem;
+  max-height: 65vh;
+}
+
 .audio-player audio {
   width: 100%;
 }

@@ -1,8 +1,14 @@
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
 const root = new URL("../../", import.meta.url);
+const execFileAsync = promisify(execFile);
 const packageJson = JSON.parse(
   readFileSync(new URL("package.json", root), "utf8"),
 ) as {
@@ -30,6 +36,55 @@ const playerAppId = playerIdentification.match(
 )?.[1];
 
 describe("local Intel desktop package boundary", () => {
+  it("starts the bundled local agent without the repository's node_modules", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "vera-84-desktop-smoke-"));
+    try {
+      await execFileAsync(
+        process.execPath,
+        ["--import", "tsx", "scripts/build-desktop.ts", packageRoot],
+        { cwd: root, env: { PATH: process.env.PATH }, timeout: 20_000 },
+      );
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `
+            let ready;
+            process.parentPort = { postMessage: (message) => { ready = message; } };
+            await import("./dist/desktop/services/local-agent.mjs");
+            if (ready?.type !== "local-agent-ready") {
+              throw new Error("No local agent readiness message");
+            }
+            const response = await fetch("http://127.0.0.1:" + ready.port + "/health");
+            if (!response.ok) throw new Error("Local agent health check failed");
+            process.stdout.write(JSON.stringify(await response.json()) + "\\n",
+              () => process.exit(0));
+          `,
+        ],
+        {
+          cwd: packageRoot,
+          env: {
+            NODE_ENV: "production",
+            APP_RUNTIME_ROLE: "desktop-local",
+            LOCAL_AGENT_PORT: "0",
+            DATA_DIR: join(packageRoot, "data"),
+            PUBLIC_API_ORIGIN: "https://invalid.local",
+            DESKTOP_SESSION_SECRET: "s".repeat(43),
+            DESKTOP_NATIVE_ACTION_SECRET: "n".repeat(43),
+          },
+          timeout: 10_000,
+        },
+      );
+      expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toMatchObject({
+        service: "local-agent",
+        status: "ok",
+      });
+    } finally {
+      await rm(packageRoot, { recursive: true, force: true });
+    }
+  }, 35_000);
+
   it("pins the approved Electron/Forge toolchain and x64 package path", () => {
     expect(packageJson.devDependencies).toMatchObject({
       electron: "43.4.1",
