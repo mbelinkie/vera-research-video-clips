@@ -402,6 +402,10 @@ export const StillProvenanceUrlSchema = WebUrlSchema.refine((value) => {
 
 export const MaxAudioBytes = 50 * 1024 * 1024;
 export const MaxAudioDurationMs = 30 * 60 * 1000;
+// Local video speech is extracted as 16-bit 16 kHz mono WAV: about 57.6 MB for
+// the 30-minute limit, so it needs more room than the 50 MiB upload cap.
+export const MaxSpeechWavBytes =
+  44 + (MaxAudioDurationMs / 1000) * 16_000 * 2 + 1024 * 1024;
 export const AudioPreviewLimitMs = 15_000;
 export const AudioPeakCount = 256;
 

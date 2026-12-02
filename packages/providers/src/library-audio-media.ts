@@ -113,12 +113,18 @@ export async function decodeAudio(
   bytes: Buffer,
   sampleRate: number,
   executable?: string,
+  maxBytes: number = MaxAudioBytes,
 ) {
   if (!Buffer.isBuffer(bytes) || bytes.byteLength === 0) {
     throw new InvalidAudio("The audio upload is empty or malformed.");
   }
-  if (bytes.byteLength > MaxAudioBytes) {
-    throw new InvalidAudio("This audio exceeds the 50 MiB upload limit.");
+  if (bytes.byteLength > maxBytes) {
+    const mib = Math.round(maxBytes / 1024 / 1024);
+    throw new InvalidAudio(
+      maxBytes === MaxAudioBytes
+        ? `This audio exceeds the ${mib} MiB upload limit.`
+        : `This audio exceeds the ${mib} MiB limit. Use a shorter recording (30 minutes or less).`,
+    );
   }
 
   const format = detectFormat(bytes);
