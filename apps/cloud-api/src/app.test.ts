@@ -484,6 +484,101 @@ describe("cloud API", () => {
     expect(updateProjectGovernance).toHaveBeenCalledTimes(1);
   });
 
+  it("routes strict clip range revisions and history", async () => {
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:range-revision-routes",
+    };
+    const projectId = randomUUID();
+    const clipId = randomUUID();
+    const trackId = randomUUID();
+    const revision = {
+      expectedVersion: 3,
+      selection: {
+        trackId,
+        transcriptVersion: 1,
+        firstSegmentId: randomUUID(),
+        lastSegmentId: randomUUID(),
+        transcriptStartMs: 2_000,
+        transcriptEndMs: 4_000,
+        exportStartMs: 1_500,
+        exportEndMs: 4_500,
+        text: "Revised quote",
+        timingPrecision: "cue" as const,
+      },
+      languageEvidence: {
+        schemaVersion: 2 as const,
+        native: {
+          role: "native" as const,
+          language: "en",
+          text: "Revised quote",
+          trackId,
+          trackVersion: 1,
+          timingPrecision: "cue" as const,
+        },
+        english: {
+          role: "english" as const,
+          language: "en",
+          text: "Revised quote",
+          trackId,
+          trackVersion: 1,
+          timingPrecision: "cue" as const,
+        },
+      },
+    };
+    const reviseClipRange = vi.fn(async () => ({ id: clipId, version: 4 }));
+    const listClipRangeRevisions = vi.fn(async () => ({ clipId }));
+    const app = createCloudApi({
+      catalog: {
+        reviseClipRange,
+        listClipRangeRevisions,
+      } as unknown as SharedProjectCatalog,
+      authenticate: async () => actor,
+    });
+    apps.add(app);
+
+    const saved = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/clips/${clipId}/range-revisions`,
+      payload: revision,
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toEqual({ id: clipId, version: 4 });
+    expect(reviseClipRange).toHaveBeenCalledWith(
+      actor,
+      projectId,
+      clipId,
+      revision,
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/projects/${projectId}/clips/${clipId}/range-revisions`,
+        })
+      ).json(),
+    ).toEqual({ clipId });
+    expect(listClipRangeRevisions).toHaveBeenCalledWith(
+      actor,
+      projectId,
+      clipId,
+    );
+
+    for (const payload of [
+      { ...revision, unexpected: true },
+      { ...revision, expectedVersion: 0 },
+      { selection: revision.selection, expectedVersion: 3 },
+    ]) {
+      const invalid = await app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/clips/${clipId}/range-revisions`,
+        payload,
+      });
+      expect(invalid.statusCode).toBe(400);
+    }
+    expect(reviseClipRange).toHaveBeenCalledTimes(1);
+  });
+
   it("reports provider capabilities and searches without mutating project state", async () => {
     const actor = {
       userId: randomUUID(),
