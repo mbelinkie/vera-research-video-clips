@@ -745,6 +745,98 @@ describe("foreground logged clip cutter", () => {
     ).toHaveLength(1);
   });
 
+  it("refuses a stale expected revision before reading tracks or acquiring media", async () => {
+    const f = await fakeCutter([makeClip()]);
+    await expect(
+      cutLoggedClips({ ...f.request, expectedClipVersion: 2 }, f.deps),
+    ).rejects.toThrow(/expected clip revision/u);
+    expect(f.catalog.getAuthorizedClip).toHaveBeenCalledExactlyOnceWith({
+      projectId,
+      clipId: f.request.clipIds[0],
+      authorization: f.request.authorization,
+    });
+    expect(f.transcripts.getVerifiedTracks).not.toHaveBeenCalled();
+    expect(f.acquirer.acquireAuthorizedVideo).not.toHaveBeenCalled();
+    expect(f.renderer.render).not.toHaveBeenCalled();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+
+  it("rejects invalid or ambiguous expected revisions at the cutter boundary", async () => {
+    const f = await fakeCutter([makeClip(), makeClip()]);
+    for (const expectedClipVersion of [
+      0,
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      await expect(
+        cutLoggedClips(
+          {
+            ...f.request,
+            clipIds: [f.request.clipIds[0]!],
+            expectedClipVersion,
+          },
+          f.deps,
+        ),
+      ).rejects.toThrow();
+    }
+    await expect(
+      cutLoggedClips({ ...f.request, expectedClipVersion: 1 }, f.deps),
+    ).rejects.toThrow(/exactly one clip ID/u);
+    expect(f.catalog.getAuthorizedClip).not.toHaveBeenCalled();
+    expect(f.acquirer.acquireAuthorizedVideo).not.toHaveBeenCalled();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+
+  it("renders a new revision without replacing the old equal-bounds package", async () => {
+    const clip = makeClip();
+    const f = await fakeCutter([clip]);
+    const [old] = await cutLoggedClips(f.request, f.deps);
+    const oldManifest = await readFile(old!.manifestPath, "utf8");
+    const oldMedia = await readFile(old!.mediaPath);
+    const oldSubtitle = await readFile(old!.subtitlePaths[0]!);
+    expect(old!.folder).toBe(join(f.exportDirectory, clip.id));
+    expect(JSON.parse(oldManifest).clipVersion).toBe(1);
+
+    // The catalog revision advances, but all source/selection fields stay equal.
+    clip.version = 2;
+    f.renderer.render.mockImplementation(async ({ outputPath }) => {
+      await writeFile(outputPath, "new revision media");
+    });
+    const request = { ...f.request, expectedClipVersion: 2 };
+    const [current] = await cutLoggedClips(request, f.deps);
+    expect(current!.folder).toBe(join(f.exportDirectory, `${clip.id}-v2`));
+    const manifest = JSON.parse(await readFile(current!.manifestPath, "utf8"));
+    expect(manifest).toMatchObject({
+      clipId: clip.id,
+      clipVersion: clip.version,
+      selectionTrackId: clip.selection.trackId,
+      selectionTrackVersion: clip.selection.transcriptVersion,
+      exportStartMs: clip.selection.exportStartMs,
+      exportEndMs: clip.selection.exportEndMs,
+    });
+    expect(await readFile(current!.mediaPath, "utf8")).toBe(
+      "new revision media",
+    );
+    expect(manifest.artifacts).toContainEqual(
+      expect.objectContaining({
+        name: `${clip.id}.mp4`,
+        sha256: await hashMediaFile(current!.mediaPath),
+      }),
+    );
+    expect(await readFile(old!.manifestPath, "utf8")).toBe(oldManifest);
+    expect(await readFile(old!.mediaPath)).toEqual(oldMedia);
+    expect(await readFile(old!.subtitlePaths[0]!)).toEqual(oldSubtitle);
+    await expect(cutLoggedClips(request, f.deps)).rejects.toThrow(
+      /already exists/u,
+    );
+    expect(f.acquirer.acquireAuthorizedVideo).toHaveBeenCalledTimes(2);
+    expect((await readdir(f.exportDirectory)).sort()).toEqual(
+      [".locks", clip.id, `${clip.id}-v2`].sort(),
+    );
+    expect(await readdir(join(f.exportDirectory, ".locks"))).toEqual([]);
+  });
+
   it("refuses overwrite before acquisition, preserving the prior package", async () => {
     const f = await fakeCutter([makeClip()]);
     const first = await cutLoggedClips(f.request, f.deps);

@@ -1332,6 +1332,17 @@ describe("local agent", () => {
       { ...payload, sourceUrl: "https://example.invalid/video" },
       { ...payload, authorization: "Bearer forged" },
       { ...payload, clipIds: Array.from({ length: 21 }, () => clipId) },
+      { ...payload, expectedClipVersion: 0 },
+      { ...payload, expectedClipVersion: -1 },
+      { ...payload, expectedClipVersion: 1.5 },
+      { ...payload, expectedClipVersion: true },
+      { ...payload, expectedClipVersion: "2" },
+      { ...payload, expectedClipVersion: Number.MAX_SAFE_INTEGER + 1 },
+      {
+        ...payload,
+        clipIds: [clipId, "019fbb95-cd76-7920-93fa-e23ba755e393"],
+        expectedClipVersion: 2,
+      },
     ]) {
       expect(
         (await app.inject({ method: "POST", url, payload: bad, headers }))
@@ -1372,6 +1383,32 @@ describe("local agent", () => {
       clipIds,
       authorization: "Bearer fixture-session",
       authorizationConfirmed: true,
+    });
+  });
+
+  it("forwards the opt-in expected clip revision for exactly one authorized clip", async () => {
+    const cutLoggedClips = vi.fn(async () => []);
+    const app = createLocalAgent({ cutLoggedClips });
+    apps.add(app);
+    const projectId = "019fbb95-cd76-7920-93fa-e23ba755e391";
+    const clipIds = ["019fbb95-cd76-7920-93fa-e23ba755e392"];
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/clips/cut`,
+      headers: { authorization: "Bearer fixture-session" },
+      payload: {
+        clipIds,
+        authorizationConfirmed: true,
+        expectedClipVersion: 7,
+      },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(cutLoggedClips).toHaveBeenCalledExactlyOnceWith({
+      projectId,
+      clipIds,
+      authorization: "Bearer fixture-session",
+      authorizationConfirmed: true,
+      expectedClipVersion: 7,
     });
   });
 
