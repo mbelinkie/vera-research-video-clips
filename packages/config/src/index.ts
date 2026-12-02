@@ -116,10 +116,9 @@ export const AppConfigSchema = z
   .superRefine((config, context) => {
     const reject = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });
-    if (
-      config.nodeEnv === "production" &&
-      config.cloudAuthMode === "development"
-    ) {
+    const productionCloudApi =
+      config.nodeEnv === "production" && config.runtimeRole === "cloud-api";
+    if (productionCloudApi && config.cloudAuthMode === "development") {
       reject("cloudAuthMode", "Production cloud API requires browser BFF mode");
     }
     if (
@@ -248,12 +247,9 @@ export const AppConfigSchema = z
         "A friend-facing Mac pilot requires CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD",
       );
     if (
-      config.nodeEnv === "production" &&
+      productionCloudApi &&
       config.runtimeMode !== "mac-pilot" &&
-      !(
-        config.runtimeRole === "cloud-api" &&
-        config.cloudDatabaseMode === "postgres"
-      )
+      config.cloudDatabaseMode !== "postgres"
     ) {
       context.addIssue({
         code: "custom",
@@ -508,11 +504,7 @@ export const AppConfigSchema = z
           "LOCAL_MODEL_CATALOG_SIGNING_KEY_ID and LOCAL_MODEL_CATALOG_SIGNING_PRIVATE_KEY_BASE64 must be configured together",
       });
     }
-    if (
-      config.nodeEnv === "production" &&
-      config.runtimeRole === "cloud-api" &&
-      config.runtimeMode !== "mac-pilot"
-    ) {
+    if (productionCloudApi && config.runtimeMode !== "mac-pilot") {
       const productionRequirements = [
         [
           config.cloudDatabaseMode === "postgres",

@@ -74,6 +74,9 @@ import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
 import { verifyAwsDevDurability } from "./aws-dev-durability.ts";
 
 const config = loadConfig();
+if (config.runtimeRole !== "cloud-api") {
+  throw new Error("The cloud API requires APP_RUNTIME_ROLE=cloud-api.");
+}
 const s3 =
   config.objectStoreMode === "s3"
     ? new S3Client({ region: config.awsRegion })

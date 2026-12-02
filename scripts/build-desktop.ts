@@ -7,7 +7,7 @@ import { DesktopRuntimeConfigurationSchema } from "../apps/desktop/src/runtime-c
 import { approvedWhisperModelPin } from "../apps/desktop/src/release-config.ts";
 
 const repositoryRoot = process.cwd();
-const outputRoot = resolve(repositoryRoot, "dist/desktop");
+const outputRoot = resolve(process.argv[2] ?? repositoryRoot, "dist/desktop");
 
 await rm(outputRoot, { recursive: true, force: true });
 await mkdir(resolve(outputRoot, "services"), { recursive: true });

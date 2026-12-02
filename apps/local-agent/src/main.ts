@@ -105,6 +105,14 @@ import {
 } from "./bookmark-outbox.ts";
 
 const config = loadConfig();
+const desktopSessionSecret = process.env.DESKTOP_SESSION_SECRET;
+if (
+  config.nodeEnv === "production" &&
+  config.runtimeRole === "desktop-local" &&
+  !desktopSessionSecret
+) {
+  throw new Error("Desktop launch-session configuration is required.");
+}
 await mkdir(config.dataDir, { recursive: true });
 const database = openLocalDatabase(join(config.dataDir, "local.sqlite"));
 runLocalMigrations(database);
@@ -176,7 +184,7 @@ const trustedDesktopConfig = {
     : undefined,
 };
 const persistedDesktopSetup = desktopSetup.getSnapshot().setup;
-const isDesktopRuntime = Boolean(process.env.DESKTOP_SESSION_SECRET);
+const isDesktopRuntime = Boolean(desktopSessionSecret);
 const unconfiguredTool = (name: string) =>
   join(config.dataDir, ".unconfigured-tools", name);
 const ffmpegPath =
@@ -372,7 +380,6 @@ const executeLocalExport = (input: {
   });
 
 let app!: ReturnType<typeof createLocalAgent>;
-const desktopSessionSecret = process.env.DESKTOP_SESSION_SECRET;
 if (desktopSessionSecret) {
   exportSupervisor = new LocalExportSupervisor({
     canRun: async () => {
@@ -498,10 +505,10 @@ app = createLocalAgent({
       ),
     cloudApiUrl,
   ),
-  ...(process.env.DESKTOP_SESSION_SECRET
+  ...(desktopSessionSecret
     ? {
         desktopSession: {
-          secret: process.env.DESKTOP_SESSION_SECRET,
+          secret: desktopSessionSecret,
           origin: "rvc://app",
         },
         desktopNativeActionSecret:

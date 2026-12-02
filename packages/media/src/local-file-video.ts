@@ -1,4 +1,3 @@
-import { fstatSync, readSync } from "node:fs";
 import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,8 +8,8 @@ import {
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "@research-video/contracts";
-import sharp from "sharp";
 import { z } from "zod";
+import { readImageExifOrientation } from "./image-exif-orientation.ts";
 import { SpawnMediaCommandRunner } from "./index.ts";
 
 type Tools = { ffmpeg: string; ffprobe: string };
@@ -56,8 +55,7 @@ function quarterTurn(stream: {
   return Math.abs(Math.round(rotation)) % 180 === 90;
 }
 
-// EXIF orientation 1-8 as an FFmpeg filter. Decoders disagree on whether they
-// honour it (WebP never does), so it is read with sharp and applied explicitly.
+// Apply EXIF orientation explicitly for consistent results across decoders.
 const orientationFilters = [
   "",
   "hflip",
@@ -68,30 +66,6 @@ const orientationFilters = [
   "transpose=3",
   "transpose=2",
 ];
-const MaxOrientationProbeBytes = 128 * 1024 * 1024;
-
-async function imageOrientation(fd: number) {
-  const { size } = fstatSync(fd);
-  if (size <= 0 || size > MaxOrientationProbeBytes) return 1;
-  const bytes = Buffer.allocUnsafe(size);
-  let offset = 0;
-  while (offset < size) {
-    const read = readSync(fd, bytes, offset, size - offset, offset);
-    if (!read) return 1;
-    offset += read;
-  }
-  try {
-    const { orientation } = await sharp(bytes, {
-      limitInputPixels: 25_000_000,
-    }).metadata();
-    return orientation && orientation >= 1 && orientation <= 8
-      ? orientation
-      : 1;
-  } catch {
-    return 1;
-  }
-}
-
 async function scratch<T>(work: (dir: string) => Promise<T>) {
   const dir = await mkdtemp(join(tmpdir(), "research-file-preview-"));
   try {
@@ -147,7 +121,7 @@ export async function probeReferenceImage(
     .parse(JSON.parse(stdout));
   if (!image || image.width * image.height > 25_000_000)
     throw new Error("The image exceeds the maximum dimensions.");
-  const turned = (await imageOrientation(fd)) >= 5;
+  const turned = readImageExifOrientation(fd) >= 5;
   return {
     width: turned ? image.height : image.width,
     height: turned ? image.width : image.height,
@@ -161,7 +135,7 @@ export async function renderReferenceImage(
   signal?: AbortSignal,
   jpeg = false,
 ) {
-  const orient = orientationFilters[(await imageOrientation(fd)) - 1];
+  const orient = orientationFilters[readImageExifOrientation(fd) - 1];
   return scratch(async (dir) => {
     const thumbnail = join(dir, jpeg ? "thumbnail.jpg" : "thumbnail.png");
     await runner.run(
