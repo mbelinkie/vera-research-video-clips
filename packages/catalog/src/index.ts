@@ -4007,6 +4007,19 @@ export class SharedProjectCatalog {
     clipId: string,
   ): Promise<ClipCandidate> {
     await this.authorize(actor, projectId, "read");
+    // The clip row, its topics and its language evidence must come from one
+    // snapshot, or a save committing between the reads could pair one
+    // revision's range with another revision's evidence.
+    return this.transaction(() => this.readClipCandidate(projectId, clipId), {
+      repeatableRead: true,
+    });
+  }
+
+  /** Reads one clip with its topics and evidence in the caller's snapshot. */
+  private async readClipCandidate(
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipCandidate> {
     const result = await this.database.query<DbRow>(
       `${clipCandidateSelect}
        WHERE c.project_id = $1 AND c.id = $2`,
@@ -4091,7 +4104,10 @@ export class SharedProjectCatalog {
     const evidence = parsed.languageEvidence;
     const user = await this.getCurrentUser(actor);
     const now = this.now().toISOString();
-    await this.transaction(async () => {
+    return this.transaction(async () => {
+      // The check above only fails fast. Membership is decided here, under a
+      // share lock, so a concurrent removal cannot slip in before the commit.
+      await this.authorizeLocked(actor, projectId, "write");
       const locked = await this.database.query<DbRow>(
         `SELECT * FROM clip_candidates
          WHERE id = $1 AND project_id = $2
@@ -4305,8 +4321,10 @@ export class SharedProjectCatalog {
           now,
         ],
       );
+      // Return exactly what this save committed, not whatever a later save
+      // leaves behind by the time a separate read runs.
+      return this.readClipCandidate(projectId, clipId);
     });
-    return this.getClipCandidate(actor, projectId, clipId);
   }
 
   /**
@@ -5108,11 +5126,7 @@ export class SharedProjectCatalog {
       }
       const clips = [];
       for (const requested of parsed.clips) {
-        const clip = await this.getClipCandidate(
-          actor,
-          projectId,
-          requested.clipId,
-        );
+        const clip = await this.readClipCandidate(projectId, requested.clipId);
         if (clip.version !== requested.expectedClipVersion) {
           throw new CatalogConflictError(
             "A selected clip changed before the authoring snapshot was created.",
@@ -5232,19 +5246,13 @@ export class SharedProjectCatalog {
         "An explicit re-export must preserve the source version's language, subtitle, and speech evidence.",
       );
     }
-    const currentClip = await this.getClipCandidate(actor, projectId, clipId);
-    if (
-      sha256Fingerprint(source.selection) !==
-      sha256Fingerprint(currentClip.selection)
-    ) {
-      // A re-export reproduces an earlier version. Once the clip's range was
-      // revised it would silently export the new range under the old pin.
-      throw new CatalogConflictError(
-        "This artifact version was exported from an earlier range of the clip. Export the current range as a new request instead.",
-      );
-    }
+    // A re-export reproduces an earlier version. Once the clip's range was
+    // revised it would silently export the new range under the old pin. The
+    // comparison happens under the clip lock inside the enqueue transaction,
+    // so a save cannot slip in between the check and the queued request.
     return this.createClipExportInternal(actor, projectId, clipId, parsed, {
       artifactVersionId,
+      selectionFingerprint: sha256Fingerprint(source.selection),
     });
   }
 
@@ -5253,33 +5261,39 @@ export class SharedProjectCatalog {
     projectId: string,
     clipId: string,
     input: CreateClipExportRequest,
-    reexport?: { artifactVersionId: string },
+    reexport?: { artifactVersionId: string; selectionFingerprint: string },
   ): Promise<ExportRequest> {
     await this.authorize(actor, projectId, "write");
-    const clip = await this.getClipCandidate(actor, projectId, clipId);
-    const clipNoSpeechAttestation =
-      clip.selection.selectionType === "player_time_range"
-        ? clip.selection.noSpeechAttestation
+    const noSpeechAttestationOf = (candidate: ClipCandidate) =>
+      candidate.selection.selectionType === "player_time_range"
+        ? candidate.selection.noSpeechAttestation
         : undefined;
-    if (
-      JSON.stringify(input.noSpeechAttestation ?? null) !==
-      JSON.stringify(clipNoSpeechAttestation ?? null)
-    ) {
-      throw new CatalogValidationError(
-        "Export speech attestation must match the immutable logged clip selection.",
-      );
-    }
-    if (
-      clip.selection.selectionType === "player_time_range" &&
-      clip.selection.speechStatus !== "no_speech" &&
-      !clip.selection.transcriptAttachment
-    ) {
-      throw new CatalogValidationError(
-        clip.selection.speechStatus === "transcript_unavailable"
-          ? "This clip can be logged, but export requires a new selection after exact transcript evidence becomes available."
-          : "This speech range can be logged, but export requires exact attached transcript evidence.",
-      );
-    }
+    const assertExportable = (candidate: ClipCandidate) => {
+      if (
+        JSON.stringify(input.noSpeechAttestation ?? null) !==
+        JSON.stringify(noSpeechAttestationOf(candidate) ?? null)
+      ) {
+        throw new CatalogValidationError(
+          "Export speech attestation must match the immutable logged clip selection.",
+        );
+      }
+      if (
+        candidate.selection.selectionType === "player_time_range" &&
+        candidate.selection.speechStatus !== "no_speech" &&
+        !candidate.selection.transcriptAttachment
+      ) {
+        throw new CatalogValidationError(
+          candidate.selection.speechStatus === "transcript_unavailable"
+            ? "This clip can be logged, but export requires a new selection after exact transcript evidence becomes available."
+            : "This speech range can be logged, but export requires exact attached transcript evidence.",
+        );
+      }
+    };
+    // Fast-fail read only. The request below is built from the clip as it is
+    // under the lock, never from this earlier read, so a range saved in the
+    // gap cannot be queued under the previous range's identity.
+    const initialClip = await this.getClipCandidate(actor, projectId, clipId);
+    assertExportable(initialClip);
     const idempotencyKey = reexport
       ? `clip-reexport:${clipId}:${reexport.artifactVersionId}:${input.idempotencyKey}`
       : `clip-export:${clipId}:${input.idempotencyKey}`;
@@ -5314,7 +5328,7 @@ export class SharedProjectCatalog {
       [idempotencyKey, projectId],
     );
     if (existing.rows[0]) {
-      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
+      assertExportSourceRightsMatchVideo(input.sourceRights, initialClip.video);
       return adoptCompatibleReplay(existing.rows[0]);
     }
     const requestId = randomUUID();
@@ -5322,8 +5336,8 @@ export class SharedProjectCatalog {
     const jobId = randomUUID();
     const now = this.now().toISOString();
     await this.transaction(async () => {
-      const lockedClip = await this.database.query<{ export_status: string }>(
-        `SELECT export_status FROM clip_candidates
+      const lockedClip = await this.database.query<DbRow>(
+        `SELECT * FROM clip_candidates
          WHERE id = $1 AND project_id = $2
          FOR UPDATE`,
         [clipId, projectId],
@@ -5331,6 +5345,11 @@ export class SharedProjectCatalog {
       if (!lockedClip.rows[0]) {
         throw new CatalogNotFoundError("Clip candidate not found.");
       }
+      const clip = mapClipCandidate(
+        lockedClip.rows[0],
+        await this.loadClipTags(clipId),
+        await this.loadClipLanguageEvidence(clipId),
+      );
       assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
       const racedReplay = await this.database.query<DbRow>(
         `${loggedExportRequestSelect}
@@ -5340,6 +5359,16 @@ export class SharedProjectCatalog {
       if (racedReplay.rows[0]) {
         resolvedRequestId = adoptCompatibleReplay(racedReplay.rows[0]).id;
         return;
+      }
+      assertExportable(clip);
+      const clipNoSpeechAttestation = noSpeechAttestationOf(clip);
+      if (
+        reexport &&
+        reexport.selectionFingerprint !== sha256Fingerprint(clip.selection)
+      ) {
+        throw new CatalogConflictError(
+          "This artifact version was exported from an earlier range of the clip. Export the current range as a new request instead.",
+        );
       }
       if (
         !reexport &&
@@ -18332,6 +18361,26 @@ export class SharedProjectCatalog {
     await this.requireRegistered(actor);
     const result = await this.database.query<{ role: ProjectRole }>(
       "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [projectId, actor.userId],
+    );
+    requirePermission(result.rows[0]?.role, permission);
+  }
+
+  /**
+   * Re-checks a permission inside the caller's open transaction and holds a
+   * share lock on the membership row until it ends, so a removal or downgrade
+   * cannot commit between this check and the writes that depend on it.
+   */
+  private async authorizeLocked(
+    actor: AuthenticatedActor,
+    projectId: string,
+    permission: "read" | "write" | "manage_members",
+  ) {
+    await this.requireRegistered(actor);
+    const result = await this.database.query<{ role: ProjectRole }>(
+      `SELECT role FROM project_members
+       WHERE project_id = $1 AND user_id = $2
+       FOR SHARE`,
       [projectId, actor.userId],
     );
     requirePermission(result.rows[0]?.role, permission);

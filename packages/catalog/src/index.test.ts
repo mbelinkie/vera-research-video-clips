@@ -22,6 +22,7 @@ import {
   exportWorkerAdvertisementFingerprint,
   sha256Fingerprint,
 } from "@research-video/export-settings";
+import { asCloudDatabase, type CloudDatabase } from "@research-video/db-cloud";
 import {
   MemoryTranscriptObjectStore,
   type TranscriptObjectStore,
@@ -11676,6 +11677,49 @@ describe("logged export batches", () => {
   });
 });
 
+/**
+ * A catalog over the same embedded database whose database calls can run a
+ * hook first. It stands in for "another request committed in the gap" between
+ * a check and the transaction that depends on it: the embedded database has
+ * one session, so a true parallel interleaving cannot be produced directly.
+ * The hook runs before the call it precedes, with the database free, so it may
+ * drive another catalog over the same database.
+ */
+function racingCatalog(
+  database: PGlite,
+  store: TranscriptObjectStore,
+  hooks: {
+    /** Runs once before the next write transaction opens. */
+    beforeWriteTransaction?: (() => Promise<void>) | undefined;
+    /** Runs once after the next query whose text contains the fragment. */
+    afterQuery?: { sqlFragment: string; run: () => Promise<void> } | undefined;
+  },
+  now?: () => Date,
+) {
+  const inner = asCloudDatabase(database);
+  const racing: CloudDatabase = {
+    ...inner,
+    query: (async (sql: string, values?: readonly unknown[]) => {
+      const result = await inner.query(sql, values);
+      const pending = hooks.afterQuery;
+      if (pending && sql.includes(pending.sqlFragment)) {
+        hooks.afterQuery = undefined;
+        await pending.run();
+      }
+      return result;
+    }) as CloudDatabase["query"],
+    transaction: async (action, options) => {
+      const pending = hooks.beforeWriteTransaction;
+      if (pending && !options?.repeatableRead) {
+        hooks.beforeWriteTransaction = undefined;
+        await pending();
+      }
+      return inner.transaction(action, options);
+    },
+  };
+  return new SharedProjectCatalog(racing, store, now);
+}
+
 describe("clip range revisions", () => {
   type FixtureClipInput = ReturnType<typeof clipCandidateFixtureInput>;
 
@@ -11702,10 +11746,8 @@ describe("clip range revisions", () => {
 
   async function revisionFixture() {
     const database = await createCatalogTestDatabase();
-    const catalog = new SharedProjectCatalog(
-      database,
-      new MemoryTranscriptObjectStore(),
-    );
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
     const owner = fixtureActor("revision-owner");
     await catalog.registerUser(owner, "Revision owner", "revision_owner");
     const project = await catalog.createProject(owner, {
@@ -11713,8 +11755,116 @@ describe("clip range revisions", () => {
     });
     const input = clipCandidateFixtureInput("range-revision");
     const clip = await catalog.createClipCandidate(owner, project.id, input);
-    return { database, catalog, owner, project, input, clip };
+    return { database, store, catalog, owner, project, input, clip };
   }
+
+  const widerRange = (input: FixtureClipInput, text: string) =>
+    revisedRange(
+      input,
+      {
+        transcriptStartMs: 2_000,
+        transcriptEndMs: 4_000,
+        exportStartMs: 1_500,
+        exportEndMs: 4_500,
+      },
+      text,
+    );
+
+  it("re-checks write access inside the save transaction", async () => {
+    const { database, store, catalog, owner, project, input, clip } =
+      await revisionFixture();
+    const writer = fixtureActor("revision-racing-writer");
+    await catalog.registerUser(writer, "Racing writer", "racing_writer");
+    await catalog.addMember(owner, project.id, writer.userId, "researcher");
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(database, store, hooks);
+    // The editor passes the early authorization, then the owner removes them
+    // before the save transaction opens.
+    hooks.beforeWriteTransaction = async () => {
+      const membership = await database.query<{ version: number }>(
+        "SELECT version FROM project_members WHERE project_id = $1 AND user_id = $2",
+        [project.id, writer.userId],
+      );
+      await catalog.removeMember(
+        owner,
+        project.id,
+        writer.userId,
+        membership.rows[0]!.version,
+      );
+    };
+    await expect(
+      racing.reviseClipRange(writer, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...widerRange(input, "Saved after losing access"),
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(hooks.beforeWriteTransaction).toBeUndefined();
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
+    const archived = await database.query(
+      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+      [clip.id],
+    );
+    expect(archived.rows).toHaveLength(0);
+
+    // A downgrade to viewer in the same gap is refused the same way.
+    const demoted = fixtureActor("revision-racing-demoted");
+    await catalog.registerUser(demoted, "Racing demoted", "racing_demoted");
+    await catalog.addMember(owner, project.id, demoted.userId, "researcher");
+    hooks.beforeWriteTransaction = async () => {
+      await database.query(
+        "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+        [project.id, demoted.userId],
+      );
+    };
+    await expect(
+      racing.reviseClipRange(demoted, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...widerRange(input, "Saved after losing write"),
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
+  });
+
+  it("returns one consistent revision when a save lands between the clip and evidence reads", async () => {
+    const { database, store, catalog, owner, project, input, clip } =
+      await revisionFixture();
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(database, store, hooks);
+    let reachedRowRead!: () => void;
+    const rowReadDone = new Promise<void>((resolve) => {
+      reachedRowRead = resolve;
+    });
+    hooks.afterQuery = {
+      sqlFragment: "FROM clip_candidates c",
+      run: async () => {
+        // Pause the reader right after its clip-row read. The save is started
+        // by the test body, outside this transaction context: with the reads
+        // inside one snapshot it waits for the reader; with separate reads it
+        // would commit in the middle of them.
+        reachedRowRead();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      },
+    };
+    const reading = racing.getClipCandidate(owner, project.id, clip.id);
+    await rowReadDone;
+    const concurrentSave = catalog.reviseClipRange(owner, project.id, clip.id, {
+      expectedVersion: clip.version,
+      ...widerRange(input, "Newer revision text"),
+    });
+    const read = await reading;
+    await concurrentSave;
+    expect(read.version).toBe(clip.version);
+    expect(read.rangeRevision).toBe(1);
+    expect(read.selection).toEqual(clip.selection);
+    expect(read.languageEvidence).toEqual(clip.languageEvidence);
+    expect(read.englishText).toBe(clip.englishText);
+    const after = await catalog.getClipCandidate(owner, project.id, clip.id);
+    expect(after).toMatchObject({ version: 2, rangeRevision: 2 });
+  });
 
   it("saves an overlapping and then a disjoint range under one stable clip id", async () => {
     const { database, catalog, owner, project, input, clip } =
@@ -11982,6 +12132,167 @@ describe("clip range revisions", () => {
     await expect(
       fixture.catalog.getClipCandidate(fixture.owner, projectId, clip.id),
     ).resolves.toEqual(clip);
+  });
+
+  it("refuses a save while the export is queued or processing, whichever state it is in", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const clip = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const selection = clip.selection as Extract<
+      ClipCandidate["selection"],
+      { trackId: string }
+    >;
+    const attempt = () =>
+      fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+        expectedVersion: clip.version,
+        selection: { ...selection, exportEndMs: selection.exportEndMs + 500 },
+        languageEvidence: clip.languageEvidence as ClipLanguageEvidenceV2,
+      });
+    for (const state of ["queued", "processing"] as const) {
+      await fixture.database.query(
+        "UPDATE clip_candidates SET export_status = $2 WHERE id = $1",
+        [clipId, state],
+      );
+      await expect(attempt()).rejects.toBeInstanceOf(CatalogConflictError);
+      const stored = await fixture.database.query<{
+        version: number;
+        range_revision: number;
+      }>("SELECT version, range_revision FROM clip_candidates WHERE id = $1", [
+        clipId,
+      ]);
+      expect(stored.rows[0]).toMatchObject({
+        version: clip.version,
+        range_revision: 1,
+      });
+    }
+  });
+
+  it("builds a new export from the range under the clip lock, not an earlier read", async () => {
+    const { database, store, catalog, owner, project, input, clip } =
+      await revisionFixture();
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(database, store, hooks);
+    let revised: ClipCandidate | undefined;
+    hooks.beforeWriteTransaction = async () => {
+      revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...widerRange(input, "Saved while the export was being requested"),
+      });
+    };
+    const exported = await racing.createClipExport(owner, project.id, clip.id, {
+      idempotencyKey: "export-while-revising",
+      sourceLanguageClass: "confirmed_english",
+      sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+      preset: {
+        presetVersion: 1,
+        name: "MP4",
+        settings: {
+          container: "mp4",
+          videoCodec: "h264",
+          videoRateControl: { mode: "crf", value: 20 },
+          maxWidth: 1_920,
+          frameRate: "source",
+          audioCodec: "aac",
+          audioKilobitsPerSecond: 192,
+          omitSubtitleFilesForConfirmedEnglish: false,
+          embedEnglishSubtitleTrack: false,
+        },
+      },
+    });
+    expect(revised).toBeDefined();
+    expect(exported.selection).toEqual(revised!.selection);
+    expect(exported.selection).not.toEqual(clip.selection);
+    const queuedJob = await database.query<{ payload: { selection: unknown } }>(
+      `SELECT j.payload FROM export_requests er JOIN jobs j ON j.id = er.job_id
+       WHERE er.id = $1`,
+      [exported.id],
+    );
+    expect(queuedJob.rows[0]!.payload.selection).toEqual(revised!.selection);
+  });
+
+  it("does not re-export an earlier version under a range saved after the guard", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const originalSelection = before.selection as Extract<
+      ClipCandidate["selection"],
+      { trackId: string }
+    >;
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(
+      fixture.database,
+      new MemoryTranscriptObjectStore(),
+      hooks,
+      () => clock.now,
+    );
+    hooks.beforeWriteTransaction = async () => {
+      await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+        expectedVersion: before.version,
+        selection: {
+          ...originalSelection,
+          transcriptStartMs: 500,
+          transcriptEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+        },
+        languageEvidence: before.languageEvidence as ClipLanguageEvidenceV2,
+      });
+    };
+    await expect(
+      racing.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: "reexport-racing-revision",
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      ),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    expect(hooks.beforeWriteTransaction).toBeUndefined();
+    const requests = await fixture.database.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM export_requests WHERE clip_id = $1",
+      [clipId],
+    );
+    expect(requests.rows[0]!.n).toBe("1");
+    const stored = await fixture.database.query<{ export_status: string }>(
+      "SELECT export_status FROM clip_candidates WHERE id = $1",
+      [clipId],
+    );
+    expect(stored.rows[0]!.export_status).toBe("complete");
   });
 
   it("keeps a frozen authoring snapshot and verified export tied to the original range", async () => {
