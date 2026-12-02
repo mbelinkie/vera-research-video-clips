@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AudioSpeechTranscriptSchema,
+  MaxSpeechWavBytes,
   type AudioSpeechTranscript,
 } from "@research-video/contracts";
 import { decodeAudio, monoPcmWave } from "./library-audio-media.ts";
@@ -46,7 +47,12 @@ export function createLibraryAudioTranscriber(options: {
       );
     active = true;
     try {
-      const { pcm } = await decodeAudio(bytes, 16_000, options.ffmpeg);
+      const { pcm } = await decodeAudio(
+        bytes,
+        16_000,
+        options.ffmpeg,
+        MaxSpeechWavBytes,
+      );
       signal?.throwIfAborted();
       const folder = await mkdtemp(join(tmpdir(), "research-audio-"));
       try {

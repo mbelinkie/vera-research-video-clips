@@ -22,6 +22,7 @@ import type {
 import {
   extractReferenceSpeech,
   SpeechDurationMessage,
+  SpeechSizeMessage,
   probeReferenceImage,
   probeReferenceVideo,
   renderReferenceImage,
@@ -597,7 +598,9 @@ export function registerLocalFileRoutes(
               tools,
               duration,
               signal,
-            ).catch(() => {
+            ).catch((error: unknown) => {
+              if (error instanceof Error && error.message === SpeechSizeMessage)
+                throw fileError(422, SpeechSizeMessage);
               throw fileError(
                 422,
                 "Could not read the video's speech track. Check its audio and local FFmpeg setup.",

@@ -5,8 +5,8 @@ import {
   LocalFileThumbnailUploadMaxBytes,
   LocalFileVideoPreviewLimitMs,
   LocalFileVideoPreviewMaxBytes,
-  MaxAudioBytes,
   MaxAudioDurationMs,
+  MaxSpeechWavBytes,
 } from "@research-video/contracts";
 import { z } from "zod";
 import { readImageExifOrientation } from "./image-exif-orientation.ts";
@@ -371,6 +371,9 @@ export async function verifyReferencePreview(
 export const SpeechDurationMessage =
   "Local speech transcription supports recordings up to 30 minutes.";
 
+export const SpeechSizeMessage =
+  "The extracted speech audio is too large to transcribe. Use a recording of 30 minutes or less.";
+
 export async function extractReferenceSpeech(
   fd: number,
   tools: Tools,
@@ -408,7 +411,7 @@ export async function extractReferenceSpeech(
         "-c:a",
         "pcm_s16le",
         "-ar",
-        "8000",
+        "16000",
         "-ac",
         "1",
         path,
@@ -420,6 +423,8 @@ export async function extractReferenceSpeech(
         ...(signal && { signal }),
       },
     );
-    return readOutput(path, MaxAudioBytes);
+    const { size } = await stat(path);
+    if (size > MaxSpeechWavBytes) throw new Error(SpeechSizeMessage);
+    return readOutput(path, MaxSpeechWavBytes);
   });
 }
