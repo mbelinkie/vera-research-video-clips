@@ -12152,6 +12152,7 @@ describe("clip range revisions", () => {
         exportEndMs: third.selection.exportEndMs,
       },
     ]);
+    expect(history.currentClipVersion).toBe(3);
     expect(history.revisions[0]).toMatchObject({
       englishText: clip.englishText,
       languageEvidence: clip.languageEvidence,

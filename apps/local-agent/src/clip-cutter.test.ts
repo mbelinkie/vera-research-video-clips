@@ -993,6 +993,7 @@ describe("saved range revisions of a logged clip", () => {
           },
         },
       ],
+      currentClipVersion: revised.version,
       fetchedAt: revised.updatedAt,
     });
   }
@@ -1058,7 +1059,7 @@ describe("saved range revisions of a logged clip", () => {
       });
       expect((await lookup(pin.clipVersion)).json()).toEqual({
         state: "unavailable",
-        reason: "pin_unresolved",
+        reason: "unknown_version",
       });
 
       // The pinned cut's bytes were replaced after verification.
@@ -1070,6 +1071,77 @@ describe("saved range revisions of a logged clip", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("never resolves a pin to current media unless the version exists", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    await cutLoggedClips(f.request, f.deps);
+    const base = {
+      clipId: original.id,
+      projectId: original.projectId,
+      video: original.video,
+      createdBy: original.createdBy,
+      createdAt: original.createdAt,
+      selection: original.selection,
+      languageEvidence: {
+        schemaVersion: 3,
+        state: "unavailable",
+        reason: "transcript_unavailable",
+      },
+    };
+    // Three saved ranges; the clip is at version 3.
+    const history = ClipRangeRevisionListSchema.parse({
+      projectId: original.projectId,
+      clipId: original.id,
+      revisions: [
+        {
+          ...base,
+          rangeRevision: 1,
+          firstClipVersion: 1,
+          lastClipVersion: 1,
+          current: false,
+          supersededBy: original.createdBy,
+          supersededAt: original.updatedAt,
+        },
+        {
+          ...base,
+          rangeRevision: 2,
+          firstClipVersion: 2,
+          lastClipVersion: 2,
+          current: false,
+          supersededBy: original.createdBy,
+          supersededAt: original.updatedAt,
+        },
+        { ...base, rangeRevision: 3, firstClipVersion: 3, current: true },
+      ],
+      currentClipVersion: 3,
+      fetchedAt: original.updatedAt,
+    });
+    const lookup = (clipVersion: number) =>
+      locatePinnedClipCut(
+        {
+          projectId: original.projectId,
+          clipId: original.id,
+          clipVersion,
+          authorization: "Bearer pin-test",
+        },
+        {
+          revisions: { getAuthorizedRangeRevisions: async () => history },
+          exportDirectory: f.exportDirectory,
+        },
+      );
+    const unknown = { state: "unavailable", reason: "unknown_version" };
+    await expect(lookup(999)).resolves.toEqual(unknown);
+    await expect(lookup(4)).resolves.toEqual(unknown);
+    await expect(lookup(0)).resolves.toEqual(unknown);
+    await expect(lookup(-1)).resolves.toEqual(unknown);
+    // Version 3 is the current revision (revision 3), which was never cut;
+    // revision 1's media is not offered for it.
+    await expect(lookup(3)).resolves.toEqual({
+      state: "unavailable",
+      reason: "not_cut",
+    });
   });
 
   it("does not look up a pin the catalog refuses to the caller", async () => {

@@ -4421,6 +4421,7 @@ export class SharedProjectCatalog {
           projectId,
           clipId,
           revisions,
+          currentClipVersion: Number(currentRow.version),
           fetchedAt: this.now().toISOString(),
         });
       },

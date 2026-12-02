@@ -815,7 +815,7 @@ export interface ClipRevisionCatalogReader {
 }
 
 export type PinnedClipCutLookup =
-  VerifiedClipCutLookup | { state: "unavailable"; reason: "pin_unresolved" };
+  VerifiedClipCutLookup | { state: "unavailable"; reason: "unknown_version" };
 
 /**
  * The verified cut for the saved range a pin names. A pin is a clip version
@@ -844,13 +844,22 @@ export async function locatePinnedClipCut(
   ) {
     throw new Error("Authenticated clip identity does not match.");
   }
+  // A pin outside 1..currentClipVersion names a version that never existed. It
+  // never resolves to the current media.
+  if (
+    !Number.isSafeInteger(input.clipVersion) ||
+    input.clipVersion < 1 ||
+    input.clipVersion > history.currentClipVersion
+  ) {
+    return { state: "unavailable", reason: "unknown_version" };
+  }
   const revision = history.revisions.find(
     (candidate) =>
       candidate.clipId === input.clipId &&
       candidate.firstClipVersion <= input.clipVersion &&
       input.clipVersion <= (candidate.lastClipVersion ?? Infinity),
   );
-  if (!revision) return { state: "unavailable", reason: "pin_unresolved" };
+  if (!revision) return { state: "unavailable", reason: "unknown_version" };
   return locateVerifiedClipCut({
     exportDirectory: deps.exportDirectory,
     clipId: input.clipId,
