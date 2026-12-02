@@ -30,7 +30,7 @@ const ProbeSchema = z.object({
   streams: z.array(
     z.object({
       codec_type: z.string(),
-      codec_name: z.string(),
+      codec_name: z.string().optional(),
       width: z.number().int().positive().optional(),
       height: z.number().int().positive().optional(),
       tags: z.object({ rotate: z.coerce.number().optional() }).optional(),

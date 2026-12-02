@@ -305,7 +305,7 @@ async function rejectVideo(
     [
       ...commonInputArgs(format, inputPath),
       "-map",
-      "0:v:0",
+      "0:V:0",
       "-frames:v",
       "1",
       "-an",

@@ -247,3 +247,53 @@ describe("speech extraction timeline", () => {
     }
   }, 30_000);
 });
+
+describe("QuickTime timecode tracks", () => {
+  it("probes and previews an H.264/AAC .mov that has a timecode data track", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "research-timecode-"));
+    try {
+      const path = join(dir, "timecode.mov");
+      await execFileAsync(tools.ffmpeg, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=160x90:rate=10",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440",
+        "-t",
+        "2",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-timecode",
+        "01:00:00:00",
+        path,
+      ]);
+      const { stdout } = await execFileAsync(tools.ffprobe, [
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type",
+        "-of",
+        "csv=p=0",
+        path,
+      ]);
+      expect(stdout).toContain("data");
+      const info = await withFile(path, (fd) => probeReferenceVideo(fd, tools));
+      expect(info).toMatchObject({ width: 160, height: 90 });
+      const { preview } = await withFile(path, (fd) =>
+        renderReferenceVideo(fd, tools),
+      );
+      expect(preview.length).toBeGreaterThan(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

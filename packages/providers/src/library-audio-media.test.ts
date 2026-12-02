@@ -38,3 +38,66 @@ it("decodes an M4A whose moov atom follows the media data", async () => {
   expect(decoded.durationMs).toBeGreaterThan(119_000);
   expect(decoded.durationMs).toBeLessThan(121_000);
 });
+
+async function make(name: string, args: string[]) {
+  const path = join(dir, name);
+  await execFileAsync(ffmpeg, ["-v", "error", ...args, path]);
+  return readFile(path);
+}
+
+it("accepts an AAC M4A with embedded PNG cover art but refuses a real video track", async () => {
+  const cover = join(dir, "cover.png");
+  await execFileAsync(ffmpeg, [
+    "-v",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "color=c=red:s=64x64",
+    "-frames:v",
+    "1",
+    cover,
+  ]);
+  const withCover = await make("cover.m4a", [
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=440:duration=2",
+    "-i",
+    cover,
+    "-map",
+    "0:a",
+    "-map",
+    "1:v",
+    "-c:a",
+    "aac",
+    "-c:v",
+    "png",
+    "-disposition:v:0",
+    "attached_pic",
+  ]);
+  const decoded = await prepareReferenceAudio(withCover, ffmpeg);
+  expect(decoded.durationMs).toBeGreaterThan(1800);
+
+  const withVideo = await make("video.mp4", [
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=440:duration=2",
+    "-f",
+    "lavfi",
+    "-i",
+    "testsrc2=size=64x64:rate=10",
+    "-t",
+    "2",
+    "-c:a",
+    "aac",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+  ]);
+  await expect(prepareReferenceAudio(withVideo, ffmpeg)).rejects.toThrow(
+    /video/i,
+  );
+});
