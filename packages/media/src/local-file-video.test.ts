@@ -9,6 +9,7 @@ import {
   probeReferenceImage,
   probeReferenceVideo,
   renderReferenceImage,
+  extractReferenceSpeech,
   renderReferenceVideo,
 } from "./local-file-video.ts";
 
@@ -197,4 +198,52 @@ describe("reference file orientation", () => {
     },
     30_000,
   );
+});
+
+describe("speech extraction timeline", () => {
+  it("keeps the audio start offset from the video time origin", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "research-speech-offset-"));
+    try {
+      const path = join(dir, "late-audio.mkv");
+      // Video from 0 s; a loud tone that only begins 2 s into the timeline.
+      await execFileAsync(tools.ffmpeg, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x64:rate=10",
+        "-itsoffset",
+        "2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-t",
+        "4",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        path,
+      ]);
+      const wav = await withFile(path, (fd) =>
+        extractReferenceSpeech(fd, tools, 4000),
+      );
+      const pcm = wav.subarray(wav.indexOf("data") + 8);
+      const rate = wav.readUInt32LE(24);
+      const energy = (fromS: number, toS: number) => {
+        let peak = 0;
+        for (let i = Math.floor(fromS * rate); i < toS * rate; i++)
+          peak = Math.max(peak, Math.abs(pcm.readInt16LE(i * 2)));
+        return peak;
+      };
+      expect(energy(0, 1.8)).toBeLessThan(500);
+      expect(energy(2.1, 3.5)).toBeGreaterThan(3000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

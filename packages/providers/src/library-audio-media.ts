@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   AudioPeakCount,
@@ -125,11 +128,35 @@ export async function decodeAudio(
     );
   }
 
-  if (format.mayContainVideo) await rejectVideo(bytes, format, executable);
+  // MP4/M4A may keep its index (moov) after the media data, so the demuxer
+  // must seek. Give it a private copy of the already verified bytes; stdin
+  // cannot seek. Other containers stream fine.
+  if (format.demuxer === "mp4") {
+    const dir = await mkdtemp(join(tmpdir(), "research-audio-"));
+    try {
+      const path = join(dir, "input.mp4");
+      await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+      return await decodeVerified(bytes, format, sampleRate, executable, path);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  return decodeVerified(bytes, format, sampleRate, executable);
+}
+
+async function decodeVerified(
+  bytes: Buffer,
+  format: AudioFormat,
+  sampleRate: number,
+  executable: string | undefined,
+  inputPath?: string,
+) {
+  if (format.mayContainVideo)
+    await rejectVideo(bytes, format, executable, inputPath);
 
   const result = await runFfmpeg(
     [
-      ...commonInputArgs(format),
+      ...commonInputArgs(format, inputPath),
       "-map",
       "0:a:0",
       "-vn",
@@ -248,9 +275,10 @@ function looksLikeMpegAudio(bytes: Buffer): boolean {
   return false;
 }
 
-function commonInputArgs(format: AudioFormat): string[] {
-  // The only permitted input protocol is stdin. In particular, do not let a
-  // container's metadata or an FFmpeg demuxer resolve a URL or local path.
+function commonInputArgs(format: AudioFormat, inputPath?: string): string[] {
+  // The only permitted input is stdin, or the one private file we wrote. Do
+  // not let a container's metadata or an FFmpeg demuxer resolve a URL or any
+  // other local path.
   return [
     "-hide_banner",
     "-nostdin",
@@ -259,11 +287,11 @@ function commonInputArgs(format: AudioFormat): string[] {
     "-loglevel",
     "error",
     "-protocol_whitelist",
-    "pipe",
+    inputPath ? "file" : "pipe",
     "-f",
     format.demuxer,
     "-i",
-    "pipe:0",
+    inputPath ?? "pipe:0",
   ];
 }
 
@@ -271,10 +299,11 @@ async function rejectVideo(
   bytes: Buffer,
   format: AudioFormat,
   executable?: string,
+  inputPath?: string,
 ): Promise<void> {
   const result = await runFfmpeg(
     [
-      ...commonInputArgs(format),
+      ...commonInputArgs(format, inputPath),
       "-map",
       "0:v:0",
       "-frames:v",

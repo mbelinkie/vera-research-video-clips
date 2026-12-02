@@ -426,6 +426,9 @@ export async function extractReferenceSpeech(
         "-dn",
         "-map_metadata",
         "-1",
+        // Pad a late audio start with silence so WAV time equals source time.
+        "-af",
+        "aresample=async=1:first_pts=0",
         "-t",
         String(durationMs / 1000),
         "-c:a",
