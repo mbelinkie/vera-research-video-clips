@@ -428,7 +428,9 @@ import {
   type TranscriptObjectStore,
 } from "@research-video/storage";
 import {
+  deriveTranscriptSelection,
   normalizeManualTimedBilingualImport,
+  normalizeSelectionText,
   transcriptTextForTimeRange,
 } from "@research-video/transcript";
 
@@ -4642,8 +4644,9 @@ export class SharedProjectCatalog {
       }
     }
 
-    // Each evidence snapshot must describe its verified track, and quote
-    // exactly the text that track holds for the selected time range.
+    // The selection is the token (or segment) interval its boundaries name,
+    // exactly. The server derives that interval; the request's times and text
+    // must equal it, and every role quotes the text of the derived interval.
     const roles = [
       { snapshot: evidence.native, transcript: original },
       { snapshot: evidence.english, transcript: english },
@@ -4651,13 +4654,28 @@ export class SharedProjectCatalog {
         ? [{ snapshot: evidence.preferred, transcript: preferred }]
         : []),
     ];
+    const selected = roles.find(
+      ({ transcript }) => transcript.track.id === transcriptSelection.trackId,
+    )?.transcript;
+    if (!selected) throw mismatch();
+    const interval = this.deriveSelectionInterval(
+      selected,
+      transcriptSelection,
+      mismatch,
+      selection.selectionType === "player_time_range"
+        ? {
+            startMs: selection.sourceStartMs,
+            endMs: selection.sourceEndMs,
+          }
+        : undefined,
+    );
     for (const { snapshot, transcript } of roles) {
       let expectedText: string;
       try {
         expectedText = transcriptTextForTimeRange(
           transcript,
-          transcriptSelection.transcriptStartMs,
-          transcriptSelection.transcriptEndMs,
+          interval.startMs,
+          interval.endMs,
         );
       } catch {
         throw mismatch();
@@ -4674,110 +4692,94 @@ export class SharedProjectCatalog {
         throw mismatch();
       }
     }
-
-    const selected = roles.find(
-      ({ transcript }) => transcript.track.id === transcriptSelection.trackId,
-    )?.transcript;
-    if (!selected) throw mismatch();
-    this.assertSelectionMatchesTrack(selected, transcriptSelection, mismatch);
   }
 
   /**
-   * Segment and token boundaries must exist on the track in order, the
-   * selected times must sit on those boundaries, and the quoted selection must
-   * be text the track holds between them.
+   * Derives the interval a selection's boundaries name and requires the
+   * request to state exactly it. With token ids the interval runs from the
+   * first token's start to the last token's end; without them, from the first
+   * segment's start to the last segment's end. A player range's attachment is
+   * additionally clamped to the player's own source bounds, as the client does
+   * when it attaches transcript evidence.
    */
-  private assertSelectionMatchesTrack(
+  private deriveSelectionInterval(
     transcript: NormalizedTranscript,
     selection: TranscriptSelection,
     mismatch: (detail?: string) => Error,
-  ): void {
-    const first = transcript.segments.find(
-      (segment) => segment.id === selection.firstSegmentId,
-    );
-    const last = transcript.segments.find(
-      (segment) => segment.id === selection.lastSegmentId,
-    );
-    if (!first || !last || first.ordinal > last.ordinal) throw mismatch();
-    const segmentOrdinals = new Map(
-      transcript.segments.map((segment) => [segment.id, segment.ordinal]),
-    );
-    const tokenById = new Map(transcript.tokens.map((t) => [t.id, t]));
-    const boundaryToken = (id: string | undefined) => {
-      if (id === undefined) return undefined;
-      const token = tokenById.get(id);
-      const ordinal = token ? segmentOrdinals.get(token.segmentId) : undefined;
-      if (
-        !token ||
-        ordinal === undefined ||
-        ordinal < first.ordinal ||
-        ordinal > last.ordinal
-      ) {
-        throw mismatch();
-      }
-      return { token, segmentOrdinal: ordinal };
-    };
+    clamp?: { startMs: number; endMs: number },
+  ): { startMs: number; endMs: number } {
     if (
       (selection.firstTokenId === undefined) !==
       (selection.lastTokenId === undefined)
     ) {
       throw mismatch();
     }
-    const firstToken = boundaryToken(selection.firstTokenId);
-    const lastToken = boundaryToken(selection.lastTokenId);
+    let derived: TranscriptSelection;
+    try {
+      derived = deriveTranscriptSelection({
+        transcript,
+        anchor: {
+          segmentId: selection.firstSegmentId,
+          ...(selection.firstTokenId
+            ? { tokenId: selection.firstTokenId }
+            : {}),
+        },
+        focus: {
+          segmentId: selection.lastSegmentId,
+          ...(selection.lastTokenId ? { tokenId: selection.lastTokenId } : {}),
+        },
+      });
+    } catch {
+      throw mismatch();
+    }
+    // The boundaries must be given first to last, as the interval derives.
     if (
-      firstToken &&
-      lastToken &&
-      (firstToken.segmentOrdinal > lastToken.segmentOrdinal ||
-        (firstToken.segmentOrdinal === lastToken.segmentOrdinal &&
-          firstToken.token.ordinal > lastToken.token.ordinal))
+      derived.firstSegmentId !== selection.firstSegmentId ||
+      derived.lastSegmentId !== selection.lastSegmentId ||
+      derived.firstTokenId !== selection.firstTokenId ||
+      derived.lastTokenId !== selection.lastTokenId
     ) {
       throw mismatch();
     }
-    // The selected start sits on the first boundary (its segment, or its
-    // token when one is named) and the end on the last.
-    const span = (
-      segment: { startMs: number; endMs: number },
-      token:
-        | { startMs?: number | undefined; endMs?: number | undefined }
-        | undefined,
-    ) => ({
-      from: Math.min(segment.startMs, token?.startMs ?? segment.startMs),
-      to: Math.max(segment.endMs, token?.endMs ?? segment.endMs),
-    });
-    const startSpan = span(first, firstToken?.token);
-    const endSpan = span(last, lastToken?.token);
+    const startMs = clamp
+      ? Math.max(clamp.startMs, derived.transcriptStartMs)
+      : derived.transcriptStartMs;
+    const endMs = clamp
+      ? Math.min(clamp.endMs, derived.transcriptEndMs)
+      : derived.transcriptEndMs;
     if (
-      selection.transcriptStartMs < startSpan.from ||
-      selection.transcriptStartMs > startSpan.to ||
-      selection.transcriptEndMs < endSpan.from ||
-      selection.transcriptEndMs > endSpan.to
+      selection.transcriptStartMs !== startMs ||
+      selection.transcriptEndMs !== endMs ||
+      normalizeSelectionText(selection.text) !==
+        normalizeSelectionText(derived.text)
     ) {
-      throw mismatch();
+      // An attachment skips untimed tokens when it quotes its text.
+      const timedOnly =
+        clamp && selection.firstTokenId
+          ? normalizeSelectionText(
+              transcript.tokens
+                .filter(
+                  (token) =>
+                    token.startMs !== undefined &&
+                    token.endMs !== undefined &&
+                    token.endMs > startMs &&
+                    token.startMs < endMs,
+                )
+                .toSorted((left, right) => left.startMs! - right.startMs!)
+                .map((token) => token.text)
+                .join(" "),
+            )
+          : undefined;
+      if (
+        selection.transcriptStartMs !== startMs ||
+        selection.transcriptEndMs !== endMs ||
+        timedOnly === undefined ||
+        normalizeSelectionText(selection.text) !== timedOnly
+      ) {
+        throw mismatch();
+      }
     }
-    const squash = (text: string) => text.replace(/\s+/g, " ").trim();
-    const inRange = transcript.segments
-      .filter(
-        (segment) =>
-          segment.ordinal >= first.ordinal && segment.ordinal <= last.ordinal,
-      )
-      .toSorted((left, right) => left.ordinal - right.ordinal);
-    const tokens = inRange.flatMap((segment) =>
-      transcript.tokens
-        .filter((token) => token.segmentId === segment.id)
-        .toSorted((left, right) => left.ordinal - right.ordinal),
-    );
-    const held = [
-      inRange.map((segment) => segment.text),
-      tokens.map((token) => token.text),
-      tokens
-        .filter(
-          (token) => token.startMs !== undefined && token.endMs !== undefined,
-        )
-        .map((token) => token.text),
-    ].map((parts) => squash(parts.join(" ")));
-    const quoted = squash(selection.text);
-    if (!held.some((text) => text.includes(quoted))) throw mismatch();
+    return { startMs, endMs };
   }
 
   async listClipComments(

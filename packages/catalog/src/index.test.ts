@@ -12315,7 +12315,8 @@ describe("clip range revisions", () => {
    * published French derived translation, plus a clip logged on the French
    * (preferred-language) track by a user who prefers French.
    */
-  async function publishedSourceFixture() {
+  async function publishedSourceFixture(options: { cue?: boolean } = {}) {
+    const precision = options.cue ? ("cue" as const) : ("word" as const);
     const database = await createCatalogTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
@@ -12356,21 +12357,23 @@ describe("clip range revisions", () => {
         endMs: ordinal * 2_000 + 2_000,
         text,
       }));
-      const tokens = segments.flatMap((segment) => {
-        const words = segment.text.split(" ");
-        const step = Math.floor(2_000 / words.length);
-        return words.map((word, ordinal) => ({
-          id: randomUUID(),
-          segmentId: segment.id,
-          ordinal,
-          text: word,
-          startMs: segment.startMs + ordinal * step,
-          endMs:
-            ordinal === words.length - 1
-              ? segment.endMs
-              : segment.startMs + (ordinal + 1) * step,
-        }));
-      });
+      const tokens = options.cue
+        ? []
+        : segments.flatMap((segment) => {
+            const words = segment.text.split(" ");
+            const step = Math.floor(2_000 / words.length);
+            return words.map((word, ordinal) => ({
+              id: randomUUID(),
+              segmentId: segment.id,
+              ordinal,
+              text: word,
+              startMs: segment.startMs + ordinal * step,
+              endMs:
+                ordinal === words.length - 1
+                  ? segment.endMs
+                  : segment.startMs + (ordinal + 1) * step,
+            }));
+          });
       return {
         track: {
           id: trackId,
@@ -12379,7 +12382,7 @@ describe("clip range revisions", () => {
           kind: language === "es" ? "original" : "english",
           source: language === "es" ? "generated" : "translated",
           provider: "fixture",
-          timingPrecision: "word",
+          timingPrecision: precision,
           schemaVersion: 1,
           contentSha256: createHash("sha256").update(trackId).digest("hex"),
           version: 1,
@@ -12430,7 +12433,7 @@ describe("clip range revisions", () => {
       version: 1,
       sourceLanguage: "es",
       targetLanguage: "en",
-      timingPrecision: "word",
+      timingPrecision: precision,
       provider: "fixture",
       normalizationSchemaVersion: 1,
       jobId: randomUUID(),
@@ -12445,7 +12448,7 @@ describe("clip range revisions", () => {
           source_language, target_language, timing_precision,
           manifest_object_key, manifest_object_version_id, manifest_sha256,
           finalized_at)
-       VALUES ($1, $2, $3, $4, 1, 1, 'es', 'en', 'word', $5, $6, $7, now())`,
+       VALUES ($1, $2, $3, $4, 1, 1, 'es', 'en', $8, $5, $6, $7, now())`,
       [
         transcriptVersionId,
         project.id,
@@ -12454,6 +12457,7 @@ describe("clip range revisions", () => {
         manifestArtifact.objectKey,
         manifestArtifact.objectVersionId,
         manifestArtifact.sha256,
+        precision,
       ],
     );
     for (const [type, artifact] of [
@@ -12511,7 +12515,9 @@ describe("clip range revisions", () => {
         );
         return {
           segmentId: segment.id,
-          tokenId: (last ? tokens.at(-1)! : tokens[0]!).id,
+          ...(tokens.length
+            ? { tokenId: (last ? tokens.at(-1)! : tokens[0]!).id }
+            : {}),
         };
       };
       const selection = deriveTranscriptSelection({
@@ -12716,6 +12722,129 @@ describe("clip range revisions", () => {
         english: { text: "This is a test Goodbye for now" },
         native: { text: "Esto es una prueba Adios por ahora" },
       },
+    });
+  });
+
+  it("accepts only the exact token interval the selection names", async () => {
+    const { database, catalog, owner, project, clip, tracks } =
+      await publishedSourceFixture();
+    const french = tracks.french;
+    const words = french.tokens.filter(
+      (token) => token.segmentId === french.segments[1]!.id,
+    );
+    const interval = (first: number, last: number) => {
+      const selection = deriveTranscriptSelection({
+        transcript: french,
+        anchor: {
+          segmentId: french.segments[1]!.id,
+          tokenId: words[first]!.id,
+        },
+        focus: { segmentId: french.segments[1]!.id, tokenId: words[last]!.id },
+        paddingAfterMs: 300,
+        sourceDurationMs: 60_000,
+      });
+      const languageEvidence = buildClipLanguageEvidence({
+        original: tracks.original,
+        english: tracks.english,
+        preferred: french,
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      });
+      return { selection, languageEvidence };
+    };
+    const attempt = (range: {
+      selection: ClipCandidate["selection"];
+      languageEvidence: ClipLanguageEvidenceV2;
+    }) =>
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...range,
+      });
+    const exact = interval(1, 2);
+    expect(exact.selection.text).toBe("est un");
+
+    // The last token's id with the first token's text.
+    const lastWord = interval(3, 3);
+    await expect(
+      attempt({
+        ...lastWord,
+        selection: { ...lastWord.selection, text: "Ceci" },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // One millisecond outside the derived interval, at either end.
+    await expect(
+      attempt({
+        ...exact,
+        selection: {
+          ...exact.selection,
+          transcriptStartMs: exact.selection.transcriptStartMs - 1,
+          exportStartMs: exact.selection.exportStartMs - 1,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      attempt({
+        ...exact,
+        selection: {
+          ...exact.selection,
+          transcriptEndMs: exact.selection.transcriptEndMs + 1,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // Role text taken from a wider interval than the derived one.
+    const wider = buildClipLanguageEvidence({
+      original: tracks.original,
+      english: tracks.english,
+      preferred: french,
+      startMs: exact.selection.transcriptStartMs,
+      endMs: french.segments[2]!.endMs,
+    });
+    await expect(
+      attempt({ selection: exact.selection, languageEvidence: wider }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
+    const archived = await database.query(
+      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+      [clip.id],
+    );
+    expect(archived.rows).toHaveLength(0);
+
+    await expect(attempt(exact)).resolves.toMatchObject({
+      rangeRevision: 2,
+      selection: { text: "est un" },
+    });
+  });
+
+  it("accepts only the exact segment interval when the track has cue timing", async () => {
+    const { catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture({ cue: true });
+    const exact = rangeOver(tracks.french, 1, 2);
+    expect(exact.selection.firstTokenId).toBeUndefined();
+    const attempt = (selection: ClipCandidate["selection"]) =>
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        selection,
+        languageEvidence: exact.languageEvidence,
+      });
+    await expect(
+      attempt({
+        ...exact.selection,
+        transcriptStartMs: exact.selection.transcriptStartMs + 1,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      attempt({
+        ...exact.selection,
+        transcriptEndMs: exact.selection.transcriptEndMs - 1,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      attempt({ ...exact.selection, text: "Ceci est un test" }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(attempt(exact.selection)).resolves.toMatchObject({
+      rangeRevision: 2,
     });
   });
 
