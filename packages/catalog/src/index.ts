@@ -4495,9 +4495,8 @@ export class SharedProjectCatalog {
    * against the source's known duration. Transcript evidence is checked against
    * the verified published tracks: track identity and version, segment and
    * token order, timestamps, the quoted text, and the authorized derived
-   * translation for a preferred language. Without a published transcript the
-   * only binding to the source is the evidence the clip was logged with, so
-   * evidence is accepted only when it names those same tracks.
+   * translation for a preferred language. Without a published transcript,
+   * transcript evidence is rejected.
    */
   private async assertRevisionMatchesSource(
     actor: AuthenticatedActor,
@@ -4549,33 +4548,10 @@ export class SharedProjectCatalog {
       [projectId, catalogVideoId],
     );
     const activeVersionId = active.rows[0]?.active_transcript_version_id;
-    if (!activeVersionId) {
-      // Nothing is published to check the tracks against, so the only binding
-      // to this source is the evidence the clip was logged with. A clip logged
-      // without transcript evidence has none, and arbitrary track ids cannot
-      // be accepted for it.
-      const prior =
-        current.languageEvidence && "schemaVersion" in current.languageEvidence
-          ? current.languageEvidence.schemaVersion === 2
-            ? current.languageEvidence
-            : undefined
-          : undefined;
-      const sameTrack = (
-        next: { trackId: string; trackVersion: number } | undefined,
-        previous: { trackId: string; trackVersion: number } | undefined,
-      ) =>
-        next?.trackId === previous?.trackId &&
-        next?.trackVersion === previous?.trackVersion;
-      if (
-        !prior ||
-        !sameTrack(evidence.native, prior.native) ||
-        !sameTrack(evidence.english, prior.english) ||
-        !sameTrack(evidence.preferred, prior.preferred)
-      ) {
-        throw mismatch();
-      }
-      return;
-    }
+    // Transcript evidence is checked only against the published transcript.
+    // With none published there is nothing to bind it to this source, so it is
+    // rejected; the evidence the clip was logged with is not a substitute.
+    if (!activeVersionId) throw mismatch();
 
     const { manifest } = await this.loadTranscriptBundleByVersion(
       projectId,
@@ -5545,7 +5521,10 @@ export class SharedProjectCatalog {
     // under the lock, never from this earlier read, so a range saved in the
     // gap cannot be queued under the previous range's identity.
     const initialClip = await this.getClipCandidate(actor, projectId, clipId);
-    assertExportable(initialClip);
+    // A re-export is first judged against the range its source version was
+    // exported from, under the lock below, so it answers 409 for an earlier
+    // range even when the current range is not exportable.
+    if (!reexport) assertExportable(initialClip);
     const idempotencyKey = reexport
       ? `clip-reexport:${clipId}:${reexport.artifactVersionId}:${input.idempotencyKey}`
       : `clip-export:${clipId}:${input.idempotencyKey}`;
@@ -5612,8 +5591,6 @@ export class SharedProjectCatalog {
         resolvedRequestId = adoptCompatibleReplay(racedReplay.rows[0]).id;
         return;
       }
-      assertExportable(clip);
-      const clipNoSpeechAttestation = noSpeechAttestationOf(clip);
       if (
         reexport &&
         reexport.selectionFingerprint !== sha256Fingerprint(clip.selection)
@@ -5622,6 +5599,8 @@ export class SharedProjectCatalog {
           "This artifact version was exported from an earlier range of the clip. Export the current range as a new request instead.",
         );
       }
+      assertExportable(clip);
+      const clipNoSpeechAttestation = noSpeechAttestationOf(clip);
       if (
         !reexport &&
         input.requestOrigin === "clip_library" &&

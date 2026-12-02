@@ -11863,8 +11863,16 @@ describe("clip range revisions", () => {
   });
 
   it("returns one consistent revision when a save lands between the clip and evidence reads", async () => {
-    const { database, store, catalog, owner, project, input, clip } =
-      await revisionFixture();
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture();
     const hooks: Parameters<typeof racingCatalog>[2] = {};
     const racing = racingCatalog(database, store, hooks);
     let reachedRowRead!: () => void;
@@ -11886,7 +11894,7 @@ describe("clip range revisions", () => {
     await rowReadDone;
     const concurrentSave = catalog.reviseClipRange(owner, project.id, clip.id, {
       expectedVersion: clip.version,
-      ...widerRange(input, "Newer revision text"),
+      ...rangeOver(tracks.french, 1, 2),
     });
     const read = await reading;
     await concurrentSave;
@@ -11954,8 +11962,16 @@ describe("clip range revisions", () => {
       },
     ];
     for (const reader of readers) {
-      const { database, store, catalog, owner, project, input, clip } =
-        await revisionFixture();
+      const {
+        database,
+        store,
+        catalog,
+        owner,
+        project,
+        clip,
+        tracks,
+        rangeOver,
+      } = await publishedSourceFixture();
       const hooks: Parameters<typeof racingCatalog>[2] = {};
       const racing = racingCatalog(database, store, hooks);
       let reachedRowRead!: () => void;
@@ -11977,7 +11993,7 @@ describe("clip range revisions", () => {
         clip.id,
         {
           expectedVersion: clip.version,
-          ...widerRange(input, "Newer revision text"),
+          ...rangeOver(tracks.french, 1, 2),
         },
       );
       const read = await reading;
@@ -11988,64 +12004,112 @@ describe("clip range revisions", () => {
     }
   });
 
-  it("saves an overlapping and then a disjoint range under one stable clip id", async () => {
+  it("rejects transcript evidence when no transcript is published, even with the logged track ids", async () => {
     const { database, catalog, owner, project, input, clip } =
       await revisionFixture();
+    const reusedTracks = widerRange(
+      input,
+      "Invented quote for an unpublished source",
+    );
+    // The clip's own logged track ids, with invented segment ids and quote.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...reusedTracks,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // The same, attached to a player range.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 2_000,
+          sourceEndMs: 4_000,
+          exportStartMs: 1_500,
+          exportEndMs: 4_500,
+          origin: "manual_player",
+          speechStatus: "speech",
+          transcriptAttachment: {
+            ...reusedTracks.selection,
+            selectionType: "transcript_range",
+          },
+        },
+        languageEvidence: reusedTracks.languageEvidence,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
+    const archived = await database.query(
+      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+      [clip.id],
+    );
+    expect(archived.rows).toHaveLength(0);
+    // A player range with no attachment still saves.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 2_000,
+          sourceEndMs: 4_000,
+          exportStartMs: 1_500,
+          exportEndMs: 4_500,
+          origin: "manual_player",
+          speechStatus: "speech",
+        },
+      }),
+    ).resolves.toMatchObject({ version: 2, rangeRevision: 2 });
+  });
+
+  it("saves successive ranges under one stable clip id", async () => {
+    const { database, catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture();
     expect(clip).toMatchObject({ version: 1, rangeRevision: 1 });
 
-    const overlapping = await catalog.reviseClipRange(
+    const second = rangeOver(tracks.french, 1, 2);
+    const revisedOnce = await catalog.reviseClipRange(
       owner,
       project.id,
       clip.id,
-      {
-        expectedVersion: clip.version,
-        ...revisedRange(
-          input,
-          {
-            transcriptStartMs: 2_000,
-            transcriptEndMs: 4_000,
-            exportStartMs: 1_500,
-            exportEndMs: 4_500,
-          },
-          "Overlapping revised quote",
-        ),
-      },
+      { expectedVersion: clip.version, ...second },
     );
-    expect(overlapping).toMatchObject({
+    expect(revisedOnce).toMatchObject({
       id: clip.id,
       version: 2,
       rangeRevision: 2,
       exportStatus: "not_requested",
       notes: clip.notes,
       tags: clip.tags,
-      englishText: "Overlapping revised quote",
-      selection: { exportStartMs: 1_500, exportEndMs: 4_500 },
+      englishText: "This is a test Goodbye for now",
+      selection: {
+        exportStartMs: second.selection.exportStartMs,
+        exportEndMs: second.selection.exportEndMs,
+      },
       languageEvidence: {
-        english: { text: "Overlapping revised quote" },
+        english: { text: "This is a test Goodbye for now" },
       },
     });
     await expect(
       catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(overlapping);
+    ).resolves.toEqual(revisedOnce);
 
-    const disjoint = await catalog.reviseClipRange(owner, project.id, clip.id, {
-      expectedVersion: overlapping.version,
-      ...revisedRange(
-        input,
-        {
-          transcriptStartMs: 20_000,
-          transcriptEndMs: 22_000,
-          exportStartMs: 19_500,
-          exportEndMs: 22_500,
-        },
-        "Disjoint revised quote",
-      ),
-    });
-    expect(disjoint).toMatchObject({
+    const third = rangeOver(tracks.french, 2, 2);
+    const revisedTwice = await catalog.reviseClipRange(
+      owner,
+      project.id,
+      clip.id,
+      { expectedVersion: revisedOnce.version, ...third },
+    );
+    expect(revisedTwice).toMatchObject({
       id: clip.id,
       version: 3,
       rangeRevision: 3,
-      selection: { exportStartMs: 19_500, exportEndMs: 22_500 },
+      selection: {
+        exportStartMs: third.selection.exportStartMs,
+        exportEndMs: third.selection.exportEndMs,
+      },
     });
 
     const history = await catalog.listClipRangeRevisions(
@@ -12068,34 +12132,34 @@ describe("clip range revisions", () => {
         firstClipVersion: 1,
         lastClipVersion: 1,
         current: false,
-        exportStartMs: 500,
-        exportEndMs: 3_500,
+        exportStartMs: clip.selection.exportStartMs,
+        exportEndMs: clip.selection.exportEndMs,
       },
       {
         rangeRevision: 2,
         firstClipVersion: 2,
         lastClipVersion: 2,
         current: false,
-        exportStartMs: 1_500,
-        exportEndMs: 4_500,
+        exportStartMs: second.selection.exportStartMs,
+        exportEndMs: second.selection.exportEndMs,
       },
       {
         rangeRevision: 3,
         firstClipVersion: 3,
         lastClipVersion: undefined,
         current: true,
-        exportStartMs: 19_500,
-        exportEndMs: 22_500,
+        exportStartMs: third.selection.exportStartMs,
+        exportEndMs: third.selection.exportEndMs,
       },
     ]);
     expect(history.revisions[0]).toMatchObject({
-      englishText: input.selection.text,
-      languageEvidence: { english: { text: input.selection.text } },
+      englishText: clip.englishText,
+      languageEvidence: clip.languageEvidence,
     });
 
     // A save is a range change only: no export job, no extra clip.
     const counts = await database.query<{ jobs: string; clips: string }>(
-      `SELECT (SELECT count(*) FROM jobs WHERE project_id = $1)::text AS jobs,
+      `SELECT (SELECT count(*) FROM export_requests WHERE project_id = $1)::text AS jobs,
               (SELECT count(*) FROM clip_candidates WHERE project_id = $1)::text AS clips`,
       [project.id],
     );
@@ -12109,8 +12173,8 @@ describe("clip range revisions", () => {
   });
 
   it("leaves the current revision unchanged for a stale version, invalid range, foreign evidence, or lost write access", async () => {
-    const { database, catalog, owner, project, input, clip } =
-      await revisionFixture();
+    const { database, catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture();
     const writer = fixtureActor("revision-writer");
     await catalog.registerUser(writer, "Revision writer", "revision_writer");
     await catalog.addMember(owner, project.id, writer.userId, "researcher");
@@ -12121,16 +12185,7 @@ describe("clip range revisions", () => {
     await catalog.registerUser(outsider, "Revision outsider");
     const valid = {
       expectedVersion: clip.version,
-      ...revisedRange(
-        input,
-        {
-          transcriptStartMs: 2_000,
-          transcriptEndMs: 4_000,
-          exportStartMs: 1_500,
-          exportEndMs: 4_500,
-        },
-        "Should never be saved",
-      ),
+      ...rangeOver(tracks.french, 1, 2),
     };
     const unchanged = async () => {
       expect(
@@ -12179,9 +12234,8 @@ describe("clip range revisions", () => {
         selection: { ...valid.selection, trackId: foreignTrackId },
         languageEvidence: {
           ...valid.languageEvidence,
-          native: { ...valid.languageEvidence.native, trackId: foreignTrackId },
-          english: {
-            ...valid.languageEvidence.english,
+          preferred: {
+            ...valid.languageEvidence.preferred!,
             trackId: foreignTrackId,
           },
         },
@@ -12886,20 +12940,32 @@ describe("clip range revisions", () => {
   });
 
   it("builds a new export from the range under the clip lock, not an earlier read", async () => {
-    const { database, store, catalog, owner, project, input, clip } =
-      await revisionFixture();
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture();
     const hooks: Parameters<typeof racingCatalog>[2] = {};
     const racing = racingCatalog(database, store, hooks);
     let revised: ClipCandidate | undefined;
     hooks.beforeWriteTransaction = async () => {
       revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
         expectedVersion: clip.version,
-        ...widerRange(input, "Saved while the export was being requested"),
+        ...rangeOver(tracks.french, 1, 2),
       });
     };
     const exported = await racing.createClipExport(owner, project.id, clip.id, {
       idempotencyKey: "export-while-revising",
-      sourceLanguageClass: "confirmed_english",
+      sourceLanguageClass: "foreign",
+      subtitleTracks: {
+        original: { trackId: tracks.original.track.id, trackVersion: 1 },
+        english: { trackId: tracks.english.track.id, trackVersion: 1 },
+      },
       sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
       preset: {
         presetVersion: 1,
@@ -12969,13 +13035,14 @@ describe("clip range revisions", () => {
       await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
         expectedVersion: before.version,
         selection: {
-          ...originalSelection,
-          transcriptStartMs: 500,
-          transcriptEndMs: 2_500,
+          selectionType: "player_time_range" as const,
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
           exportStartMs: 100,
           exportEndMs: 3_000,
+          origin: "manual_player" as const,
+          speechStatus: "speech" as const,
         },
-        languageEvidence: before.languageEvidence as ClipLanguageEvidenceV2,
       });
     };
     await expect(
@@ -13044,13 +13111,14 @@ describe("clip range revisions", () => {
       {
         expectedVersion: before.version,
         selection: {
-          ...originalSelection,
-          transcriptStartMs: 500,
-          transcriptEndMs: 2_500,
+          selectionType: "player_time_range" as const,
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
           exportStartMs: 100,
           exportEndMs: 3_000,
+          origin: "manual_player" as const,
+          speechStatus: "speech" as const,
         },
-        languageEvidence: before.languageEvidence as ClipLanguageEvidenceV2,
       },
     );
     expect(revised.version).toBe(before.version + 1);
