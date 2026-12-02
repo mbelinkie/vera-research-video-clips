@@ -548,6 +548,72 @@ describe("project keyword scan worker", () => {
     await expect(pending).rejects.toBe(lost);
   });
 
+  it("classifies an HTTP fetch rejection during transcript download", async () => {
+    const value = fixture();
+    const plane = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher: (async () => {
+        throw new TypeError("fetch failed");
+      }) as unknown as typeof fetch,
+    });
+    await expect(
+      plane.download(value.input.transcript.downloads[0]!),
+    ).rejects.toMatchObject({
+      code: "keyword_scan_transcript_download_failed",
+    });
+  });
+
+  it("classifies a rejected HTTP PUT during artifact upload", async () => {
+    const grant: ProjectKeywordScanArtifactUploadGrant = {
+      scanId: randomUUID(),
+      objectKey: "keyword-scans/x/matches.json",
+      uploadUrl: "https://objects.invalid/upload",
+      expiresAt: "2026-08-24T12:01:00.000Z",
+    };
+    const plane = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher: (async () => {
+        throw new TypeError("fetch failed");
+      }) as unknown as typeof fetch,
+    });
+    await expect(
+      plane.upload(grant, new Uint8Array([1])),
+    ).rejects.toMatchObject({ code: "keyword_scan_upload_failed" });
+    const rejecting = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher: (async () =>
+        new Response(null, { status: 403 })) as unknown as typeof fetch,
+    });
+    await expect(
+      rejecting.upload(grant, new Uint8Array([1])),
+    ).rejects.toMatchObject({ code: "keyword_scan_upload_failed" });
+  });
+
+  it("preserves the abort reason when the lease aborts during object fetch", async () => {
+    const value = fixture();
+    const controller = new AbortController();
+    const lost = new Error("lease lost");
+    const plane = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher: ((_input: unknown, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        })) as unknown as typeof fetch,
+    });
+    const pending = plane.download(
+      value.input.transcript.downloads[0]!,
+      controller.signal,
+    );
+    controller.abort(lost);
+    await expect(pending).rejects.toBe(lost);
+  });
+
   it("reports lease loss when a stale worker cannot record its failure", async () => {
     const value = fixture();
     const api = controlPlane({
