@@ -506,6 +506,48 @@ describe("project keyword scan worker", () => {
     );
   });
 
+  it("classifies a download body that fails after 200 OK (issue #119)", async () => {
+    const value = fixture();
+    const target = value.input.transcript.downloads[0]!;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new TypeError("terminated"));
+      },
+    });
+    const plane = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher: (async () =>
+        new Response(body, { status: 200 })) as unknown as typeof fetch,
+    });
+    await expect(plane.download(target)).rejects.toMatchObject({
+      code: "keyword_scan_transcript_download_failed",
+    });
+  });
+
+  it("preserves the abort reason when the body read is aborted", async () => {
+    const value = fixture();
+    const target = value.input.transcript.downloads[0]!;
+    const controller = new AbortController();
+    const lost = new Error("lease lost");
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        controller.signal.addEventListener("abort", () =>
+          stream.error(controller.signal.reason),
+        );
+      },
+    });
+    const plane = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher: (async () =>
+        new Response(body, { status: 200 })) as unknown as typeof fetch,
+    });
+    const pending = plane.download(target, controller.signal);
+    controller.abort(lost);
+    await expect(pending).rejects.toBe(lost);
+  });
+
   it("reports lease loss when a stale worker cannot record its failure", async () => {
     const value = fixture();
     const api = controlPlane({

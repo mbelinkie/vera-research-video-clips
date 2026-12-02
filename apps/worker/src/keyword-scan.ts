@@ -585,7 +585,16 @@ export class HttpProjectKeywordScanControlPlane implements ProjectKeywordScanCon
         { code: "keyword_scan_transcript_download_failed" },
       );
     }
-    return new Uint8Array(await response.arrayBuffer());
+    return new Uint8Array(
+      await response.arrayBuffer().catch((error: unknown) =>
+        rethrowObjectTransportFailure(
+          error,
+          signal,
+          "Transcript artifact download was interrupted while reading the body.",
+          "keyword_scan_transcript_download_failed",
+        ),
+      ),
+    );
   }
 
   private async api(path: string, body: unknown): Promise<unknown> {
