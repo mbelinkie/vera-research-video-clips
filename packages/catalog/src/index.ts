@@ -4381,7 +4381,9 @@ export class SharedProjectCatalog {
           lastClipVersion: Number(row.last_clip_version),
           current: false,
           video: row.video_snapshot as ClipRangeRevision["video"],
-          selection: ClipSelectionSchema.parse(row.selection_snapshot),
+          selection: ClipSelectionSchema.parse(
+            normalizeHistoricalSelection(row.selection_snapshot),
+          ),
           languageEvidence:
             row.language_evidence as ClipRangeRevision["languageEvidence"],
           ...(row.english_text
@@ -5420,7 +5422,9 @@ export class SharedProjectCatalog {
     // so a save cannot slip in between the check and the queued request.
     return this.createClipExportInternal(actor, projectId, clipId, parsed, {
       artifactVersionId,
-      selectionFingerprint: sha256Fingerprint(source.selection),
+      selectionFingerprint: sha256Fingerprint(
+        normalizeHistoricalSelection(source.selection),
+      ),
     });
   }
 
@@ -5461,10 +5465,6 @@ export class SharedProjectCatalog {
     // under the lock, never from this earlier read, so a range saved in the
     // gap cannot be queued under the previous range's identity.
     const initialClip = await this.getClipCandidate(actor, projectId, clipId);
-    // A re-export is first judged against the range its source version was
-    // exported from, under the lock below, so it answers 409 for an earlier
-    // range even when the current range is not exportable.
-    if (!reexport) assertExportable(initialClip);
     const idempotencyKey = reexport
       ? `clip-reexport:${clipId}:${reexport.artifactVersionId}:${input.idempotencyKey}`
       : `clip-export:${clipId}:${input.idempotencyKey}`;
@@ -5502,6 +5502,12 @@ export class SharedProjectCatalog {
       assertExportSourceRightsMatchVideo(input.sourceRights, initialClip.video);
       return adoptCompatibleReplay(existing.rows[0]);
     }
+    // A replay is answered above from what its own request stored, whatever
+    // range the clip holds now. Only a new request is judged against the
+    // current range. A re-export is first judged against the range its source
+    // version was exported from, under the lock below, so it answers 409 for
+    // an earlier range even when the current range is not exportable.
+    if (!reexport) assertExportable(initialClip);
     const requestId = randomUUID();
     let resolvedRequestId: string = requestId;
     const jobId = randomUUID();
@@ -5533,7 +5539,8 @@ export class SharedProjectCatalog {
       }
       if (
         reexport &&
-        reexport.selectionFingerprint !== sha256Fingerprint(clip.selection)
+        reexport.selectionFingerprint !==
+          sha256Fingerprint(normalizeHistoricalSelection(clip.selection))
       ) {
         throw new CatalogConflictError(
           "This artifact version was exported from an earlier range of the clip. Export the current range as a new request instead.",
@@ -18571,6 +18578,39 @@ export class SharedProjectCatalog {
 }
 
 /**
+ * Brings a selection stored before migration 0037 to the shape current code
+ * writes, mirroring that migration's backfill: a missing selectionType is a
+ * transcript_range, unset fields stored as null are dropped, and keys are in
+ * canonical order. Both sides of a "same range?" comparison go through it, so
+ * an old artifact with an unchanged range compares equal and one from an
+ * earlier range does not.
+ */
+export function normalizeHistoricalSelection(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  const top = canonicalizeSelectionFields(value);
+  return top.selectionType === undefined
+    ? canonicalizeSelectionFields({ ...top, selectionType: "transcript_range" })
+    : top;
+}
+
+/** Drops unset (null) fields and puts keys in canonical order, recursively. */
+function canonicalizeSelectionFields(value: object): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, field]) => field !== null && field !== undefined)
+      .map(([key, field]): [string, unknown] => [
+        key,
+        field !== null && typeof field === "object" && !Array.isArray(field)
+          ? canonicalizeSelectionFields(field)
+          : field,
+      ])
+      .toSorted(([left], [right]) => (left < right ? -1 : 1)),
+  );
+}
+
+/**
  * The one display-track rule for logging a clip and for saving a new range:
  * the evidence must carry a preferred role exactly when the requesting user's
  * preference needs one, and the selection must sit on the track that
@@ -19510,7 +19550,9 @@ function mapLoggedExportBatchRows(rows: DbRow[]): LoggedExportBatch {
 }
 
 function mapLoggedExportRequest(row: DbRow): ExportRequest {
-  const selection = ClipSelectionSchema.parse(row.selection_snapshot);
+  const selection = ClipSelectionSchema.parse(
+    normalizeHistoricalSelection(row.selection_snapshot),
+  );
   const noSpeechAttestation =
     selection.selectionType === "player_time_range"
       ? selection.noSpeechAttestation
@@ -19608,7 +19650,9 @@ function mapArtifactVersionSummary(row: DbRow) {
     );
   }
   const packageIdentity = result.artifacts[0]!.packageIdentity;
-  const selection = ClipSelectionSchema.parse(row.selection_snapshot);
+  const selection = ClipSelectionSchema.parse(
+    normalizeHistoricalSelection(row.selection_snapshot),
+  );
   const noSpeechAttestation =
     selection.selectionType === "player_time_range"
       ? selection.noSpeechAttestation

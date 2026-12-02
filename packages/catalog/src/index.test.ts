@@ -13316,6 +13316,217 @@ describe("clip range revisions", () => {
     expect(stored.rows[0]!.export_status).toBe("complete");
   });
 
+  it("replays a completed export's request after the clip's range changed", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const stored = await fixture.database.query<{ idempotency_key: string }>(
+      `SELECT j.idempotency_key FROM export_requests er
+       JOIN jobs j ON j.id = er.job_id WHERE er.id = $1`,
+      [fixture.accepted.request.id],
+    );
+    const idempotencyKey = stored.rows[0]!.idempotency_key.replace(
+      `clip-export:${clipId}:`,
+      "",
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const command = {
+      idempotencyKey,
+      sourceLanguageClass: "confirmed_english" as const,
+      settingsSelection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+    };
+    // The clip moves to a speech range with no attached transcript, which is
+    // not exportable.
+    await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 500,
+        sourceEndMs: 2_500,
+        exportStartMs: 100,
+        exportEndMs: 3_000,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+    });
+    const replayed = await fixture.catalog.createClipExport(
+      fixture.owner,
+      projectId,
+      clipId,
+      command,
+    );
+    expect(replayed.id).toBe(fixture.accepted.request.id);
+    expect(replayed.selection).toEqual(before.selection);
+    // A divergent replay is still a conflict, and a new key still has to
+    // export the current range.
+    await expect(
+      fixture.catalog.createClipExport(fixture.owner, projectId, clipId, {
+        ...command,
+        expectedResolutionFingerprint: "0".repeat(64),
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      fixture.catalog.createClipExport(fixture.owner, projectId, clipId, {
+        ...command,
+        idempotencyKey: "a-new-key",
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    const requests = await fixture.database.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM export_requests WHERE clip_id = $1",
+      [clipId],
+    );
+    expect(requests.rows[0]!.n).toBe("1");
+  });
+
+  it("compares a pre-0037 export's selection after normalizing both sides", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    // History from before 0037: no selectionType, nulls where a field was
+    // unset, keys in no particular order.
+    await fixture.database.exec("SET session_replication_role = replica");
+    await fixture.database.query(
+      `UPDATE export_requests
+       SET selection_snapshot =
+         (SELECT jsonb_object_agg(key, value ORDER BY key DESC)
+            FROM jsonb_each(selection_snapshot) WHERE key <> 'selectionType')
+         || '{"endTiming": null}'::jsonb
+       WHERE id = $1`,
+      [fixture.accepted.request.id],
+    );
+    await fixture.database.exec("SET session_replication_role = origin");
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const reexport = (key: string) =>
+      fixture.catalog.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: key,
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      );
+    // Unchanged range: the old artifact still re-exports.
+    await expect(reexport("legacy-reexport")).resolves.toMatchObject({
+      clipId,
+    });
+  });
+
+  it("answers 409 for a pre-0037 export after the range was saved", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    await fixture.database.exec("SET session_replication_role = replica");
+    await fixture.database.query(
+      `UPDATE export_requests
+       SET selection_snapshot = selection_snapshot - 'selectionType'
+       WHERE id = $1`,
+      [fixture.accepted.request.id],
+    );
+    await fixture.database.exec("SET session_replication_role = origin");
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 500,
+        sourceEndMs: 2_500,
+        exportStartMs: 100,
+        exportEndMs: 3_000,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+    });
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    await expect(
+      fixture.catalog.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: "legacy-reexport-after-save",
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
   it("keeps a frozen authoring snapshot and verified export tied to the original range", async () => {
     const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
     const fixture = await createAcceptedLoggedExportResultFixture(clock);
