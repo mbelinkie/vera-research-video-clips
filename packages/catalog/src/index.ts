@@ -3591,20 +3591,60 @@ export class SharedProjectCatalog {
     });
   }
 
-  async listClipCandidates(
-    actor: AuthenticatedActor,
+  /**
+   * The only reader of a clip's range together with its topics and language
+   * evidence. Everything comes from one read-only repeatable-read snapshot, so
+   * a save committing between the reads can never pair one revision's range
+   * with another revision's evidence. Without ids it returns the project's
+   * newest clips. Missing ids are omitted.
+   */
+  private async readClipSnapshots(
     projectId: string,
+    clipIds?: readonly string[],
   ): Promise<ClipCandidate[]> {
-    await this.authorize(actor, projectId, "read");
+    return this.transaction(
+      async () => {
+        const result = clipIds
+          ? await this.database.query<DbRow>(
+              `${clipCandidateSelect}
+               WHERE c.project_id = $1 AND c.id = ANY($2::uuid[])`,
+              [projectId, [...clipIds]],
+            )
+          : await this.database.query<DbRow>(
+              `${clipCandidateSelect}
+               WHERE c.project_id = $1
+               ORDER BY c.created_at DESC, c.id
+               LIMIT 500`,
+              [projectId],
+            );
+        return this.snapshotClipRows(result.rows);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  /**
+   * Reads one clip inside the caller's already-open write transaction, which
+   * holds the clip lock or is itself the snapshot.
+   */
+  private async readClipCandidate(
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipCandidate> {
     const result = await this.database.query<DbRow>(
       `${clipCandidateSelect}
-       WHERE c.project_id = $1
-       ORDER BY c.created_at DESC, c.id
-       LIMIT 500`,
-      [projectId],
+       WHERE c.project_id = $1 AND c.id = $2`,
+      [projectId, clipId],
     );
+    const [clip] = await this.snapshotClipRows(result.rows);
+    if (!clip) throw new CatalogNotFoundError("Clip candidate not found.");
+    return clip;
+  }
+
+  /** Maps rows read in the caller's repeatable-read transaction. */
+  private async snapshotClipRows(rows: DbRow[]): Promise<ClipCandidate[]> {
     return Promise.all(
-      result.rows.map(async (row) =>
+      rows.map(async (row) =>
         mapClipCandidate(
           row,
           await this.loadClipTags(String(row.id)),
@@ -3612,6 +3652,14 @@ export class SharedProjectCatalog {
         ),
       ),
     );
+  }
+
+  async listClipCandidates(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ClipCandidate[]> {
+    await this.authorize(actor, projectId, "read");
+    return this.readClipSnapshots(projectId);
   }
 
   async listClipLibrary(
@@ -3730,17 +3778,20 @@ export class SharedProjectCatalog {
           ],
         );
         const pageRows = result.rows.slice(0, parsed.limit);
+        const snapshots = new Map(
+          (await this.snapshotClipRows(pageRows)).map((clip) => [
+            clip.id,
+            clip,
+          ]),
+        );
         const entries = await Promise.all(
           pageRows.map(async (row) => {
             const clipId = String(row.id);
-            const [tags, languageEvidence, leaves, history, commentActivity] =
-              await Promise.all([
-                this.loadClipTags(clipId),
-                this.loadClipLanguageEvidence(clipId),
-                this.loadClipLibraryLeaves(projectId, clipId),
-                this.loadClipLibraryHistory(projectId, clipId),
-                this.database.query<DbRow>(
-                  `SELECT count(*)::text AS comment_count,
+            const [leaves, history, commentActivity] = await Promise.all([
+              this.loadClipLibraryLeaves(projectId, clipId),
+              this.loadClipLibraryHistory(projectId, clipId),
+              this.database.query<DbRow>(
+                `SELECT count(*)::text AS comment_count,
                           max(updated_at) AS latest_comment_at,
                           (array_agg(id ORDER BY updated_at DESC, id DESC)
                             FILTER (WHERE deleted_at IS NULL AND
@@ -3748,9 +3799,9 @@ export class SharedProjectCatalog {
                             AS matching_comment_id
                    FROM clip_comments
                    WHERE project_id = $1 AND clip_id = $2`,
-                  [projectId, clipId, normalizedQuery ?? null],
-                ),
-              ]);
+                [projectId, clipId, normalizedQuery ?? null],
+              ),
+            ]);
             const activity = commentActivity.rows[0];
             const matchingComment = activity?.matching_comment_id
               ? await this.database.query<DbRow>(
@@ -3760,7 +3811,7 @@ export class SharedProjectCatalog {
               : undefined;
             const matching = matchingComment?.rows[0];
             return {
-              clip: mapClipCandidate(row, tags, languageEvidence),
+              clip: snapshots.get(clipId)!,
               commentCount: Number(activity?.comment_count ?? 0),
               ...(activity?.latest_comment_at
                 ? { latestCommentAt: iso(activity.latest_comment_at) }
@@ -4012,31 +4063,9 @@ export class SharedProjectCatalog {
     clipId: string,
   ): Promise<ClipCandidate> {
     await this.authorize(actor, projectId, "read");
-    // The clip row, its topics and its language evidence must come from one
-    // snapshot, or a save committing between the reads could pair one
-    // revision's range with another revision's evidence.
-    return this.transaction(() => this.readClipCandidate(projectId, clipId), {
-      repeatableRead: true,
-    });
-  }
-
-  /** Reads one clip with its topics and evidence in the caller's snapshot. */
-  private async readClipCandidate(
-    projectId: string,
-    clipId: string,
-  ): Promise<ClipCandidate> {
-    const result = await this.database.query<DbRow>(
-      `${clipCandidateSelect}
-       WHERE c.project_id = $1 AND c.id = $2`,
-      [projectId, clipId],
-    );
-    const row = result.rows[0];
-    if (!row) throw new CatalogNotFoundError("Clip candidate not found.");
-    return mapClipCandidate(
-      row,
-      await this.loadClipTags(clipId),
-      await this.loadClipLanguageEvidence(clipId),
-    );
+    const [clip] = await this.readClipSnapshots(projectId, [clipId]);
+    if (!clip) throw new CatalogNotFoundError("Clip candidate not found.");
+    return clip;
   }
 
   async updateClipCandidate(
@@ -4364,11 +4393,9 @@ export class SharedProjectCatalog {
            ORDER BY range_revision`,
           [projectId, clipId],
         );
-        const current = mapClipCandidate(
-          currentRow,
-          await this.loadClipTags(clipId),
-          await this.loadClipLanguageEvidence(clipId),
-        );
+        const [current] = await this.snapshotClipRows([currentRow]);
+        if (!current)
+          throw new CatalogNotFoundError("Clip candidate not found.");
         const revisions: ClipRangeRevision[] = archived.rows.map((row) => ({
           clipId,
           projectId,

@@ -11899,6 +11899,95 @@ describe("clip range revisions", () => {
     expect(after).toMatchObject({ version: 2, rangeRevision: 2 });
   });
 
+  it("returns one revision's range with its own evidence from every list reader", async () => {
+    const readers: Array<{
+      name: string;
+      read: (
+        racing: SharedProjectCatalog,
+        owner: AuthenticatedActor,
+        projectId: string,
+        clipId: string,
+      ) => Promise<{ range: unknown; evidence: unknown; revision: number }>;
+    }> = [
+      {
+        name: "listClipCandidates",
+        read: async (racing, owner, projectId, clipId) => {
+          const clip = (await racing.listClipCandidates(owner, projectId)).find(
+            (candidate) => candidate.id === clipId,
+          )!;
+          return {
+            range: clip.selection,
+            evidence: clip.languageEvidence,
+            revision: clip.rangeRevision!,
+          };
+        },
+      },
+      {
+        name: "listClipLibrary",
+        read: async (racing, owner, projectId, clipId) => {
+          const page = await racing.listClipLibrary(owner, projectId, {
+            limit: 50,
+            completed: "any",
+          } as never);
+          const clip = page.entries.find(
+            (entry) => entry.clip.id === clipId,
+          )!.clip;
+          return {
+            range: clip.selection,
+            evidence: clip.languageEvidence,
+            revision: clip.rangeRevision!,
+          };
+        },
+      },
+      {
+        name: "listClipRangeRevisions",
+        read: async (racing, owner, projectId, clipId) => {
+          const current = (
+            await racing.listClipRangeRevisions(owner, projectId, clipId)
+          ).revisions.find((revision) => revision.current)!;
+          return {
+            range: current.selection,
+            evidence: current.languageEvidence,
+            revision: current.rangeRevision,
+          };
+        },
+      },
+    ];
+    for (const reader of readers) {
+      const { database, store, catalog, owner, project, input, clip } =
+        await revisionFixture();
+      const hooks: Parameters<typeof racingCatalog>[2] = {};
+      const racing = racingCatalog(database, store, hooks);
+      let reachedRowRead!: () => void;
+      const rowReadDone = new Promise<void>((resolve) => {
+        reachedRowRead = resolve;
+      });
+      hooks.afterQuery = {
+        sqlFragment: "FROM clip_candidates c",
+        run: async () => {
+          reachedRowRead();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        },
+      };
+      const reading = reader.read(racing, owner, project.id, clip.id);
+      await rowReadDone;
+      const concurrentSave = catalog.reviseClipRange(
+        owner,
+        project.id,
+        clip.id,
+        {
+          expectedVersion: clip.version,
+          ...widerRange(input, "Newer revision text"),
+        },
+      );
+      const read = await reading;
+      await concurrentSave;
+      expect(read.revision, reader.name).toBe(1);
+      expect(read.range, reader.name).toEqual(clip.selection);
+      expect(read.evidence, reader.name).toEqual(clip.languageEvidence);
+    }
+  });
+
   it("saves an overlapping and then a disjoint range under one stable clip id", async () => {
     const { database, catalog, owner, project, input, clip } =
       await revisionFixture();
