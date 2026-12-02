@@ -3393,6 +3393,34 @@ describe("project local processing policy", () => {
       status: "failed",
       priorResult: { scanId: activeClaim.job.id, artifact },
     });
+    const rescheduled = await catalog.scheduleProjectKeywordScan(
+      owner,
+      project.id,
+      video.id,
+    );
+    expect(rescheduled).toMatchObject({
+      status: "queued",
+      scanId: replacementClaim.job.id,
+    });
+    expect(rescheduled.error).toBeUndefined();
+    const retryClaim = await catalog.claimProjectKeywordScan(
+      worker,
+      project.id,
+      { leaseSeconds: 60 },
+    );
+    if (!retryClaim) throw new Error("Expected a retry scan claim.");
+    expect(retryClaim.job.id).toBe(replacementClaim.job.id);
+    expect(retryClaim.attempt).toBe(replacementClaim.attempt + 1);
+    await expect(
+      catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
+    ).resolves.toMatchObject({
+      status: "scanning",
+      scanId: replacementClaim.job.id,
+    });
+    expect(
+      (await catalog.getProjectKeywordScanSummary(owner, project.id, video.id))
+        .error,
+    ).toBeUndefined();
     await expect(
       catalog.getProjectKeywordScanArtifactDownload(
         owner,

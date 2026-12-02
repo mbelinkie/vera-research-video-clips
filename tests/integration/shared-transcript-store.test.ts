@@ -36,6 +36,7 @@ import {
 } from "@research-video/transcript";
 import {
   ClaimingProjectKeywordScanWorker,
+  HttpProjectKeywordScanControlPlane,
   type ProjectKeywordScanControlPlane,
 } from "../../apps/worker/src/keyword-scan.ts";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -803,6 +804,216 @@ describe("shared transcript store", () => {
         scanId,
       ),
     ).rejects.toBeInstanceOf(AuthorizationError);
+  });
+
+  it("records a sanitized download failure over HTTP for a memory-store project without a keyword result (issue #119)", async () => {
+    const cloud = await createCloudFixture();
+    const objectStore = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(cloud, objectStore);
+    const owner = actor("memory-keyword-owner");
+    const worker = actor("memory-keyword-worker");
+    await Promise.all([
+      catalog.registerUser(owner, "Memory keyword owner"),
+      catalog.registerUser(worker, "Memory keyword worker"),
+    ]);
+    const project = await catalog.createProject(owner, {
+      name: "Memory keyword evidence",
+    });
+    await catalog.addMember(owner, project.id, worker.userId, "researcher");
+    const video = await catalog.addVideo(
+      owner,
+      project.id,
+      {
+        youtubeVideoId: "KeywordMemory01",
+        canonicalUrl: "https://www.youtube.com/watch?v=KeywordMemory01",
+        title: "Memory keyword fixture",
+        durationMs: 4_000,
+        sourceLanguage: "en",
+      },
+      { automaticLocalProcessing: false },
+    );
+    const transcriptBytes = new TextEncoder().encode(
+      JSON.stringify(
+        normalizeTranscriptFixture({
+          ...wordFixture,
+          track: { ...wordFixture.track, videoId: video.youtubeVideoId },
+        }),
+      ),
+    );
+    const upload = await catalog.createTranscriptUpload(owner, {
+      projectId: project.id,
+      catalogVideoId: video.id,
+      lineageId: randomUUID(),
+      version: 1,
+      artifactTypes: ["english-normalized"],
+    });
+    const normalizedTarget = upload.targets.find(
+      (target) => target.type === "english-normalized",
+    )!;
+    const normalizedStored = await objectStore.put({
+      key: normalizedTarget.objectKey,
+      bytes: transcriptBytes,
+      contentType: "application/json",
+      sha256: digest(transcriptBytes),
+    });
+    const transcriptVersionId = randomUUID();
+    const manifest: TranscriptManifest = {
+      schemaVersion: 1,
+      id: transcriptVersionId,
+      projectId: project.id,
+      catalogVideoId: video.id,
+      videoId: video.youtubeVideoId,
+      lineageId: upload.lineageId,
+      version: 1,
+      sourceLanguage: "en",
+      targetLanguage: "en",
+      timingPrecision: "word",
+      provider: "fixture",
+      normalizationSchemaVersion: 1,
+      jobId: upload.jobId,
+      createdBy: owner.userId,
+      createdAt: new Date().toISOString(),
+      artifacts: [
+        {
+          type: "english-normalized",
+          objectKey: normalizedStored.key,
+          objectVersionId: normalizedStored.versionId,
+          byteSize: transcriptBytes.byteLength,
+          sha256: digest(transcriptBytes),
+        },
+      ],
+    };
+    const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+    const manifestTarget = upload.targets.find(
+      (target) => target.type === "manifest",
+    )!;
+    const manifestStored = await objectStore.put({
+      key: manifestTarget.objectKey,
+      bytes: manifestBytes,
+      contentType: "application/json",
+      sha256: digest(manifestBytes),
+    });
+    await catalog.finalizeTranscript(owner, {
+      uploadId: upload.uploadId,
+      idempotencyKey: `finalize:${transcriptVersionId}`,
+      manifest: {
+        type: "manifest",
+        objectKey: manifestStored.key,
+        objectVersionId: manifestStored.versionId,
+        byteSize: manifestBytes.byteLength,
+        sha256: digest(manifestBytes),
+      },
+    });
+    const suggestion = await catalog.suggestProjectKeyword(owner, project.id, {
+      proposedLabel: "Timing",
+      language: "en",
+      phrase: "accurate word timing",
+      idempotencyKey: "suggest-memory-keyword-timing",
+    });
+    if (suggestion.resolution === "already_approved") {
+      throw new Error("Expected a pending keyword suggestion.");
+    }
+    await catalog.reviewProjectKeywordSuggestion(
+      owner,
+      project.id,
+      suggestion.suggestion.id,
+      {
+        action: "approve",
+        expectedSuggestionVersion: 1,
+        expectedKeywordSetVersion: 1,
+        idempotencyKey: "approve-memory-keyword-timing",
+      },
+    );
+
+    // The HTTP worker talks to the real catalog through an in-process router;
+    // object URLs are fetched for real, so memory-download: capabilities are
+    // exactly as unfetchable as they are in a deployed worker.
+    const objectFetches: string[] = [];
+    const fetcher = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input.toString(),
+      );
+      const json = (payload: unknown) =>
+        new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        attempt: number;
+        error: { code: string; message: string };
+      };
+      if (url.pathname === "/api/keyword-scans/claim") {
+        const claim = await catalog.claimProjectKeywordScan(worker, undefined, {
+          leaseSeconds: 120,
+        });
+        return claim ? json(claim) : new Response(null, { status: 204 });
+      }
+      const route = url.pathname.match(
+        /^\/api\/projects\/([^/]+)\/keyword-scans\/([^/]+)\/(input|fail)$/,
+      );
+      if (route) {
+        const [, projectId, scanId, action] = route as unknown as [
+          string,
+          string,
+          string,
+          string,
+        ];
+        return json(
+          action === "input"
+            ? await catalog.getProjectKeywordScanInput(
+                worker,
+                projectId,
+                scanId,
+                { attempt: body.attempt },
+              )
+            : await catalog.failProjectKeywordScan(worker, projectId, scanId, {
+                attempt: body.attempt,
+                error: body.error,
+              }),
+        );
+      }
+      objectFetches.push(url.href);
+      return fetch(input, init);
+    }) as typeof fetch;
+    const plane = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher,
+    });
+    await expect(
+      new ClaimingProjectKeywordScanWorker(plane).runOnce(),
+    ).resolves.toBe("failed");
+    expect(
+      objectFetches.every((href) => !href.startsWith("memory-download:")),
+    ).toBe(true);
+
+    const summary = await catalog.getProjectKeywordScanSummary(
+      owner,
+      project.id,
+      video.id,
+    );
+    expect(summary).toMatchObject({
+      status: "failed",
+      transcriptVersionId,
+      error: {
+        code: "keyword_scan_transcript_download_failed",
+        message: expect.stringContaining("memory object store"),
+      },
+    });
+    expect(JSON.stringify(summary)).not.toContain(normalizedStored.key);
+    expect(summary.artifact).toBeUndefined();
+    expect(summary.occurrenceCount).toBeUndefined();
+    expect(summary.priorResult).toBeUndefined();
+    // The transcript itself stays published and verifiable.
+    await expect(
+      cloud.query<{ active: string | null }>(
+        "SELECT active_transcript_version_id AS active FROM project_videos WHERE project_id = $1 AND video_id = $2",
+        [project.id, video.id],
+      ),
+    ).resolves.toMatchObject({ rows: [{ active: transcriptVersionId }] });
   });
 
   it("activates a corrected bilingual candidate and freezes its clip and export provenance", async () => {
