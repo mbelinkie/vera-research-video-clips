@@ -48,6 +48,7 @@ async function research(
     quoteSaveFailures?: number;
     speech?: boolean;
     localVideo?: boolean;
+    localImage?: boolean;
   } = {},
 ) {
   const article = LibrarySourceSchema.parse({
@@ -96,14 +97,24 @@ async function research(
         details:
           kind === "audio" && options.speech
             ? { role: "speech" }
-            : kind === "local_video" && options.localVideo
+            : kind === "image" && options.localImage
               ? {
-                  localFile: { ...localVideoIdentity, format: "mp4" },
-                  width: 640,
-                  height: 360,
-                  durationMs: 32_000,
+                  localFile: {
+                    sha256: "b".repeat(64),
+                    byteSize: 5000,
+                    format: "png",
+                  },
+                  width: 480,
+                  height: 240,
                 }
-              : {},
+              : kind === "local_video" && options.localVideo
+                ? {
+                    localFile: { ...localVideoIdentity, format: "mp4" },
+                    width: 640,
+                    height: 360,
+                    durationMs: 32_000,
+                  }
+                : {},
         bibliography: { title: confirmed(`Fixture ${kind}`) },
       }),
     ),
@@ -669,6 +680,181 @@ test("shows a missing local original beside a saved clip in Library and relinks 
     .getByRole("listitem")
     .filter({ hasText: "Saved local range" })
     .getByRole("button", { name: "View clip" })
+    .click();
+  const detail = page.getByRole("complementary", {
+    name: "Library item detail",
+  });
+  await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
+  await detail.getByRole("button", { name: "Relink", exact: true }).click();
+  await expect(
+    detail.getByText("Original available on this Mac"),
+  ).toBeVisible();
+});
+
+test("a failed original request rechecks availability, offers Relink and keeps the preview playing", async ({
+  page,
+}) => {
+  const { sources } = await research(page, { localVideo: true });
+  const source = sources.find(({ id }) => id === localVideoId)!;
+  const asset = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
+  );
+  await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
+    async (route) => {
+      await page.evaluate(() => Reflect.set(window, "originalMoved", true));
+      await route.fulfill({ status: 409, body: "moved" });
+    },
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/thumbnail`,
+    (route) => route.fulfill({ status: 404, json: {} }),
+  );
+  await page.evaluate(
+    ({ source, userId }) => {
+      let linked = false;
+      Reflect.set(window, "originalMoved", false);
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            linked = true;
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (
+              input.target === "local" &&
+              input.path.endsWith("/availability")
+            )
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  status:
+                    linked || !Reflect.get(window, "originalMoved")
+                      ? "available"
+                      : "relink_required",
+                }),
+                contentType: "application/json",
+              };
+            if (input.target !== "cloud") return { status: 404, body: "{}" };
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            const contentType =
+              response.headers.get("content-type") ?? "application/json";
+            if (
+              contentType.startsWith("video/") ||
+              contentType.startsWith("image/")
+            )
+              return {
+                status: response.status,
+                contentType,
+                body: "",
+                bytes: new Uint8Array(await response.arrayBuffer()),
+              };
+            return {
+              status: response.status,
+              contentType,
+              body: await response.text(),
+            };
+          },
+        },
+      });
+    },
+    { source, userId },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Saved local range" })
+    .getByRole("button", { name: "View clip" })
+    .click();
+  const detail = page.getByRole("complementary", {
+    name: "Library item detail",
+  });
+  await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
+  await expect(
+    detail.getByRole("button", { name: "Relink", exact: true }),
+  ).toBeVisible();
+  const preview = detail.getByLabel("Shared video preview", { exact: true });
+  await expect(preview).toBeVisible();
+  await preview.evaluate(async (element: HTMLVideoElement) => {
+    element.muted = true;
+    await element.play();
+  });
+  await expect
+    .poll(() =>
+      preview.evaluate((element: HTMLVideoElement) => element.currentTime),
+    )
+    .toBeGreaterThan(0);
+});
+
+test("shows a missing local image original in saved still detail and relinks it", async ({
+  page,
+}) => {
+  const { sources } = await research(page, { localImage: true });
+  const source = sources.find(({ kind }) => kind === "image")!;
+  await page.evaluate(
+    ({ source, userId }) => {
+      let linked = false;
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            linked = true;
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (
+              input.target === "local" &&
+              input.path.endsWith("/availability")
+            )
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  status: linked ? "available" : "relink_required",
+                }),
+                contentType: "application/json",
+              };
+            if (input.target !== "cloud") return { status: 404, body: "{}" };
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            return {
+              status: response.status,
+              contentType:
+                response.headers.get("content-type") ?? "application/json",
+              body: await response.text(),
+            };
+          },
+        },
+      });
+    },
+    { source, userId },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "A retained still" })
+    .getByRole("button", { name: "View still" })
     .click();
   const detail = page.getByRole("complementary", {
     name: "Library item detail",

@@ -534,7 +534,9 @@ function ItemSummary({
   const original = useLocalOriginal(
     request,
     projectId,
-    detail && reference && (item.kind === "clip" || item.kind === "audio")
+    detail &&
+      reference &&
+      (item.kind === "clip" || item.kind === "audio" || item.kind === "still")
       ? sourceId
       : undefined,
   );
@@ -596,6 +598,7 @@ function ItemSummary({
       {detail &&
         reference &&
         ((item.kind === "clip" && source?.kind === "local_video") ||
+          (item.kind === "still" && source?.kind === "image") ||
           item.kind === "audio") && (
           <LocalOriginalStatus original={original} canWrite={canWrite} />
         )}
@@ -627,6 +630,7 @@ function ItemSummary({
             request={request}
             path={filePath}
             originalUrl={original.url}
+            onOriginalError={original.refresh}
             player={localPlayer}
             range={item.content}
           />
@@ -649,6 +653,7 @@ function ItemSummary({
           request={request}
           file={audioFile}
           originalUrl={original.url}
+          onOriginalError={original.refresh}
         />
       )}
       {item.kind === "audio" && (
@@ -680,11 +685,13 @@ function AudioItemPlayer({
   request,
   file,
   originalUrl,
+  onOriginalError,
 }: {
   item: Extract<LibraryItem, { kind: "audio" }>;
   request: ResearchRequest;
   file: File | undefined;
   originalUrl: string | undefined;
+  onOriginalError: () => void;
 }) {
   const player = useRef<HTMLAudioElement>(null);
   const path = `${projectPath(item.projectId)}/audio/${item.sourceId}`;
@@ -703,6 +710,7 @@ function AudioItemPlayer({
       manifest={data}
       file={file}
       originalUrl={originalUrl}
+      onOriginalError={onOriginalError}
       player={player}
       range={item.content}
     />

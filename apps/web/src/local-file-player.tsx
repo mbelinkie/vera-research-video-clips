@@ -156,9 +156,11 @@ export function LocalVideoPlayer({
   poster,
   player,
   range,
+  onOriginalError,
 }: {
   request: ResearchRequest;
   path: string;
+  onOriginalError?: (() => void) | undefined;
   originalUrl?: string | undefined;
   poster?: string | undefined;
   player: RefObject<HTMLVideoElement | null>;
@@ -227,7 +229,11 @@ export function LocalVideoPlayer({
             })
           }
           onError={() => {
-            if (url === originalUrl) setFailedOriginal(url);
+            if (url === originalUrl) {
+              setFailedOriginal(url);
+              // Re-run the availability check so the status and Relink show.
+              onOriginalError?.();
+            }
             setError(
               url === originalUrl
                 ? "The original could not be played. Showing the shared preview."
