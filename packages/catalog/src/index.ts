@@ -386,6 +386,8 @@ import {
   type UpdateClipCandidateRequest,
   type ClipRangeRevision,
   type ClipRangeRevisionList,
+  type ClipSelection,
+  type TranscriptSelection,
   type ReviseClipRangeRequest,
   type UpdatePreferredLanguageRequest,
   type TranscriptSourcePlan,
@@ -425,7 +427,10 @@ import {
   type StoredObject,
   type TranscriptObjectStore,
 } from "@research-video/storage";
-import { normalizeManualTimedBilingualImport } from "@research-video/transcript";
+import {
+  normalizeManualTimedBilingualImport,
+  transcriptTextForTimeRange,
+} from "@research-video/transcript";
 
 import {
   CatalogNotFoundError,
@@ -4172,14 +4177,17 @@ export class SharedProjectCatalog {
           evidence,
           transcriptSelection,
         );
-        await this.assertRevisionMatchesSource(
-          projectId,
-          String(row.video_id),
-          current,
-          evidence,
-          transcriptSelection,
-        );
       }
+      // Every range, with or without transcript evidence, is checked against
+      // the source it belongs to.
+      await this.assertRevisionMatchesSource(actor, {
+        projectId,
+        catalogVideoId: String(row.video_id),
+        current,
+        selection,
+        evidence,
+        transcriptSelection,
+      });
 
       const nextRevision = Number(row.range_revision) + 1;
       await this.database.query(
@@ -4456,28 +4464,58 @@ export class SharedProjectCatalog {
   }
 
   /**
-   * Transcript evidence for a new range must come from the clip's own source.
-   * When the source has a published transcript, the exact track ids, version
-   * and segments are read from it. Without one there is nothing newer to
-   * check against, so the evidence must name the tracks the clip was logged
-   * against.
+   * A new range must belong to the clip's own source. Every range is checked
+   * against the source's known duration. Transcript evidence is checked against
+   * the verified published tracks: track identity and version, segment and
+   * token order, timestamps, the quoted text, and the authorized derived
+   * translation for a preferred language. Without a published transcript the
+   * only binding to the source is the evidence the clip was logged with, so
+   * evidence is accepted only when it names those same tracks.
    */
   private async assertRevisionMatchesSource(
-    projectId: string,
-    catalogVideoId: string,
-    current: ClipCandidate,
-    evidence: NonNullable<ReviseClipRangeRequest["languageEvidence"]>,
-    transcriptSelection: {
-      trackId: string;
-      transcriptVersion: number;
-      firstSegmentId: string;
-      lastSegmentId: string;
+    actor: AuthenticatedActor,
+    input: {
+      projectId: string;
+      catalogVideoId: string;
+      current: ClipCandidate;
+      selection: ClipSelection;
+      evidence: ReviseClipRangeRequest["languageEvidence"];
+      transcriptSelection: TranscriptSelection | undefined;
     },
   ): Promise<void> {
-    const mismatch = () =>
+    const { projectId, catalogVideoId, current, selection, evidence } = input;
+    const transcriptSelection = input.transcriptSelection;
+    const mismatch = (detail = "") =>
       new CatalogValidationError(
-        "The new range's transcript evidence does not belong to this clip's source.",
+        `The new range's transcript evidence does not belong to this clip's source.${detail}`,
       );
+
+    const video = await this.database.query<DbRow>(
+      "SELECT duration_ms FROM videos WHERE id = $1",
+      [catalogVideoId],
+    );
+    const durationMs =
+      video.rows[0]?.duration_ms === null ||
+      video.rows[0]?.duration_ms === undefined
+        ? undefined
+        : Number(video.rows[0].duration_ms);
+    if (durationMs !== undefined) {
+      const ends = [
+        selection.exportEndMs,
+        selection.selectionType === "player_time_range"
+          ? selection.sourceEndMs
+          : selection.transcriptEndMs,
+        transcriptSelection?.transcriptEndMs,
+        transcriptSelection?.exportEndMs,
+      ];
+      if (ends.some((end) => end !== undefined && end > durationMs)) {
+        throw new CatalogValidationError(
+          "The new range ends after the source video's known duration.",
+        );
+      }
+    }
+    if (!evidence || !transcriptSelection) return;
+
     const active = await this.database.query<DbRow>(
       `SELECT active_transcript_version_id FROM project_videos
        WHERE project_id = $1 AND video_id = $2`,
@@ -4511,13 +4549,13 @@ export class SharedProjectCatalog {
       }
       return;
     }
+
     const { manifest } = await this.loadTranscriptBundleByVersion(
       projectId,
       catalogVideoId,
       String(activeVersionId),
     );
     if (
-      transcriptSelection.transcriptVersion !== manifest.version ||
       evidence.native.trackVersion !== manifest.version ||
       evidence.english.trackVersion !== manifest.version
     ) {
@@ -4550,17 +4588,193 @@ export class SharedProjectCatalog {
     ) {
       throw mismatch();
     }
-    const selected = [english, original].find(
-      (transcript) => transcript.track.id === transcriptSelection.trackId,
+
+    // A preferred-language track is a published derived translation of the
+    // native track, not part of the base manifest. Resolve it through the
+    // authorized translation lineage of this exact base transcript version.
+    let preferred: NormalizedTranscript | undefined;
+    if (evidence.preferred) {
+      const lineage = await this.database.query<DbRow>(
+        `SELECT l.original_track_id, l.original_content_sha256,
+                l.target_language, l.provider, l.model,
+                l.normalization_schema_version
+         FROM transcript_translation_lineages l
+         JOIN transcript_translation_versions v ON v.id = l.active_version_id
+         WHERE l.project_id = $1 AND l.video_id = $2
+           AND l.base_transcript_version_id = $3
+           AND v.translated_track_id = $4 AND v.status = 'active'`,
+        [
+          projectId,
+          catalogVideoId,
+          String(activeVersionId),
+          evidence.preferred.trackId,
+        ],
+      );
+      const row = lineage.rows[0];
+      const identity = row
+        ? DerivedTranslationIdentitySchema.safeParse({
+            projectId,
+            catalogVideoId,
+            baseTranscriptVersionId: String(activeVersionId),
+            originalTrackId: row.original_track_id,
+            originalContentSha256: row.original_content_sha256,
+            targetLanguage: row.target_language,
+            provider: row.provider,
+            ...(row.model ? { model: row.model } : {}),
+            normalizationSchemaVersion: Number(
+              row.normalization_schema_version,
+            ),
+          })
+        : undefined;
+      if (!identity?.success) throw mismatch();
+      preferred = (
+        await this.getDerivedTranslation(actor, projectId, identity.data)
+      )?.transcript;
+      if (
+        !preferred ||
+        preferred.track.kind !== "translation" ||
+        preferred.track.sourceTrackId !== original.track.id
+      ) {
+        throw mismatch();
+      }
+    }
+
+    // Each evidence snapshot must describe its verified track, and quote
+    // exactly the text that track holds for the selected time range.
+    const roles = [
+      { snapshot: evidence.native, transcript: original },
+      { snapshot: evidence.english, transcript: english },
+      ...(evidence.preferred && preferred
+        ? [{ snapshot: evidence.preferred, transcript: preferred }]
+        : []),
+    ];
+    for (const { snapshot, transcript } of roles) {
+      let expectedText: string;
+      try {
+        expectedText = transcriptTextForTimeRange(
+          transcript,
+          transcriptSelection.transcriptStartMs,
+          transcriptSelection.transcriptEndMs,
+        );
+      } catch {
+        throw mismatch();
+      }
+      if (
+        transcript.track.id !== snapshot.trackId ||
+        transcript.track.version !== snapshot.trackVersion ||
+        !languagesEquivalent(transcript.track.language, snapshot.language) ||
+        transcript.track.timingPrecision !== snapshot.timingPrecision ||
+        (snapshot.sourceTrackId !== undefined &&
+          snapshot.sourceTrackId !== transcript.track.sourceTrackId) ||
+        snapshot.text !== expectedText
+      ) {
+        throw mismatch();
+      }
+    }
+
+    const selected = roles.find(
+      ({ transcript }) => transcript.track.id === transcriptSelection.trackId,
+    )?.transcript;
+    if (!selected) throw mismatch();
+    this.assertSelectionMatchesTrack(selected, transcriptSelection, mismatch);
+  }
+
+  /**
+   * Segment and token boundaries must exist on the track in order, the
+   * selected times must sit on those boundaries, and the quoted selection must
+   * be text the track holds between them.
+   */
+  private assertSelectionMatchesTrack(
+    transcript: NormalizedTranscript,
+    selection: TranscriptSelection,
+    mismatch: (detail?: string) => Error,
+  ): void {
+    const first = transcript.segments.find(
+      (segment) => segment.id === selection.firstSegmentId,
     );
-    const segmentIds = new Set(selected?.segments.map((segment) => segment.id));
+    const last = transcript.segments.find(
+      (segment) => segment.id === selection.lastSegmentId,
+    );
+    if (!first || !last || first.ordinal > last.ordinal) throw mismatch();
+    const segmentOrdinals = new Map(
+      transcript.segments.map((segment) => [segment.id, segment.ordinal]),
+    );
+    const tokenById = new Map(transcript.tokens.map((t) => [t.id, t]));
+    const boundaryToken = (id: string | undefined) => {
+      if (id === undefined) return undefined;
+      const token = tokenById.get(id);
+      const ordinal = token ? segmentOrdinals.get(token.segmentId) : undefined;
+      if (
+        !token ||
+        ordinal === undefined ||
+        ordinal < first.ordinal ||
+        ordinal > last.ordinal
+      ) {
+        throw mismatch();
+      }
+      return { token, segmentOrdinal: ordinal };
+    };
     if (
-      !selected ||
-      !segmentIds.has(transcriptSelection.firstSegmentId) ||
-      !segmentIds.has(transcriptSelection.lastSegmentId)
+      (selection.firstTokenId === undefined) !==
+      (selection.lastTokenId === undefined)
     ) {
       throw mismatch();
     }
+    const firstToken = boundaryToken(selection.firstTokenId);
+    const lastToken = boundaryToken(selection.lastTokenId);
+    if (
+      firstToken &&
+      lastToken &&
+      (firstToken.segmentOrdinal > lastToken.segmentOrdinal ||
+        (firstToken.segmentOrdinal === lastToken.segmentOrdinal &&
+          firstToken.token.ordinal > lastToken.token.ordinal))
+    ) {
+      throw mismatch();
+    }
+    // The selected start sits on the first boundary (its segment, or its
+    // token when one is named) and the end on the last.
+    const span = (
+      segment: { startMs: number; endMs: number },
+      token:
+        | { startMs?: number | undefined; endMs?: number | undefined }
+        | undefined,
+    ) => ({
+      from: Math.min(segment.startMs, token?.startMs ?? segment.startMs),
+      to: Math.max(segment.endMs, token?.endMs ?? segment.endMs),
+    });
+    const startSpan = span(first, firstToken?.token);
+    const endSpan = span(last, lastToken?.token);
+    if (
+      selection.transcriptStartMs < startSpan.from ||
+      selection.transcriptStartMs > startSpan.to ||
+      selection.transcriptEndMs < endSpan.from ||
+      selection.transcriptEndMs > endSpan.to
+    ) {
+      throw mismatch();
+    }
+    const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+    const inRange = transcript.segments
+      .filter(
+        (segment) =>
+          segment.ordinal >= first.ordinal && segment.ordinal <= last.ordinal,
+      )
+      .toSorted((left, right) => left.ordinal - right.ordinal);
+    const tokens = inRange.flatMap((segment) =>
+      transcript.tokens
+        .filter((token) => token.segmentId === segment.id)
+        .toSorted((left, right) => left.ordinal - right.ordinal),
+    );
+    const held = [
+      inRange.map((segment) => segment.text),
+      tokens.map((token) => token.text),
+      tokens
+        .filter(
+          (token) => token.startMs !== undefined && token.endMs !== undefined,
+        )
+        .map((token) => token.text),
+    ].map((parts) => squash(parts.join(" ")));
+    const quoted = squash(selection.text);
+    if (!held.some((text) => text.includes(quoted))) throw mismatch();
   }
 
   async listClipComments(

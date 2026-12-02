@@ -28,6 +28,11 @@ import {
   type TranscriptObjectStore,
 } from "@research-video/storage";
 
+import {
+  buildClipLanguageEvidence,
+  deriveTranscriptSelection,
+} from "@research-video/transcript";
+
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 
 import { CatalogConflictError, SharedProjectCatalog } from "./index.ts";
@@ -12132,6 +12137,495 @@ describe("clip range revisions", () => {
     await expect(
       fixture.catalog.getClipCandidate(fixture.owner, projectId, clip.id),
     ).resolves.toEqual(clip);
+  });
+
+  /**
+   * A source with a published Spanish original, its English track and a
+   * published French derived translation, plus a clip logged on the French
+   * (preferred-language) track by a user who prefers French.
+   */
+  async function publishedSourceFixture() {
+    const database = await createCatalogTestDatabase();
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
+    const owner = fixtureActor("published-owner");
+    await catalog.registerUser(owner, "Published owner", "published_owner");
+    await catalog.updatePreferredLanguage(owner, { preferredLanguage: "fr" });
+    const project = await catalog.createProject(owner, {
+      name: "Published source fixture",
+    });
+    const youtubeVideoId = "RangeRevise01";
+    const video = await catalog.addVideo(
+      owner,
+      project.id,
+      {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+        durationMs: 60_000,
+        sourceLanguage: "es",
+      },
+      { automaticLocalProcessing: false },
+    );
+    const lines = {
+      es: ["Hola amigos", "Esto es una prueba", "Adios por ahora"],
+      en: ["Hello friends", "This is a test", "Goodbye for now"],
+      fr: ["Bonjour les amis", "Ceci est un test", "Au revoir pour l'instant"],
+    };
+    const track = (
+      language: "es" | "en" | "fr",
+      overrides: Partial<NormalizedTranscript["track"]> = {},
+    ): NormalizedTranscript => {
+      const trackId = randomUUID();
+      const segments = lines[language].map((text, ordinal) => ({
+        id: randomUUID(),
+        trackId,
+        ordinal,
+        startMs: ordinal * 2_000,
+        endMs: ordinal * 2_000 + 2_000,
+        text,
+      }));
+      const tokens = segments.flatMap((segment) => {
+        const words = segment.text.split(" ");
+        const step = Math.floor(2_000 / words.length);
+        return words.map((word, ordinal) => ({
+          id: randomUUID(),
+          segmentId: segment.id,
+          ordinal,
+          text: word,
+          startMs: segment.startMs + ordinal * step,
+          endMs:
+            ordinal === words.length - 1
+              ? segment.endMs
+              : segment.startMs + (ordinal + 1) * step,
+        }));
+      });
+      return {
+        track: {
+          id: trackId,
+          videoId: youtubeVideoId,
+          language,
+          kind: language === "es" ? "original" : "english",
+          source: language === "es" ? "generated" : "translated",
+          provider: "fixture",
+          timingPrecision: "word",
+          schemaVersion: 1,
+          contentSha256: createHash("sha256").update(trackId).digest("hex"),
+          version: 1,
+          ...overrides,
+        },
+        segments,
+        tokens,
+      };
+    };
+    const original = track("es");
+    const english = track("en", { sourceTrackId: original.track.id });
+    const french = track("fr", {
+      kind: "translation",
+      sourceTrackId: original.track.id,
+    });
+    const put = async (key: string, value: unknown) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const stored = await store.put({
+        key,
+        bytes,
+        contentType: "application/json",
+        sha256: digest(bytes),
+      });
+      return {
+        objectKey: stored.key,
+        objectVersionId: stored.versionId,
+        byteSize: bytes.byteLength,
+        sha256: stored.sha256,
+      };
+    };
+    const prefix = `projects/${project.id}/videos/${video.id}/fixture`;
+    const originalArtifact = {
+      type: "original-normalized" as const,
+      ...(await put(`${prefix}/original.json`, original)),
+    };
+    const englishArtifact = {
+      type: "english-normalized" as const,
+      ...(await put(`${prefix}/english.json`, english)),
+    };
+    const transcriptVersionId = randomUUID();
+    const manifest: TranscriptManifest = {
+      schemaVersion: 1,
+      id: transcriptVersionId,
+      projectId: project.id,
+      catalogVideoId: video.id,
+      videoId: youtubeVideoId,
+      lineageId: randomUUID(),
+      version: 1,
+      sourceLanguage: "es",
+      targetLanguage: "en",
+      timingPrecision: "word",
+      provider: "fixture",
+      normalizationSchemaVersion: 1,
+      jobId: randomUUID(),
+      createdBy: owner.userId,
+      createdAt: new Date().toISOString(),
+      artifacts: [originalArtifact, englishArtifact],
+    };
+    const manifestArtifact = await put(`${prefix}/manifest.json`, manifest);
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_object_version_id, manifest_sha256,
+          finalized_at)
+       VALUES ($1, $2, $3, $4, 1, 1, 'es', 'en', 'word', $5, $6, $7, now())`,
+      [
+        transcriptVersionId,
+        project.id,
+        video.id,
+        manifest.lineageId,
+        manifestArtifact.objectKey,
+        manifestArtifact.objectVersionId,
+        manifestArtifact.sha256,
+      ],
+    );
+    for (const [type, artifact] of [
+      ["manifest", manifestArtifact],
+      ["original-normalized", originalArtifact],
+      ["english-normalized", englishArtifact],
+    ] as const) {
+      await database.query(
+        `INSERT INTO transcript_artifacts
+           (transcript_version_id, artifact_type, object_key,
+            object_version_id, byte_size, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          transcriptVersionId,
+          type,
+          artifact.objectKey,
+          artifact.objectVersionId,
+          artifact.byteSize,
+          artifact.sha256,
+        ],
+      );
+    }
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id = $1
+       WHERE project_id = $2 AND video_id = $3`,
+      [transcriptVersionId, project.id, video.id],
+    );
+    await catalog.publishDerivedTranslation(owner, project.id, {
+      identity: {
+        projectId: project.id,
+        catalogVideoId: video.id,
+        baseTranscriptVersionId: transcriptVersionId,
+        originalTrackId: original.track.id,
+        originalContentSha256: original.track.contentSha256,
+        targetLanguage: "fr",
+        provider: "fixture",
+        normalizationSchemaVersion: 1,
+      },
+      idempotencyKey: "published-source-fr",
+      transcript: french,
+    });
+
+    const tracks = { original, english, french };
+    /** A range over whole segments of `display`, with its exact evidence. */
+    const rangeOver = (
+      display: NormalizedTranscript,
+      firstIndex: number,
+      lastIndex: number,
+      withPreferred = true,
+    ) => {
+      const boundary = (segmentIndex: number, last: boolean) => {
+        const segment = display.segments[segmentIndex]!;
+        const tokens = display.tokens.filter(
+          (token) => token.segmentId === segment.id,
+        );
+        return {
+          segmentId: segment.id,
+          tokenId: (last ? tokens.at(-1)! : tokens[0]!).id,
+        };
+      };
+      const selection = deriveTranscriptSelection({
+        transcript: display,
+        anchor: boundary(firstIndex, false),
+        focus: boundary(lastIndex, true),
+        paddingAfterMs: 300,
+        sourceDurationMs: 60_000,
+      });
+      const languageEvidence = buildClipLanguageEvidence({
+        original,
+        english,
+        ...(withPreferred ? { preferred: french } : {}),
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      });
+      return { selection, languageEvidence };
+    };
+    const first = rangeOver(french, 0, 0);
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: "published-source-clip",
+      video: {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+      },
+      ...first,
+      notes: "",
+      tags: [],
+    });
+    return {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      video,
+      clip,
+      tracks,
+      rangeOver,
+      first,
+    };
+  }
+
+  it("verifies a revised range against the published tracks, including the preferred-language translation", async () => {
+    const { database, catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture();
+    expect(clip.languageEvidence).toMatchObject({
+      preferred: { language: "fr", trackId: tracks.french.track.id },
+    });
+    const unchanged = async () => {
+      await expect(
+        catalog.getClipCandidate(owner, project.id, clip.id),
+      ).resolves.toEqual(clip);
+      const archived = await database.query(
+        "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+        [clip.id],
+      );
+      expect(archived.rows).toHaveLength(0);
+    };
+    const attempt = (range: {
+      selection: unknown;
+      languageEvidence: unknown;
+    }) =>
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...(range as {
+          selection: ClipCandidate["selection"];
+          languageEvidence: ClipLanguageEvidenceV2;
+        }),
+      });
+    const valid = rangeOver(tracks.french, 1, 2);
+
+    // Invented quote text in any role.
+    for (const role of ["native", "english", "preferred"] as const) {
+      await expect(
+        attempt({
+          ...valid,
+          languageEvidence: {
+            ...valid.languageEvidence,
+            [role]: {
+              ...valid.languageEvidence[role]!,
+              text: "Invented quote",
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ statusCode: 422 });
+    }
+    await expect(
+      attempt({
+        ...valid,
+        selection: { ...valid.selection, text: "Words nobody said here" },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // Valid segment ids with times that belong to other parts of the video.
+    await expect(
+      attempt({
+        ...valid,
+        selection: {
+          ...valid.selection,
+          transcriptStartMs: 40_000,
+          transcriptEndMs: 42_000,
+          exportStartMs: 39_000,
+          exportEndMs: 43_000,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // Segments given out of order.
+    await expect(
+      attempt({
+        ...valid,
+        selection: {
+          ...valid.selection,
+          firstSegmentId: valid.selection.lastSegmentId,
+          lastSegmentId: valid.selection.firstSegmentId,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // Tokens that are out of order or from outside the selected segments.
+    const fromSegment = (segmentIndex: number) =>
+      tracks.french.tokens.filter(
+        (token) => token.segmentId === tracks.french.segments[segmentIndex]!.id,
+      );
+    const tokenRange = deriveTranscriptSelection({
+      transcript: tracks.french,
+      anchor: {
+        segmentId: tracks.french.segments[1]!.id,
+        tokenId: fromSegment(1)[0]!.id,
+      },
+      focus: {
+        segmentId: tracks.french.segments[1]!.id,
+        tokenId: fromSegment(1).at(-1)!.id,
+      },
+      sourceDurationMs: 60_000,
+    });
+    await expect(
+      attempt({
+        selection: {
+          ...tokenRange,
+          firstTokenId: fromSegment(1).at(-1)!.id,
+          lastTokenId: fromSegment(1)[0]!.id,
+        },
+        languageEvidence: rangeOver(tracks.french, 1, 1).languageEvidence,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      attempt({
+        selection: { ...tokenRange, lastTokenId: fromSegment(2)[0]!.id },
+        languageEvidence: rangeOver(tracks.french, 1, 1).languageEvidence,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // Export beyond the known source duration (60 s).
+    await expect(
+      attempt({
+        ...valid,
+        selection: { ...valid.selection, exportEndMs: 61_000 },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // A preferred track that is not a published translation of this source.
+    const foreignTrackId = randomUUID();
+    await expect(
+      attempt({
+        selection: { ...valid.selection, trackId: foreignTrackId },
+        languageEvidence: {
+          ...valid.languageEvidence,
+          preferred: {
+            ...valid.languageEvidence.preferred!,
+            trackId: foreignTrackId,
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // Evidence for the base tracks must name the published tracks.
+    await expect(
+      attempt({
+        ...valid,
+        languageEvidence: {
+          ...valid.languageEvidence,
+          english: { ...valid.languageEvidence.english, trackId: randomUUID() },
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await unchanged();
+
+    // The exact range the published tracks hold is accepted, on the verified
+    // French translation, and its evidence reads back as saved.
+    const saved = await attempt(valid);
+    expect(saved).toMatchObject({
+      id: clip.id,
+      version: 2,
+      rangeRevision: 2,
+      selection: {
+        trackId: tracks.french.track.id,
+        text: "Ceci est un test Au revoir pour l'instant",
+      },
+      languageEvidence: {
+        preferred: {
+          language: "fr",
+          trackId: tracks.french.track.id,
+          text: "Ceci est un test Au revoir pour l'instant",
+        },
+        english: { text: "This is a test Goodbye for now" },
+        native: { text: "Esto es una prueba Adios por ahora" },
+      },
+    });
+  });
+
+  it("verifies a revision by a user who reads the English track", async () => {
+    const { catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture();
+    const reader = fixtureActor("published-english-reader");
+    await catalog.registerUser(reader, "English reader", "english_reader");
+    await catalog.addMember(owner, project.id, reader.userId, "researcher");
+    const range = rangeOver(tracks.english, 1, 1, false);
+    await expect(
+      catalog.reviseClipRange(reader, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...range,
+      }),
+    ).resolves.toMatchObject({
+      version: 2,
+      selection: { trackId: tracks.english.track.id, text: "This is a test" },
+    });
+  });
+
+  it("checks player-only ranges against the known source duration", async () => {
+    const { catalog, owner, project, video } = await publishedSourceFixture();
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: "published-source-player-only",
+      video: {
+        youtubeVideoId: video.youtubeVideoId,
+        canonicalUrl: video.canonicalUrl,
+        title: "Published source",
+      },
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 10_000,
+        sourceEndMs: 12_000,
+        exportStartMs: 9_500,
+        exportEndMs: 12_500,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+      notes: "Marked by hand",
+      tags: [],
+    });
+    const playerRange = (sourceEndMs: number, exportEndMs: number) => ({
+      expectedVersion: clip.version,
+      selection: {
+        selectionType: "player_time_range" as const,
+        sourceStartMs: 55_000,
+        sourceEndMs,
+        exportStartMs: 54_500,
+        exportEndMs,
+        origin: "manual_player" as const,
+        speechStatus: "speech" as const,
+      },
+    });
+    await expect(
+      catalog.reviseClipRange(
+        owner,
+        project.id,
+        clip.id,
+        playerRange(59_000, 60_500),
+      ),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.reviseClipRange(
+        owner,
+        project.id,
+        clip.id,
+        playerRange(61_000, 61_000),
+      ),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
+    await expect(
+      catalog.reviseClipRange(
+        owner,
+        project.id,
+        clip.id,
+        playerRange(59_000, 60_000),
+      ),
+    ).resolves.toMatchObject({ version: 2, rangeRevision: 2 });
   });
 
   it("rejects transcript evidence for a clip that has no source-track binding", async () => {
