@@ -622,9 +622,9 @@ test("#212 hosted export rights reset when the source selection changes", async 
     if (path.endsWith("/transcription-batches")) {
       if (request.method() === "GET")
         return route.fulfill({ json: { batches: [] } });
-      requestedVideo = new URL(request.postDataJSON().inputs[0]).searchParams.get(
-        "v",
-      )!;
+      requestedVideo = new URL(
+        request.postDataJSON().inputs[0],
+      ).searchParams.get("v")!;
       return route.fulfill({
         json: fakeBatch(
           path.split("/")[4]!,
@@ -727,7 +727,9 @@ test("#212 hosted export rights reset when the source selection changes", async 
   await confirm();
 
   await panel.getByRole("button", { name: "Add 0.5s handles" }).click();
-  await expect(panel.getByLabel("Export start (seconds)")).toHaveValue("12.700");
+  await expect(panel.getByLabel("Export start (seconds)")).toHaveValue(
+    "12.700",
+  );
   await expectUnconfirmed();
   await confirm();
 
