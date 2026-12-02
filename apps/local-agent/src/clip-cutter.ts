@@ -11,7 +11,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 
 import {
   ClipCandidateSchema,
@@ -283,6 +283,12 @@ type CutDigestRecord = {
   exportEndMs: number;
   manifestSha256: string;
   artifacts: ManifestArtifact[];
+  /**
+   * Set when the record was written by the first lookup of a package cut
+   * before records existed, not by the cutter. Its digests are what the
+   * package's own checksums said at that lookup.
+   */
+  legacyAdopted?: true;
 };
 
 const CutDigestDirectory = ".cut-digests";
@@ -303,7 +309,7 @@ async function writeCutDigestRecord(
   // The caller has just confirmed no package exists under this name, so any
   // record left here belongs to a package that was removed. A record is never
   // replaced while its package exists (the write below is exclusive).
-  await rm(path, { force: true });
+  if (!record.legacyAdopted) await rm(path, { force: true });
   await writeFile(path, JSON.stringify(record, null, 2) + "\n", {
     flag: "wx",
     mode: 0o600,
@@ -326,6 +332,7 @@ function parseCutDigestRecord(bytes: string): CutDigestRecord | undefined {
     !Number.isSafeInteger(record.rangeRevision) ||
     !Number.isSafeInteger(record.exportStartMs) ||
     !Number.isSafeInteger(record.exportEndMs) ||
+    (record.legacyAdopted !== undefined && record.legacyAdopted !== true) ||
     typeof record.manifestSha256 !== "string" ||
     !/^[a-f0-9]{64}$/u.test(record.manifestSha256) ||
     !Array.isArray(record.artifacts) ||
@@ -705,6 +712,113 @@ export async function cutLoggedClips(
   }
 }
 
+/**
+ * A package cut before the cutter kept digest records has nothing trusted to
+ * compare with. On its first lookup it is adopted: its own checksums must
+ * verify against the files, and its clip, revision and bounds must be those of
+ * the revision the pin resolves to. Its digests are then recorded as
+ * legacy-adopted and used from then on, so anything replaced after adoption is
+ * caught. Anything already changed on disk before this first lookup goes
+ * unnoticed, which is the accepted cost of keeping intact old cuts usable.
+ */
+async function adoptLegacyCut(input: {
+  exportDirectory: string;
+  packageName: string;
+  folder: string;
+  manifestName: string;
+  manifestBytes: Buffer;
+  clipId: string;
+  rangeRevision: number;
+  exportStartMs: number;
+  exportEndMs: number;
+}): Promise<
+  | { record: CutDigestRecord }
+  | { unavailable: "range_mismatch" | "bytes_unverifiable" }
+> {
+  const unverifiable = { unavailable: "bytes_unverifiable" as const };
+  let manifest: {
+    clipId?: unknown;
+    rangeRevision?: unknown;
+    exportStartMs?: unknown;
+    exportEndMs?: unknown;
+    artifacts?: unknown;
+  };
+  try {
+    manifest = JSON.parse(input.manifestBytes.toString("utf8"));
+  } catch {
+    return unverifiable;
+  }
+  if (manifest.clipId !== input.clipId) return unverifiable;
+  if (
+    (manifest.rangeRevision ?? 1) !== input.rangeRevision ||
+    manifest.exportStartMs !== input.exportStartMs ||
+    manifest.exportEndMs !== input.exportEndMs
+  ) {
+    return { unavailable: "range_mismatch" };
+  }
+  const artifacts = manifest.artifacts;
+  if (
+    !Array.isArray(artifacts) ||
+    !artifacts.length ||
+    !artifacts.every(
+      (artifact) =>
+        artifact &&
+        typeof artifact.name === "string" &&
+        artifact.name === basename(artifact.name) &&
+        Number.isSafeInteger(artifact.byteSize) &&
+        typeof artifact.sha256 === "string" &&
+        /^[a-f0-9]{64}$/u.test(artifact.sha256),
+    )
+  ) {
+    return unverifiable;
+  }
+  const manifestSha256 = createHash("sha256")
+    .update(input.manifestBytes)
+    .digest("hex");
+  try {
+    await verifyPackage(
+      input.folder,
+      input.manifestName,
+      manifestSha256,
+      artifacts as ManifestArtifact[],
+    );
+  } catch {
+    return unverifiable;
+  }
+  const record: CutDigestRecord = {
+    schemaVersion: 1,
+    clipId: input.clipId,
+    rangeRevision: input.rangeRevision,
+    exportStartMs: input.exportStartMs,
+    exportEndMs: input.exportEndMs,
+    manifestSha256,
+    artifacts: artifacts as ManifestArtifact[],
+    legacyAdopted: true,
+  };
+  try {
+    await writeCutDigestRecord(
+      input.exportDirectory,
+      input.packageName,
+      record,
+    );
+  } catch (error) {
+    // A concurrent lookup adopted it first: use what it recorded.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return unverifiable;
+    try {
+      const existing = parseCutDigestRecord(
+        await readFile(
+          cutDigestPath(input.exportDirectory, input.packageName),
+          "utf8",
+        ),
+      );
+      return existing ? { record: existing } : unverifiable;
+    } catch {
+      return unverifiable;
+    }
+  }
+  return { record };
+}
+
 export type VerifiedClipCutLookup =
   | { state: "available"; cut: CutClipResult }
   | {
@@ -749,7 +863,33 @@ export async function locateVerifiedClipCut(input: {
   } catch {
     record = undefined;
   }
-  if (!record || record.clipId !== input.clipId) {
+  if (!record) {
+    // Only a missing record is a package cut before records existed. A record
+    // that is present but unreadable is never replaced.
+    const missing = await readFile(
+      cutDigestPath(input.exportDirectory, packageName),
+    ).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+    );
+    if (!missing) return { state: "unavailable", reason: "bytes_unverifiable" };
+    const adopted = await adoptLegacyCut({
+      exportDirectory: input.exportDirectory,
+      packageName,
+      folder,
+      manifestName,
+      manifestBytes,
+      clipId: input.clipId,
+      rangeRevision: input.rangeRevision ?? 1,
+      exportStartMs: input.exportStartMs,
+      exportEndMs: input.exportEndMs,
+    });
+    if ("unavailable" in adopted) {
+      return { state: "unavailable", reason: adopted.unavailable };
+    }
+    record = adopted.record;
+  }
+  if (record.clipId !== input.clipId) {
     return { state: "unavailable", reason: "bytes_unverifiable" };
   }
   if (

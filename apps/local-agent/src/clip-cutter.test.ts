@@ -937,19 +937,119 @@ describe("saved range revisions of a logged clip", () => {
     });
   });
 
-  it("does not trust a package that has no digest record from its cut", async () => {
+  /**
+   * A package cut before the upgrade: its folder and manifest exist, but the
+   * cutter wrote no digest record for it.
+   */
+  async function preUpgradeCut() {
     const original = makeClip();
     const f = await fakeCutter([original]);
-    await cutLoggedClips(f.request, f.deps);
-    await rm(join(f.exportDirectory, ".cut-digests", `${original.id}.json`));
+    const [first] = await cutLoggedClips(f.request, f.deps);
+    const recordPath = join(
+      f.exportDirectory,
+      ".cut-digests",
+      `${original.id}.json`,
+    );
+    await rm(recordPath);
+    return {
+      original,
+      f,
+      first: first!,
+      recordPath,
+      lookup: () =>
+        locateVerifiedClipCut({
+          exportDirectory: f.exportDirectory,
+          clipId: original.id,
+          exportStartMs: 0,
+          exportEndMs: 3_400,
+        }),
+    };
+  }
+
+  it("adopts an intact pre-upgrade cut on first lookup and records its digests", async () => {
+    const { first, recordPath, lookup } = await preUpgradeCut();
+    await expect(lookup()).resolves.toMatchObject({
+      state: "available",
+      cut: { folder: first.folder },
+    });
+    const record = JSON.parse(await readFile(recordPath, "utf8"));
+    expect(record).toMatchObject({
+      schemaVersion: 1,
+      legacyAdopted: true,
+      rangeRevision: 1,
+      exportStartMs: 0,
+      exportEndMs: 3_400,
+      manifestSha256: createHash("sha256")
+        .update(await readFile(first.manifestPath))
+        .digest("hex"),
+    });
+    await expect(lookup()).resolves.toMatchObject({ state: "available" });
+  });
+
+  it("does not trust an adopted cut whose media and manifest were replaced afterwards", async () => {
+    const { first, lookup } = await preUpgradeCut();
+    await expect(lookup()).resolves.toMatchObject({ state: "available" });
+    const manifest = JSON.parse(await readFile(first.manifestPath, "utf8"));
+    const media = manifest.artifacts.find((artifact: { name: string }) =>
+      artifact.name.endsWith(".mp4"),
+    );
+    const replacement = Buffer.from("a replacement video");
+    await writeFile(first.mediaPath, replacement);
+    media.byteSize = replacement.byteLength;
+    media.sha256 = createHash("sha256").update(replacement).digest("hex");
+    await writeFile(
+      first.manifestPath,
+      JSON.stringify(manifest, null, 2) + "\n",
+    );
+    await expect(lookup()).resolves.toEqual({
+      state: "unavailable",
+      reason: "bytes_unverifiable",
+    });
+  });
+
+  it("does not adopt a pre-upgrade cut that fails its own checksums or names another range", async () => {
+    // Bytes changed on disk before the first lookup.
+    const tampered = await preUpgradeCut();
+    await writeFile(tampered.first.mediaPath, "tampered before adoption");
+    await expect(tampered.lookup()).resolves.toEqual({
+      state: "unavailable",
+      reason: "bytes_unverifiable",
+    });
+    await expect(readFile(tampered.recordPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    // The pinned revision's bounds are not the bounds the package was cut for.
+    const other = await preUpgradeCut();
     await expect(
       locateVerifiedClipCut({
-        exportDirectory: f.exportDirectory,
-        clipId: original.id,
-        exportStartMs: 0,
-        exportEndMs: 3_400,
+        exportDirectory: other.f.exportDirectory,
+        clipId: other.original.id,
+        exportStartMs: 100,
+        exportEndMs: 3_500,
       }),
-    ).resolves.toEqual({ state: "unavailable", reason: "bytes_unverifiable" });
+    ).resolves.toEqual({ state: "unavailable", reason: "range_mismatch" });
+    await expect(readFile(other.recordPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    // A package that names a different clip is not adopted under this one.
+    const foreign = await preUpgradeCut();
+    const manifest = JSON.parse(
+      await readFile(foreign.first.manifestPath, "utf8"),
+    );
+    manifest.clipId = randomUUID();
+    await writeFile(
+      foreign.first.manifestPath,
+      JSON.stringify(manifest, null, 2) + "\n",
+    );
+    await expect(foreign.lookup()).resolves.toEqual({
+      state: "unavailable",
+      reason: "bytes_unverifiable",
+    });
+    await expect(readFile(foreign.recordPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   /** The catalog's revision history for a clip, as the cloud API serves it. */
