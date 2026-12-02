@@ -269,6 +269,72 @@ async function verifyPackage(
   }
 }
 
+/**
+ * What the cutter itself verified when it prepared a package, kept outside the
+ * package folder. The folder's own manifest only vouches for itself, so a
+ * later lookup trusts these digests, never hashes read back from the package.
+ */
+type CutDigestRecord = {
+  schemaVersion: 1;
+  clipId: string;
+  rangeRevision: number;
+  exportStartMs: number;
+  exportEndMs: number;
+  manifestSha256: string;
+  artifacts: ManifestArtifact[];
+};
+
+const CutDigestDirectory = ".cut-digests";
+
+function cutDigestPath(root: string, packageName: string): string {
+  return join(root, CutDigestDirectory, `${packageName}.json`);
+}
+
+async function writeCutDigestRecord(
+  root: string,
+  packageName: string,
+  record: CutDigestRecord,
+): Promise<string> {
+  const directory = join(root, CutDigestDirectory);
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  await assertSafeDirectory(directory);
+  const path = cutDigestPath(root, packageName);
+  // The caller has just confirmed no package exists under this name, so any
+  // record left here belongs to a package that was removed. A record is never
+  // replaced while its package exists (the write below is exclusive).
+  await rm(path, { force: true });
+  await writeFile(path, JSON.stringify(record, null, 2) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  return path;
+}
+
+function parseCutDigestRecord(bytes: string): CutDigestRecord | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(bytes);
+  } catch {
+    return undefined;
+  }
+  const record = value as Partial<CutDigestRecord> | null;
+  if (
+    !record ||
+    record.schemaVersion !== 1 ||
+    typeof record.clipId !== "string" ||
+    !Number.isSafeInteger(record.rangeRevision) ||
+    !Number.isSafeInteger(record.exportStartMs) ||
+    !Number.isSafeInteger(record.exportEndMs) ||
+    typeof record.manifestSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.manifestSha256) ||
+    !Array.isArray(record.artifacts) ||
+    !record.artifacts.length
+  ) {
+    return undefined;
+  }
+  return record as CutDigestRecord;
+}
+
 // Allow small timestamp/encoder rounding (and a video frame for slower
 // footage), never the container's duration as a substitute for stream evidence.
 function coversRequestedRange(
@@ -465,8 +531,23 @@ async function renderClip(
     await verifyPackage(stage, manifestName, manifestSha256, artifacts);
     if (await exists(target))
       throw new Error("Clip package already exists; refusing overwrite.");
-    await rename(stage, target);
-    await verifyPackage(target, manifestName, manifestSha256, artifacts);
+    const packageName = clipCutPackageName(clip.id, clip.rangeRevision);
+    const digestRecordPath = await writeCutDigestRecord(root, packageName, {
+      schemaVersion: 1,
+      clipId: clip.id,
+      rangeRevision: clip.rangeRevision ?? 1,
+      exportStartMs: startMs,
+      exportEndMs: endMs,
+      manifestSha256,
+      artifacts,
+    });
+    try {
+      await rename(stage, target);
+      await verifyPackage(target, manifestName, manifestSha256, artifacts);
+    } catch (error) {
+      await rm(digestRecordPath, { force: true });
+      throw error;
+    }
     return {
       clipId: clip.id,
       videoId: clip.video.youtubeVideoId,
@@ -644,8 +725,8 @@ export async function locateVerifiedClipCut(input: {
   exportStartMs: number;
   exportEndMs: number;
 }): Promise<VerifiedClipCutLookup> {
-  const name = clipCutPackageName(input.clipId, input.rangeRevision);
-  const folder = join(input.exportDirectory, name);
+  const packageName = clipCutPackageName(input.clipId, input.rangeRevision);
+  const folder = join(input.exportDirectory, packageName);
   const manifestName = `${input.clipId}.json`;
   const manifestPath = join(folder, manifestName);
   let manifestBytes: Buffer;
@@ -656,41 +737,55 @@ export async function locateVerifiedClipCut(input: {
       return { state: "unavailable", reason: "not_cut" };
     return { state: "unavailable", reason: "bytes_unverifiable" };
   }
-  let manifest: {
-    clipId?: unknown;
-    rangeRevision?: unknown;
-    exportStartMs?: unknown;
-    exportEndMs?: unknown;
-    artifacts?: ManifestArtifact[];
-  };
+  // The digests recorded when the cutter prepared this package are the only
+  // trusted source. Hashes the package reports about itself prove nothing: a
+  // replaced MP4 can come with a rewritten manifest entry that agrees with it.
+  let record: CutDigestRecord | undefined;
+  try {
+    record = parseCutDigestRecord(
+      await readFile(cutDigestPath(input.exportDirectory, packageName), "utf8"),
+    );
+  } catch {
+    record = undefined;
+  }
+  if (!record || record.clipId !== input.clipId) {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  if (
+    record.rangeRevision !== (input.rangeRevision ?? 1) ||
+    record.exportStartMs !== input.exportStartMs ||
+    record.exportEndMs !== input.exportEndMs
+  ) {
+    return { state: "unavailable", reason: "range_mismatch" };
+  }
+  if (
+    createHash("sha256").update(manifestBytes).digest("hex") !==
+    record.manifestSha256
+  ) {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  let manifest: { sourceVideoId?: unknown; artifacts?: ManifestArtifact[] };
   try {
     manifest = JSON.parse(manifestBytes.toString("utf8"));
   } catch {
     return { state: "unavailable", reason: "bytes_unverifiable" };
   }
-  if (
-    manifest.clipId !== input.clipId ||
-    (manifest.rangeRevision ?? 1) !== (input.rangeRevision ?? 1) ||
-    manifest.exportStartMs !== input.exportStartMs ||
-    manifest.exportEndMs !== input.exportEndMs
-  ) {
-    return { state: "unavailable", reason: "range_mismatch" };
-  }
-  const artifacts = manifest.artifacts;
-  if (!Array.isArray(artifacts) || !artifacts.length) {
+  if (JSON.stringify(manifest.artifacts) !== JSON.stringify(record.artifacts)) {
     return { state: "unavailable", reason: "bytes_unverifiable" };
   }
   try {
     await verifyPackage(
       folder,
       manifestName,
-      createHash("sha256").update(manifestBytes).digest("hex"),
-      artifacts,
+      record.manifestSha256,
+      record.artifacts,
     );
   } catch {
     return { state: "unavailable", reason: "bytes_unverifiable" };
   }
-  const media = artifacts.find((artifact) => artifact.name.endsWith(".mp4"));
+  const media = record.artifacts.find((artifact) =>
+    artifact.name.endsWith(".mp4"),
+  );
   if (!media) return { state: "unavailable", reason: "bytes_unverifiable" };
   return {
     state: "available",
@@ -698,12 +793,10 @@ export async function locateVerifiedClipCut(input: {
       clipId: input.clipId,
       // The catalog video id is not repeated in the manifest; the source video
       // id is, and is what callers of a cut result use.
-      videoId: String(
-        (manifest as { sourceVideoId?: unknown }).sourceVideoId ?? "",
-      ),
+      videoId: String(manifest.sourceVideoId ?? ""),
       folder,
       mediaPath: join(folder, media.name),
-      subtitlePaths: artifacts
+      subtitlePaths: record.artifacts
         .filter((artifact) => artifact.name.endsWith(".srt"))
         .map((artifact) => join(folder, artifact.name)),
       manifestPath,

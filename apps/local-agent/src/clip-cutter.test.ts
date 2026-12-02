@@ -562,7 +562,7 @@ describe("foreground logged clip cutter", () => {
     expect(f.renderer.render).toHaveBeenCalledTimes(2);
     expect(result).toHaveLength(2);
     expect((await readdir(f.exportDirectory)).sort()).toEqual(
-      [".locks", a.id, b.id].sort(),
+      [".cut-digests", ".locks", a.id, b.id].sort(),
     );
     for (const item of result) {
       const manifest = JSON.parse(await readFile(item.manifestPath, "utf8"));
@@ -821,6 +821,132 @@ describe("saved range revisions of a logged clip", () => {
       state: "available",
       cut: { folder: second!.folder },
     });
+  });
+
+  it("records the cut's digests outside the package when it is cut", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    const [cut] = await cutLoggedClips(f.request, f.deps);
+    const recordPath = join(
+      f.exportDirectory,
+      ".cut-digests",
+      `${original.id}.json`,
+    );
+    const record = JSON.parse(await readFile(recordPath, "utf8"));
+    const manifestBytes = await readFile(cut!.manifestPath);
+    expect(record).toMatchObject({
+      clipId: original.id,
+      rangeRevision: 1,
+      exportStartMs: 0,
+      exportEndMs: 3_400,
+      manifestSha256: createHash("sha256").update(manifestBytes).digest("hex"),
+    });
+    expect(record.artifacts).toEqual(
+      JSON.parse(manifestBytes.toString("utf8")).artifacts,
+    );
+    // Nothing extra inside the verified package folder.
+    expect((await readdir(cut!.folder)).sort()).toEqual(
+      [
+        `${original.id}.json`,
+        `${original.id}.mp4`,
+        `${original.id}.en.srt`,
+      ].sort(),
+    );
+  });
+
+  it("detects a replaced MP4 whose manifest entry was rewritten to match", async () => {
+    const original = makeClip();
+    const clips = [original];
+    const f = await fakeCutter(clips);
+    const [first] = await cutLoggedClips(f.request, f.deps);
+    const earlier = {
+      exportDirectory: f.exportDirectory,
+      clipId: original.id,
+      exportStartMs: 0,
+      exportEndMs: 3_400,
+    };
+    await expect(locateVerifiedClipCut(earlier)).resolves.toMatchObject({
+      state: "available",
+    });
+
+    const manifestBytes = await readFile(first!.manifestPath, "utf8");
+    const manifest = JSON.parse(manifestBytes) as {
+      artifacts: Array<{ name: string; byteSize: number; sha256: string }>;
+    };
+    const mediaEntry = manifest.artifacts.find((artifact) =>
+      artifact.name.endsWith(".mp4"),
+    )!;
+    const originalMedia = await readFile(first!.mediaPath);
+    const replaceMedia = async (replacement: Buffer) => {
+      await writeFile(first!.mediaPath, replacement);
+      mediaEntry.byteSize = replacement.byteLength;
+      mediaEntry.sha256 = createHash("sha256")
+        .update(replacement)
+        .digest("hex");
+      // The range fields, clip id and every other byte of the manifest stay as
+      // cut; only the media entry is made to agree with the new file.
+      await writeFile(
+        first!.manifestPath,
+        JSON.stringify(manifest, null, 2) + "\n",
+      );
+    };
+
+    // Different size and hash, entry rewritten to match.
+    await replaceMedia(Buffer.from("a different, longer replacement video"));
+    await expect(locateVerifiedClipCut(earlier)).resolves.toEqual({
+      state: "unavailable",
+      reason: "bytes_unverifiable",
+    });
+
+    // Same size, different bytes, entry rewritten to match.
+    const sameSize = Buffer.from(originalMedia);
+    sameSize[0] = sameSize[0]! ^ 0xff;
+    await replaceMedia(sameSize);
+    await expect(locateVerifiedClipCut(earlier)).resolves.toEqual({
+      state: "unavailable",
+      reason: "bytes_unverifiable",
+    });
+
+    // The original bytes and manifest, restored, verify again.
+    await writeFile(first!.mediaPath, originalMedia);
+    await writeFile(first!.manifestPath, manifestBytes);
+    await expect(locateVerifiedClipCut(earlier)).resolves.toMatchObject({
+      state: "available",
+    });
+  });
+
+  it("cuts the same range again after its package was removed", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    const [first] = await cutLoggedClips(f.request, f.deps);
+    await rm(first!.folder, { recursive: true });
+    const [again] = await cutLoggedClips(f.request, f.deps);
+    await expect(
+      locateVerifiedClipCut({
+        exportDirectory: f.exportDirectory,
+        clipId: original.id,
+        exportStartMs: 0,
+        exportEndMs: 3_400,
+      }),
+    ).resolves.toMatchObject({
+      state: "available",
+      cut: { folder: again!.folder },
+    });
+  });
+
+  it("does not trust a package that has no digest record from its cut", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    await cutLoggedClips(f.request, f.deps);
+    await rm(join(f.exportDirectory, ".cut-digests", `${original.id}.json`));
+    await expect(
+      locateVerifiedClipCut({
+        exportDirectory: f.exportDirectory,
+        clipId: original.id,
+        exportStartMs: 0,
+        exportEndMs: 3_400,
+      }),
+    ).resolves.toEqual({ state: "unavailable", reason: "bytes_unverifiable" });
   });
 
   it("reports, rather than substitutes, a cut that is missing, for another range, or no longer verifiable", async () => {
