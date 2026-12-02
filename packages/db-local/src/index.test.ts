@@ -205,6 +205,7 @@ describe("local migrations", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     expect(runLocalMigrations(database)).toEqual([]);
     expect(
@@ -597,6 +598,7 @@ describe("local migrations", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     expect(
       database
@@ -656,6 +658,7 @@ describe("local migrations", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     expect(
       database
@@ -972,6 +975,7 @@ describe("local migrations", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     expect(
       database
@@ -1164,6 +1168,7 @@ describe("local migrations", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     expect(
       database.prepare("SELECT * FROM export_final_artifacts").all(),
@@ -1312,6 +1317,7 @@ describe("local migrations", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     expect(
       database
@@ -2660,6 +2666,7 @@ describe("logged export delivery import", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     const after = new LocalExportQueue(database).get(before.id);
     expect(after).toEqual(before);
@@ -2745,6 +2752,7 @@ describe("logged export delivery import", () => {
       "0036_language_service_catalog_and_model_runtime",
       "0037_transcription_provider_policy",
       "0038_transcript_alignment_audio",
+      "0039_local_file_locations",
     ]);
     expect(
       new LocalExportQueue(database).getAcceptedLoggedDelivery(

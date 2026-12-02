@@ -11,6 +11,7 @@ import {
   type DesktopNotificationSupportStatus,
   type DesktopAuthStatus,
   type DesktopStatus,
+  type LibrarySource,
   type ModelDownloadProgress,
   type ReadinessReport,
   type RecommendedSetupPlan,
@@ -37,6 +38,10 @@ export type DesktopBridge = Readonly<{
     listener: (progress: ModelDownloadProgress) => void,
   ): () => void;
   request(request: DesktopApiRequest): Promise<DesktopApiResponse>;
+  chooseLocalFile(input: {
+    projectId: string;
+    sourceId?: string;
+  }): Promise<LibrarySource | null>;
   uploadTimedTranscript(
     request: DesktopTimedTranscriptUploadRequest,
   ): Promise<DesktopTimedTranscriptUploadResponse>;

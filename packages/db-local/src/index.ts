@@ -136,6 +136,11 @@ const localExportRequestSelect = `SELECT er.*, j.state,
   LEFT JOIN source_scratch_assets ssa
     ON ssa.job_id = er.job_id AND ssa.attempt = er.resolved_source_attempt`;
 
+export {
+  LocalFileLocations,
+  type FileLocation,
+} from "./local-file-locations.ts";
+
 export function openLocalDatabase(filename: string): DatabaseSync {
   const database = new DatabaseSync(filename);
   database.exec("PRAGMA foreign_keys = ON;");

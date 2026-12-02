@@ -3,6 +3,8 @@ import { contextBridge, ipcRenderer } from "electron";
 import {
   DesktopApiRequestSchema,
   DesktopApiResponseSchema,
+  LibrarySourceSchema,
+  LocalFilePickerRequestSchema,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopTimedTranscriptUploadResponseSchema,
   DesktopAuthStatusSchema,
@@ -87,6 +89,13 @@ contextBridge.exposeInMainWorld("researchVideoDesktop", {
       await ipcRenderer.invoke(
         desktopIpcChannels.request,
         DesktopApiRequestSchema.parse(input),
+      ),
+    ),
+  chooseLocalFile: async (input: unknown) =>
+    LibrarySourceSchema.nullable().parse(
+      await ipcRenderer.invoke(
+        desktopIpcChannels.chooseLocalFile,
+        LocalFilePickerRequestSchema.parse(input),
       ),
     ),
   uploadTimedTranscript: async (input: unknown) =>

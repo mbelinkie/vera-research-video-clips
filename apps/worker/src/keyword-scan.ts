@@ -501,13 +501,21 @@ export class HttpProjectKeywordScanControlPlane implements ProjectKeywordScanCon
     bytes: Uint8Array,
     signal?: AbortSignal,
   ): Promise<string> {
+    assertFetchableObjectUrl(grant.uploadUrl, "keyword_scan_upload_failed");
     const response = await this.#fetcher(grant.uploadUrl, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: Buffer.from(bytes),
       redirect: "error",
       ...(signal ? { signal } : {}),
-    });
+    }).catch((error: unknown) =>
+      rethrowObjectTransportFailure(
+        error,
+        signal,
+        "Keyword scan artifact upload could not reach object storage.",
+        "keyword_scan_upload_failed",
+      ),
+    );
     if (!response.ok) {
       throw new ProjectKeywordScanWorkerError(
         `Keyword scan artifact upload failed (${response.status}).`,
@@ -555,18 +563,40 @@ export class HttpProjectKeywordScanControlPlane implements ProjectKeywordScanCon
     target: TranscriptDownloadTarget,
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
+    assertFetchableObjectUrl(
+      target.downloadUrl,
+      "keyword_scan_transcript_download_failed",
+    );
     const response = await this.#fetcher(target.downloadUrl, {
       method: "GET",
       redirect: "error",
       ...(signal ? { signal } : {}),
-    });
+    }).catch((error: unknown) =>
+      rethrowObjectTransportFailure(
+        error,
+        signal,
+        "Transcript artifact download could not reach object storage.",
+        "keyword_scan_transcript_download_failed",
+      ),
+    );
     if (!response.ok) {
       throw new ProjectKeywordScanWorkerError(
         `Transcript artifact download failed (${response.status}).`,
         { code: "keyword_scan_transcript_download_failed" },
       );
     }
-    return new Uint8Array(await response.arrayBuffer());
+    return new Uint8Array(
+      await response
+        .arrayBuffer()
+        .catch((error: unknown) =>
+          rethrowObjectTransportFailure(
+            error,
+            signal,
+            "Transcript artifact download was interrupted while reading the body.",
+            "keyword_scan_transcript_download_failed",
+          ),
+        ),
+    );
   }
 
   private async api(path: string, body: unknown): Promise<unknown> {
@@ -674,6 +704,41 @@ function integrityError(message: string): ProjectKeywordScanWorkerError {
     code: "keyword_scan_transcript_integrity_failed",
     retryable: false,
   });
+}
+
+/**
+ * The memory object store issues `memory-upload:` / `memory-download:`
+ * capabilities that only in-process callers can redeem. A worker reaching them
+ * over fetch would otherwise fail with an opaque transport error that collapses
+ * to the generic persisted message. The message never includes the URL.
+ */
+function assertFetchableObjectUrl(url: string, code: string): void {
+  let protocol: string;
+  try {
+    protocol = new URL(url).protocol;
+  } catch {
+    protocol = "";
+  }
+  if (protocol === "https:" || protocol === "http:") return;
+  throw new ProjectKeywordScanWorkerError(
+    protocol.startsWith("memory-")
+      ? "The memory object store issues object URLs that a keyword scan worker cannot fetch; use the local or S3 object store."
+      : "The object URL is not an HTTP(S) URL that a keyword scan worker can fetch.",
+    { code, retryable: false },
+  );
+}
+
+function rethrowObjectTransportFailure(
+  error: unknown,
+  signal: AbortSignal | undefined,
+  message: string,
+  code: string,
+): never {
+  // Preserve abort/lease-loss semantics; classify only transport failures.
+  if (signal?.aborted || error instanceof ProjectKeywordScanWorkerError) {
+    throw error;
+  }
+  throw new ProjectKeywordScanWorkerError(message, { code });
 }
 
 function boundedFailure(error: unknown): { code: string; message: string } {

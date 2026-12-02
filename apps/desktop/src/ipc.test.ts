@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   desktopIpcChannels,
+  isLocalFileProjectRequest,
+  isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
@@ -52,8 +54,49 @@ describe("desktop IPC channel vocabulary", () => {
       "desktop:get-notification-support",
       "desktop:notification-navigation",
       "desktop:request",
+      "desktop:choose-local-file",
     ]);
   });
+});
+
+it("keeps native file selection and original playback behind the trusted desktop bridge", () => {
+  const project =
+    "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee42/local-files";
+  const source = project + "/019fbb95-cd76-7920-93fa-e23ba755ee43";
+  expect(isPrivateLocalFilePath(project + "/native-selection")).toBe(true);
+  expect(
+    isPrivateLocalFilePath(project + "/any/../native-selection?unused=1"),
+  ).toBe(true);
+  expect(isPrivateLocalFilePath(source + "/original")).toBe(true);
+  expect(isPrivateLocalFilePath(source + "/preview")).toBe(false);
+  expect(
+    isLocalFileProjectRequest({
+      target: "local",
+      method: "GET",
+      path: source + "/availability",
+    }),
+  ).toBe(true);
+  expect(
+    isLocalFileProjectRequest({
+      target: "local",
+      method: "POST",
+      path: source + "/transcript",
+    }),
+  ).toBe(true);
+  expect(
+    isLocalFileProjectRequest({
+      target: "local",
+      method: "GET",
+      path: source + "/original",
+    }),
+  ).toBe(false);
+  expect(
+    isLocalFileProjectRequest({
+      target: "cloud",
+      method: "POST",
+      path: source + "/transcript",
+    }),
+  ).toBe(false);
 });
 
 describe("desktop private setup route policy", () => {

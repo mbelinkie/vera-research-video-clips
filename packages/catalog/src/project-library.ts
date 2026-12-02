@@ -9,8 +9,13 @@ import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
   LibraryItemSchema,
+  LocalVideoTranscriptSchema,
+  localFileRegistrationKey,
+  sameLocalFile,
   type AudioAssetManifest,
   type LibraryItem,
+  type LibrarySource,
+  type LocalVideoTranscript,
   type AuthenticatedActor,
   type ProjectRole,
   type CreateSourceRequest,
@@ -46,6 +51,11 @@ import {
   readAudioPlayback,
   readAudioReference,
 } from "./library-audio-assets.ts";
+import {
+  keepLocalFileAsset,
+  readLocalFileAsset,
+  type LocalFileAssetRole,
+} from "./library-local-file-assets.ts";
 import {
   assertReferencePictureOwner,
   checkReferencePictureRevision,
@@ -143,6 +153,64 @@ async function validateAudioSelection(
   if (!content.title || content.endMs > ref.manifest.durationMs)
     throw new CatalogConflictError(
       "Name the selection and keep its in and out within the source duration.",
+    );
+}
+
+async function readLocalVideoTranscript(
+  tx: Session,
+  projectId: string,
+  sourceId: string,
+) {
+  const {
+    rows: [row],
+  } = await tx.query<{ transcript: unknown }>(
+    `SELECT transcript FROM library_local_video_transcripts WHERE project_id=$1 AND source_id=$2`,
+    [projectId, sourceId],
+  );
+  return row ? LocalVideoTranscriptSchema.parse(row.transcript) : null;
+}
+
+async function validateLocalVideoClip(
+  tx: Session,
+  source: LibrarySource,
+  content: Extract<LibraryItem, { kind: "clip" }>["content"],
+) {
+  const localVideo =
+    source.kind === "local_video" &&
+    "localFile" in source.details &&
+    source.details.localFile;
+  if (
+    localVideo &&
+    (!("durationMs" in source.details) ||
+      content.endMs > (source.details.durationMs ?? 0))
+  )
+    throw new CatalogConflictError(
+      "Keep the clip within the original video duration.",
+    );
+  const selection = content.transcriptSelection;
+  if (!selection) return;
+  if (
+    !localVideo ||
+    !content.text ||
+    selection.startMs < content.startMs ||
+    selection.endMs > content.endMs
+  )
+    throw new CatalogConflictError(
+      "Keep the transcript selection within the local video clip.",
+    );
+  const transcript = await readLocalVideoTranscript(
+    tx,
+    source.projectId,
+    source.id,
+  );
+  if (
+    !transcript ||
+    !sameLocalFile(localVideo, transcript.original) ||
+    !transcript.segments.some(({ startMs }) => startMs === selection.startMs) ||
+    !transcript.segments.some(({ endMs }) => endMs === selection.endMs)
+  )
+    throw new CatalogConflictError(
+      "The selection does not match the saved video transcript.",
     );
 }
 
@@ -564,6 +632,10 @@ export class ProjectLibrary {
     projectId: string,
     input: CreateSourceRequest,
   ) {
+    if ("localFile" in input.details && input.details.localFile)
+      throw new CatalogConflictError(
+        "Register files through their derivative publication route.",
+      );
     return this.write(actor, projectId, async (tx) => {
       const retry =
         input.idempotencyKey === undefined
@@ -646,9 +718,41 @@ export class ProjectLibrary {
           );
         }
       }
-      // The response schema checks details against the immutable source kind.
-      if (input.details)
-        LibrarySourceSchema.parse({ ...current, details: input.details });
+      let details = input.details;
+      if (details) {
+        LibrarySourceSchema.parse({ ...current, details });
+        const localFile =
+          "localFile" in current.details
+            ? current.details.localFile
+            : undefined;
+        if (localFile) {
+          if (
+            "localFile" in details &&
+            details.localFile &&
+            (!sameLocalFile(details.localFile, localFile) ||
+              details.localFile.format !== localFile.format)
+          )
+            throw new CatalogConflictError(
+              "A registered file's identity cannot be changed.",
+            );
+          details = {
+            ...details,
+            localFile,
+            ...("durationMs" in current.details && {
+              durationMs: current.details.durationMs,
+            }),
+            ...("width" in current.details && {
+              width: current.details.width,
+              height: current.details.height,
+            }),
+          };
+        } else if ("localFile" in details && details.localFile) {
+          throw new CatalogConflictError(
+            "Register files through their derivative publication route.",
+          );
+        }
+        LibrarySourceSchema.parse({ ...current, details });
+      }
       const saved = await tx.query(
         `UPDATE library_sources SET
         bibliography=CASE WHEN $4::jsonb IS NULL THEN bibliography ELSE COALESCE(bibliography,'{}'::jsonb) || $4 END,
@@ -659,7 +763,7 @@ export class ProjectLibrary {
           id,
           input.expectedVersion,
           input.bibliography ? JSON.stringify(input.bibliography) : null,
-          input.details ? JSON.stringify(input.details) : null,
+          details ? JSON.stringify(details) : null,
         ],
       );
       if (!saved.rows.length)
@@ -715,6 +819,8 @@ export class ProjectLibrary {
         throw new CatalogConflictError(
           "Logging a YouTube clip requires its transcript selection and idempotency key in the clip field.",
         );
+      if (input.kind === "clip")
+        await validateLocalVideoClip(tx, source, input.content);
       const id = randomUUID();
       const now = this.now().toISOString();
       if (
@@ -751,10 +857,25 @@ export class ProjectLibrary {
       ...analysis,
       playbackSha256: audioDigest(bytes),
     });
+    const localFile =
+      "localFile" in input.details ? input.details.localFile : undefined;
+    if (
+      localFile &&
+      (manifest.origin.kind !== "file" ||
+        manifest.origin.originalSha256 !== localFile.sha256 ||
+        manifest.playbackSha256 === localFile.sha256)
+    )
+      throw new CatalogConflictError(
+        "This audio preview does not match a by-reference registration.",
+      );
     const retry = {
       key: input.idempotencyKey,
       fingerprint: createHash("sha256")
-        .update(JSON.stringify({ input, manifest }))
+        .update(
+          JSON.stringify(
+            localFile ? { kind: "audio", localFile } : { input, manifest },
+          ),
+        )
         .digest("hex"),
     };
     const replay = async (tx: Session) => {
@@ -805,6 +926,154 @@ export class ProjectLibrary {
     const ref = await readAudioReference(this.db, projectId, sourceId);
     if (!ref) throw new CatalogNotFoundError("This source has no kept audio.");
     return ref.manifest;
+  }
+
+  async publishLocalVisual(
+    actor: Actor,
+    projectId: string,
+    input: CreateSourceRequest,
+    thumbnail: Uint8Array,
+    preview?: Uint8Array,
+  ) {
+    const identity =
+      "localFile" in input.details ? input.details.localFile : undefined;
+    if (
+      !identity ||
+      (input.kind === "local_video"
+        ? !preview
+        : input.kind !== "image" || preview)
+    )
+      throw new CatalogConflictError(
+        "A local file must have the expected shared derivatives.",
+      );
+    const retry = {
+      key: localFileRegistrationKey(identity),
+      fingerprint: createHash("sha256")
+        .update(JSON.stringify({ kind: input.kind, identity }))
+        .digest("hex"),
+    };
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      const existing = await readCreateReplay(
+        tx,
+        "library_sources",
+        projectId,
+        actor.userId,
+        retry,
+      );
+      if (existing) return readLibrarySource(tx, projectId, existing);
+      const id = randomUUID();
+      if (
+        !(await insertLibrarySource(
+          tx,
+          projectId,
+          id,
+          actor.userId,
+          input,
+          retry,
+        ))
+      )
+        throw new CatalogConflictError(
+          "Could not register this file. Try again.",
+        );
+      await keepLocalFileAsset(
+        tx,
+        this.store,
+        projectId,
+        id,
+        "thumbnail",
+        thumbnail,
+      );
+      if (preview)
+        await keepLocalFileAsset(
+          tx,
+          this.store,
+          projectId,
+          id,
+          "preview",
+          preview,
+        );
+      if (input.kind === "image") {
+        const item = CreateItemRequestSchema.parse({
+          kind: "still",
+          sourceId: id,
+          content: { title: input.bibliography.title?.value },
+        });
+        await insertLibraryItem(
+          tx,
+          projectId,
+          randomUUID(),
+          actor.userId,
+          this.now().toISOString(),
+          item,
+          undefined,
+        );
+      }
+      return readLibrarySource(tx, projectId, id);
+    });
+  }
+
+  async getLocalFileAsset(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    role: LocalFileAssetRole,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readLocalFileAsset(this.db, this.store, projectId, sourceId, role);
+  }
+
+  async getLocalVideoTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    const source = await this.getSource(actor, projectId, sourceId);
+    if (
+      source.kind !== "local_video" ||
+      !("localFile" in source.details) ||
+      !source.details.localFile
+    )
+      throw new CatalogNotFoundError(
+        "This source has no local video transcript.",
+      );
+    return readLocalVideoTranscript(this.db, projectId, sourceId);
+  }
+
+  async publishLocalVideoTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    transcript: LocalVideoTranscript,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      const source = await readLibrarySource(tx, projectId, sourceId);
+      if (
+        source.kind !== "local_video" ||
+        !("localFile" in source.details) ||
+        !source.details.localFile ||
+        !sameLocalFile(source.details.localFile, transcript.original) ||
+        !("durationMs" in source.details) ||
+        transcript.segments.some(
+          ({ endMs }) =>
+            endMs >
+            (("durationMs" in source.details && source.details.durationMs) ||
+              0),
+        )
+      )
+        throw new CatalogConflictError(
+          "The transcript does not match the original video.",
+        );
+      const {
+        rows: [row],
+      } = await tx.query<{ transcript: unknown }>(
+        `INSERT INTO library_local_video_transcripts (project_id,source_id,transcript) VALUES ($1,$2,$3)
+         ON CONFLICT (project_id,source_id) DO UPDATE SET transcript=library_local_video_transcripts.transcript
+         RETURNING transcript`,
+        [projectId, sourceId, JSON.stringify(transcript)],
+      );
+      return LocalVideoTranscriptSchema.parse(row?.transcript);
+    });
   }
 
   async getAudioPlayback(actor: Actor, projectId: string, sourceId: string) {
@@ -1334,6 +1603,16 @@ export class ProjectLibrary {
           tx,
           projectId,
           updated.sourceId,
+          updated.content,
+        );
+      if (
+        updated.kind === "clip" &&
+        input.content &&
+        (!legacy || updated.content.transcriptSelection)
+      )
+        await validateLocalVideoClip(
+          tx,
+          await readLibrarySource(tx, projectId, updated.sourceId),
           updated.content,
         );
       const now = this.now().toISOString();

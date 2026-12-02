@@ -52,6 +52,7 @@ type Draft = {
 type AssetState = {
   itemId?: string;
   displayUrl?: string;
+  byReference?: boolean;
   loading: boolean;
   unavailable: boolean;
 };
@@ -152,6 +153,10 @@ function itemTitle(item: LibraryItem) {
     : "Still";
 }
 
+function referenceThumbnailPath(projectId: string, sourceId: string) {
+  return `/cloud-api/api/projects/${projectId}/local-files/${encodeURIComponent(sourceId)}/thumbnail`;
+}
+
 function cropError(crop: Crop) {
   if (![crop.x, crop.y, crop.width, crop.height].every(Number.isFinite))
     return "Crop coordinates must be numbers.";
@@ -210,15 +215,24 @@ function StillThumbnail({
     let objectUrl: string | undefined;
     void (async () => {
       try {
-        const response = await cloudFetch(
+        const auth = {
+          authorization,
+          csrfToken,
+          onUnavailable: browserSession ? onAuthUnavailable : undefined,
+        };
+        let response = await cloudFetch(
           `/cloud-api/api/projects/${projectId}/stills/${item.id}/assets/thumbnail`,
           { signal: controller.signal },
-          {
-            authorization,
-            csrfToken,
-            onUnavailable: browserSession ? onAuthUnavailable : undefined,
-          },
+          auth,
         );
+        // A by-reference image has no retained still assets; its source keeps
+        // a small shared thumbnail instead.
+        if (!response.ok)
+          response = await cloudFetch(
+            referenceThumbnailPath(projectId, item.sourceId),
+            { signal: controller.signal },
+            auth,
+          );
         if (!response.ok) throw new Error();
         const blob = await response.blob();
         if (!blob.type.startsWith("image/")) throw new Error();
@@ -467,15 +481,23 @@ export function StillsWorkspace({
     });
     void (async () => {
       try {
-        const response = await cloudFetch(
+        const auth = {
+          authorization,
+          csrfToken,
+          onUnavailable: browserSession ? onAuthUnavailable : undefined,
+        };
+        let response = await cloudFetch(
           `/cloud-api/api/projects/${projectId}/stills/${selectedItem.id}/assets/display`,
           { signal: controller.signal },
-          {
-            authorization,
-            csrfToken,
-            onUnavailable: browserSession ? onAuthUnavailable : undefined,
-          },
+          auth,
         );
+        const byReference = !response.ok;
+        if (byReference)
+          response = await cloudFetch(
+            referenceThumbnailPath(projectId, selectedItem.sourceId),
+            { signal: controller.signal },
+            auth,
+          );
         if (!response.ok) throw new Error();
         const blob = await response.blob();
         if (!blob.type.startsWith("image/")) throw new Error();
@@ -484,6 +506,7 @@ export function StillsWorkspace({
           setAssetState({
             itemId: selectedItem.id,
             displayUrl: objectUrl,
+            byReference,
             loading: false,
             unavailable: false,
           });
@@ -1195,15 +1218,17 @@ export function StillsWorkspace({
                       <h3>{itemTitle(selectedItem)}</h3>
                     </div>
                     <div className="action-row">
-                      <button
-                        type="button"
-                        onClick={() => openCrop(selectedItem)}
-                        disabled={
-                          !canWrite || !assetState.displayUrl || formBusy
-                        }
-                      >
-                        Crop this still
-                      </button>
+                      {!assetState.byReference && (
+                        <button
+                          type="button"
+                          onClick={() => openCrop(selectedItem)}
+                          disabled={
+                            !canWrite || !assetState.displayUrl || formBusy
+                          }
+                        >
+                          Crop this still
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setEditing((value) => !value)}

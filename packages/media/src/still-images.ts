@@ -169,3 +169,20 @@ export async function prepareStill(
     );
   }
 }
+
+export async function prepareReferenceThumbnail(bytes: Buffer) {
+  const mimeType = sniff(bytes);
+  const image = sharp(bytes, decodeOptions);
+  const { width, height } = validateMetadata(
+    await image.metadata(),
+    mimeType,
+    bytes,
+  );
+  if (width > 320 || height > 320)
+    throw new InvalidStillImage("The thumbnail must fit within 320 pixels.");
+  return image
+    .autoOrient()
+    .resize(320, 320, { fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 65 })
+    .toBuffer();
+}

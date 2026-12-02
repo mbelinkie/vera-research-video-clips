@@ -225,6 +225,7 @@ describe("cloud migrations", () => {
           "0063_research_source_workspace",
           "0064_library_audio_transcript",
           "0065_research_source_recent_order",
+          "0066_library_local_file_assets",
           "0067_clip_range_revisions",
         ]);
         expect(
@@ -351,6 +352,7 @@ describe("cloud migrations", () => {
       "0063_research_source_workspace",
       "0064_library_audio_transcript",
       "0065_research_source_recent_order",
+      "0066_library_local_file_assets",
       "0067_clip_range_revisions",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);

@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AudioSpeechTranscriptSchema,
+  MaxSpeechWavBytes,
   type AudioSpeechTranscript,
 } from "@research-video/contracts";
-import { decodeAudio } from "./library-audio-media.ts";
+import { decodeAudio, monoPcmWave } from "./library-audio-media.ts";
 import { WhisperCppSpeechToTextProvider } from "./speech-whisper-cpp.ts";
 
 export type LibraryAudioTranscriber = (
@@ -46,24 +47,16 @@ export function createLibraryAudioTranscriber(options: {
       );
     active = true;
     try {
-      const { pcm } = await decodeAudio(bytes, 16_000, options.ffmpeg);
+      const { pcm } = await decodeAudio(
+        bytes,
+        16_000,
+        options.ffmpeg,
+        MaxSpeechWavBytes,
+      );
       signal?.throwIfAborted();
       const folder = await mkdtemp(join(tmpdir(), "research-audio-"));
       try {
-        const wav = Buffer.alloc(44 + pcm.length);
-        wav.write("RIFF", 0);
-        wav.writeUInt32LE(wav.length - 8, 4);
-        wav.write("WAVEfmt ", 8);
-        wav.writeUInt32LE(16, 16);
-        wav.writeUInt16LE(1, 20);
-        wav.writeUInt16LE(1, 22);
-        wav.writeUInt32LE(16_000, 24);
-        wav.writeUInt32LE(32_000, 28);
-        wav.writeUInt16LE(2, 32);
-        wav.writeUInt16LE(16, 34);
-        wav.write("data", 36);
-        wav.writeUInt32LE(pcm.length, 40);
-        pcm.copy(wav, 44);
+        const wav = monoPcmWave(pcm, 16_000);
         const transcript = await whisper.transcribeLibrarySource({
           sourceId,
           wav,

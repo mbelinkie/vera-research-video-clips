@@ -1,0 +1,651 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  copyFile,
+  link,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import sharp from "sharp";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import {
+  LibraryItemSchema,
+  LibrarySourceSchema,
+  type LibrarySource,
+} from "@research-video/contracts";
+import {
+  LocalFileLocations,
+  openLocalDatabase,
+  runLocalMigrations,
+} from "@research-video/db-local";
+import { probeReferenceVideo } from "@research-video/media/local-file-video";
+import { monoPcmWave } from "@research-video/providers/library-audio-media";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import {
+  authenticateDevBearer,
+  createCloudApi,
+} from "../../cloud-api/src/app.ts";
+import { createLocalAgent } from "./app.ts";
+import { openOriginal, pickedLocation } from "./local-file-original.ts";
+
+const tools = {
+  ffmpeg: process.env.FFMPEG_PATH ?? "ffmpeg",
+  ffprobe: process.env.FFPROBE_PATH ?? "ffprobe",
+};
+const execFileAsync = promisify(execFile);
+const digest = (bytes: Uint8Array) =>
+  createHash("sha256").update(bytes).digest("hex");
+const owner = randomUUID();
+const viewer = randomUUID();
+const outsider = randomUUID();
+const auth = (userId: string) => ({
+  authorization: `Bearer ${userId}|fixture:${userId}`,
+});
+const session = { secret: "s".repeat(64), origin: "rvc://app" };
+const native = "n".repeat(64);
+const desktopHeaders = (id = owner) => ({
+  ...auth(id),
+  origin: session.origin,
+  "x-research-video-session": session.secret,
+  "x-research-video-native-action": native,
+});
+const transcribe = vi.fn(
+  async (_id: string, bytes: Buffer, _duration: number) => ({
+    audioSha256: digest(bytes),
+    language: "en",
+    model: "fixture",
+    segments: [{ startMs: 18_000, endMs: 19_000, text: "Synthetic cue" }],
+  }),
+);
+
+describe("files registered by reference", () => {
+  let scratch: string;
+  let database: Awaited<ReturnType<typeof createMigratedCloudTestDatabase>>;
+  let cloud: ReturnType<typeof createCloudApi>;
+  let agent: ReturnType<typeof createLocalAgent>;
+  let local: ReturnType<typeof openLocalDatabase>;
+  let project: string;
+  let secondProject: string;
+  let root: string;
+  let video: string;
+  let image: string;
+  let audio: string;
+  const writes: { path: string; body?: string }[] = [];
+  const store = new MemoryTranscriptObjectStore();
+
+  const request = (path: string, id = owner) =>
+    cloud.inject({ url: project + path, headers: auth(id) });
+  const cloudWrite = (path: string, payload: object, id = owner) =>
+    cloud.inject({
+      method: "POST",
+      url: project + path,
+      headers: auth(id),
+      payload,
+    });
+  const choose = (path: string, sourceId?: string, userId = owner) =>
+    agent.inject({
+      method: "POST",
+      url: project + "/local-files/native-selection",
+      headers: desktopHeaders(userId),
+      payload: { path, sourceId },
+    });
+  const register = async (path: string) => {
+    const saved = await choose(path);
+    expect(saved.statusCode, saved.body).toBe(200);
+    return LibrarySourceSchema.parse(saved.json());
+  };
+
+  function launch(localSpeech = true) {
+    return createLocalAgent({
+      desktopSession: session,
+      desktopNativeActionSecret: native,
+      localFiles: {
+        cloudOrigin: "https://fixture.invalid",
+        tools,
+        locations: new LocalFileLocations(local),
+        ...(localSpeech && { transcribe }),
+        fetch: async (input, init) => {
+          const req = new Request(input, init);
+          const { pathname } = new URL(req.url);
+          const body = await req.text();
+          if (req.method === "POST") writes.push({ path: pathname, body });
+          const response = await cloud.inject({
+            method: req.method as "HEAD" | "GET" | "POST",
+            url: pathname,
+            headers: Object.fromEntries(req.headers),
+            ...(body && { payload: body }),
+          });
+          return new Response(
+            response.statusCode === 204 || req.method === "HEAD"
+              ? null
+              : new Uint8Array(response.rawPayload),
+            {
+              status: response.statusCode,
+              headers: {
+                "content-type": String(
+                  response.headers["content-type"] ?? "application/json",
+                ),
+              },
+            },
+          );
+        },
+      },
+    });
+  }
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(join(tmpdir(), "research-reference-test-"));
+    root = join(scratch, "owner-only-locator");
+    await mkdir(root);
+    video = join(root, "Example video.mp4");
+    image = join(root, "Example image.png");
+    audio = join(root, "Example audio.wav");
+    await copyFile(
+      fileURLToPath(
+        new URL(
+          "../../../tests/fixtures/media/synthetic-32s.mp4",
+          import.meta.url,
+        ),
+      ),
+      video,
+    );
+    await sharp({
+      create: { width: 480, height: 240, channels: 3, background: "purple" },
+    })
+      .png()
+      .toFile(image);
+    // An already-low-resolution original must still yield a distinct derivative.
+    const pcm = Buffer.alloc(16_000);
+    for (let i = 0; i < 8_000; i++)
+      pcm.writeInt16LE(Math.round(1800 * Math.sin(i / 4)), i * 2);
+    await writeFile(audio, monoPcmWave(pcm, 8_000));
+    database = await createMigratedCloudTestDatabase();
+    cloud = createCloudApi({
+      catalog: new SharedProjectCatalog(database, store),
+      authenticate: authenticateDevBearer,
+    });
+    local = openLocalDatabase(join(scratch, "locations.sqlite"));
+    runLocalMigrations(local);
+    agent = launch();
+    for (const id of [owner, viewer, outsider]) {
+      expect(
+        (
+          await cloud.inject({
+            method: "POST",
+            url: "/api/session/register",
+            headers: auth(id),
+            payload: {
+              displayName: `Fixture ${id.slice(0, 8)}`,
+            },
+          })
+        ).statusCode,
+      ).toBe(200);
+    }
+    for (const name of ["Local file project", "Other project"]) {
+      const made = await cloud.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers: auth(owner),
+        payload: { name },
+      });
+      expect(made.statusCode, made.body).toBe(201);
+      const path = `/api/projects/${made.json<{ id: string }>().id}`;
+      if (name === "Local file project") project = path;
+      else secondProject = path;
+    }
+    expect(
+      (await cloudWrite("/members", { userId: viewer, role: "viewer" }))
+        .statusCode,
+    ).toBe(204);
+  }, 30_000);
+
+  afterAll(async () => {
+    await agent?.close();
+    local?.close();
+    await cloud?.close();
+    await database?.close();
+    if (scratch) await rm(scratch, { recursive: true, force: true });
+  });
+
+  it("publishes only small verified derivatives for a member and rejects unauthorized or corrupted reads", async () => {
+    const denied = await agent.inject({
+      method: "POST",
+      url: project + "/local-files/native-selection",
+      headers: {
+        ...desktopHeaders(),
+        "x-research-video-native-action": "wrong",
+      },
+      payload: { path: image },
+    });
+    expect(denied.statusCode).toBe(401);
+    expect((await choose(image, undefined, viewer)).statusCode).toBe(403);
+    expect(writes).toEqual([]);
+    const sources: LibrarySource[] = [];
+    for (const [path, kind, format] of [
+      [video, "local_video", "mp4"],
+      [image, "image", "png"],
+      [audio, "audio", "wav"],
+    ] as const) {
+      const original = await readFile(path);
+      const source = await register(path);
+      sources.push(source);
+      expect(source).toMatchObject({
+        kind,
+        details: {
+          localFile: {
+            format,
+            sha256: digest(original),
+            byteSize: original.length,
+          },
+        },
+      });
+      const forViewer = await request("/sources/" + source.id, viewer);
+      expect(forViewer.statusCode, forViewer.body).toBe(200);
+      expect(forViewer.body).not.toContain(root);
+      expect(forViewer.json()).toEqual(source);
+      const sent = writes.at(-1)?.body ?? "";
+      expect(sent).not.toContain(root);
+      expect(sent).not.toContain(original.toString("base64"));
+    }
+
+    const [videoSource, imageSource, audioSource] = sources as [
+      LibrarySource,
+      LibrarySource,
+      LibrarySource,
+    ];
+    expect((await register(image)).id).toBe(imageSource.id);
+    expect(
+      (
+        await request(`/items?kind=still&sourceId=${imageSource.id}`, viewer)
+      ).json(),
+    ).toMatchObject([{ sourceId: imageSource.id, kind: "still" }]);
+    const objectKeys = await store.list("projects/");
+    expect(objectKeys).toHaveLength(4);
+    expect(
+      objectKeys.every(
+        (key) =>
+          !key.includes("original") && !key.includes("owner-only-locator"),
+      ),
+    ).toBe(true);
+
+    for (const source of [videoSource, imageSource]) {
+      const thumbnail = await request(
+        `/local-files/${source.id}/thumbnail`,
+        viewer,
+      );
+      expect(thumbnail.statusCode, thumbnail.body).toBe(200);
+      expect(thumbnail.headers["content-type"]).toBe("image/webp");
+      const dimensions = await sharp(thumbnail.rawPayload).metadata();
+      expect(dimensions.width).toBeLessThanOrEqual(320);
+    }
+    const videoPath = `/local-files/${videoSource.id}/preview`;
+    const preview = await request(videoPath, viewer);
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.headers["content-type"]).toBe("video/mp4");
+    const previewPath = join(scratch, "shared-preview.mp4");
+    await writeFile(previewPath, preview.rawPayload);
+    const fd = await open(previewPath);
+    try {
+      const info = await probeReferenceVideo(fd.fd, tools);
+      expect(info).toMatchObject({ width: 320, height: 180 });
+      expect(info.durationMs).toBeGreaterThan(13_000);
+      expect(info.durationMs).toBeLessThanOrEqual(15_000);
+      expect(info.streams.map(({ codec_name }) => codec_name)).toEqual([
+        "h264",
+        "aac",
+      ]);
+    } finally {
+      await fd.close();
+    }
+    const manifest = await request(`/audio/${audioSource.id}`, viewer);
+    expect(manifest.json()).toMatchObject({
+      durationMs: 1000,
+      playbackDurationMs: 1000,
+      peaks: expect.any(Array),
+    });
+    const listen = await request(`/audio/${audioSource.id}/playback`, viewer);
+    expect(listen.statusCode).toBe(200);
+    expect(listen.rawPayload.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(digest(listen.rawPayload)).not.toBe(digest(await readFile(audio)));
+    expect((await request(videoPath, outsider)).statusCode).toBe(403);
+    expect(
+      (
+        await cloud.inject({
+          url: secondProject + videoPath,
+          headers: auth(owner),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect((await cloudWrite("/local-files", {}, viewer)).statusCode).toBe(403);
+    expect(
+      (
+        await cloudWrite("/sources", {
+          kind: "image",
+          details: imageSource.details,
+        })
+      ).statusCode,
+    ).toBe(409);
+    const videoUpload = JSON.parse(
+      writes.find(({ body }) => body?.includes('"kind":"local_video"'))!.body!,
+    );
+    expect(
+      (
+        await cloudWrite("/local-files", {
+          ...videoUpload,
+          preview: (await readFile(video)).toString("base64"),
+        })
+      ).statusCode,
+    ).toBeGreaterThanOrEqual(400);
+    expect(
+      (await cloudWrite("/local-files", { ...videoUpload, original: "AAAA" }))
+        .statusCode,
+    ).toBe(400);
+
+    const pinnedKey = objectKeys.find((key) =>
+      key.includes(`/${videoSource.id}/preview/`),
+    )!;
+    const pinned = (await store.get(pinnedKey))!;
+    const unrelated = Buffer.from("later untrusted object");
+    await store.put({
+      key: pinnedKey,
+      contentType: "video/mp4",
+      sha256: digest(unrelated),
+      bytes: unrelated,
+    });
+    expect(
+      (await request(videoPath, viewer)).rawPayload.equals(preview.rawPayload),
+    ).toBe(true);
+    const corruptBytes = Buffer.from(pinned.bytes);
+    corruptBytes[0] = (corruptBytes[0] ?? 0) ^ 1;
+    const readBounded = vi
+      .spyOn(store, "getBounded")
+      .mockResolvedValueOnce({ ...pinned, bytes: corruptBytes });
+    expect((await request(videoPath, viewer)).statusCode).toBe(503);
+    readBounded.mockRestore();
+    await store.deleteVersion(pinnedKey, pinned.versionId);
+    expect((await request(videoPath, viewer)).statusCode).toBe(503);
+  }, 45_000);
+
+  it("keeps in/out, Topics and transcript identity through a move and rejects a different original", async () => {
+    const path = join(root, "Log this video.mp4");
+    await copyFile(video, path);
+    // Give this fixture a distinct identity so the previous import cannot be a replay.
+    const bytes = Buffer.concat([
+      await readFile(path),
+      Buffer.from("fixture padding"),
+    ]);
+    await writeFile(path, bytes);
+    const source = await register(path);
+    const file = `/local-files/${source.id}`;
+    const original = () =>
+      agent.inject({
+        url: project + file + "/original",
+        headers: { ...desktopHeaders(), range: "bytes=10-39" },
+      });
+    const availability = (userId = owner) =>
+      agent.inject({
+        url: project + file + "/availability",
+        headers: desktopHeaders(userId),
+      });
+    expect((await availability()).json()).toEqual({ status: "available" });
+    expect((await availability(viewer)).json()).toEqual({
+      status: "relink_required",
+    });
+    const played = await original();
+    expect(played.statusCode).toBe(206);
+    expect(played.headers["content-range"]).toBe(`bytes 10-39/${bytes.length}`);
+    expect(played.rawPayload.equals(bytes.subarray(10, 40))).toBe(true);
+
+    const item = {
+      kind: "clip",
+      sourceId: source.id,
+      content: { startMs: 18_000, endMs: 19_000, title: "Saved trim" },
+      topics: ["Fixture topic"],
+      notes: "A local note",
+    };
+    const excerpt = {
+      ...item,
+      content: {
+        ...item.content,
+        text: "Synthetic cue",
+        transcriptSelection: {
+          timingPrecision: "cue",
+          startMs: 18_000,
+          endMs: 19_000,
+        },
+      },
+    };
+    expect((await cloudWrite("/items", excerpt)).statusCode).toBe(409);
+    const saved = await cloudWrite("/items", item);
+    expect(saved.statusCode, saved.body).toBe(201);
+    const clip = LibraryItemSchema.parse(saved.json());
+    expect(
+      (
+        await cloudWrite("/items", {
+          ...item,
+          content: { ...item.content, endMs: 33_000 },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await cloud.inject({
+          method: "PATCH",
+          url: project + "/items/" + clip.id,
+          headers: auth(owner),
+          payload: {
+            expectedVersion: clip.version,
+            content: { ...clip.content, endMs: 33_000 },
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const transcriptUrl = project + file + "/transcript";
+    await agent.close();
+    agent = launch(false);
+    expect(
+      (
+        await agent.inject({
+          method: "POST",
+          url: transcriptUrl,
+          headers: desktopHeaders(),
+        })
+      ).statusCode,
+    ).toBe(503);
+    expect((await request(file + "/transcript", viewer)).json()).toEqual({
+      transcript: null,
+    });
+    await agent.close();
+    agent = launch();
+    const speech = await agent.inject({
+      method: "POST",
+      url: transcriptUrl,
+      headers: desktopHeaders(),
+    });
+    expect(speech.statusCode, speech.body).toBe(200);
+    expect(speech.json()).toMatchObject({
+      timingPrecision: "cue",
+      original: { sha256: digest(bytes), byteSize: bytes.length },
+    });
+    expect(transcribe).toHaveBeenCalledOnce();
+    expect(transcribe.mock.calls[0]?.[1].toString("ascii", 0, 4)).toBe("RIFF");
+    expect(transcribe.mock.calls[0]?.[2]).toBe(32_000);
+    const cueClip = await cloudWrite("/items", excerpt);
+    expect(cueClip.statusCode, cueClip.body).toBe(201);
+    expect(cueClip.json()).toMatchObject({ content: excerpt.content });
+    expect(
+      (
+        await agent.inject({
+          method: "POST",
+          url: transcriptUrl,
+          headers: desktopHeaders(),
+        })
+      ).json(),
+    ).toEqual(speech.json());
+    expect(transcribe).toHaveBeenCalledOnce();
+
+    const moved = join(scratch, "Renamed original.mov");
+    await rename(path, moved);
+    expect((await availability()).json()).toEqual({
+      status: "relink_required",
+    });
+    expect((await original()).statusCode).toBe(409);
+    expect((await request(file + "/preview", viewer)).statusCode).toBe(200);
+    const replaced = Buffer.from(bytes);
+    replaced[replaced.length - 1] = 0;
+    await writeFile(path, replaced);
+    const wrong = await choose(path, source.id);
+    expect(wrong.statusCode).toBe(409);
+    expect(wrong.json()).toMatchObject({
+      error: { message: expect.stringContaining("does not match") },
+    });
+    expect(wrong.body).not.toContain(root);
+    expect((await availability()).json()).toEqual({
+      status: "relink_required",
+    });
+    expect((await choose(moved, source.id, viewer)).statusCode).toBe(403);
+    expect((await choose(moved, source.id)).json()).toEqual(source);
+    await agent.close();
+    local.close();
+    local = openLocalDatabase(join(scratch, "locations.sqlite"));
+    agent = launch();
+    expect((await availability()).json()).toEqual({ status: "available" });
+    expect((await original()).rawPayload.equals(bytes.subarray(10, 40))).toBe(
+      true,
+    );
+    expect((await request("/items/" + clip.id, viewer)).json()).toEqual(clip);
+    expect(
+      (
+        await request("/items/" + cueClip.json<{ id: string }>().id, viewer)
+      ).json(),
+    ).toEqual(cueClip.json());
+    expect((await request(file + "/transcript", viewer)).json()).toEqual({
+      transcript: speech.json(),
+    });
+  }, 45_000);
+
+  it("re-registering a moved file through the picker replaces the stale locator", async () => {
+    const first = join(root, "Moved before re-adding.mp4");
+    await writeFile(
+      first,
+      Buffer.concat([
+        await readFile(video),
+        Buffer.from("re-registration padding"),
+      ]),
+    );
+    const source = await register(first);
+    const availability = async () =>
+      (
+        await agent.inject({
+          url: `${project}/local-files/${source.id}/availability`,
+          headers: desktopHeaders(),
+        })
+      ).json();
+    expect(await availability()).toEqual({ status: "available" });
+    const moved = join(scratch, "Moved before re-adding.mp4");
+    await rename(first, moved);
+    expect(await availability()).toEqual({ status: "relink_required" });
+    expect(await register(moved)).toEqual(source);
+    expect(await availability()).toEqual({ status: "available" });
+  }, 30_000);
+
+  it("reports relink-required after the original is rewritten in place between range requests", async () => {
+    const path = join(root, "Rewritten in place.mp4");
+    const bytes = Buffer.concat([
+      await readFile(video),
+      Buffer.from("rewrite padding"),
+    ]);
+    await writeFile(path, bytes);
+    const source = await register(path);
+    const file = `${project}/local-files/${source.id}`;
+    const ranged = (range: string) =>
+      agent.inject({
+        url: file + "/original",
+        headers: { ...desktopHeaders(), range },
+      });
+    const first = await ranged("bytes=100-199");
+    expect(first.statusCode).toBe(206);
+    expect(first.rawPayload.equals(bytes.subarray(100, 200))).toBe(true);
+    const writer = await open(path, "r+");
+    await writer.write(Buffer.from("REWRITTEN"), 0, 9, 150);
+    await writer.close();
+    expect((await ranged("bytes=100-199")).statusCode).toBe(409);
+    const availability = await agent.inject({
+      url: file + "/availability",
+      headers: desktopHeaders(),
+    });
+    expect(availability.json()).toEqual({ status: "relink_required" });
+  }, 30_000);
+
+  it("reports the 30-minute limit instead of a generic speech-track error", async () => {
+    const long = join(root, "Forty minutes.mp4");
+    await execFileAsync(tools.ffmpeg, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=size=64x64:rate=1",
+      "-t",
+      String(31 * 60),
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      long,
+    ]);
+    const source = await register(long);
+    const response = await agent.inject({
+      method: "POST",
+      url: `${project}/local-files/${source.id}/transcript`,
+      headers: desktopHeaders(),
+    });
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).toMatchObject({
+      error: { message: expect.stringContaining("up to 30 minutes") },
+    });
+  }, 90_000);
+
+  it("refuses symlinks, hardlinks, root substitution and stale locator updates", async () => {
+    const aliases = join(scratch, "aliases");
+    await mkdir(aliases);
+    const shortcut = join(aliases, "linked.png");
+    await symlink(image, shortcut);
+    expect((await choose(shortcut)).statusCode).toBe(409);
+    await rm(shortcut);
+    await link(image, shortcut);
+    expect((await choose(shortcut)).statusCode).toBe(409);
+    await rm(shortcut);
+    const locator = await pickedLocation(shortcut);
+    await rename(aliases, join(scratch, "old-identity"));
+    await mkdir(aliases);
+    await copyFile(image, shortcut);
+    await expect(openOriginal(locator)).rejects.toThrow("Relink");
+    const locations = new LocalFileLocations(local);
+    const key = {
+      userId: owner,
+      sourceId: randomUUID(),
+      projectId: randomUUID(),
+    };
+    expect(locations.save(key, locator)).toBe(true);
+    expect(locations.save(key, await pickedLocation(image), 1)).toBe(true);
+    expect(locations.save(key, locator, 1)).toBe(false);
+    expect(locations.get(key)?.revision).toBe(2);
+    expect(locations.get({ ...key, userId: viewer })).toBeUndefined();
+  });
+});

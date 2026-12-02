@@ -1,0 +1,439 @@
+import { useCallback, useRef, useState, type FormEvent } from "react";
+import { z } from "zod";
+import {
+  CreateItemRequestSchema,
+  LibraryItemSchema,
+  LocalVideoTranscriptSchema,
+  type LibrarySource,
+} from "@research-video/contracts";
+import {
+  deriveTranscriptSelection,
+  normalizeGeneratedTranscript,
+  type TranscriptSelectionBoundary,
+} from "@research-video/transcript";
+import { audioTime } from "./audio-player.tsx";
+import {
+  LocalOriginalStatus,
+  LocalVideoPlayer,
+  localFilePath,
+  registeredFile,
+  useLocalOriginal,
+} from "./local-file-player.tsx";
+import {
+  researchError,
+  ResearchImage,
+  sourceTitle,
+  useResearchMutation,
+  useResearchRead,
+} from "./research-catalog.tsx";
+import {
+  jsonWrite,
+  listItems,
+  projectPath,
+  readResearch,
+  verifyItem,
+  type ResearchRequest,
+} from "./research-library-data.ts";
+import { VirtualTranscript } from "./virtual-transcript.tsx";
+
+const TranscriptResponse = z.object({
+  transcript: LocalVideoTranscriptSchema.nullable(),
+});
+
+export function LocalFilesWorkspace({
+  source,
+  request,
+  canWrite,
+  onLogged,
+}: {
+  source: LibrarySource;
+  request: ResearchRequest;
+  canWrite: boolean;
+  onLogged(): void;
+}) {
+  const { id, projectId, kind, details } = source;
+  const identity = registeredFile(source);
+  const path = localFilePath(projectId, id);
+  const original = useLocalOriginal(request, projectId, id);
+  const durationMs = "durationMs" in details ? (details.durationMs ?? 0) : 0;
+  return (
+    <section className="research-detail" aria-label="File by reference">
+      {identity && (
+        <p className="muted">
+          {identity.format.toUpperCase()}
+          {"width" in details && details.width && details.height
+            ? ` · ${details.width} × ${details.height}`
+            : ""}
+          {durationMs > 0 ? ` · ${audioTime(durationMs)}` : ""}
+        </p>
+      )}
+      <ResearchImage
+        request={request}
+        path={path + "/thumbnail"}
+        alt={sourceTitle(source)}
+      />
+      <LocalOriginalStatus original={original} canWrite={canWrite} />
+      {kind === "local_video" && (
+        <LocalVideoWorkspace
+          request={request}
+          path={path}
+          source={source}
+          durationMs={durationMs}
+          originalUrl={original.url}
+          onOriginalError={original.refresh}
+          originalChecks={original.checks}
+          canWrite={canWrite}
+          onLogged={onLogged}
+        />
+      )}
+    </section>
+  );
+}
+
+function LocalVideoWorkspace({
+  request,
+  path,
+  source,
+  durationMs,
+  originalUrl,
+  onOriginalError,
+  originalChecks,
+  canWrite,
+  onLogged,
+}: {
+  onOriginalError: () => void;
+  originalChecks: number;
+  request: ResearchRequest;
+  path: string;
+  source: LibrarySource;
+  durationMs: number;
+  originalUrl: string | undefined;
+  canWrite: boolean;
+  onLogged(): void;
+}) {
+  const player = useRef<HTMLVideoElement>(null);
+  const anchor = useRef<TranscriptSelectionBoundary>(undefined);
+  const idempotencyKey = useRef(crypto.randomUUID());
+  const write = useResearchMutation();
+  const [transcriptRefresh, setTranscriptRefresh] = useState(0);
+  const [clipRefresh, setClipRefresh] = useState(0);
+  const [busy, setBusy] = useState<"save" | "speech">();
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [start, setStart] = useState("0");
+  const [end, setEnd] = useState(String(durationMs / 1000));
+  const [selected, setSelected] = useState<{
+    startMs: number;
+    endMs: number;
+    text: string;
+  }>();
+  const [range, setRange] = useState<{ startMs: number; endMs: number }>();
+  const transcriptPath = path + "/transcript";
+  const loadTranscript = useCallback(
+    async (signal: AbortSignal) => {
+      const { transcript: value } = await readResearch(
+        request,
+        transcriptPath,
+        TranscriptResponse,
+        { signal },
+      );
+      return value
+        ? normalizeGeneratedTranscript({
+            videoId: source.id,
+            language: value.language,
+            model: value.model,
+            provider: "whisper.cpp",
+            segments: value.segments,
+          })
+        : null;
+    },
+    [request, source.id, transcriptPath],
+  );
+  const stored = useResearchRead(loadTranscript, true, transcriptRefresh);
+  const transcript = stored.data;
+  const loadClips = useCallback(
+    (signal: AbortSignal) =>
+      listItems(
+        request,
+        source.projectId,
+        new URLSearchParams({ kind: "clip", sourceId: source.id }),
+        signal,
+      ),
+    [request, source.id, source.projectId],
+  );
+  const clips = useResearchRead(loadClips, true, clipRefresh);
+
+  async function mutate(
+    kind: "save" | "speech",
+    action: (signal: AbortSignal) => Promise<void>,
+  ) {
+    if (write.current) return;
+    const controller = new AbortController();
+    write.current = controller;
+    setBusy(kind);
+    setError("");
+    setMessage("");
+    try {
+      await action(controller.signal);
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setError(
+          researchError(caught, "Research could not complete this action."),
+        );
+    } finally {
+      write.current = null;
+      if (!controller.signal.aborted) setBusy(undefined);
+    }
+  }
+
+  function seek(ms: number) {
+    if (player.current && ms <= player.current.duration * 1000)
+      player.current.currentTime = ms / 1000;
+  }
+
+  function selectWords(
+    first: TranscriptSelectionBoundary,
+    last: TranscriptSelectionBoundary,
+  ) {
+    if (!canWrite || !transcript) return;
+    const passage = deriveTranscriptSelection({
+      transcript,
+      anchor: first,
+      focus: last,
+      sourceDurationMs: durationMs,
+    });
+    setSelected({
+      startMs: passage.transcriptStartMs,
+      endMs: passage.transcriptEndMs,
+      text: passage.text,
+    });
+    setStart(String(passage.exportStartMs / 1000));
+    setEnd(String(passage.exportEndMs / 1000));
+    idempotencyKey.current = crypto.randomUUID();
+    seek(passage.exportStartMs);
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    void mutate("save", async (signal) => {
+      const startMs = Math.round(Number(start) * 1000);
+      const endMs = Math.round(Number(end) * 1000);
+      const title = String(fields.get("title")).trim();
+      const notes = String(fields.get("notes")).trim();
+      const excerpt =
+        selected && selected.startMs >= startMs && selected.endMs <= endMs
+          ? selected
+          : undefined;
+      const input = CreateItemRequestSchema.safeParse({
+        kind: "clip",
+        sourceId: source.id,
+        idempotencyKey: idempotencyKey.current,
+        content: {
+          title: title || undefined,
+          startMs,
+          endMs,
+          ...(excerpt && {
+            text: excerpt.text,
+            transcriptSelection: {
+              startMs: excerpt.startMs,
+              endMs: excerpt.endMs,
+              timingPrecision: "cue",
+            },
+          }),
+        },
+        topics: String(fields.get("topics"))
+          .split(",")
+          .map((topic) => topic.trim())
+          .filter(Boolean),
+        notes: notes || undefined,
+      });
+      if (!input.success || endMs > durationMs)
+        throw new Error(
+          "Enter valid in and out points within the source duration, and check your title, notes and Topics.",
+        );
+      verifyItem(
+        await readResearch(
+          request,
+          projectPath(source.projectId) + "/items",
+          LibraryItemSchema,
+          {
+            ...jsonWrite("POST", input.data),
+            signal,
+          },
+        ),
+        source.projectId,
+        source.id,
+      );
+      if (signal.aborted) return;
+      form.reset();
+      setSelected(undefined);
+      idempotencyKey.current = crypto.randomUUID();
+      setClipRefresh((value) => value + 1);
+      setMessage("Clip saved to Library.");
+      onLogged();
+    });
+  }
+
+  return (
+    <>
+      <LocalVideoPlayer
+        request={request}
+        path={path}
+        originalUrl={originalUrl}
+        onOriginalError={onOriginalError}
+        originalChecks={originalChecks}
+        player={player}
+        range={range}
+      />
+      <section aria-label="Local video transcript">
+        <h3>Transcript</h3>
+        {stored.error && (
+          <p role="alert">
+            {stored.error}{" "}
+            <button
+              type="button"
+              onClick={() => setTranscriptRefresh((value) => value + 1)}
+            >
+              Try again
+            </button>
+          </p>
+        )}
+        {transcript ? (
+          <>
+            <p className="muted">
+              Approximate cue timing. Select words to set the clip range.
+            </p>
+            <VirtualTranscript
+              segments={transcript.segments}
+              tokens={transcript.tokens}
+              follow={false}
+              wrapCues
+              onFollowSuspended={() => {}}
+              onSeek={seek}
+              onSelect={selectWords}
+              {...(canWrite && {
+                onWordSelect: (
+                  word: TranscriptSelectionBoundary,
+                  extend: boolean,
+                ) => {
+                  if (!extend || !anchor.current) anchor.current = word;
+                  selectWords(anchor.current, word);
+                },
+              })}
+            />
+          </>
+        ) : (
+          stored.loaded &&
+          (canWrite && originalUrl ? (
+            <button
+              type="button"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void mutate("speech", async (signal) => {
+                  await readResearch(
+                    request,
+                    transcriptPath,
+                    LocalVideoTranscriptSchema,
+                    { method: "POST", signal },
+                    "local",
+                  );
+                  if (!signal.aborted)
+                    setTranscriptRefresh((value) => value + 1);
+                })
+              }
+            >
+              {busy === "speech" ? "Transcribing…" : "Transcribe on this Mac"}
+            </button>
+          ) : (
+            <p>No transcript yet.</p>
+          ))
+        )}
+      </section>
+      {canWrite && (
+        <form
+          className="audio-form"
+          onSubmit={save}
+          onChange={() => {
+            idempotencyKey.current = crypto.randomUUID();
+          }}
+        >
+          <h3>Log a clip</h3>
+          <fieldset disabled={Boolean(busy)}>
+            <label>
+              Title <input name="title" maxLength={500} />
+            </label>
+            <div className="audio-bounds">
+              <label>
+                In (seconds){" "}
+                <input
+                  type="number"
+                  required
+                  min="0"
+                  max={durationMs / 1000}
+                  step=".001"
+                  value={start}
+                  onChange={(event) => setStart(event.currentTarget.value)}
+                />
+              </label>
+              <label>
+                Out (seconds){" "}
+                <input
+                  type="number"
+                  required
+                  min=".001"
+                  max={durationMs / 1000}
+                  step=".001"
+                  value={end}
+                  onChange={(event) => setEnd(event.currentTarget.value)}
+                />
+              </label>
+            </div>
+            <label>
+              Topics (comma separated) <input name="topics" />
+            </label>
+            <label>
+              Notes <textarea name="notes" />
+            </label>
+          </fieldset>
+          <button type="submit" disabled={Boolean(busy) || !durationMs}>
+            {busy === "save" ? "Saving…" : "Log clip"}
+          </button>
+        </form>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {message && <p role="status">{message}</p>}
+      {clips.error && <p role="alert">{clips.error}</p>}
+      {!!clips.data?.length && (
+        <section aria-label="Saved clips">
+          <h3>Saved clips</h3>
+          <ul>
+            {clips.data.map(
+              (clip) =>
+                clip.kind === "clip" && (
+                  <li key={clip.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRange({
+                          startMs: clip.content.startMs,
+                          endMs: clip.content.endMs,
+                        });
+                        seek(clip.content.startMs);
+                      }}
+                    >
+                      {clip.content.title ?? "Clip"} ·{" "}
+                      {audioTime(clip.content.startMs)}–
+                      {audioTime(clip.content.endMs)}
+                    </button>
+                    {clip.topics.length > 0 && <p>{clip.topics.join(" · ")}</p>}
+                  </li>
+                ),
+            )}
+          </ul>
+        </section>
+      )}
+    </>
+  );
+}

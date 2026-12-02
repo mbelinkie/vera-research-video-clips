@@ -5,8 +5,10 @@ import {
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "./library.js";
+import { LocalFileIdentitySchema } from "./local-file-identity.js";
 
 export * from "./library.js";
+export * from "./local-file-identity.js";
 
 const IdSchema = z.string().uuid();
 const UtcTimestampSchema = z.string().datetime({ offset: true });
@@ -232,7 +234,7 @@ const desktopProjectPath = /^\/api\/projects\/[a-f0-9-]{36}\//iu;
 const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage))$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail)$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
@@ -2867,36 +2869,57 @@ export const NormalizedTranscriptSchema = z.object({
   tokens: z.array(TranscriptTokenSchema).default([]),
 });
 
+const SpeechTranscriptFields = {
+  language: LanguageTagSchema,
+  model: z.string().trim().min(1).max(160),
+  segments: z
+    .array(
+      z.strictObject({
+        startMs: z.number().int().nonnegative().max(MaxAudioDurationMs),
+        endMs: z.number().int().positive().max(MaxAudioDurationMs),
+        text: z.string().trim().min(1).max(100_000),
+      }),
+    )
+    .min(1)
+    .max(10_000),
+};
+
+function hasValidSpeechSegments({
+  segments,
+}: {
+  segments: z.infer<typeof SpeechTranscriptFields.segments>;
+}) {
+  let characters = 0;
+  return segments.every((segment, index) => {
+    characters += segment.text.length;
+    return (
+      characters <= 100_000 &&
+      !segment.text.includes("\0") &&
+      segment.endMs > segment.startMs &&
+      segment.startMs >= (segments[index - 1]?.startMs ?? 0)
+    );
+  });
+}
+
+const speechTimingError =
+  "Speech transcript is too large or has invalid timing.";
 export const AudioSpeechTranscriptSchema = z
   .strictObject({
     audioSha256: Sha256Schema,
-    language: LanguageTagSchema,
-    model: z.string().trim().min(1).max(160),
-    segments: z
-      .array(
-        z.strictObject({
-          startMs: z.number().int().nonnegative().max(MaxAudioDurationMs),
-          endMs: z.number().int().positive().max(MaxAudioDurationMs),
-          text: z.string().trim().min(1).max(100_000),
-        }),
-      )
-      .min(1)
-      .max(10_000),
+    ...SpeechTranscriptFields,
   })
-  .refine(({ segments }) => {
-    let characters = 0;
-    return segments.every((segment, index) => {
-      characters += segment.text.length;
-      return (
-        characters <= 100_000 &&
-        !segment.text.includes("\0") &&
-        segment.endMs > segment.startMs &&
-        segment.startMs >= (segments[index - 1]?.startMs ?? 0)
-      );
-    });
-  }, "Speech transcript is too large or has invalid timing.");
+  .refine(hasValidSpeechSegments, speechTimingError);
 
 export type AudioSpeechTranscript = z.infer<typeof AudioSpeechTranscriptSchema>;
+
+export const LocalVideoTranscriptSchema = z
+  .strictObject({
+    original: LocalFileIdentitySchema,
+    timingPrecision: z.literal("cue"),
+    ...SpeechTranscriptFields,
+  })
+  .refine(hasValidSpeechSegments, speechTimingError);
+export type LocalVideoTranscript = z.infer<typeof LocalVideoTranscriptSchema>;
 
 export const PublishedEnglishTranscriptSchema = z.object({
   transcriptVersionId: IdSchema,

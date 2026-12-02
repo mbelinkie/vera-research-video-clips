@@ -19,6 +19,11 @@ import { CognitoOAuthClient } from "@research-video/auth";
 import {
   DesktopApiRequestSchema,
   DesktopApiResponseSchema,
+  ApiErrorSchema,
+  LibrarySourceSchema,
+  LocalFileOriginalPath,
+  LocalFilePickerRequestSchema,
+  LocalFilePreviewPath,
   isDesktopResearchImageRead,
   isDesktopAudioPlaybackPath,
   AudioMimeSchema,
@@ -63,6 +68,8 @@ import {
 } from "./electron-auth-adapters.ts";
 import {
   desktopIpcChannels,
+  isLocalFileProjectRequest,
+  isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
@@ -124,6 +131,7 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: false,
       corsEnabled: false,
+      stream: true,
     },
   },
 ]);
@@ -289,7 +297,25 @@ if (!app.requestSingleInstanceLock()) {
       await supervisor.start("transcription-worker");
     }
 
-    await protocol.handle("rvc", serveTrustedRenderer);
+    await protocol.handle("rvc", (request) => {
+      const target = new URL(request.url);
+      if (
+        target.host === "app" &&
+        !target.username &&
+        !target.password &&
+        !target.search &&
+        !target.hash &&
+        request.method === "GET" &&
+        LocalFileOriginalPath.test(target.pathname)
+      )
+        return serveDesktopOriginal(
+          request,
+          target.pathname,
+          localAgentEndpoint.currentPort(),
+          broker,
+        );
+      return serveTrustedRenderer(request);
+    });
     installYouTubePlayerIdentification(session.defaultSession);
     installIpcHandlers({
       getBroker: () => broker,
@@ -423,12 +449,43 @@ async function serveTrustedRenderer(request: Request): Promise<Response> {
       headers: {
         "content-type": contentType(extname(filePath)),
         "content-security-policy":
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; media-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
         "x-content-type-options": "nosniff",
       },
     });
   } catch {
     return new Response("Not found", { status: 404 });
+  }
+}
+
+async function serveDesktopOriginal(
+  request: Request,
+  path: string,
+  port: number | undefined,
+  broker: DesktopAuthenticationBroker | undefined,
+) {
+  if (!port) return new Response(null, { status: 503 });
+  try {
+    const accessToken = await broker?.getAccessTokenForTrustedProxy();
+    if (!accessToken) return new Response(null, { status: 401 });
+    const range = request.headers.get("range");
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        origin: trustedRendererOrigin,
+        "x-research-video-session": sessionSecret,
+        "x-research-video-native-action": nativeActionSecret,
+        ...(range && { range }),
+      },
+      redirect: "error",
+      signal: request.signal,
+    });
+    return new Response(response.body, {
+      status: response.status,
+      headers: response.headers,
+    });
+  } catch {
+    return new Response(null, { status: 503 });
   }
 }
 
@@ -912,6 +969,88 @@ function installIpcHandlers(options: {
       },
     );
   });
+  ipcMain.handle(
+    desktopIpcChannels.chooseLocalFile,
+    async (event, rawInput) => {
+      requireTrustedRenderer(event);
+      const { projectId, sourceId } =
+        LocalFilePickerRequestSchema.parse(rawInput);
+      const broker = options.getBroker();
+      const account = broker?.getNotificationAccountScope();
+      if (
+        !broker ||
+        !account ||
+        broker.getRendererStatus().state !== "signed_in"
+      )
+        throw new Error("Sign in before registering or relinking a file.");
+      const picker: OpenDialogOptions = {
+        title: sourceId ? "Relink the original" : "Choose a file to register",
+        properties: ["openFile"],
+        ...(sourceId
+          ? {}
+          : {
+              filters: [
+                {
+                  name: "Media files",
+                  extensions: [
+                    "mp4",
+                    "mov",
+                    "mkv",
+                    "webm",
+                    "jpg",
+                    "jpeg",
+                    "png",
+                    "webp",
+                    "mp3",
+                    "wav",
+                    "m4a",
+                    "flac",
+                    "ogg",
+                  ],
+                },
+              ],
+            }),
+      };
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      const selected = parent
+        ? await dialog.showOpenDialog(parent, picker)
+        : await dialog.showOpenDialog(picker);
+      const path = selected.filePaths[0];
+      if (selected.canceled || !path) return null;
+      const port = options.getLocalAgentPort();
+      if (!port) throw new Error("The local Research agent is unavailable.");
+      const accessToken = await broker.getAccessTokenForTrustedProxy();
+      if (broker.getNotificationAccountScope() !== account)
+        throw new Error(
+          "The active account changed. Open the file picker again.",
+        );
+      const response = await fetch(
+        `http://127.0.0.1:${port}/api/projects/${projectId}/local-files/native-selection`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            origin: trustedRendererOrigin,
+            "x-research-video-session": options.sessionSecret,
+            "x-research-video-native-action": options.nativeActionSecret,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ path, sourceId }),
+          redirect: "error",
+        },
+      );
+      const payload: unknown = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        const error = ApiErrorSchema.safeParse(payload);
+        throw new Error(
+          error.success
+            ? error.data.error.message
+            : "Research could not register or relink this file.",
+        );
+      }
+      return LibrarySourceSchema.parse(payload);
+    },
+  );
   ipcMain.handle(desktopIpcChannels.request, async (event, rawInput) => {
     requireTrustedRenderer(event);
     const input = DesktopApiRequestSchema.parse(rawInput);
@@ -919,7 +1058,11 @@ function installIpcHandlers(options: {
       input.target === "local" &&
       input.method === "POST" &&
       /^\/api\/projects\/[a-f0-9-]{36}\/web-page-sources$/iu.test(input.path);
-    if (isPrivateDesktopSetupPath(input.path)) {
+    const localFileRequest = isLocalFileProjectRequest(input);
+    if (
+      isPrivateDesktopSetupPath(input.path) ||
+      isPrivateLocalFilePath(input.path)
+    ) {
       return DesktopApiResponseSchema.parse({
         status: 403,
         body: JSON.stringify({
@@ -957,7 +1100,7 @@ function installIpcHandlers(options: {
         });
       }
     }
-    if (input.target === "cloud" || importsWebPage) {
+    if (input.target === "cloud" || importsWebPage || localFileRequest) {
       try {
         accessToken = await broker!.getAccessTokenForTrustedProxy();
       } catch {
@@ -1007,7 +1150,7 @@ function installIpcHandlers(options: {
       headers: {
         accept: "application/json",
         authorization:
-          input.target === "local" && !importsWebPage
+          input.target === "local" && !importsWebPage && !localFileRequest
             ? `Bearer ${options.sessionSecret}`
             : `Bearer ${accessToken!}`,
         ...(input.contentType ? { "content-type": input.contentType } : {}),
@@ -1044,7 +1187,8 @@ function installIpcHandlers(options: {
       ((isDesktopResearchImageRead(input.path) &&
         ["image/png", "image/jpeg", "image/webp"].includes(mediaType)) ||
         (isDesktopAudioPlaybackPath(input.path) &&
-          AudioMimeSchema.safeParse(mediaType).success))
+          AudioMimeSchema.safeParse(mediaType).success) ||
+        (LocalFilePreviewPath.test(input.path) && mediaType === "video/mp4"))
     ) {
       return DesktopApiResponseSchema.parse({
         status: response.status,
@@ -1444,6 +1588,9 @@ function createElectronProcessLauncher(input: {
         environment.LOCAL_AGENT_PORT = "0";
         environment.DESKTOP_SESSION_SECRET = input.sessionSecret;
         environment.DESKTOP_NATIVE_ACTION_SECRET = input.nativeActionSecret;
+        if (input.configuration?.publicApiOrigin)
+          environment.DESKTOP_FILE_CATALOG_ORIGIN =
+            input.configuration.publicApiOrigin;
       } else {
         if (!input.workerCloudOrigin) {
           throw new Error("Worker credential proxy unavailable.");

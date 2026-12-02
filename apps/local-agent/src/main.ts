@@ -66,6 +66,7 @@ import {
 import { withInstalledExportWorkerAvailability } from "@research-video/export-settings";
 
 import { createLibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
+import { LocalFileLocations } from "@research-video/db-local";
 import { createLocalAgent } from "./app.ts";
 import {
   createClipCutRunner,
@@ -107,6 +108,14 @@ import {
 } from "./bookmark-outbox.ts";
 
 const config = loadConfig();
+const desktopSessionSecret = process.env.DESKTOP_SESSION_SECRET;
+if (
+  config.nodeEnv === "production" &&
+  config.runtimeRole === "desktop-local" &&
+  !desktopSessionSecret
+) {
+  throw new Error("Desktop launch-session configuration is required.");
+}
 await mkdir(config.dataDir, { recursive: true });
 const database = openLocalDatabase(join(config.dataDir, "local.sqlite"));
 runLocalMigrations(database);
@@ -178,7 +187,7 @@ const trustedDesktopConfig = {
     : undefined,
 };
 const persistedDesktopSetup = desktopSetup.getSnapshot().setup;
-const isDesktopRuntime = Boolean(process.env.DESKTOP_SESSION_SECRET);
+const isDesktopRuntime = Boolean(desktopSessionSecret);
 const unconfiguredTool = (name: string) =>
   join(config.dataDir, ".unconfigured-tools", name);
 const ffmpegPath =
@@ -374,7 +383,6 @@ const executeLocalExport = (input: {
   });
 
 let app!: ReturnType<typeof createLocalAgent>;
-const desktopSessionSecret = process.env.DESKTOP_SESSION_SECRET;
 if (desktopSessionSecret) {
   exportSupervisor = new LocalExportSupervisor({
     canRun: async () => {
@@ -471,12 +479,23 @@ const localSpeech =
           ffmpeg: process.env.FFMPEG_PATH ?? ffmpegPath,
         }
       : undefined;
+const audioTranscriber = localSpeech
+  ? createLibraryAudioTranscriber(localSpeech)
+  : undefined;
+const fileCatalogOrigin = process.env.DESKTOP_FILE_CATALOG_ORIGIN;
 app = createLocalAgent({
+  ...(isDesktopRuntime &&
+    fileCatalogOrigin && {
+      localFiles: {
+        cloudOrigin: fileCatalogOrigin,
+        locations: new LocalFileLocations(database),
+        tools: { ffmpeg: ffmpegPath, ffprobe: ffprobePath },
+        ...(audioTranscriber && { transcribe: audioTranscriber }),
+      },
+    }),
   audioSpeech: {
     cloudOrigin: cloudApiUrl,
-    ...(localSpeech
-      ? { transcribe: createLibraryAudioTranscriber(localSpeech) }
-      : {}),
+    ...(audioTranscriber && { transcribe: audioTranscriber }),
   },
   importWebPage: createWebPageImporter(cloudApiUrl),
   cutLoggedClips: createClipCutRunner(
@@ -490,10 +509,10 @@ app = createLocalAgent({
     cloudApiUrl,
   ),
   locatePinnedClipCut: createPinnedClipCutLocator(config, cloudApiUrl),
-  ...(process.env.DESKTOP_SESSION_SECRET
+  ...(desktopSessionSecret
     ? {
         desktopSession: {
-          secret: process.env.DESKTOP_SESSION_SECRET,
+          secret: desktopSessionSecret,
           origin: "rvc://app",
         },
         desktopNativeActionSecret:
