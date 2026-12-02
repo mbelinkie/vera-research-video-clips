@@ -334,16 +334,16 @@ export async function verifyReferencePreview(
   });
 }
 
+export const SpeechDurationMessage =
+  "Local speech transcription supports recordings up to 30 minutes.";
+
 export async function extractReferenceSpeech(
   fd: number,
   tools: Tools,
   durationMs: number,
   signal?: AbortSignal,
 ) {
-  if (durationMs > MaxAudioDurationMs)
-    throw new Error(
-      "Local speech transcription supports recordings up to 30 minutes.",
-    );
+  if (durationMs > MaxAudioDurationMs) throw new Error(SpeechDurationMessage);
   return scratch(async (dir) => {
     const path = join(dir, "speech.wav");
     await runner.run(

@@ -8,6 +8,7 @@ import {
   LocalFileFormatSchema,
   LocalVideoTranscriptSchema,
   MaxAudioBytes,
+  MaxAudioDurationMs,
   localFileRegistrationKey,
   sameLocalFile,
   type LocalFileDetails,
@@ -19,6 +20,7 @@ import type {
 } from "@research-video/db-local";
 import {
   extractReferenceSpeech,
+  SpeechDurationMessage,
   probeReferenceImage,
   probeReferenceVideo,
   renderReferenceImage,
@@ -447,7 +449,14 @@ export function registerLocalFileRoutes(
             502,
             "The project service returned a different file identity.",
           );
-        locations.save({ userId, projectId, sourceId: source.id }, location);
+        // The cloud returns the existing source when this file was registered
+        // before, so a stale locator may already be stored: replace it.
+        const key = { userId, projectId, sourceId: source.id };
+        if (!locations.save(key, location, locations.get(key)?.revision))
+          throw fileError(
+            409,
+            "The original was relinked elsewhere. Refresh before trying again.",
+          );
         return source;
       } finally {
         registrationActive = false;
@@ -570,6 +579,8 @@ export function registerLocalFileRoutes(
         "durationMs" in source.details ? source.details.durationMs : undefined;
       if (!duration)
         throw fileError(422, "This source has no verified duration.");
+      if (!audio && duration > MaxAudioDurationMs)
+        throw fileError(422, SpeechDurationMessage);
       const original = await resolveOriginal(location, identity, signal);
       let bytes: Buffer;
       try {

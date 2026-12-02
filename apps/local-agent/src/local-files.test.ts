@@ -11,9 +11,11 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
@@ -42,6 +44,7 @@ const tools = {
   ffmpeg: process.env.FFMPEG_PATH ?? "ffmpeg",
   ffprobe: process.env.FFPROBE_PATH ?? "ffprobe",
 };
+const execFileAsync = promisify(execFile);
 const digest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 const owner = randomUUID();
@@ -533,6 +536,62 @@ describe("files registered by reference", () => {
       transcript: speech.json(),
     });
   }, 45_000);
+
+  it("re-registering a moved file through the picker replaces the stale locator", async () => {
+    const first = join(root, "Moved before re-adding.mp4");
+    await writeFile(
+      first,
+      Buffer.concat([
+        await readFile(video),
+        Buffer.from("re-registration padding"),
+      ]),
+    );
+    const source = await register(first);
+    const availability = async () =>
+      (
+        await agent.inject({
+          url: `${project}/local-files/${source.id}/availability`,
+          headers: desktopHeaders(),
+        })
+      ).json();
+    expect(await availability()).toEqual({ status: "available" });
+    const moved = join(scratch, "Moved before re-adding.mp4");
+    await rename(first, moved);
+    expect(await availability()).toEqual({ status: "relink_required" });
+    expect(await register(moved)).toEqual(source);
+    expect(await availability()).toEqual({ status: "available" });
+  }, 30_000);
+
+  it("reports the 30-minute limit instead of a generic speech-track error", async () => {
+    const long = join(root, "Forty minutes.mp4");
+    await execFileAsync(tools.ffmpeg, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=size=64x64:rate=1",
+      "-t",
+      String(31 * 60),
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      long,
+    ]);
+    const source = await register(long);
+    const response = await agent.inject({
+      method: "POST",
+      url: `${project}/local-files/${source.id}/transcript`,
+      headers: desktopHeaders(),
+    });
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).toMatchObject({
+      error: { message: expect.stringContaining("up to 30 minutes") },
+    });
+  }, 90_000);
 
   it("refuses symlinks, hardlinks, root substitution and stale locator updates", async () => {
     const aliases = join(scratch, "aliases");
