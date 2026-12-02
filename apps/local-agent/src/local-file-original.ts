@@ -8,6 +8,13 @@ import {
 } from "@research-video/contracts";
 import type { FileLocation } from "@research-video/db-local";
 
+const maxVerifiedOriginals = 256;
+const verifiedOriginals = new Map<string, LocalFileIdentity>();
+const activeVerifications = new Map<
+  string,
+  { identity: Promise<LocalFileIdentity>; signal: AbortSignal | undefined }
+>();
+
 export class OriginalUnavailable extends Error {
   readonly statusCode = 409;
   readonly code = "local_file_relink_required";
@@ -101,15 +108,24 @@ export async function openOriginal(location: FileLocation) {
       }
     };
     await check();
-    return { file: opened, byteSize: Number(before.size), check };
+    const statKey = [
+      before.dev,
+      before.ino,
+      before.size,
+      before.mtimeNs,
+      before.ctimeNs,
+    ].join(":");
+    return { file: opened, byteSize: Number(before.size), statKey, check };
   } catch {
     await file?.close();
     throw new OriginalUnavailable();
   }
 }
 
-export async function hashOriginal(
-  original: Awaited<ReturnType<typeof openOriginal>>,
+type OpenOriginal = Awaited<ReturnType<typeof openOriginal>>;
+
+async function readOriginalIdentity(
+  original: OpenOriginal,
   signal?: AbortSignal,
 ): Promise<LocalFileIdentity> {
   const hash = createHash("sha256");
@@ -128,7 +144,66 @@ export async function hashOriginal(
     offset += bytesRead;
   }
   await original.check();
+  signal?.throwIfAborted();
   return { sha256: hash.digest("hex"), byteSize: offset };
+}
+
+async function waitForVerification(
+  identity: Promise<LocalFileIdentity>,
+  signal?: AbortSignal,
+) {
+  if (!signal) return identity;
+  signal.throwIfAborted();
+  let onAbort!: () => void;
+  const disconnected = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([identity, disconnected]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+export async function hashOriginal(
+  original: OpenOriginal,
+  signal?: AbortSignal,
+) {
+  const { statKey } = original;
+  while (true) {
+    signal?.throwIfAborted();
+    const verified = verifiedOriginals.get(statKey);
+    if (verified) {
+      await original.check();
+      return verified;
+    }
+    const active = activeVerifications.get(statKey);
+    if (!active) break;
+    try {
+      const identity = await waitForVerification(active.identity, signal);
+      await original.check();
+      return identity;
+    } catch (error) {
+      // A disconnected request can hand verification off to a waiting request.
+      if (!active.signal?.aborted || error !== active.signal.reason)
+        throw error;
+    }
+  }
+
+  const identity = readOriginalIdentity(original, signal);
+  activeVerifications.set(statKey, { identity, signal });
+  try {
+    const verified = await identity;
+    verifiedOriginals.set(statKey, verified);
+    if (verifiedOriginals.size > maxVerifiedOriginals) {
+      const oldest = verifiedOriginals.keys().next();
+      if (!oldest.done) verifiedOriginals.delete(oldest.value);
+    }
+    return verified;
+  } finally {
+    activeVerifications.delete(statKey);
+  }
 }
 
 export async function resolveOriginal(
