@@ -7,6 +7,7 @@ import {
 } from "react";
 import { z } from "zod";
 import {
+  LocalOriginalStatus,
   LocalVideoPlayer,
   localFilePath,
   registeredFile,
@@ -161,8 +162,10 @@ export function ResearchCatalog({
   toolbar,
   commentCounts,
   localAudio,
+  canWrite = false,
 }: CatalogProps & {
   tab: "sources" | "library";
+  canWrite?: boolean;
   active: boolean;
   visible?: boolean;
   refresh: number;
@@ -456,6 +459,7 @@ export function ResearchCatalog({
                 item={selectedItem}
                 request={request}
                 detail
+                canWrite={canWrite}
                 audioFile={
                   localAudio?.sourceId === selectedItem.sourceId
                     ? localAudio.file
@@ -509,11 +513,13 @@ function ItemSummary({
   request,
   item,
   detail = false,
+  canWrite = false,
   audioFile,
 }: {
   request: ResearchRequest;
   item: LibraryItem;
   detail?: boolean;
+  canWrite?: boolean;
   audioFile?: File | undefined;
 }) {
   const { projectId, sourceId } = item;
@@ -587,6 +593,12 @@ function ItemSummary({
       {item.kind === "still" && item.content.credit && (
         <p>{item.content.credit}</p>
       )}
+      {detail &&
+        reference &&
+        ((item.kind === "clip" && source?.kind === "local_video") ||
+          item.kind === "audio") && (
+          <LocalOriginalStatus original={original} canWrite={canWrite} />
+        )}
       {item.kind === "clip" &&
         detail &&
         (clipVideoId ? (

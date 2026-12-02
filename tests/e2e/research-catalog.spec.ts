@@ -134,6 +134,19 @@ async function research(
         role: "ambience",
       },
     },
+    ...(options.localVideo
+      ? [
+          {
+            kind: "clip",
+            sourceId: localVideoId,
+            content: {
+              startMs: 1000,
+              endMs: 2000,
+              title: "Saved local range",
+            },
+          },
+        ]
+      : []),
     {
       kind: "still",
       sourceId: id(10),
@@ -577,6 +590,94 @@ test("registers and relinks a local original through the desktop picker bridge",
     { projectId, sourceId: localVideoId },
     { projectId, sourceId: localVideoId },
   ]);
+});
+
+test("shows a missing local original beside a saved clip in Library and relinks it", async ({
+  page,
+}) => {
+  const { sources } = await research(page, { localVideo: true });
+  const source = sources.find(({ id }) => id === localVideoId)!;
+  const asset = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/thumbnail`,
+    (route) => route.fulfill({ status: 404, json: {} }),
+  );
+  await page.evaluate(
+    ({ source, userId }) => {
+      let linked = false;
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            linked = true;
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (
+              input.target === "local" &&
+              input.path.endsWith("/availability")
+            )
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  status: linked ? "available" : "relink_required",
+                }),
+                contentType: "application/json",
+              };
+            if (input.target !== "cloud") return { status: 404, body: "{}" };
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            const contentType =
+              response.headers.get("content-type") ?? "application/json";
+            if (
+              contentType.startsWith("video/") ||
+              contentType.startsWith("image/")
+            )
+              return {
+                status: response.status,
+                contentType,
+                body: "",
+                bytes: new Uint8Array(await response.arrayBuffer()),
+              };
+            return {
+              status: response.status,
+              contentType,
+              body: await response.text(),
+            };
+          },
+        },
+      });
+    },
+    { source, userId },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Saved local range" })
+    .getByRole("button", { name: "View clip" })
+    .click();
+  const detail = page.getByRole("complementary", {
+    name: "Library item detail",
+  });
+  await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
+  await detail.getByRole("button", { name: "Relink", exact: true }).click();
+  await expect(
+    detail.getByText("Original available on this Mac"),
+  ).toBeVisible();
 });
 
 test("pages mixed Sources, filters by Topic and notices a newly arrived source", async ({
