@@ -16,6 +16,7 @@ import { isAbsolute, join } from "node:path";
 import {
   ClipCandidateSchema,
   type ClipCandidate,
+  type ClipRangeRevisionList,
 } from "@research-video/contracts";
 import {
   assertRegularMediaFile,
@@ -802,4 +803,59 @@ export async function locateVerifiedClipCut(input: {
       manifestPath,
     },
   };
+}
+
+export interface ClipRevisionCatalogReader {
+  /** Must GET through the authenticated project-scoped cloud catalog. */
+  getAuthorizedRangeRevisions(input: {
+    projectId: string;
+    clipId: string;
+    authorization: string;
+  }): Promise<ClipRangeRevisionList>;
+}
+
+export type PinnedClipCutLookup =
+  VerifiedClipCutLookup | { state: "unavailable"; reason: "pin_unresolved" };
+
+/**
+ * The verified cut for the saved range a pin names. A pin is a clip version
+ * (for example an authoring snapshot's `clipVersion`); the range it resolves
+ * to comes from the authenticated catalog's revision history, never from the
+ * caller, and never from the clip's current range. A pin that no revision
+ * covers, or a range never cut or no longer verifiable, is reported as such.
+ */
+export async function locatePinnedClipCut(
+  input: {
+    projectId: string;
+    clipId: string;
+    clipVersion: number;
+    authorization: string;
+  },
+  deps: { revisions: ClipRevisionCatalogReader; exportDirectory: string },
+): Promise<PinnedClipCutLookup> {
+  const history = await deps.revisions.getAuthorizedRangeRevisions({
+    projectId: input.projectId,
+    clipId: input.clipId,
+    authorization: input.authorization,
+  });
+  if (
+    history.projectId !== input.projectId ||
+    history.clipId !== input.clipId
+  ) {
+    throw new Error("Authenticated clip identity does not match.");
+  }
+  const revision = history.revisions.find(
+    (candidate) =>
+      candidate.clipId === input.clipId &&
+      candidate.firstClipVersion <= input.clipVersion &&
+      input.clipVersion <= (candidate.lastClipVersion ?? Infinity),
+  );
+  if (!revision) return { state: "unavailable", reason: "pin_unresolved" };
+  return locateVerifiedClipCut({
+    exportDirectory: deps.exportDirectory,
+    clipId: input.clipId,
+    rangeRevision: revision.rangeRevision,
+    exportStartMs: revision.selection.exportStartMs,
+    exportEndMs: revision.selection.exportEndMs,
+  });
 }

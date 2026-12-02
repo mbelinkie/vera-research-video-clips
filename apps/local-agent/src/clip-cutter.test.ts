@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 import {
   ClipCandidateSchema,
+  ClipRangeRevisionListSchema,
   type ClipCandidate,
 } from "@research-video/contracts";
 import {
@@ -30,9 +31,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
 import bilingualFixture from "../../../tests/fixtures/transcripts/spanish-bilingual.json" with { type: "json" };
 
+import { createLocalAgent } from "./app.ts";
 import {
   clipCutPackageName,
   cutLoggedClips,
+  locatePinnedClipCut,
   locateVerifiedClipCut,
   type ClipCutterDependencies,
   type CutLoggedClipsRequest,
@@ -947,6 +950,157 @@ describe("saved range revisions of a logged clip", () => {
         exportEndMs: 3_400,
       }),
     ).resolves.toEqual({ state: "unavailable", reason: "bytes_unverifiable" });
+  });
+
+  /** The catalog's revision history for a clip, as the cloud API serves it. */
+  function revisionHistory(original: ClipCandidate, revised: ClipCandidate) {
+    const base = {
+      clipId: original.id,
+      projectId: original.projectId,
+      video: original.video,
+      createdBy: original.createdBy,
+      createdAt: original.createdAt,
+    };
+    return ClipRangeRevisionListSchema.parse({
+      projectId: original.projectId,
+      clipId: original.id,
+      revisions: [
+        {
+          ...base,
+          rangeRevision: 1,
+          firstClipVersion: original.version,
+          lastClipVersion: original.version,
+          current: false,
+          selection: original.selection,
+          languageEvidence: {
+            schemaVersion: 3,
+            state: "unavailable",
+            reason: "transcript_unavailable",
+          },
+          supersededBy: original.createdBy,
+          supersededAt: revised.updatedAt,
+        },
+        {
+          ...base,
+          rangeRevision: revised.rangeRevision,
+          firstClipVersion: revised.version,
+          current: true,
+          selection: revised.selection,
+          languageEvidence: {
+            schemaVersion: 3,
+            state: "unavailable",
+            reason: "transcript_unavailable",
+          },
+        },
+      ],
+      fetchedAt: revised.updatedAt,
+    });
+  }
+
+  it("resolves a persisted pin to the earlier cut through the local agent after the range is revised", async () => {
+    const original = makeClip();
+    const clips = [original];
+    const f = await fakeCutter(clips);
+    const [first] = await cutLoggedClips(f.request, f.deps);
+
+    // The pin (an authoring snapshot's clipVersion) was persisted at version 1;
+    // the editor then saved a new range and the clip's current range changed.
+    const pin = { clipId: original.id, clipVersion: original.version };
+    const revised = revisedClip(original, 2);
+    clips[0] = revised;
+    const getAuthorizedRangeRevisions = vi.fn(
+      async (_input: {
+        projectId: string;
+        clipId: string;
+        authorization: string;
+      }) => revisionHistory(original, revised),
+    );
+    const app = createLocalAgent({
+      locatePinnedClipCut: (input) =>
+        locatePinnedClipCut(input, {
+          revisions: { getAuthorizedRangeRevisions },
+          exportDirectory: f.exportDirectory,
+        }),
+    });
+    try {
+      const lookup = (clipVersion: number, authorization = "Bearer pin-test") =>
+        app.inject({
+          method: "POST",
+          url: `/api/projects/${projectId}/clips/${pin.clipId}/pinned-cut`,
+          headers: { authorization },
+          payload: { clipVersion },
+        });
+
+      const earlier = await lookup(pin.clipVersion);
+      expect(earlier.statusCode).toBe(200);
+      expect(earlier.json()).toMatchObject({
+        state: "available",
+        cut: { folder: first!.folder, manifestPath: first!.manifestPath },
+      });
+      // The caller's own credential reaches the authenticated catalog read.
+      expect(getAuthorizedRangeRevisions).toHaveBeenLastCalledWith({
+        projectId,
+        clipId: original.id,
+        authorization: "Bearer pin-test",
+      });
+
+      // The current range was never cut: reported, never substituted by the
+      // earlier media.
+      const current = await lookup(revised.version);
+      expect(current.json()).toEqual({
+        state: "unavailable",
+        reason: "not_cut",
+      });
+      // A version no saved range covers (history without its first range).
+      getAuthorizedRangeRevisions.mockResolvedValueOnce({
+        ...revisionHistory(original, revised),
+        revisions: [revisionHistory(original, revised).revisions[1]!],
+      });
+      expect((await lookup(pin.clipVersion)).json()).toEqual({
+        state: "unavailable",
+        reason: "pin_unresolved",
+      });
+
+      // The pinned cut's bytes were replaced after verification.
+      await writeFile(first!.mediaPath, "tampered");
+      expect((await lookup(pin.clipVersion)).json()).toEqual({
+        state: "unavailable",
+        reason: "bytes_unverifiable",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("does not look up a pin the catalog refuses to the caller", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    await cutLoggedClips(f.request, f.deps);
+    const app = createLocalAgent({
+      locatePinnedClipCut: (input) =>
+        locatePinnedClipCut(input, {
+          revisions: {
+            getAuthorizedRangeRevisions: async () => {
+              throw Object.assign(new Error("Project clip is unavailable."), {
+                statusCode: 403,
+              });
+            },
+          },
+          exportDirectory: f.exportDirectory,
+        }),
+    });
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/clips/${original.id}/pinned-cut`,
+        headers: { authorization: "Bearer outsider" },
+        payload: { clipVersion: 1 },
+      });
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).not.toHaveProperty("cut");
+    } finally {
+      await app.close();
+    }
   });
 
   it("reports, rather than substitutes, a cut that is missing, for another range, or no longer verifiable", async () => {
