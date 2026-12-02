@@ -12315,14 +12315,18 @@ describe("clip range revisions", () => {
    * published French derived translation, plus a clip logged on the French
    * (preferred-language) track by a user who prefers French.
    */
-  async function publishedSourceFixture(options: { cue?: boolean } = {}) {
+  async function publishedSourceFixture(
+    options: { cue?: boolean; englishOriginal?: boolean } = {},
+  ) {
     const precision = options.cue ? ("cue" as const) : ("word" as const);
     const database = await createCatalogTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
     const owner = fixtureActor("published-owner");
     await catalog.registerUser(owner, "Published owner", "published_owner");
-    await catalog.updatePreferredLanguage(owner, { preferredLanguage: "fr" });
+    if (!options.englishOriginal) {
+      await catalog.updatePreferredLanguage(owner, { preferredLanguage: "fr" });
+    }
     const project = await catalog.createProject(owner, {
       name: "Published source fixture",
     });
@@ -12335,7 +12339,7 @@ describe("clip range revisions", () => {
         canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
         title: "Published source",
         durationMs: 60_000,
-        sourceLanguage: "es",
+        sourceLanguage: options.englishOriginal ? "en" : "es",
       },
       { automaticLocalProcessing: false },
     );
@@ -12392,8 +12396,12 @@ describe("clip range revisions", () => {
         tokens,
       };
     };
-    const original = track("es");
-    const english = track("en", { sourceTrackId: original.track.id });
+    const englishTrack = options.englishOriginal
+      ? track("en", { kind: "original", source: "generated" })
+      : undefined;
+    const original = englishTrack ?? track("es");
+    const english =
+      englishTrack ?? track("en", { sourceTrackId: original.track.id });
     const french = track("fr", {
       kind: "translation",
       sourceTrackId: original.track.id,
@@ -12431,7 +12439,7 @@ describe("clip range revisions", () => {
       videoId: youtubeVideoId,
       lineageId: randomUUID(),
       version: 1,
-      sourceLanguage: "es",
+      sourceLanguage: options.englishOriginal ? "en" : "es",
       targetLanguage: "en",
       timingPrecision: precision,
       provider: "fixture",
@@ -12439,7 +12447,9 @@ describe("clip range revisions", () => {
       jobId: randomUUID(),
       createdBy: owner.userId,
       createdAt: new Date().toISOString(),
-      artifacts: [originalArtifact, englishArtifact],
+      artifacts: options.englishOriginal
+        ? [englishArtifact]
+        : [originalArtifact, englishArtifact],
     };
     const manifestArtifact = await put(`${prefix}/manifest.json`, manifest);
     await database.query(
@@ -12448,7 +12458,7 @@ describe("clip range revisions", () => {
           source_language, target_language, timing_precision,
           manifest_object_key, manifest_object_version_id, manifest_sha256,
           finalized_at)
-       VALUES ($1, $2, $3, $4, 1, 1, 'es', 'en', $8, $5, $6, $7, now())`,
+       VALUES ($1, $2, $3, $4, 1, 1, $9, 'en', $8, $5, $6, $7, now())`,
       [
         transcriptVersionId,
         project.id,
@@ -12458,11 +12468,14 @@ describe("clip range revisions", () => {
         manifestArtifact.objectVersionId,
         manifestArtifact.sha256,
         precision,
+        options.englishOriginal ? "en" : "es",
       ],
     );
     for (const [type, artifact] of [
       ["manifest", manifestArtifact],
-      ["original-normalized", originalArtifact],
+      ...(options.englishOriginal
+        ? []
+        : ([["original-normalized", originalArtifact]] as const)),
       ["english-normalized", englishArtifact],
     ] as const) {
       await database.query(
@@ -12485,20 +12498,22 @@ describe("clip range revisions", () => {
        WHERE project_id = $2 AND video_id = $3`,
       [transcriptVersionId, project.id, video.id],
     );
-    await catalog.publishDerivedTranslation(owner, project.id, {
-      identity: {
-        projectId: project.id,
-        catalogVideoId: video.id,
-        baseTranscriptVersionId: transcriptVersionId,
-        originalTrackId: original.track.id,
-        originalContentSha256: original.track.contentSha256,
-        targetLanguage: "fr",
-        provider: "fixture",
-        normalizationSchemaVersion: 1,
-      },
-      idempotencyKey: "published-source-fr",
-      transcript: french,
-    });
+    if (!options.englishOriginal) {
+      await catalog.publishDerivedTranslation(owner, project.id, {
+        identity: {
+          projectId: project.id,
+          catalogVideoId: video.id,
+          baseTranscriptVersionId: transcriptVersionId,
+          originalTrackId: original.track.id,
+          originalContentSha256: original.track.contentSha256,
+          targetLanguage: "fr",
+          provider: "fixture",
+          normalizationSchemaVersion: 1,
+        },
+        idempotencyKey: "published-source-fr",
+        transcript: french,
+      });
+    }
 
     const tracks = { original, english, french };
     /** A range over whole segments of `display`, with its exact evidence. */
@@ -12530,13 +12545,17 @@ describe("clip range revisions", () => {
       const languageEvidence = buildClipLanguageEvidence({
         original,
         english,
-        ...(withPreferred ? { preferred: french } : {}),
+        ...(withPreferred && !options.englishOriginal
+          ? { preferred: french }
+          : {}),
         startMs: selection.transcriptStartMs,
         endMs: selection.transcriptEndMs,
       });
       return { selection, languageEvidence };
     };
-    const first = rangeOver(french, 0, 0);
+    const first = options.englishOriginal
+      ? rangeOver(english, 0, 0, false)
+      : rangeOver(french, 0, 0);
     const clip = await catalog.createClipCandidate(owner, project.id, {
       idempotencyKey: "published-source-clip",
       video: {
@@ -12846,6 +12865,99 @@ describe("clip range revisions", () => {
     await expect(attempt(exact.selection)).resolves.toMatchObject({
       rangeRevision: 2,
     });
+  });
+
+  it("takes each role's track from the published bundle, never from the request", async () => {
+    const { catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture();
+    // A reader of the English track: no preferred role, so only the native and
+    // English roles can be substituted.
+    const reader = fixtureActor("published-role-reader");
+    await catalog.registerUser(reader, "Role reader", "role_reader");
+    await catalog.addMember(owner, project.id, reader.userId, "researcher");
+    const english = rangeOver(tracks.english, 1, 1, false);
+    const readerAttempt = (languageEvidence: ClipLanguageEvidenceV2) =>
+      catalog.reviseClipRange(reader, project.id, clip.id, {
+        expectedVersion: clip.version,
+        selection: english.selection,
+        languageEvidence,
+      });
+    const evidence = english.languageEvidence;
+    // English standing in for the native track on a Spanish source.
+    await expect(
+      readerAttempt({
+        ...evidence,
+        native: { ...evidence.english, role: "native" },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // The native track standing in for English.
+    await expect(
+      readerAttempt({
+        ...evidence,
+        english: { ...evidence.native, role: "english" },
+      }),
+    ).rejects.toThrow();
+    // A translation that does not name the native track as its source.
+    const french = rangeOver(tracks.french, 1, 2);
+    for (const sourceTrackId of [randomUUID(), tracks.english.track.id]) {
+      await expect(
+        catalog.reviseClipRange(owner, project.id, clip.id, {
+          expectedVersion: clip.version,
+          selection: french.selection,
+          languageEvidence: {
+            ...french.languageEvidence,
+            preferred: { ...french.languageEvidence.preferred!, sourceTrackId },
+          },
+        }),
+      ).rejects.toThrow();
+    }
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
+    // The exact roles are accepted.
+    await expect(readerAttempt(evidence)).resolves.toMatchObject({
+      rangeRevision: 2,
+    });
+  });
+
+  it("lets the native role share the English track only when the source is English", async () => {
+    const { catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture({ englishOriginal: true });
+    expect(clip.languageEvidence).toMatchObject({
+      native: { trackId: tracks.english.track.id },
+      english: { trackId: tracks.english.track.id },
+    });
+    const range = rangeOver(tracks.english, 1, 2, false);
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...range,
+      }),
+    ).resolves.toMatchObject({ rangeRevision: 2 });
+  });
+
+  it("requires the display track the revising user's preference selects", async () => {
+    const { catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture();
+    // The owner prefers French; a selection on the English track, with or
+    // without a preferred role, is not the display track for that user.
+    for (const withPreferred of [true, false]) {
+      await expect(
+        catalog.reviseClipRange(owner, project.id, clip.id, {
+          expectedVersion: clip.version,
+          ...rangeOver(tracks.english, 1, 1, withPreferred),
+        }),
+      ).rejects.toMatchObject({ statusCode: 422 });
+    }
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...rangeOver(tracks.original, 1, 1, true),
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
   });
 
   it("verifies a revision by a user who reads the English track", async () => {

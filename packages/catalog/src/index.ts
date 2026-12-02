@@ -3267,42 +3267,16 @@ export class SharedProjectCatalog {
         "Transcript selection and language evidence must be present together.",
       );
     }
-    if (!evidence || !transcriptSelection) {
-      // Player-origin speech state is authoritative when no exact transcript
-      // attachment exists. No preference or track identity is inferred.
-    } else {
-      const preferredIsDistinct =
-        !languagesEquivalent(user.preferredLanguage, "en") &&
-        !languagesEquivalent(user.preferredLanguage, evidence.native.language);
-      if (
-        preferredIsDistinct !== Boolean(evidence.preferred) ||
-        (evidence.preferred &&
-          !languagesEquivalent(
-            evidence.preferred.language,
-            user.preferredLanguage,
-          ))
-      ) {
-        throw new CatalogValidationError(
-          "Clip evidence does not match the requesting user's snapshotted preference.",
-        );
-      }
-      const displayEvidence = preferredIsDistinct
-        ? evidence.preferred
-        : languagesEquivalent(user.preferredLanguage, evidence.native.language)
-          ? evidence.native
-          : evidence.english;
-      if (
-        !displayEvidence ||
-        transcriptSelection.trackId !== displayEvidence.trackId ||
-        transcriptSelection.transcriptVersion !==
-          displayEvidence.trackVersion ||
-        transcriptSelection.timingPrecision !== displayEvidence.timingPrecision
-      ) {
-        throw new CatalogValidationError(
-          "The selected display track changed. Re-resolve or reselect before logging.",
-        );
-      }
+    if (evidence && transcriptSelection) {
+      assertDisplayTrackMatchesPreference(
+        user,
+        evidence,
+        transcriptSelection,
+        "The selected display track changed. Re-resolve or reselect before logging.",
+      );
     }
+    // Without transcript evidence, player-origin speech state is
+    // authoritative. No preference or track identity is inferred.
 
     await this.transaction(async () => {
       const videoId = randomUUID();
@@ -4203,10 +4177,11 @@ export class SharedProjectCatalog {
           ? selection.transcriptAttachment
           : selection;
       if (evidence && transcriptSelection) {
-        this.assertRevisionEvidenceMatchesUser(
+        assertDisplayTrackMatchesPreference(
           user,
           evidence,
           transcriptSelection,
+          "The selected display track changed. Re-resolve or reselect before saving a new range.",
         );
       }
       // Every range, with or without transcript evidence, is checked against
@@ -4451,47 +4426,6 @@ export class SharedProjectCatalog {
     );
   }
 
-  private assertRevisionEvidenceMatchesUser(
-    user: { preferredLanguage: string },
-    evidence: NonNullable<ReviseClipRangeRequest["languageEvidence"]>,
-    transcriptSelection: {
-      trackId: string;
-      transcriptVersion: number;
-      timingPrecision: string;
-    },
-  ): void {
-    const preferredIsDistinct =
-      !languagesEquivalent(user.preferredLanguage, "en") &&
-      !languagesEquivalent(user.preferredLanguage, evidence.native.language);
-    if (
-      preferredIsDistinct !== Boolean(evidence.preferred) ||
-      (evidence.preferred &&
-        !languagesEquivalent(
-          evidence.preferred.language,
-          user.preferredLanguage,
-        ))
-    ) {
-      throw new CatalogValidationError(
-        "Clip evidence does not match the requesting user's snapshotted preference.",
-      );
-    }
-    const displayEvidence = preferredIsDistinct
-      ? evidence.preferred
-      : languagesEquivalent(user.preferredLanguage, evidence.native.language)
-        ? evidence.native
-        : evidence.english;
-    if (
-      !displayEvidence ||
-      transcriptSelection.trackId !== displayEvidence.trackId ||
-      transcriptSelection.transcriptVersion !== displayEvidence.trackVersion ||
-      transcriptSelection.timingPrecision !== displayEvidence.timingPrecision
-    ) {
-      throw new CatalogValidationError(
-        "The selected display track changed. Re-resolve or reselect before saving a new range.",
-      );
-    }
-  }
-
   /**
    * A new range must belong to the clip's own source. Every range is checked
    * against the source's known duration. Transcript evidence is checked against
@@ -4580,13 +4514,18 @@ export class SharedProjectCatalog {
         JSON.parse(new TextDecoder().decode(decoded)),
       );
     };
+    // Each role is assigned from the published bundle: the English role is
+    // the english-normalized artifact and the native role is the
+    // original-normalized artifact. The native role may share the English
+    // track only when the bundle has no original artifact and marks its
+    // English track as the original, so the source itself is English.
     const english = await readTrack("english-normalized");
+    if (!english) throw mismatch();
+    const separateOriginal = await readTrack("original-normalized");
     const original =
-      evidence.native.trackId === evidence.english.trackId
-        ? english
-        : await readTrack("original-normalized");
+      separateOriginal ??
+      (english.track.kind === "original" ? english : undefined);
     if (
-      !english ||
       !original ||
       english.track.id !== evidence.english.trackId ||
       original.track.id !== evidence.native.trackId
@@ -4685,8 +4624,7 @@ export class SharedProjectCatalog {
         transcript.track.version !== snapshot.trackVersion ||
         !languagesEquivalent(transcript.track.language, snapshot.language) ||
         transcript.track.timingPrecision !== snapshot.timingPrecision ||
-        (snapshot.sourceTrackId !== undefined &&
-          snapshot.sourceTrackId !== transcript.track.sourceTrackId) ||
+        snapshot.sourceTrackId !== transcript.track.sourceTrackId ||
         snapshot.text !== expectedText
       ) {
         throw mismatch();
@@ -18629,6 +18567,50 @@ export class SharedProjectCatalog {
           readOnly: true,
         })
       : this.database.transaction(action);
+  }
+}
+
+/**
+ * The one display-track rule for logging a clip and for saving a new range:
+ * the evidence must carry a preferred role exactly when the requesting user's
+ * preference needs one, and the selection must sit on the track that
+ * preference reads (preferred translation, native, or English), at that
+ * track's version and timing precision.
+ */
+function assertDisplayTrackMatchesPreference(
+  user: { preferredLanguage: string },
+  evidence: NonNullable<ReviseClipRangeRequest["languageEvidence"]>,
+  transcriptSelection: {
+    trackId: string;
+    transcriptVersion: number;
+    timingPrecision: string;
+  },
+  staleMessage: string,
+): void {
+  const preferredIsDistinct =
+    !languagesEquivalent(user.preferredLanguage, "en") &&
+    !languagesEquivalent(user.preferredLanguage, evidence.native.language);
+  if (
+    preferredIsDistinct !== Boolean(evidence.preferred) ||
+    (evidence.preferred &&
+      !languagesEquivalent(evidence.preferred.language, user.preferredLanguage))
+  ) {
+    throw new CatalogValidationError(
+      "Clip evidence does not match the requesting user's snapshotted preference.",
+    );
+  }
+  const displayEvidence = preferredIsDistinct
+    ? evidence.preferred
+    : languagesEquivalent(user.preferredLanguage, evidence.native.language)
+      ? evidence.native
+      : evidence.english;
+  if (
+    !displayEvidence ||
+    transcriptSelection.trackId !== displayEvidence.trackId ||
+    transcriptSelection.transcriptVersion !== displayEvidence.trackVersion ||
+    transcriptSelection.timingPrecision !== displayEvidence.timingPrecision
+  ) {
+    throw new CatalogValidationError(staleMessage);
   }
 }
 
