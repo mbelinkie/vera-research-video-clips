@@ -437,6 +437,75 @@ describe("project keyword scan worker", () => {
     });
   });
 
+  it("classifies memory-store object URLs the worker cannot fetch (issue #119)", async () => {
+    const value = fixture();
+    const memoryDownloads = value.input.transcript.downloads.map((target) => ({
+      ...target,
+      downloadUrl: `memory-download://${encodeURIComponent(target.objectKey)}?versionId=${target.objectVersionId}&expires=300`,
+    }));
+    const snapshot = ProjectKeywordScanInputSnapshotSchema.parse({
+      ...value.input,
+      transcript: { ...value.input.transcript, downloads: memoryDownloads },
+    });
+    const recorded: Array<{ code: string; message: string }> = [];
+    // Real fetch: Node rejects the unknown scheme with an opaque TypeError.
+    const fetcher = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input.toString(),
+        );
+        if (url.protocol === "memory-download:") {
+          throw new TypeError("fetch failed");
+        }
+        const json = (payload: unknown) =>
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        if (url.pathname === "/api/keyword-scans/claim")
+          return json(value.claim);
+        if (url.pathname.endsWith("/input")) return json(snapshot);
+        if (url.pathname.endsWith("/fail")) {
+          const body = JSON.parse(String(init?.body)) as {
+            error: { code: string; message: string };
+          };
+          recorded.push(body.error);
+          return json(
+            ProjectKeywordScanSummarySchema.parse({
+              projectId: value.claim.job.projectId,
+              projectVideoId: value.claim.job.projectVideoId,
+              scanId: value.claim.job.id,
+              status: "failed",
+              transcriptVersionId: value.claim.job.transcriptVersionId,
+              keywordSetVersion: value.claim.job.keywordSetVersion,
+              scannerSchemaVersion: 1,
+              approvedKeywordCount: value.claim.job.approvedKeywordCount,
+              error: body.error,
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    );
+    const plane = new HttpProjectKeywordScanControlPlane({
+      baseUrl: "https://api.invalid",
+      authorization: "Bearer fixture",
+      fetcher: fetcher as typeof fetch,
+    });
+    await expect(
+      new ClaimingProjectKeywordScanWorker(plane).runOnce(),
+    ).resolves.toBe("failed");
+    expect(recorded).toEqual([
+      {
+        code: "keyword_scan_transcript_download_failed",
+        message: expect.stringContaining("memory object store"),
+      },
+    ]);
+    expect(JSON.stringify(recorded)).not.toContain(
+      memoryDownloads[0]!.objectKey,
+    );
+  });
+
   it("reports lease loss when a stale worker cannot record its failure", async () => {
     const value = fixture();
     const api = controlPlane({
