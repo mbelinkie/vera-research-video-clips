@@ -81,6 +81,7 @@ export function LocalFilesWorkspace({
           durationMs={durationMs}
           originalUrl={original.url}
           onOriginalError={original.refresh}
+          originalChecks={original.checks}
           canWrite={canWrite}
           onLogged={onLogged}
         />
@@ -96,10 +97,12 @@ function LocalVideoWorkspace({
   durationMs,
   originalUrl,
   onOriginalError,
+  originalChecks,
   canWrite,
   onLogged,
 }: {
   onOriginalError: () => void;
+  originalChecks: number;
   request: ResearchRequest;
   path: string;
   source: LibrarySource;
@@ -280,6 +283,7 @@ function LocalVideoWorkspace({
         path={path}
         originalUrl={originalUrl}
         onOriginalError={onOriginalError}
+        originalChecks={originalChecks}
         player={player}
         range={range}
       />

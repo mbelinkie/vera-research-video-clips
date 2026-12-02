@@ -800,6 +800,104 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .toBeGreaterThan(0);
 });
 
+test("retries the original once when the recheck confirms it is available at the same URL", async ({
+  page,
+}) => {
+  const { sources } = await research(page, { localVideo: true });
+  const source = sources.find(({ id }) => id === localVideoId)!;
+  const asset = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  let originalRequests = 0;
+  await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
+    (route) => {
+      originalRequests += 1;
+      // A transient failure: only the first request fails.
+      return originalRequests === 1
+        ? route.fulfill({ status: 503, body: "busy" })
+        : route.fulfill({ contentType: "video/mp4", body: asset });
+    },
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/thumbnail`,
+    (route) => route.fulfill({ status: 404, json: {} }),
+  );
+  await page.evaluate(
+    ({ source, userId }) => {
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (
+              input.target === "local" &&
+              input.path.endsWith("/availability")
+            )
+              return {
+                status: 200,
+                body: JSON.stringify({ status: "available" }),
+                contentType: "application/json",
+              };
+            if (input.target !== "cloud") return { status: 404, body: "{}" };
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            const contentType =
+              response.headers.get("content-type") ?? "application/json";
+            if (contentType.startsWith("video/"))
+              return {
+                status: response.status,
+                contentType,
+                body: "",
+                bytes: new Uint8Array(await response.arrayBuffer()),
+              };
+            return {
+              status: response.status,
+              contentType,
+              body: await response.text(),
+            };
+          },
+        },
+      });
+    },
+    { source, userId },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Saved local range" })
+    .getByRole("button", { name: "View clip" })
+    .click();
+  const detail = page.getByRole("complementary", {
+    name: "Library item detail",
+  });
+  await expect(
+    detail.getByLabel("Original video", { exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      detail
+        .getByLabel("Original video", { exact: true })
+        .evaluate((element: HTMLVideoElement) => element.duration),
+    )
+    .toBe(4);
+  expect(originalRequests).toBeGreaterThanOrEqual(2);
+});
+
 test("shows a missing local image original in saved still detail and relinks it", async ({
   page,
 }) => {

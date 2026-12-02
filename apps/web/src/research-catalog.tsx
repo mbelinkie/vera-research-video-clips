@@ -631,6 +631,7 @@ function ItemSummary({
             path={filePath}
             originalUrl={original.url}
             onOriginalError={original.refresh}
+            originalChecks={original.checks}
             player={localPlayer}
             range={item.content}
           />

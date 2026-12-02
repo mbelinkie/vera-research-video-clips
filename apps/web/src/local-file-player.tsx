@@ -41,6 +41,7 @@ export function useLocalOriginal(
     status: "available" | "relink_required" | "unavailable";
   }>();
   const [revision, setRevision] = useState(0);
+  const [checks, setChecks] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
@@ -56,10 +57,14 @@ export function useLocalOriginal(
       "local",
     )
       .then(({ status }) => {
-        if (!abort.signal.aborted) setChecked({ path, status });
+        if (abort.signal.aborted) return;
+        setChecked({ path, status });
+        setChecks((value) => value + 1);
       })
       .catch(() => {
-        if (!abort.signal.aborted) setChecked({ path, status: "unavailable" });
+        if (abort.signal.aborted) return;
+        setChecked({ path, status: "unavailable" });
+        setChecks((value) => value + 1);
       });
     window.addEventListener("focus", refresh);
     return () => {
@@ -102,6 +107,7 @@ export function useLocalOriginal(
     pending,
     relink,
     refresh,
+    checks,
   };
 }
 
@@ -157,10 +163,13 @@ export function LocalVideoPlayer({
   player,
   range,
   onOriginalError,
+  originalChecks = 0,
 }: {
   request: ResearchRequest;
   path: string;
   onOriginalError?: (() => void) | undefined;
+  /** Completed availability checks; a newer one lets a failed original retry. */
+  originalChecks?: number;
   originalUrl?: string | undefined;
   poster?: string | undefined;
   player: RefObject<HTMLVideoElement | null>;
@@ -168,6 +177,8 @@ export function LocalVideoPlayer({
 }) {
   const [preview, setPreview] = useState<{ key: string; url?: string }>();
   const [failedOriginal, setFailedOriginal] = useState<string>();
+  const failedAt = useRef(0);
+  const retried = useRef<string | undefined>(undefined);
   const [ready, setReady] = useState<{ url: string; durationMs: number }>();
   const [error, setError] = useState("");
   const stopAt = useRef<number | undefined>(undefined);
@@ -207,7 +218,22 @@ export function LocalVideoPlayer({
   useEffect(() => {
     setFailedOriginal(undefined);
     setError("");
+    retried.current = undefined;
   }, [originalUrl, path]);
+  // The recheck confirmed the same URL is still available: reload the
+  // original once. A second failure stays on the preview.
+  useEffect(() => {
+    if (
+      !originalUrl ||
+      failedOriginal !== originalUrl ||
+      originalChecks <= failedAt.current ||
+      retried.current === originalUrl
+    )
+      return;
+    retried.current = originalUrl;
+    setFailedOriginal(undefined);
+    setError("");
+  }, [failedOriginal, originalChecks, originalUrl]);
 
   return (
     <div className="local-video-player">
@@ -230,6 +256,7 @@ export function LocalVideoPlayer({
           }
           onError={() => {
             if (url === originalUrl) {
+              failedAt.current = originalChecks;
               setFailedOriginal(url);
               // Re-run the availability check so the status and Relink show.
               onOriginalError?.();
