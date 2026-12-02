@@ -1,3 +1,4 @@
+import { fstatSync, readSync } from "node:fs";
 import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "@research-video/contracts";
+import sharp from "sharp";
 import { z } from "zod";
 import { SpawnMediaCommandRunner } from "./index.ts";
 
@@ -31,10 +33,64 @@ const ProbeSchema = z.object({
       codec_name: z.string(),
       width: z.number().int().positive().optional(),
       height: z.number().int().positive().optional(),
+      tags: z.object({ rotate: z.coerce.number().optional() }).optional(),
+      side_data_list: z
+        .array(z.object({ rotation: z.number().optional() }))
+        .optional(),
       disposition: z.object({ attached_pic: z.number().optional() }).optional(),
     }),
   ),
 });
+
+// A quarter turn (display matrix side data or the legacy rotate tag) swaps the
+// displayed width and height; FFmpeg applies the same rotation to previews.
+function quarterTurn(stream: {
+  tags?: { rotate?: number | undefined } | undefined;
+  side_data_list?: { rotation?: number | undefined }[] | undefined;
+}) {
+  const rotation =
+    stream.side_data_list?.find(({ rotation }) => rotation !== undefined)
+      ?.rotation ??
+    stream.tags?.rotate ??
+    0;
+  return Math.abs(Math.round(rotation)) % 180 === 90;
+}
+
+// EXIF orientation 1-8 as an FFmpeg filter. Decoders disagree on whether they
+// honour it (WebP never does), so it is read with sharp and applied explicitly.
+const orientationFilters = [
+  "",
+  "hflip",
+  "hflip,vflip",
+  "vflip",
+  "transpose=0",
+  "transpose=1",
+  "transpose=3",
+  "transpose=2",
+];
+const MaxOrientationProbeBytes = 128 * 1024 * 1024;
+
+async function imageOrientation(fd: number) {
+  const { size } = fstatSync(fd);
+  if (size <= 0 || size > MaxOrientationProbeBytes) return 1;
+  const bytes = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const read = readSync(fd, bytes, offset, size - offset, offset);
+    if (!read) return 1;
+    offset += read;
+  }
+  try {
+    const { orientation } = await sharp(bytes, {
+      limitInputPixels: 25_000_000,
+    }).metadata();
+    return orientation && orientation >= 1 && orientation <= 8
+      ? orientation
+      : 1;
+  } catch {
+    return 1;
+  }
+}
 
 async function scratch<T>(work: (dir: string) => Promise<T>) {
   const dir = await mkdtemp(join(tmpdir(), "research-file-preview-"));
@@ -91,9 +147,10 @@ export async function probeReferenceImage(
     .parse(JSON.parse(stdout));
   if (!image || image.width * image.height > 25_000_000)
     throw new Error("The image exceeds the maximum dimensions.");
+  const turned = (await imageOrientation(fd)) >= 5;
   return {
-    width: image.width,
-    height: image.height,
+    width: turned ? image.height : image.width,
+    height: turned ? image.width : image.height,
     format: image.codec_name === "mjpeg" ? ("jpeg" as const) : image.codec_name,
   };
 }
@@ -104,6 +161,7 @@ export async function renderReferenceImage(
   signal?: AbortSignal,
   jpeg = false,
 ) {
+  const orient = orientationFilters[(await imageOrientation(fd)) - 1];
   return scratch(async (dir) => {
     const thumbnail = join(dir, jpeg ? "thumbnail.jpg" : "thumbnail.png");
     await runner.run(
@@ -117,6 +175,7 @@ export async function renderReferenceImage(
         ...inputOptions,
         "-format_whitelist",
         imageDemuxers,
+        "-noautorotate",
         "-i",
         "fd:",
         "-map",
@@ -124,7 +183,7 @@ export async function renderReferenceImage(
         "-map_metadata",
         "-1",
         "-vf",
-        imageScale,
+        orient ? `${orient},${imageScale}` : imageScale,
         "-frames:v",
         "1",
         ...(jpeg
@@ -159,7 +218,7 @@ export async function probeReferenceVideo(
       "-format_whitelist",
       "mov,matroska,webm",
       "-show_entries",
-      "format=format_name,duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic",
+      "format=format_name,duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic",
       "-of",
       "json",
       "fd:",
@@ -181,9 +240,10 @@ export async function probeReferenceVideo(
     durationMs <= 0
   )
     throw new Error("No supported video track was found.");
+  const turned = quarterTurn(video);
   return {
-    width: video.width,
-    height: video.height,
+    width: turned ? video.height : video.width,
+    height: turned ? video.width : video.height,
     durationMs,
     container: format.format_name,
     streams,
