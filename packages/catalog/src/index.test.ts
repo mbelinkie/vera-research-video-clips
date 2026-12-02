@@ -8,6 +8,8 @@ import {
   type ArtifactCompatibilityRequirements,
   type ArtifactVersionSummary,
   type AuthenticatedActor,
+  type ClipCandidate,
+  type ClipLanguageEvidenceV2,
   type ExportRequest,
   type LoggedExportFailureResult,
   type LoggedExportSuccessResult,
@@ -11671,6 +11673,441 @@ describe("logged export batches", () => {
     expect(retrySnapshot(retried.request)).toEqual(
       retrySnapshot(accepted.request),
     );
+  });
+});
+
+describe("clip range revisions", () => {
+  type FixtureClipInput = ReturnType<typeof clipCandidateFixtureInput>;
+
+  /** Same clip, new range: same tracks, new bounds and quoted text. */
+  function revisedRange(
+    input: FixtureClipInput,
+    bounds: {
+      transcriptStartMs: number;
+      transcriptEndMs: number;
+      exportStartMs: number;
+      exportEndMs: number;
+    },
+    text: string,
+  ) {
+    return {
+      selection: { ...input.selection, ...bounds, text },
+      languageEvidence: {
+        ...input.languageEvidence,
+        native: { ...input.languageEvidence.native, text },
+        english: { ...input.languageEvidence.english, text },
+      },
+    };
+  }
+
+  async function revisionFixture() {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const owner = fixtureActor("revision-owner");
+    await catalog.registerUser(owner, "Revision owner", "revision_owner");
+    const project = await catalog.createProject(owner, {
+      name: "Range revision fixture",
+    });
+    const input = clipCandidateFixtureInput("range-revision");
+    const clip = await catalog.createClipCandidate(owner, project.id, input);
+    return { database, catalog, owner, project, input, clip };
+  }
+
+  it("saves an overlapping and then a disjoint range under one stable clip id", async () => {
+    const { database, catalog, owner, project, input, clip } =
+      await revisionFixture();
+    expect(clip).toMatchObject({ version: 1, rangeRevision: 1 });
+
+    const overlapping = await catalog.reviseClipRange(
+      owner,
+      project.id,
+      clip.id,
+      {
+        expectedVersion: clip.version,
+        ...revisedRange(
+          input,
+          {
+            transcriptStartMs: 2_000,
+            transcriptEndMs: 4_000,
+            exportStartMs: 1_500,
+            exportEndMs: 4_500,
+          },
+          "Overlapping revised quote",
+        ),
+      },
+    );
+    expect(overlapping).toMatchObject({
+      id: clip.id,
+      version: 2,
+      rangeRevision: 2,
+      exportStatus: "not_requested",
+      notes: clip.notes,
+      tags: clip.tags,
+      englishText: "Overlapping revised quote",
+      selection: { exportStartMs: 1_500, exportEndMs: 4_500 },
+      languageEvidence: {
+        english: { text: "Overlapping revised quote" },
+      },
+    });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(overlapping);
+
+    const disjoint = await catalog.reviseClipRange(owner, project.id, clip.id, {
+      expectedVersion: overlapping.version,
+      ...revisedRange(
+        input,
+        {
+          transcriptStartMs: 20_000,
+          transcriptEndMs: 22_000,
+          exportStartMs: 19_500,
+          exportEndMs: 22_500,
+        },
+        "Disjoint revised quote",
+      ),
+    });
+    expect(disjoint).toMatchObject({
+      id: clip.id,
+      version: 3,
+      rangeRevision: 3,
+      selection: { exportStartMs: 19_500, exportEndMs: 22_500 },
+    });
+
+    const history = await catalog.listClipRangeRevisions(
+      owner,
+      project.id,
+      clip.id,
+    );
+    expect(
+      history.revisions.map((revision) => ({
+        rangeRevision: revision.rangeRevision,
+        firstClipVersion: revision.firstClipVersion,
+        lastClipVersion: revision.lastClipVersion,
+        current: revision.current,
+        exportStartMs: revision.selection.exportStartMs,
+        exportEndMs: revision.selection.exportEndMs,
+      })),
+    ).toEqual([
+      {
+        rangeRevision: 1,
+        firstClipVersion: 1,
+        lastClipVersion: 1,
+        current: false,
+        exportStartMs: 500,
+        exportEndMs: 3_500,
+      },
+      {
+        rangeRevision: 2,
+        firstClipVersion: 2,
+        lastClipVersion: 2,
+        current: false,
+        exportStartMs: 1_500,
+        exportEndMs: 4_500,
+      },
+      {
+        rangeRevision: 3,
+        firstClipVersion: 3,
+        lastClipVersion: undefined,
+        current: true,
+        exportStartMs: 19_500,
+        exportEndMs: 22_500,
+      },
+    ]);
+    expect(history.revisions[0]).toMatchObject({
+      englishText: input.selection.text,
+      languageEvidence: { english: { text: input.selection.text } },
+    });
+
+    // A save is a range change only: no export job, no extra clip.
+    const counts = await database.query<{ jobs: string; clips: string }>(
+      `SELECT (SELECT count(*) FROM jobs WHERE project_id = $1)::text AS jobs,
+              (SELECT count(*) FROM clip_candidates WHERE project_id = $1)::text AS clips`,
+      [project.id],
+    );
+    expect(counts.rows[0]).toEqual({ jobs: "0", clips: "1" });
+    const events = await database.query<{ event_type: string }>(
+      `SELECT event_type FROM sync_events
+       WHERE project_id = $1 AND entity_id = $2 AND event_type = 'clip_candidate.range_revised'`,
+      [project.id, clip.id],
+    );
+    expect(events.rows).toHaveLength(2);
+  });
+
+  it("leaves the current revision unchanged for a stale version, invalid range, foreign evidence, or lost write access", async () => {
+    const { database, catalog, owner, project, input, clip } =
+      await revisionFixture();
+    const writer = fixtureActor("revision-writer");
+    await catalog.registerUser(writer, "Revision writer", "revision_writer");
+    await catalog.addMember(owner, project.id, writer.userId, "researcher");
+    const viewer = fixtureActor("revision-viewer");
+    await catalog.registerUser(viewer, "Revision viewer", "revision_viewer");
+    await catalog.addMember(owner, project.id, viewer.userId, "viewer");
+    const outsider = fixtureActor("revision-outsider");
+    await catalog.registerUser(outsider, "Revision outsider");
+    const valid = {
+      expectedVersion: clip.version,
+      ...revisedRange(
+        input,
+        {
+          transcriptStartMs: 2_000,
+          transcriptEndMs: 4_000,
+          exportStartMs: 1_500,
+          exportEndMs: 4_500,
+        },
+        "Should never be saved",
+      ),
+    };
+    const unchanged = async () => {
+      expect(
+        await catalog.getClipCandidate(owner, project.id, clip.id),
+      ).toEqual(clip);
+      const stored = await database.query<{ n: string }>(
+        "SELECT count(*)::text AS n FROM clip_range_revisions WHERE clip_id = $1",
+        [clip.id],
+      );
+      expect(stored.rows[0]!.n).toBe("0");
+    };
+
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        ...valid,
+        expectedVersion: clip.version + 1,
+      }),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    await unchanged();
+
+    // Invalid bounds: export window does not include the selected quote.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        ...valid,
+        selection: { ...valid.selection, exportEndMs: 3_000 },
+      }),
+    ).rejects.toThrow();
+    // Inverted transcript range.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        ...valid,
+        selection: {
+          ...valid.selection,
+          transcriptStartMs: 4_000,
+          transcriptEndMs: 2_000,
+        },
+      }),
+    ).rejects.toThrow();
+    await unchanged();
+
+    // Evidence from another transcript track is not evidence for this source.
+    const foreignTrackId = randomUUID();
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        ...valid,
+        selection: { ...valid.selection, trackId: foreignTrackId },
+        languageEvidence: {
+          ...valid.languageEvidence,
+          native: { ...valid.languageEvidence.native, trackId: foreignTrackId },
+          english: {
+            ...valid.languageEvidence.english,
+            trackId: foreignTrackId,
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    // Selection and evidence must agree.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        ...valid,
+        selection: { ...valid.selection, timingPrecision: "cue" },
+      }),
+    ).rejects.toBeInstanceOf(Error);
+    await unchanged();
+
+    await expect(
+      catalog.reviseClipRange(viewer, project.id, clip.id, valid),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.reviseClipRange(outsider, project.id, clip.id, valid),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await catalog.removeMember(
+      owner,
+      project.id,
+      writer.userId,
+      (
+        await database.query<{ version: number }>(
+          "SELECT version FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, writer.userId],
+        )
+      ).rows[0]!.version,
+    );
+    await expect(
+      catalog.reviseClipRange(writer, project.id, clip.id, valid),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.listClipRangeRevisions(outsider, project.id, clip.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await unchanged();
+
+    // The owner's valid save still works exactly once with the right version.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, valid),
+    ).resolves.toMatchObject({ version: 2, rangeRevision: 2 });
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, valid),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+  });
+
+  it("refuses a save while an export of the current range is queued or running", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const projectId = fixture.accepted.request.projectId!;
+    const clip = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      fixture.accepted.request.clipId!,
+    );
+    expect(clip.exportStatus).toBe("queued");
+    const selection = clip.selection as Extract<
+      ClipCandidate["selection"],
+      { trackId: string }
+    >;
+    const evidence = clip.languageEvidence as ClipLanguageEvidenceV2;
+    await expect(
+      fixture.catalog.reviseClipRange(fixture.owner, projectId, clip.id, {
+        expectedVersion: clip.version,
+        selection: { ...selection, exportEndMs: selection.exportEndMs + 500 },
+        languageEvidence: evidence,
+      }),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    await expect(
+      fixture.catalog.getClipCandidate(fixture.owner, projectId, clip.id),
+    ).resolves.toEqual(clip);
+  });
+
+  it("keeps a frozen authoring snapshot and verified export tied to the original range", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    expect(before.exportStatus).toBe("complete");
+    const pin = await fixture.catalog.createAuthoringBuildSnapshot(
+      fixture.owner,
+      projectId,
+      {
+        idempotencyKey: "pin-before-range-revision",
+        clips: [
+          { clipId, expectedClipVersion: before.version, promotedComments: [] },
+        ],
+      },
+    );
+    const originalSelection = before.selection as Extract<
+      ClipCandidate["selection"],
+      { trackId: string }
+    >;
+    const revised = await fixture.catalog.reviseClipRange(
+      fixture.owner,
+      projectId,
+      clipId,
+      {
+        expectedVersion: before.version,
+        selection: {
+          ...originalSelection,
+          transcriptStartMs: 500,
+          transcriptEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+        },
+        languageEvidence: before.languageEvidence as ClipLanguageEvidenceV2,
+      },
+    );
+    expect(revised.version).toBe(before.version + 1);
+
+    // The pin still names the old clip version, which resolves to the old range.
+    const pinned = pin.clips[0]!;
+    expect(pinned.clipVersion).toBe(before.version);
+    const history = await fixture.catalog.listClipRangeRevisions(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const pinnedRevision = history.revisions.find(
+      (revision) =>
+        revision.firstClipVersion <= pinned.clipVersion &&
+        (revision.lastClipVersion ?? Infinity) >= pinned.clipVersion,
+    )!;
+    expect(pinnedRevision).toMatchObject({
+      rangeRevision: 1,
+      current: false,
+      selection: before.selection,
+      languageEvidence: before.languageEvidence,
+    });
+    expect(history.revisions.at(-1)).toMatchObject({
+      rangeRevision: 2,
+      current: true,
+      selection: { exportStartMs: 100, exportEndMs: 3_000 },
+    });
+
+    // The completed artifact version keeps its own immutable range/evidence.
+    await expect(
+      fixture.catalog.getArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+      ),
+    ).resolves.toMatchObject({
+      selection: before.selection,
+      resolvedExportBounds: {
+        startMs: originalSelection.exportStartMs,
+        endMs: originalSelection.exportEndMs,
+      },
+    });
+
+    // Re-exporting the old version must not silently export the new range.
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    await expect(
+      fixture.catalog.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: "reexport-after-range-revision",
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(revised.video.youtubeVideoId),
+        },
+      ),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    await expect(
+      fixture.database.query(
+        "SELECT 1 FROM export_requests WHERE clip_id = $1",
+        [clipId],
+      ),
+    ).resolves.toMatchObject({ rows: [expect.anything()] });
   });
 });
 
