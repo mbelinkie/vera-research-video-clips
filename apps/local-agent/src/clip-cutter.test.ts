@@ -31,7 +31,9 @@ import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" 
 import bilingualFixture from "../../../tests/fixtures/transcripts/spanish-bilingual.json" with { type: "json" };
 
 import {
+  clipCutPackageName,
   cutLoggedClips,
+  locateVerifiedClipCut,
   type ClipCutterDependencies,
   type CutLoggedClipsRequest,
 } from "./clip-cutter.ts";
@@ -754,5 +756,112 @@ describe("foreground logged clip cutter", () => {
     );
     expect(f.acquirer.acquireAuthorizedVideo).toHaveBeenCalledTimes(1);
     expect(await readFile(first[0]!.manifestPath, "utf8")).toBe(original);
+  });
+});
+
+describe("saved range revisions of a logged clip", () => {
+  function revisedClip(clip: ClipCandidate, rangeRevision: number) {
+    return ClipCandidateSchema.parse({
+      ...clip,
+      version: clip.version + 1,
+      rangeRevision,
+      selection: { ...clip.selection, exportStartMs: 100, exportEndMs: 3_500 },
+    });
+  }
+
+  it("keeps the earlier verified cut on its own range and cuts the new range beside it", async () => {
+    const original = makeClip();
+    const clips = [original];
+    const f = await fakeCutter(clips);
+    const [first] = await cutLoggedClips(f.request, f.deps);
+    const firstManifest = await readFile(first!.manifestPath, "utf8");
+    const firstMedia = await readFile(first!.mediaPath);
+    expect(first!.folder).toBe(join(f.exportDirectory, original.id));
+
+    // The editor saves a new range; the same clip id now reads as revision 2.
+    clips[0] = revisedClip(original, 2);
+    const [second] = await cutLoggedClips(f.request, f.deps);
+    expect(second!.folder).toBe(
+      join(f.exportDirectory, clipCutPackageName(original.id, 2)),
+    );
+    expect(second!.folder).not.toBe(first!.folder);
+    expect(
+      JSON.parse(await readFile(second!.manifestPath, "utf8")),
+    ).toMatchObject({
+      clipId: original.id,
+      rangeRevision: 2,
+      exportStartMs: 100,
+    });
+    expect(
+      JSON.parse(firstManifest) as Record<string, unknown>,
+    ).not.toHaveProperty("rangeRevision");
+
+    // The earlier package is byte-for-byte what was verified for its range.
+    expect(await readFile(first!.manifestPath, "utf8")).toBe(firstManifest);
+    expect(await readFile(first!.mediaPath)).toEqual(firstMedia);
+
+    const earlier = {
+      exportDirectory: f.exportDirectory,
+      clipId: original.id,
+      exportStartMs: 0,
+      exportEndMs: 3_400,
+    };
+    await expect(locateVerifiedClipCut(earlier)).resolves.toMatchObject({
+      state: "available",
+      cut: { folder: first!.folder, manifestPath: first!.manifestPath },
+    });
+    await expect(
+      locateVerifiedClipCut({
+        ...earlier,
+        rangeRevision: 2,
+        exportStartMs: 100,
+        exportEndMs: 3_500,
+      }),
+    ).resolves.toMatchObject({
+      state: "available",
+      cut: { folder: second!.folder },
+    });
+  });
+
+  it("reports, rather than substitutes, a cut that is missing, for another range, or no longer verifiable", async () => {
+    const original = makeClip();
+    const clips = [original];
+    const f = await fakeCutter(clips);
+    const [first] = await cutLoggedClips(f.request, f.deps);
+    const earlier = {
+      exportDirectory: f.exportDirectory,
+      clipId: original.id,
+      exportStartMs: 0,
+      exportEndMs: 3_400,
+    };
+
+    // Revision 2 was saved but never cut: no fallback to revision 1 media.
+    await expect(
+      locateVerifiedClipCut({
+        ...earlier,
+        rangeRevision: 2,
+        exportStartMs: 100,
+        exportEndMs: 3_500,
+      }),
+    ).resolves.toEqual({ state: "unavailable", reason: "not_cut" });
+    // Asking for revision 1 with revision 2's bounds is not the cut on disk.
+    await expect(
+      locateVerifiedClipCut({
+        ...earlier,
+        exportStartMs: 100,
+        exportEndMs: 3_500,
+      }),
+    ).resolves.toEqual({ state: "unavailable", reason: "range_mismatch" });
+    // The exact old bytes were changed or removed after verification.
+    await writeFile(first!.mediaPath, "tampered");
+    await expect(locateVerifiedClipCut(earlier)).resolves.toEqual({
+      state: "unavailable",
+      reason: "bytes_unverifiable",
+    });
+    await rm(first!.folder, { recursive: true });
+    await expect(locateVerifiedClipCut(earlier)).resolves.toEqual({
+      state: "unavailable",
+      reason: "not_cut",
+    });
   });
 });

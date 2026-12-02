@@ -112,6 +112,21 @@ function sourceLanguageClass(clip: ClipCandidate): SourceLanguageClass {
   return "foreign";
 }
 
+/**
+ * Package folder for one saved range of a clip. A clip never revised keeps
+ * its historical `<clipId>` folder; every later saved range gets its own
+ * `<clipId>-r<N>` folder, so a new cut can never overwrite or be mistaken for
+ * the verified bytes of an earlier range.
+ */
+export function clipCutPackageName(
+  clipId: string,
+  rangeRevision: number | undefined,
+): string {
+  return rangeRevision && rangeRevision > 1
+    ? `${clipId}-r${rangeRevision}`
+    : clipId;
+}
+
 function assertPinnedTracks(item: PreparedClip): void {
   const { clip, tracks, sourceLanguageClass: kind } = item;
   const { trackId, transcriptVersion } = clip.selection;
@@ -288,7 +303,7 @@ async function renderClip(
   if (endMs > sourceDurationMs) {
     throw new Error("Logged clip range is beyond the available source video.");
   }
-  const target = join(root, clip.id);
+  const target = join(root, clipCutPackageName(clip.id, clip.rangeRevision));
   if (await exists(target))
     throw new Error("Clip package already exists; refusing overwrite.");
   const stage = await mkdtemp(join(root, ".stage-"));
@@ -422,6 +437,9 @@ async function renderClip(
       transcriptVersionId: tracks.transcriptVersionId,
       selectionTrackId: clip.selection.trackId,
       selectionTrackVersion: clip.selection.transcriptVersion,
+      ...(clip.rangeRevision && clip.rangeRevision > 1
+        ? { rangeRevision: clip.rangeRevision }
+        : {}),
       sourceLanguageClass: kind,
       exportStartMs: startMs,
       exportEndMs: endMs,
@@ -511,7 +529,10 @@ export async function cutLoggedClips(
   const acquiredLocks: string[] = [];
   try {
     for (const item of prepared) {
-      const target = join(deps.exportDirectory, item.clip.id);
+      const target = join(
+        deps.exportDirectory,
+        clipCutPackageName(item.clip.id, item.clip.rangeRevision),
+      );
       if (await exists(target))
         throw new Error("Clip package already exists; refusing overwrite.");
       const lockPath = join(lockRoot, `${item.clip.id}.lock`);
@@ -600,4 +621,92 @@ export async function cutLoggedClips(
     // Only remove our exclusive lock files. Existing exported folders survive.
     for (const lock of acquiredLocks.reverse()) await rm(lock);
   }
+}
+
+export type VerifiedClipCutLookup =
+  | { state: "available"; cut: CutClipResult }
+  | {
+      state: "unavailable";
+      reason: "not_cut" | "range_mismatch" | "bytes_unverifiable";
+    };
+
+/**
+ * Finds the already verified cut for one exact saved range of a clip, for
+ * example the earlier range an authoring snapshot is pinned to. It never cuts
+ * and never substitutes: if that range was never cut, if a package under that
+ * name was cut from different bounds, or if its bytes no longer verify, the
+ * condition is reported instead of returning another revision's media.
+ */
+export async function locateVerifiedClipCut(input: {
+  exportDirectory: string;
+  clipId: string;
+  rangeRevision?: number;
+  exportStartMs: number;
+  exportEndMs: number;
+}): Promise<VerifiedClipCutLookup> {
+  const name = clipCutPackageName(input.clipId, input.rangeRevision);
+  const folder = join(input.exportDirectory, name);
+  const manifestName = `${input.clipId}.json`;
+  const manifestPath = join(folder, manifestName);
+  let manifestBytes: Buffer;
+  try {
+    manifestBytes = await readFile(manifestPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { state: "unavailable", reason: "not_cut" };
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  let manifest: {
+    clipId?: unknown;
+    rangeRevision?: unknown;
+    exportStartMs?: unknown;
+    exportEndMs?: unknown;
+    artifacts?: ManifestArtifact[];
+  };
+  try {
+    manifest = JSON.parse(manifestBytes.toString("utf8"));
+  } catch {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  if (
+    manifest.clipId !== input.clipId ||
+    (manifest.rangeRevision ?? 1) !== (input.rangeRevision ?? 1) ||
+    manifest.exportStartMs !== input.exportStartMs ||
+    manifest.exportEndMs !== input.exportEndMs
+  ) {
+    return { state: "unavailable", reason: "range_mismatch" };
+  }
+  const artifacts = manifest.artifacts;
+  if (!Array.isArray(artifacts) || !artifacts.length) {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  try {
+    await verifyPackage(
+      folder,
+      manifestName,
+      createHash("sha256").update(manifestBytes).digest("hex"),
+      artifacts,
+    );
+  } catch {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  const media = artifacts.find((artifact) => artifact.name.endsWith(".mp4"));
+  if (!media) return { state: "unavailable", reason: "bytes_unverifiable" };
+  return {
+    state: "available",
+    cut: {
+      clipId: input.clipId,
+      // The catalog video id is not repeated in the manifest; the source video
+      // id is, and is what callers of a cut result use.
+      videoId: String(
+        (manifest as { sourceVideoId?: unknown }).sourceVideoId ?? "",
+      ),
+      folder,
+      mediaPath: join(folder, media.name),
+      subtitlePaths: artifacts
+        .filter((artifact) => artifact.name.endsWith(".srt"))
+        .map((artifact) => join(folder, artifact.name)),
+      manifestPath,
+    },
+  };
 }
