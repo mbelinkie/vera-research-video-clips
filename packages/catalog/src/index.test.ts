@@ -12134,6 +12134,108 @@ describe("clip range revisions", () => {
     ).resolves.toEqual(clip);
   });
 
+  it("rejects transcript evidence for a clip that has no source-track binding", async () => {
+    const { database, catalog, owner, project, input } =
+      await revisionFixture();
+    // Logged from the player with no transcript attachment: nothing ties the
+    // clip to any transcript track, and the source has none published.
+    const playerOnly = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: "range-revision-player-only",
+      video: input.video,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 1_000,
+        sourceEndMs: 3_000,
+        exportStartMs: 500,
+        exportEndMs: 3_500,
+        origin: "manual_player",
+        speechStatus: "transcript_unavailable",
+      },
+      notes: "Captured before a transcript existed",
+      tags: [],
+    });
+    const trackId = randomUUID();
+    const foreignEvidence = (text: string) => ({
+      schemaVersion: 2 as const,
+      native: {
+        role: "native" as const,
+        language: "en",
+        text,
+        trackId,
+        trackVersion: 1,
+        timingPrecision: "word" as const,
+      },
+      english: {
+        role: "english" as const,
+        language: "en",
+        text,
+        trackId,
+        trackVersion: 1,
+        timingPrecision: "word" as const,
+      },
+    });
+    const attachment = {
+      selectionType: "transcript_range" as const,
+      trackId,
+      transcriptVersion: 1,
+      firstSegmentId: randomUUID(),
+      lastSegmentId: randomUUID(),
+      transcriptStartMs: 1_000,
+      transcriptEndMs: 3_000,
+      exportStartMs: 500,
+      exportEndMs: 3_500,
+      text: "Another video's words",
+      timingPrecision: "word" as const,
+    };
+    await expect(
+      catalog.reviseClipRange(owner, project.id, playerOnly.id, {
+        expectedVersion: playerOnly.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 1_000,
+          sourceEndMs: 3_000,
+          exportStartMs: 500,
+          exportEndMs: 3_500,
+          origin: "manual_player",
+          speechStatus: "speech",
+          transcriptAttachment: attachment,
+        },
+        languageEvidence: foreignEvidence("Another video's words"),
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.reviseClipRange(owner, project.id, playerOnly.id, {
+        expectedVersion: playerOnly.version,
+        selection: attachment,
+        languageEvidence: foreignEvidence("Another video's words"),
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, playerOnly.id),
+    ).resolves.toEqual(playerOnly);
+    const archived = await database.query(
+      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+      [playerOnly.id],
+    );
+    expect(archived.rows).toHaveLength(0);
+
+    // A player-only revision keeps working: no transcript evidence is claimed.
+    await expect(
+      catalog.reviseClipRange(owner, project.id, playerOnly.id, {
+        expectedVersion: playerOnly.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 2_000,
+          sourceEndMs: 4_000,
+          exportStartMs: 1_500,
+          exportEndMs: 4_500,
+          origin: "manual_player",
+          speechStatus: "transcript_unavailable",
+        },
+      }),
+    ).resolves.toMatchObject({ version: 2, rangeRevision: 2 });
+  });
+
   it("refuses a save while the export is queued or processing, whichever state it is in", async () => {
     const fixture = await createAcceptedLoggedExportResultFixture();
     const projectId = fixture.accepted.request.projectId!;

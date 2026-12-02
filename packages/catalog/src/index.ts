@@ -4485,16 +4485,27 @@ export class SharedProjectCatalog {
     );
     const activeVersionId = active.rows[0]?.active_transcript_version_id;
     if (!activeVersionId) {
+      // Nothing is published to check the tracks against, so the only binding
+      // to this source is the evidence the clip was logged with. A clip logged
+      // without transcript evidence has none, and arbitrary track ids cannot
+      // be accepted for it.
       const prior =
         current.languageEvidence && "schemaVersion" in current.languageEvidence
           ? current.languageEvidence.schemaVersion === 2
             ? current.languageEvidence
             : undefined
           : undefined;
+      const sameTrack = (
+        next: { trackId: string; trackVersion: number } | undefined,
+        previous: { trackId: string; trackVersion: number } | undefined,
+      ) =>
+        next?.trackId === previous?.trackId &&
+        next?.trackVersion === previous?.trackVersion;
       if (
-        prior &&
-        (prior.native.trackId !== evidence.native.trackId ||
-          prior.english.trackId !== evidence.english.trackId)
+        !prior ||
+        !sameTrack(evidence.native, prior.native) ||
+        !sameTrack(evidence.english, prior.english) ||
+        !sameTrack(evidence.preferred, prior.preferred)
       ) {
         throw mismatch();
       }
