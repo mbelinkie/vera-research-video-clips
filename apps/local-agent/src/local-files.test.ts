@@ -562,6 +562,34 @@ describe("files registered by reference", () => {
     expect(await availability()).toEqual({ status: "available" });
   }, 30_000);
 
+  it("reports relink-required after the original is rewritten in place between range requests", async () => {
+    const path = join(root, "Rewritten in place.mp4");
+    const bytes = Buffer.concat([
+      await readFile(video),
+      Buffer.from("rewrite padding"),
+    ]);
+    await writeFile(path, bytes);
+    const source = await register(path);
+    const file = `${project}/local-files/${source.id}`;
+    const ranged = (range: string) =>
+      agent.inject({
+        url: file + "/original",
+        headers: { ...desktopHeaders(), range },
+      });
+    const first = await ranged("bytes=100-199");
+    expect(first.statusCode).toBe(206);
+    expect(first.rawPayload.equals(bytes.subarray(100, 200))).toBe(true);
+    const writer = await open(path, "r+");
+    await writer.write(Buffer.from("REWRITTEN"), 0, 9, 150);
+    await writer.close();
+    expect((await ranged("bytes=100-199")).statusCode).toBe(409);
+    const availability = await agent.inject({
+      url: file + "/availability",
+      headers: desktopHeaders(),
+    });
+    expect(availability.json()).toEqual({ status: "relink_required" });
+  }, 30_000);
+
   it("reports the 30-minute limit instead of a generic speech-track error", async () => {
     const long = join(root, "Forty minutes.mp4");
     await execFileAsync(tools.ffmpeg, [

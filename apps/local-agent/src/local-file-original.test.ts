@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import {
   OriginalUnavailable,
   pickedLocation,
   resolveOriginal,
+  streamVerified,
 } from "./local-file-original.ts";
 
 let scratch: string;
@@ -97,5 +98,38 @@ it("lets a live request verify after the first request disconnects", async () =>
     expect(retried).toEqual({ status: "fulfilled", value: identity });
   } finally {
     await Promise.all([first.file.close(), second.file.close()]);
+  }
+});
+
+it("aborts a stream, without yielding rewritten bytes, when the file changes in place", async () => {
+  const big = Buffer.alloc(12 * 1024 * 1024, 1);
+  await writeFile(path, big);
+  const original = await openOriginal(await pickedLocation(path));
+  const stream = original.file.createReadStream({
+    start: 0,
+    end: big.length - 1,
+    highWaterMark: 256 * 1024,
+  });
+  const received: Buffer[] = [];
+  try {
+    await expect(
+      (async () => {
+        for await (const chunk of streamVerified(stream, original)) {
+          received.push(chunk as Buffer);
+          if (received.length === 1) {
+            const writer = await open(path, "r+");
+            await writer.write(Buffer.alloc(big.length, 2), 0, big.length, 0);
+            await writer.close();
+          }
+        }
+      })(),
+    ).rejects.toBeInstanceOf(OriginalUnavailable);
+    expect(received.every((chunk) => chunk.every((byte) => byte === 1))).toBe(
+      true,
+    );
+    expect(Buffer.concat(received).length).toBeLessThan(big.length);
+  } finally {
+    stream.destroy();
+    await original.file.close().catch(() => undefined);
   }
 });

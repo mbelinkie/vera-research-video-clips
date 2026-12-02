@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
+import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
@@ -34,6 +35,7 @@ import {
   OriginalUnavailable,
   pickedLocation,
   resolveOriginal,
+  streamVerified,
 } from "./local-file-original.ts";
 
 const Project = z.object({ projectId: z.uuid() });
@@ -505,7 +507,11 @@ export function registerLocalFileRoutes(
         .send();
     }
     const { start, end } = range;
-    const stream = original.file.createReadStream({ start, end, signal });
+    const raw = original.file.createReadStream({ start, end, signal });
+    const stream = Readable.from(streamVerified(raw, original), {
+      objectMode: false,
+    });
+    stream.once("close", () => raw.destroy());
     reply
       .header("Cache-Control", "private, no-store")
       .header("Accept-Ranges", "bytes")

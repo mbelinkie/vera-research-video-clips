@@ -107,6 +107,16 @@ export async function openOriginal(location: FileLocation) {
         throw new OriginalUnavailable();
       }
     };
+    // Cheap per-chunk guard: the open descriptor still has the verified
+    // size, mtime/ctime and inode, so none of the bytes read were rewritten.
+    const checkContent = async () => {
+      try {
+        if (!sameStat(before, await opened.stat({ bigint: true })))
+          throw new OriginalUnavailable();
+      } catch {
+        throw new OriginalUnavailable();
+      }
+    };
     await check();
     const statKey = [
       before.dev,
@@ -115,7 +125,13 @@ export async function openOriginal(location: FileLocation) {
       before.mtimeNs,
       before.ctimeNs,
     ].join(":");
-    return { file: opened, byteSize: Number(before.size), statKey, check };
+    return {
+      file: opened,
+      byteSize: Number(before.size),
+      statKey,
+      check,
+      checkContent,
+    };
   } catch {
     await file?.close();
     throw new OriginalUnavailable();
@@ -123,6 +139,20 @@ export async function openOriginal(location: FileLocation) {
 }
 
 type OpenOriginal = Awaited<ReturnType<typeof openOriginal>>;
+
+// Streams a verified original without copying it. Each chunk is released only
+// after the descriptor is shown unchanged, so an in-place rewrite aborts the
+// response instead of mixing old and new bytes. The next availability check
+// re-hashes the changed file and reports that a relink is required.
+export async function* streamVerified(
+  stream: AsyncIterable<string | Buffer>,
+  original: Pick<OpenOriginal, "checkContent">,
+) {
+  for await (const chunk of stream) {
+    await original.checkContent();
+    yield chunk;
+  }
+}
 
 async function readOriginalIdentity(
   original: OpenOriginal,
