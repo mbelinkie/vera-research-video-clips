@@ -234,6 +234,8 @@ describe("speech extraction timeline", () => {
       );
       const pcm = wav.subarray(wav.indexOf("data") + 8);
       const rate = wav.readUInt32LE(24);
+      expect(rate).toBe(16_000);
+      expect(wav.readUInt16LE(22)).toBe(1);
       const energy = (fromS: number, toS: number) => {
         let peak = 0;
         for (let i = Math.floor(fromS * rate); i < toS * rate; i++)

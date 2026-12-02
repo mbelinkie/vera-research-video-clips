@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { prepareReferenceAudio } from "./library-audio-media.ts";
+import {
+  MaxAudioBytes,
+  MaxAudioDurationMs,
+  MaxSpeechWavBytes,
+} from "@research-video/contracts";
+import { decodeAudio, prepareReferenceAudio } from "./library-audio-media.ts";
 
 const execFileAsync = promisify(execFile);
 const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
@@ -100,4 +105,28 @@ it("accepts an AAC M4A with embedded PNG cover art but refuses a real video trac
   await expect(prepareReferenceAudio(withVideo, ffmpeg)).rejects.toThrow(
     /video/i,
   );
+});
+
+it("fits a 30-minute 16 kHz mono WAV under the speech cap, above the upload cap", async () => {
+  const wavBytes = 44 + (MaxAudioDurationMs / 1000) * 16_000 * 2;
+  expect(wavBytes).toBeGreaterThan(MaxAudioBytes);
+  expect(MaxSpeechWavBytes).toBeGreaterThanOrEqual(wavBytes);
+  // Passes the size gate (fails later, on format), unlike the 50 MiB default.
+  await expect(
+    decodeAudio(Buffer.alloc(wavBytes), 16_000, undefined, MaxSpeechWavBytes),
+  ).rejects.not.toThrow(/exceeds/);
+  await expect(decodeAudio(Buffer.alloc(wavBytes), 16_000)).rejects.toThrow(
+    /exceeds the 50 MiB/,
+  );
+});
+
+it("rejects over-cap speech audio with an actionable message", async () => {
+  await expect(
+    decodeAudio(
+      Buffer.alloc(MaxSpeechWavBytes + 1),
+      16_000,
+      undefined,
+      MaxSpeechWavBytes,
+    ),
+  ).rejects.toThrow(/exceeds the .* MiB.*shorter/);
 });
