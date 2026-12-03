@@ -20,7 +20,11 @@ const loading = getDocument({
   wasmUrl: assetDirectory("wasm"),
   stopAtErrors: true,
   // Hard image cap: 40 MP admits a 600 dpi letter/A4 scan (~33.7 MP) while
-  // bounding decoded-image memory (~160 MB RGBA worst case). Do not remove.
+  // bounding decoded-image memory. Do not remove. Measured: rendering a 33.7 MP
+  // page peaks ~440 MB above baseline RSS, almost all native buffers outside
+  // the worker's 256 MB V8 old-generation limit (pdf-documents.ts); that limit
+  // is not what bounds it (the render also passes at 64 MB). This cap and the
+  // 15 s deadline are the real bounds.
   maxImageSize: 40_000_000,
   canvasMaxAreaInBytes: 64_000_000,
   verbosity: VerbosityLevel.ERRORS,

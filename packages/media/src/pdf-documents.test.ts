@@ -1,3 +1,4 @@
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { deflateSync } from "node:zlib";
 import { expect, it } from "vitest";
 import { renderPdfPage, validatePdf } from "./pdf-documents.ts";
@@ -54,4 +55,17 @@ it("renders a letter-size page scanned at 600 dpi", async () => {
   expect(await validatePdf(bytes)).toBe(1);
   const picture = await renderPdfPage(bytes, 1);
   expect(Buffer.from(picture.subarray(0, 4)).toString("hex")).toBe("89504e47");
+  // An image over the cap is silently dropped, leaving a white page, so prove
+  // the scan was actually drawn (gray 0xe0), not just that a PNG came back.
+  const image = await loadImage(Buffer.from(picture));
+  const canvas = createCanvas(image.width, image.height);
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0);
+  const [red] = context.getImageData(
+    Math.floor(image.width / 2),
+    Math.floor(image.height / 2),
+    1,
+    1,
+  ).data;
+  expect(red).toBeLessThan(0xf0);
 }, 60_000);

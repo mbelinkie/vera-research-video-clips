@@ -164,8 +164,9 @@ export function PdfWorkspace({
         disableWorkerRendering: true,
         useSystemFonts: false,
         // Hard image cap: 40 MP admits a 600 dpi letter/A4 scan (~33.7 MP) while
-        // bounding decoded-image memory (~160 MB RGBA worst case). Keep in sync
-        // with packages/media/src/pdf-worker.mjs.
+        // bounding decoded-image memory. Keep in sync with
+        // packages/media/src/pdf-worker.mjs, which documents the measured
+        // ~440 MB peak native memory for a 33.7 MP page.
         maxImageSize: 40_000_000,
         canvasMaxAreaInBytes: 64_000_000,
         stopAtErrors: true,

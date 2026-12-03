@@ -25,6 +25,8 @@ async function processPdf(
     workerData: { bytes: copy, page },
     transferList: [copy.buffer],
     execArgv: [],
+    // V8 old-gen cap only; native image/canvas memory is bounded by the
+    // pdf-worker.mjs maxImageSize cap and the deadline below.
     resourceLimits: { maxOldGenerationSizeMb: 256 },
   });
   let deadline: ReturnType<typeof setTimeout> | undefined;
