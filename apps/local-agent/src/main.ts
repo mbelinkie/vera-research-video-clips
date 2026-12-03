@@ -68,7 +68,10 @@ import { withInstalledExportWorkerAvailability } from "@research-video/export-se
 import { createLibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
 import { LocalFileLocations } from "@research-video/db-local";
 import { createLocalAgent } from "./app.ts";
-import { createClipCutRunner } from "./clip-cut-runtime.ts";
+import {
+  createClipCutRunner,
+  createPinnedClipCutLocator,
+} from "./clip-cut-runtime.ts";
 import { createWebPageImporter } from "./web-page/import.ts";
 import {
   LocalArtifactActionError,
@@ -505,6 +508,7 @@ app = createLocalAgent({
       ),
     cloudApiUrl,
   ),
+  locatePinnedClipCut: createPinnedClipCutLocator(config, cloudApiUrl),
   ...(desktopSessionSecret
     ? {
         desktopSession: {

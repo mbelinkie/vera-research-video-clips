@@ -11,11 +11,12 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 
 import {
   ClipCandidateSchema,
   type ClipCandidate,
+  type ClipRangeRevisionList,
 } from "@research-video/contracts";
 import {
   assertRegularMediaFile,
@@ -110,6 +111,21 @@ function sourceLanguageClass(clip: ClipCandidate): SourceLanguageClass {
   if (!language || language === "und" || language === "unknown")
     return "unknown";
   return "foreign";
+}
+
+/**
+ * Package folder for one saved range of a clip. A clip never revised keeps
+ * its historical `<clipId>` folder; every later saved range gets its own
+ * `<clipId>-r<N>` folder, so a new cut can never overwrite or be mistaken for
+ * the verified bytes of an earlier range.
+ */
+export function clipCutPackageName(
+  clipId: string,
+  rangeRevision: number | undefined,
+): string {
+  return rangeRevision && rangeRevision > 1
+    ? `${clipId}-r${rangeRevision}`
+    : clipId;
 }
 
 function assertPinnedTracks(item: PreparedClip): void {
@@ -254,6 +270,75 @@ async function verifyPackage(
   }
 }
 
+/**
+ * What the cutter itself verified when it prepared a package, kept outside the
+ * package folder. The folder's own manifest only vouches for itself, so a
+ * later lookup trusts these digests, never hashes read back from the package.
+ */
+type CutDigestRecord = {
+  schemaVersion: 1;
+  clipId: string;
+  rangeRevision: number;
+  exportStartMs: number;
+  exportEndMs: number;
+  manifestSha256: string;
+  artifacts: ManifestArtifact[];
+  /**
+   * Set when the record was written by the first lookup of a package cut
+   * before records existed, not by the cutter. Its digests are what the
+   * package's own checksums said at that lookup.
+   */
+  legacyAdopted?: true;
+};
+
+const CutDigestDirectory = ".cut-digests";
+
+function cutDigestPath(root: string, packageName: string): string {
+  return join(root, CutDigestDirectory, `${packageName}.json`);
+}
+
+async function writeCutDigestRecord(
+  root: string,
+  packageName: string,
+  record: CutDigestRecord,
+): Promise<string> {
+  const directory = join(root, CutDigestDirectory);
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  await assertSafeDirectory(directory);
+  const path = cutDigestPath(root, packageName);
+  await writeFile(path, JSON.stringify(record, null, 2) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  return path;
+}
+
+function parseCutDigestRecord(bytes: string): CutDigestRecord | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(bytes);
+  } catch {
+    return undefined;
+  }
+  const record = value as Partial<CutDigestRecord> | null;
+  if (
+    !record ||
+    record.schemaVersion !== 1 ||
+    typeof record.clipId !== "string" ||
+    !Number.isSafeInteger(record.rangeRevision) ||
+    !Number.isSafeInteger(record.exportStartMs) ||
+    !Number.isSafeInteger(record.exportEndMs) ||
+    (record.legacyAdopted !== undefined && record.legacyAdopted !== true) ||
+    typeof record.manifestSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.manifestSha256) ||
+    !Array.isArray(record.artifacts) ||
+    !record.artifacts.length
+  ) {
+    return undefined;
+  }
+  return record as CutDigestRecord;
+}
+
 // Allow small timestamp/encoder rounding (and a video frame for slower
 // footage), never the container's duration as a substitute for stream evidence.
 function coversRequestedRange(
@@ -288,7 +373,7 @@ async function renderClip(
   if (endMs > sourceDurationMs) {
     throw new Error("Logged clip range is beyond the available source video.");
   }
-  const target = join(root, clip.id);
+  const target = join(root, clipCutPackageName(clip.id, clip.rangeRevision));
   if (await exists(target))
     throw new Error("Clip package already exists; refusing overwrite.");
   const stage = await mkdtemp(join(root, ".stage-"));
@@ -422,6 +507,9 @@ async function renderClip(
       transcriptVersionId: tracks.transcriptVersionId,
       selectionTrackId: clip.selection.trackId,
       selectionTrackVersion: clip.selection.transcriptVersion,
+      ...(clip.rangeRevision && clip.rangeRevision > 1
+        ? { rangeRevision: clip.rangeRevision }
+        : {}),
       sourceLanguageClass: kind,
       exportStartMs: startMs,
       exportEndMs: endMs,
@@ -447,8 +535,33 @@ async function renderClip(
     await verifyPackage(stage, manifestName, manifestSha256, artifacts);
     if (await exists(target))
       throw new Error("Clip package already exists; refusing overwrite.");
-    await rename(stage, target);
-    await verifyPackage(target, manifestName, manifestSha256, artifacts);
+    const packageName = clipCutPackageName(clip.id, clip.rangeRevision);
+    // A recut may restore the package, but the first trusted digest still
+    // determines whether a saved pin can use it.
+    const digestRecordPath = await writeCutDigestRecord(root, packageName, {
+      schemaVersion: 1,
+      clipId: clip.id,
+      rangeRevision: clip.rangeRevision ?? 1,
+      exportStartMs: startMs,
+      exportEndMs: endMs,
+      manifestSha256,
+      artifacts,
+    }).catch((error: NodeJS.ErrnoException) => {
+      if (
+        error.code !== "EEXIST" ||
+        error.path !== cutDigestPath(root, packageName)
+      ) {
+        throw error;
+      }
+      return undefined;
+    });
+    try {
+      await rename(stage, target);
+      await verifyPackage(target, manifestName, manifestSha256, artifacts);
+    } catch (error) {
+      if (digestRecordPath) await rm(digestRecordPath, { force: true });
+      throw error;
+    }
     return {
       clipId: clip.id,
       videoId: clip.video.youtubeVideoId,
@@ -511,7 +624,10 @@ export async function cutLoggedClips(
   const acquiredLocks: string[] = [];
   try {
     for (const item of prepared) {
-      const target = join(deps.exportDirectory, item.clip.id);
+      const target = join(
+        deps.exportDirectory,
+        clipCutPackageName(item.clip.id, item.clip.rangeRevision),
+      );
       if (await exists(target))
         throw new Error("Clip package already exists; refusing overwrite.");
       const lockPath = join(lockRoot, `${item.clip.id}.lock`);
@@ -600,4 +716,301 @@ export async function cutLoggedClips(
     // Only remove our exclusive lock files. Existing exported folders survive.
     for (const lock of acquiredLocks.reverse()) await rm(lock);
   }
+}
+
+/**
+ * A package cut before the cutter kept digest records has nothing trusted to
+ * compare with. On its first lookup it is adopted: its own checksums must
+ * verify against the files, and its clip, revision and bounds must be those of
+ * the revision the pin resolves to. Its digests are then recorded as
+ * legacy-adopted and used from then on, so anything replaced after adoption is
+ * caught. Anything already changed on disk before this first lookup goes
+ * unnoticed, which is the accepted cost of keeping intact old cuts usable.
+ */
+async function adoptLegacyCut(input: {
+  exportDirectory: string;
+  packageName: string;
+  folder: string;
+  manifestName: string;
+  manifestBytes: Buffer;
+  clipId: string;
+  rangeRevision: number;
+  exportStartMs: number;
+  exportEndMs: number;
+}): Promise<
+  | { record: CutDigestRecord }
+  | { unavailable: "range_mismatch" | "bytes_unverifiable" }
+> {
+  const unverifiable = { unavailable: "bytes_unverifiable" as const };
+  let manifest: {
+    clipId?: unknown;
+    rangeRevision?: unknown;
+    exportStartMs?: unknown;
+    exportEndMs?: unknown;
+    artifacts?: unknown;
+  };
+  try {
+    manifest = JSON.parse(input.manifestBytes.toString("utf8"));
+  } catch {
+    return unverifiable;
+  }
+  if (manifest.clipId !== input.clipId) return unverifiable;
+  if (
+    (manifest.rangeRevision ?? 1) !== input.rangeRevision ||
+    manifest.exportStartMs !== input.exportStartMs ||
+    manifest.exportEndMs !== input.exportEndMs
+  ) {
+    return { unavailable: "range_mismatch" };
+  }
+  const artifacts = manifest.artifacts;
+  if (
+    !Array.isArray(artifacts) ||
+    !artifacts.length ||
+    !artifacts.every(
+      (artifact) =>
+        artifact &&
+        typeof artifact.name === "string" &&
+        artifact.name === basename(artifact.name) &&
+        Number.isSafeInteger(artifact.byteSize) &&
+        typeof artifact.sha256 === "string" &&
+        /^[a-f0-9]{64}$/u.test(artifact.sha256),
+    )
+  ) {
+    return unverifiable;
+  }
+  const manifestSha256 = createHash("sha256")
+    .update(input.manifestBytes)
+    .digest("hex");
+  try {
+    await verifyPackage(
+      input.folder,
+      input.manifestName,
+      manifestSha256,
+      artifacts as ManifestArtifact[],
+    );
+  } catch {
+    return unverifiable;
+  }
+  const record: CutDigestRecord = {
+    schemaVersion: 1,
+    clipId: input.clipId,
+    rangeRevision: input.rangeRevision,
+    exportStartMs: input.exportStartMs,
+    exportEndMs: input.exportEndMs,
+    manifestSha256,
+    artifacts: artifacts as ManifestArtifact[],
+    legacyAdopted: true,
+  };
+  try {
+    await writeCutDigestRecord(
+      input.exportDirectory,
+      input.packageName,
+      record,
+    );
+  } catch (error) {
+    // A concurrent lookup adopted it first: use what it recorded.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return unverifiable;
+    try {
+      const existing = parseCutDigestRecord(
+        await readFile(
+          cutDigestPath(input.exportDirectory, input.packageName),
+          "utf8",
+        ),
+      );
+      return existing ? { record: existing } : unverifiable;
+    } catch {
+      return unverifiable;
+    }
+  }
+  return { record };
+}
+
+export type VerifiedClipCutLookup =
+  | { state: "available"; cut: CutClipResult }
+  | {
+      state: "unavailable";
+      reason: "not_cut" | "range_mismatch" | "bytes_unverifiable";
+    };
+
+/**
+ * Finds the already verified cut for one exact saved range of a clip, for
+ * example the earlier range an authoring snapshot is pinned to. It never cuts
+ * and never substitutes: if that range was never cut, if a package under that
+ * name was cut from different bounds, or if its bytes no longer verify, the
+ * condition is reported instead of returning another revision's media.
+ */
+export async function locateVerifiedClipCut(input: {
+  exportDirectory: string;
+  clipId: string;
+  rangeRevision?: number;
+  exportStartMs: number;
+  exportEndMs: number;
+}): Promise<VerifiedClipCutLookup> {
+  const packageName = clipCutPackageName(input.clipId, input.rangeRevision);
+  const folder = join(input.exportDirectory, packageName);
+  const manifestName = `${input.clipId}.json`;
+  const manifestPath = join(folder, manifestName);
+  let manifestBytes: Buffer;
+  try {
+    manifestBytes = await readFile(manifestPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { state: "unavailable", reason: "not_cut" };
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  // The digests recorded when the cutter prepared this package are the only
+  // trusted source. Hashes the package reports about itself prove nothing: a
+  // replaced MP4 can come with a rewritten manifest entry that agrees with it.
+  let record: CutDigestRecord | undefined;
+  try {
+    record = parseCutDigestRecord(
+      await readFile(cutDigestPath(input.exportDirectory, packageName), "utf8"),
+    );
+  } catch {
+    record = undefined;
+  }
+  if (!record) {
+    // Only a missing record is a package cut before records existed. A record
+    // that is present but unreadable is never replaced.
+    const missing = await readFile(
+      cutDigestPath(input.exportDirectory, packageName),
+    ).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+    );
+    if (!missing) return { state: "unavailable", reason: "bytes_unverifiable" };
+    const adopted = await adoptLegacyCut({
+      exportDirectory: input.exportDirectory,
+      packageName,
+      folder,
+      manifestName,
+      manifestBytes,
+      clipId: input.clipId,
+      rangeRevision: input.rangeRevision ?? 1,
+      exportStartMs: input.exportStartMs,
+      exportEndMs: input.exportEndMs,
+    });
+    if ("unavailable" in adopted) {
+      return { state: "unavailable", reason: adopted.unavailable };
+    }
+    record = adopted.record;
+  }
+  if (record.clipId !== input.clipId) {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  if (
+    record.rangeRevision !== (input.rangeRevision ?? 1) ||
+    record.exportStartMs !== input.exportStartMs ||
+    record.exportEndMs !== input.exportEndMs
+  ) {
+    return { state: "unavailable", reason: "range_mismatch" };
+  }
+  if (
+    createHash("sha256").update(manifestBytes).digest("hex") !==
+    record.manifestSha256
+  ) {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  let manifest: { sourceVideoId?: unknown; artifacts?: ManifestArtifact[] };
+  try {
+    manifest = JSON.parse(manifestBytes.toString("utf8"));
+  } catch {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  if (JSON.stringify(manifest.artifacts) !== JSON.stringify(record.artifacts)) {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  try {
+    await verifyPackage(
+      folder,
+      manifestName,
+      record.manifestSha256,
+      record.artifacts,
+    );
+  } catch {
+    return { state: "unavailable", reason: "bytes_unverifiable" };
+  }
+  const media = record.artifacts.find((artifact) =>
+    artifact.name.endsWith(".mp4"),
+  );
+  if (!media) return { state: "unavailable", reason: "bytes_unverifiable" };
+  return {
+    state: "available",
+    cut: {
+      clipId: input.clipId,
+      // The catalog video id is not repeated in the manifest; the source video
+      // id is, and is what callers of a cut result use.
+      videoId: String(manifest.sourceVideoId ?? ""),
+      folder,
+      mediaPath: join(folder, media.name),
+      subtitlePaths: record.artifacts
+        .filter((artifact) => artifact.name.endsWith(".srt"))
+        .map((artifact) => join(folder, artifact.name)),
+      manifestPath,
+    },
+  };
+}
+
+export interface ClipRevisionCatalogReader {
+  /** Must GET through the authenticated project-scoped cloud catalog. */
+  getAuthorizedRangeRevisions(input: {
+    projectId: string;
+    clipId: string;
+    authorization: string;
+  }): Promise<ClipRangeRevisionList>;
+}
+
+export type PinnedClipCutLookup =
+  VerifiedClipCutLookup | { state: "unavailable"; reason: "unknown_version" };
+
+/**
+ * The verified cut for the saved range a pin names. A pin is a clip version
+ * (for example an authoring snapshot's `clipVersion`); the range it resolves
+ * to comes from the authenticated catalog's revision history, never from the
+ * caller, and never from the clip's current range. A pin that no revision
+ * covers, or a range never cut or no longer verifiable, is reported as such.
+ */
+export async function locatePinnedClipCut(
+  input: {
+    projectId: string;
+    clipId: string;
+    clipVersion: number;
+    authorization: string;
+  },
+  deps: { revisions: ClipRevisionCatalogReader; exportDirectory: string },
+): Promise<PinnedClipCutLookup> {
+  const history = await deps.revisions.getAuthorizedRangeRevisions({
+    projectId: input.projectId,
+    clipId: input.clipId,
+    authorization: input.authorization,
+  });
+  if (
+    history.projectId !== input.projectId ||
+    history.clipId !== input.clipId
+  ) {
+    throw new Error("Authenticated clip identity does not match.");
+  }
+  // A pin outside 1..currentClipVersion names a version that never existed. It
+  // never resolves to the current media.
+  if (
+    !Number.isSafeInteger(input.clipVersion) ||
+    input.clipVersion < 1 ||
+    input.clipVersion > history.currentClipVersion
+  ) {
+    return { state: "unavailable", reason: "unknown_version" };
+  }
+  const revision = history.revisions.find(
+    (candidate) =>
+      candidate.clipId === input.clipId &&
+      candidate.firstClipVersion <= input.clipVersion &&
+      input.clipVersion <= (candidate.lastClipVersion ?? Infinity),
+  );
+  if (!revision) return { state: "unavailable", reason: "unknown_version" };
+  return locateVerifiedClipCut({
+    exportDirectory: deps.exportDirectory,
+    clipId: input.clipId,
+    rangeRevision: revision.rangeRevision,
+    exportStartMs: revision.selection.exportStartMs,
+    exportEndMs: revision.selection.exportEndMs,
+  });
 }

@@ -1,5 +1,8 @@
 import type { AppConfig } from "@research-video/config";
-import { ClipCandidateSchema } from "@research-video/contracts";
+import {
+  ClipCandidateSchema,
+  ClipRangeRevisionListSchema,
+} from "@research-video/contracts";
 import {
   createFullVideoAcquirer,
   FfmpegVideoRangeRenderer,
@@ -14,13 +17,18 @@ import {
 
 import {
   cutLoggedClips,
+  locatePinnedClipCut,
   type ClipCatalogReader,
   type ClipCutterDependencies,
+  type ClipRevisionCatalogReader,
   type CutLoggedClipsRequest,
+  type PinnedClipCutLookup,
 } from "./clip-cutter.ts";
 
 /** Only authenticated catalog records, never request-body clip JSON, authorize cutting. */
-export class HttpProjectClipCatalog implements ClipCatalogReader {
+export class HttpProjectClipCatalog
+  implements ClipCatalogReader, ClipRevisionCatalogReader
+{
   constructor(
     private readonly baseUrl: string,
     private readonly fetcher: typeof fetch = fetch,
@@ -31,10 +39,33 @@ export class HttpProjectClipCatalog implements ClipCatalogReader {
     clipId: string;
     authorization: string;
   }) {
+    // Parsed and rechecked again against the requested IDs in cutLoggedClips.
+    return ClipCandidateSchema.parse(
+      await this.getJson(input, `clips/${encodeURIComponent(input.clipId)}`),
+    );
+  }
+
+  async getAuthorizedRangeRevisions(input: {
+    projectId: string;
+    clipId: string;
+    authorization: string;
+  }) {
+    return ClipRangeRevisionListSchema.parse(
+      await this.getJson(
+        input,
+        `clips/${encodeURIComponent(input.clipId)}/range-revisions`,
+      ),
+    );
+  }
+
+  private async getJson(
+    input: { projectId: string; authorization: string },
+    path: string,
+  ): Promise<unknown> {
     let response: Response;
     try {
       response = await this.fetcher(
-        `${this.baseUrl}/api/projects/${encodeURIComponent(input.projectId)}/clips/${encodeURIComponent(input.clipId)}`,
+        `${this.baseUrl}/api/projects/${encodeURIComponent(input.projectId)}/${path}`,
         {
           headers: {
             accept: "application/json",
@@ -63,8 +94,7 @@ export class HttpProjectClipCatalog implements ClipCatalogReader {
             : "Project clip catalog request failed.",
       );
     }
-    // Parsed and rechecked again against the requested IDs in cutLoggedClips.
-    return ClipCandidateSchema.parse(await response.json());
+    return response.json();
   }
 }
 
@@ -136,4 +166,26 @@ export function createClipCutRunner(
     exportDirectory: config.clipExportDir,
   };
   return (request) => cutLoggedClips(request, deps);
+}
+
+/**
+ * Resolves a clip-version pin (an authoring snapshot's `clipVersion`) to the
+ * verified local cut of exactly that saved range, or reports why there is none.
+ */
+export function createPinnedClipCutLocator(
+  config: AppConfig,
+  cloudApiUrl = config.publicApiOrigin ??
+    `http://${config.cloudApiHost}:${config.cloudApiPort}`,
+): (input: {
+  projectId: string;
+  clipId: string;
+  clipVersion: number;
+  authorization: string;
+}) => Promise<PinnedClipCutLookup> {
+  const revisions = new HttpProjectClipCatalog(cloudApiUrl);
+  return (input) =>
+    locatePinnedClipCut(input, {
+      revisions,
+      exportDirectory: config.clipExportDir,
+    });
 }

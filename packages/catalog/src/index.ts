@@ -36,6 +36,8 @@ import {
   BatchPreflightSummarySchema,
   ClaimedTranscriptionJobSchema,
   ClipCandidateSchema,
+  ClipRangeRevisionListSchema,
+  ReviseClipRangeRequestSchema,
   ClipSelectionSchema,
   ClipCommentListQuerySchema,
   ClipCommentPageSchema,
@@ -382,6 +384,11 @@ import {
   type UpdateProjectLocalProcessingRequest,
   type UpdateProjectLocalProcessingResponse,
   type UpdateClipCandidateRequest,
+  type ClipRangeRevision,
+  type ClipRangeRevisionList,
+  type ClipSelection,
+  type TranscriptSelection,
+  type ReviseClipRangeRequest,
   type UpdatePreferredLanguageRequest,
   type TranscriptSourcePlan,
   type LanguageDecisionSnapshot,
@@ -420,7 +427,12 @@ import {
   type StoredObject,
   type TranscriptObjectStore,
 } from "@research-video/storage";
-import { normalizeManualTimedBilingualImport } from "@research-video/transcript";
+import {
+  deriveTranscriptSelection,
+  normalizeManualTimedBilingualImport,
+  normalizeSelectionText,
+  transcriptTextForTimeRange,
+} from "@research-video/transcript";
 
 import {
   CatalogNotFoundError,
@@ -3255,42 +3267,16 @@ export class SharedProjectCatalog {
         "Transcript selection and language evidence must be present together.",
       );
     }
-    if (!evidence || !transcriptSelection) {
-      // Player-origin speech state is authoritative when no exact transcript
-      // attachment exists. No preference or track identity is inferred.
-    } else {
-      const preferredIsDistinct =
-        !languagesEquivalent(user.preferredLanguage, "en") &&
-        !languagesEquivalent(user.preferredLanguage, evidence.native.language);
-      if (
-        preferredIsDistinct !== Boolean(evidence.preferred) ||
-        (evidence.preferred &&
-          !languagesEquivalent(
-            evidence.preferred.language,
-            user.preferredLanguage,
-          ))
-      ) {
-        throw new CatalogValidationError(
-          "Clip evidence does not match the requesting user's snapshotted preference.",
-        );
-      }
-      const displayEvidence = preferredIsDistinct
-        ? evidence.preferred
-        : languagesEquivalent(user.preferredLanguage, evidence.native.language)
-          ? evidence.native
-          : evidence.english;
-      if (
-        !displayEvidence ||
-        transcriptSelection.trackId !== displayEvidence.trackId ||
-        transcriptSelection.transcriptVersion !==
-          displayEvidence.trackVersion ||
-        transcriptSelection.timingPrecision !== displayEvidence.timingPrecision
-      ) {
-        throw new CatalogValidationError(
-          "The selected display track changed. Re-resolve or reselect before logging.",
-        );
-      }
+    if (evidence && transcriptSelection) {
+      assertDisplayTrackMatchesPreference(
+        user,
+        evidence,
+        transcriptSelection,
+        "The selected display track changed. Re-resolve or reselect before logging.",
+      );
     }
+    // Without transcript evidence, player-origin speech state is
+    // authoritative. No preference or track identity is inferred.
 
     await this.transaction(async () => {
       const videoId = randomUUID();
@@ -3581,20 +3567,60 @@ export class SharedProjectCatalog {
     });
   }
 
-  async listClipCandidates(
-    actor: AuthenticatedActor,
+  /**
+   * The only reader of a clip's range together with its topics and language
+   * evidence. Everything comes from one read-only repeatable-read snapshot, so
+   * a save committing between the reads can never pair one revision's range
+   * with another revision's evidence. Without ids it returns the project's
+   * newest clips. Missing ids are omitted.
+   */
+  private async readClipSnapshots(
     projectId: string,
+    clipIds?: readonly string[],
   ): Promise<ClipCandidate[]> {
-    await this.authorize(actor, projectId, "read");
+    return this.transaction(
+      async () => {
+        const result = clipIds
+          ? await this.database.query<DbRow>(
+              `${clipCandidateSelect}
+               WHERE c.project_id = $1 AND c.id = ANY($2::uuid[])`,
+              [projectId, [...clipIds]],
+            )
+          : await this.database.query<DbRow>(
+              `${clipCandidateSelect}
+               WHERE c.project_id = $1
+               ORDER BY c.created_at DESC, c.id
+               LIMIT 500`,
+              [projectId],
+            );
+        return this.snapshotClipRows(result.rows);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  /**
+   * Reads one clip inside the caller's already-open write transaction, which
+   * holds the clip lock or is itself the snapshot.
+   */
+  private async readClipCandidate(
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipCandidate> {
     const result = await this.database.query<DbRow>(
       `${clipCandidateSelect}
-       WHERE c.project_id = $1
-       ORDER BY c.created_at DESC, c.id
-       LIMIT 500`,
-      [projectId],
+       WHERE c.project_id = $1 AND c.id = $2`,
+      [projectId, clipId],
     );
+    const [clip] = await this.snapshotClipRows(result.rows);
+    if (!clip) throw new CatalogNotFoundError("Clip candidate not found.");
+    return clip;
+  }
+
+  /** Maps rows read in the caller's repeatable-read transaction. */
+  private async snapshotClipRows(rows: DbRow[]): Promise<ClipCandidate[]> {
     return Promise.all(
-      result.rows.map(async (row) =>
+      rows.map(async (row) =>
         mapClipCandidate(
           row,
           await this.loadClipTags(String(row.id)),
@@ -3602,6 +3628,14 @@ export class SharedProjectCatalog {
         ),
       ),
     );
+  }
+
+  async listClipCandidates(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ClipCandidate[]> {
+    await this.authorize(actor, projectId, "read");
+    return this.readClipSnapshots(projectId);
   }
 
   async listClipLibrary(
@@ -3720,17 +3754,20 @@ export class SharedProjectCatalog {
           ],
         );
         const pageRows = result.rows.slice(0, parsed.limit);
+        const snapshots = new Map(
+          (await this.snapshotClipRows(pageRows)).map((clip) => [
+            clip.id,
+            clip,
+          ]),
+        );
         const entries = await Promise.all(
           pageRows.map(async (row) => {
             const clipId = String(row.id);
-            const [tags, languageEvidence, leaves, history, commentActivity] =
-              await Promise.all([
-                this.loadClipTags(clipId),
-                this.loadClipLanguageEvidence(clipId),
-                this.loadClipLibraryLeaves(projectId, clipId),
-                this.loadClipLibraryHistory(projectId, clipId),
-                this.database.query<DbRow>(
-                  `SELECT count(*)::text AS comment_count,
+            const [leaves, history, commentActivity] = await Promise.all([
+              this.loadClipLibraryLeaves(projectId, clipId),
+              this.loadClipLibraryHistory(projectId, clipId),
+              this.database.query<DbRow>(
+                `SELECT count(*)::text AS comment_count,
                           max(updated_at) AS latest_comment_at,
                           (array_agg(id ORDER BY updated_at DESC, id DESC)
                             FILTER (WHERE deleted_at IS NULL AND
@@ -3738,9 +3775,9 @@ export class SharedProjectCatalog {
                             AS matching_comment_id
                    FROM clip_comments
                    WHERE project_id = $1 AND clip_id = $2`,
-                  [projectId, clipId, normalizedQuery ?? null],
-                ),
-              ]);
+                [projectId, clipId, normalizedQuery ?? null],
+              ),
+            ]);
             const activity = commentActivity.rows[0];
             const matchingComment = activity?.matching_comment_id
               ? await this.database.query<DbRow>(
@@ -3750,7 +3787,7 @@ export class SharedProjectCatalog {
               : undefined;
             const matching = matchingComment?.rows[0];
             return {
-              clip: mapClipCandidate(row, tags, languageEvidence),
+              clip: snapshots.get(clipId)!,
               commentCount: Number(activity?.comment_count ?? 0),
               ...(activity?.latest_comment_at
                 ? { latestCommentAt: iso(activity.latest_comment_at) }
@@ -4002,18 +4039,9 @@ export class SharedProjectCatalog {
     clipId: string,
   ): Promise<ClipCandidate> {
     await this.authorize(actor, projectId, "read");
-    const result = await this.database.query<DbRow>(
-      `${clipCandidateSelect}
-       WHERE c.project_id = $1 AND c.id = $2`,
-      [projectId, clipId],
-    );
-    const row = result.rows[0];
-    if (!row) throw new CatalogNotFoundError("Clip candidate not found.");
-    return mapClipCandidate(
-      row,
-      await this.loadClipTags(clipId),
-      await this.loadClipLanguageEvidence(clipId),
-    );
+    const [clip] = await this.readClipSnapshots(projectId, [clipId]);
+    if (!clip) throw new CatalogNotFoundError("Clip candidate not found.");
+    return clip;
   }
 
   async updateClipCandidate(
@@ -4061,6 +4089,647 @@ export class SharedProjectCatalog {
       );
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /**
+   * One explicit save of a new in/out range for an existing logged clip.
+   * The clip id stays stable and its version advances exactly once. The
+   * superseded range, evidence and source snapshot are archived first so work
+   * pinned to an earlier clip version keeps resolving its original range.
+   * Stale versions, invalid ranges and lost write access change nothing, and a
+   * save never queues an export or touches Timeline.
+   */
+  async reviseClipRange(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+    input: ReviseClipRangeRequest,
+  ): Promise<ClipCandidate> {
+    await this.authorize(actor, projectId, "write");
+    const parsed = ReviseClipRangeRequestSchema.parse(input);
+    const selection =
+      parsed.selection.selectionType === "player_time_range"
+        ? parsed.selection
+        : { ...parsed.selection, selectionType: "transcript_range" as const };
+    const evidence = parsed.languageEvidence;
+    const user = await this.getCurrentUser(actor);
+    const now = this.now().toISOString();
+    return this.transaction(async () => {
+      // The check above only fails fast. Membership is decided here, under a
+      // share lock, so a concurrent removal cannot slip in before the commit.
+      await this.authorizeLocked(actor, projectId, "write");
+      const locked = await this.database.query<DbRow>(
+        `SELECT * FROM clip_candidates
+         WHERE id = $1 AND project_id = $2
+         FOR UPDATE`,
+        [clipId, projectId],
+      );
+      const row = locked.rows[0];
+      if (!row) throw new CatalogNotFoundError("Clip candidate not found.");
+      if (Number(row.version) !== parsed.expectedVersion) {
+        throw new CatalogConflictError(
+          "This clip changed elsewhere. Reload it before saving a new range.",
+        );
+      }
+      if (
+        row.export_status === "queued" ||
+        row.export_status === "processing"
+      ) {
+        throw new CatalogConflictError(
+          "This clip has an export in progress. Wait for it to finish before saving a new range.",
+        );
+      }
+      const current = mapClipCandidate(
+        row,
+        await this.loadClipTags(clipId),
+        await this.loadClipLanguageEvidence(clipId),
+      );
+      if (
+        selection.selectionType === "player_time_range" &&
+        selection.speechStatus === "no_speech" &&
+        (selection.noSpeechAttestation?.actor.id !== user.id ||
+          selection.noSpeechAttestation.actor.handle !== user.handle ||
+          selection.noSpeechAttestation.actor.displayName !== user.displayName)
+      ) {
+        throw new CatalogValidationError(
+          "No-speech attestation must identify the current authenticated user snapshot.",
+        );
+      }
+      if (
+        selection.selectionType === "player_time_range" &&
+        selection.speechStatus !== "speech" &&
+        !current.notes.trim()
+      ) {
+        const firstComment = await this.database.query(
+          `SELECT 1 FROM clip_comments
+           WHERE project_id = $1 AND clip_id = $2 AND initial_comment
+             AND deleted_at IS NULL`,
+          [projectId, clipId],
+        );
+        if (!firstComment.rows[0]) {
+          throw new CatalogValidationError(
+            "No-speech and transcript-unavailable clips require a description or first comment.",
+          );
+        }
+      }
+      const transcriptSelection =
+        selection.selectionType === "player_time_range"
+          ? selection.transcriptAttachment
+          : selection;
+      if (evidence && transcriptSelection) {
+        assertDisplayTrackMatchesPreference(
+          user,
+          evidence,
+          transcriptSelection,
+          "The selected display track changed. Re-resolve or reselect before saving a new range.",
+        );
+      }
+      // Every range, with or without transcript evidence, is checked against
+      // the source it belongs to.
+      await this.assertRevisionMatchesSource(actor, {
+        projectId,
+        catalogVideoId: String(row.video_id),
+        current,
+        selection,
+        evidence,
+        transcriptSelection,
+      });
+
+      const nextRevision = Number(row.range_revision) + 1;
+      await this.database.query(
+        `INSERT INTO clip_range_revisions
+           (clip_id, project_id, range_revision, first_clip_version,
+            last_clip_version, video_snapshot, selection_snapshot,
+            language_evidence, english_text, original_text, created_by,
+            created_at, superseded_by, superseded_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [
+          clipId,
+          projectId,
+          Number(row.range_revision),
+          Number(row.range_revision_first_version),
+          Number(row.version),
+          JSON.stringify(current.video),
+          JSON.stringify(current.selection),
+          JSON.stringify(current.languageEvidence),
+          current.englishText ?? null,
+          current.originalText ?? null,
+          row.range_revised_by
+            ? String(row.range_revised_by)
+            : current.createdBy,
+          row.range_revised_at ? iso(row.range_revised_at) : current.createdAt,
+          user.id,
+          now,
+        ],
+      );
+
+      const legacySelection =
+        selection.selectionType === "transcript_range" ? selection : undefined;
+      const noSpeechAttestation =
+        selection.selectionType === "player_time_range"
+          ? selection.noSpeechAttestation
+          : undefined;
+      const updated = await this.database.query<DbRow>(
+        `UPDATE clip_candidates
+         SET transcript_track_id = $3, transcript_version = $4,
+             first_segment_id = $5, last_segment_id = $6,
+             first_token_id = $7, last_token_id = $8,
+             transcript_start_ms = $9, transcript_end_ms = $10,
+             export_start_ms = $11, export_end_ms = $12,
+             timing_precision = $13, end_timing = $14,
+             english_text = $15, original_text = $16, selection_text = $17,
+             language_evidence_schema_version = $18,
+             selection_kind = $19, speech_status = $20,
+             selection_snapshot = $21,
+             no_speech_attested_by = $22, no_speech_attested_handle = $23,
+             no_speech_attested_display_name = $24,
+             no_speech_attested_at = $25, no_speech_attestation_version = $26,
+             range_revision = range_revision + 1,
+             range_revision_first_version = version + 1,
+             range_revised_by = $27, range_revised_at = $28,
+             version = version + 1, updated_at = $28
+         WHERE id = $1 AND project_id = $2 AND version = $29
+         RETURNING version`,
+        [
+          clipId,
+          projectId,
+          legacySelection?.trackId ?? null,
+          legacySelection?.transcriptVersion ?? null,
+          legacySelection?.firstSegmentId ?? null,
+          legacySelection?.lastSegmentId ?? null,
+          legacySelection?.firstTokenId ?? null,
+          legacySelection?.lastTokenId ?? null,
+          legacySelection?.transcriptStartMs ?? null,
+          legacySelection?.transcriptEndMs ?? null,
+          selection.exportStartMs,
+          selection.exportEndMs,
+          legacySelection?.timingPrecision ?? null,
+          legacySelection?.endTiming ?? null,
+          evidence?.english.text ?? null,
+          evidence && evidence.native.trackId === evidence.english.trackId
+            ? null
+            : (evidence?.native.text ?? null),
+          transcriptSelection?.text ?? null,
+          evidence ? 2 : 3,
+          selection.selectionType,
+          selection.selectionType === "player_time_range"
+            ? selection.speechStatus
+            : null,
+          JSON.stringify(selection),
+          noSpeechAttestation?.actor.id ?? null,
+          noSpeechAttestation?.actor.handle ?? null,
+          noSpeechAttestation?.actor.displayName ?? null,
+          noSpeechAttestation?.attestedAt ?? null,
+          noSpeechAttestation?.schemaVersion ?? null,
+          user.id,
+          now,
+          parsed.expectedVersion,
+        ],
+      );
+      if (!updated.rows[0]) {
+        throw new CatalogConflictError(
+          "This clip changed while its new range was being saved.",
+        );
+      }
+      await this.database.query(
+        "DELETE FROM clip_language_evidence WHERE clip_id = $1",
+        [clipId],
+      );
+      if (evidence) {
+        for (const snapshot of [
+          evidence.native,
+          evidence.english,
+          ...(evidence.preferred ? [evidence.preferred] : []),
+        ]) {
+          await this.database.query(
+            `INSERT INTO clip_language_evidence
+               (clip_id, role, language, text, track_id, track_version,
+                source_track_id, timing_precision)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [
+              clipId,
+              snapshot.role,
+              snapshot.language,
+              snapshot.text,
+              snapshot.trackId,
+              snapshot.trackVersion,
+              snapshot.sourceTrackId ?? null,
+              snapshot.timingPrecision,
+            ],
+          );
+        }
+      }
+      await this.database.query(
+        `INSERT INTO sync_events
+           (project_id, event_type, entity_id, server_version, payload, created_at)
+         VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
+        [
+          projectId,
+          clipId,
+          updated.rows[0].version,
+          JSON.stringify({
+            clipId,
+            rangeRevision: nextRevision,
+            previousRangeRevision: nextRevision - 1,
+          }),
+          now,
+        ],
+      );
+      // Return exactly what this save committed, not whatever a later save
+      // leaves behind by the time a separate read runs.
+      return this.readClipCandidate(projectId, clipId);
+    });
+  }
+
+  /**
+   * Every saved range of a clip, oldest first. An earlier pin (for example an
+   * authoring snapshot's clipVersion) resolves to the revision whose
+   * firstClipVersion..lastClipVersion window contains it; the current
+   * revision is open-ended.
+   */
+  async listClipRangeRevisions(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipRangeRevisionList> {
+    await this.authorize(actor, projectId, "read");
+    return this.transaction(
+      async () => {
+        const currentRow = (
+          await this.database.query<DbRow>(
+            `${clipCandidateSelect}
+             WHERE c.project_id = $1 AND c.id = $2`,
+            [projectId, clipId],
+          )
+        ).rows[0];
+        if (!currentRow)
+          throw new CatalogNotFoundError("Clip candidate not found.");
+        const archived = await this.database.query<DbRow>(
+          `SELECT * FROM clip_range_revisions
+           WHERE project_id = $1 AND clip_id = $2
+           ORDER BY range_revision`,
+          [projectId, clipId],
+        );
+        const [current] = await this.snapshotClipRows([currentRow]);
+        if (!current)
+          throw new CatalogNotFoundError("Clip candidate not found.");
+        const revisions: ClipRangeRevision[] = archived.rows.map((row) => ({
+          clipId,
+          projectId,
+          rangeRevision: Number(row.range_revision),
+          firstClipVersion: Number(row.first_clip_version),
+          lastClipVersion: Number(row.last_clip_version),
+          current: false,
+          video: row.video_snapshot as ClipRangeRevision["video"],
+          selection: ClipSelectionSchema.parse(
+            normalizeHistoricalSelection(row.selection_snapshot),
+          ),
+          languageEvidence:
+            row.language_evidence as ClipRangeRevision["languageEvidence"],
+          ...(row.english_text
+            ? { englishText: String(row.english_text) }
+            : {}),
+          ...(row.original_text
+            ? { originalText: String(row.original_text) }
+            : {}),
+          createdBy: String(row.created_by),
+          createdAt: iso(row.created_at),
+          supersededBy: String(row.superseded_by),
+          supersededAt: iso(row.superseded_at),
+        }));
+        revisions.push({
+          clipId,
+          projectId,
+          rangeRevision: Number(currentRow.range_revision),
+          firstClipVersion: Number(currentRow.range_revision_first_version),
+          current: true,
+          video: current.video,
+          selection: current.selection,
+          languageEvidence: current.languageEvidence!,
+          ...(current.englishText ? { englishText: current.englishText } : {}),
+          ...(current.originalText
+            ? { originalText: current.originalText }
+            : {}),
+          createdBy: currentRow.range_revised_by
+            ? String(currentRow.range_revised_by)
+            : current.createdBy,
+          createdAt: currentRow.range_revised_at
+            ? iso(currentRow.range_revised_at)
+            : current.createdAt,
+        });
+        return ClipRangeRevisionListSchema.parse({
+          projectId,
+          clipId,
+          revisions,
+          currentClipVersion: Number(currentRow.version),
+          fetchedAt: this.now().toISOString(),
+        });
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  /**
+   * A new range must belong to the clip's own source. Every range is checked
+   * against the source's known duration. Transcript evidence is checked against
+   * the verified published tracks: track identity and version, segment and
+   * token order, timestamps, the quoted text, and the authorized derived
+   * translation for a preferred language. Without a published transcript,
+   * transcript evidence is rejected.
+   */
+  private async assertRevisionMatchesSource(
+    actor: AuthenticatedActor,
+    input: {
+      projectId: string;
+      catalogVideoId: string;
+      current: ClipCandidate;
+      selection: ClipSelection;
+      evidence: ReviseClipRangeRequest["languageEvidence"];
+      transcriptSelection: TranscriptSelection | undefined;
+    },
+  ): Promise<void> {
+    const { projectId, catalogVideoId, current, selection, evidence } = input;
+    const transcriptSelection = input.transcriptSelection;
+    const mismatch = (detail = "") =>
+      new CatalogValidationError(
+        `The new range's transcript evidence does not belong to this clip's source.${detail}`,
+      );
+
+    const video = await this.database.query<DbRow>(
+      "SELECT duration_ms FROM videos WHERE id = $1",
+      [catalogVideoId],
+    );
+    const durationMs =
+      video.rows[0]?.duration_ms === null ||
+      video.rows[0]?.duration_ms === undefined
+        ? undefined
+        : Number(video.rows[0].duration_ms);
+    if (durationMs !== undefined) {
+      const ends = [
+        selection.exportEndMs,
+        selection.selectionType === "player_time_range"
+          ? selection.sourceEndMs
+          : selection.transcriptEndMs,
+        transcriptSelection?.transcriptEndMs,
+        transcriptSelection?.exportEndMs,
+      ];
+      if (ends.some((end) => end !== undefined && end > durationMs)) {
+        throw new CatalogValidationError(
+          "The new range ends after the source video's known duration.",
+        );
+      }
+    }
+    if (!evidence || !transcriptSelection) return;
+
+    // Keep the published version active until the range and evidence commit.
+    const active = await this.database.query<DbRow>(
+      `SELECT active_transcript_version_id FROM project_videos
+       WHERE project_id = $1 AND video_id = $2
+       FOR SHARE`,
+      [projectId, catalogVideoId],
+    );
+    const activeVersionId = active.rows[0]?.active_transcript_version_id;
+    // Transcript evidence is checked only against the published transcript.
+    // With none published there is nothing to bind it to this source, so it is
+    // rejected; the evidence the clip was logged with is not a substitute.
+    if (!activeVersionId) throw mismatch();
+
+    const { manifest } = await this.loadTranscriptBundleByVersion(
+      projectId,
+      catalogVideoId,
+      String(activeVersionId),
+    );
+    if (
+      evidence.native.trackVersion !== manifest.version ||
+      evidence.english.trackVersion !== manifest.version
+    ) {
+      throw mismatch();
+    }
+    const readTrack = async (
+      type: "english-normalized" | "original-normalized",
+    ) => {
+      const artifact = manifest.artifacts.find((item) => item.type === type);
+      if (!artifact) return undefined;
+      const finalized = FinalizedObjectSchema.parse(artifact);
+      const bytes = await this.verifyObject(finalized);
+      const decoded = finalized.objectKey.endsWith(".gz")
+        ? gunzipSync(bytes, { maxOutputLength: 64 * 1024 * 1024 })
+        : bytes;
+      return NormalizedTranscriptSchema.parse(
+        JSON.parse(new TextDecoder().decode(decoded)),
+      );
+    };
+    // Each role is assigned from the published bundle: the English role is
+    // the english-normalized artifact and the native role is the
+    // original-normalized artifact. The native role may share the English
+    // track only when the bundle has no original artifact and marks its
+    // English track as the original, so the source itself is English.
+    const english = await readTrack("english-normalized");
+    if (!english) throw mismatch();
+    const separateOriginal = await readTrack("original-normalized");
+    const original =
+      separateOriginal ??
+      (english.track.kind === "original" ? english : undefined);
+    if (
+      !original ||
+      english.track.id !== evidence.english.trackId ||
+      original.track.id !== evidence.native.trackId
+    ) {
+      throw mismatch();
+    }
+
+    // A preferred-language track is a published derived translation of the
+    // native track, not part of the base manifest. Resolve it through the
+    // authorized translation lineage of this exact base transcript version.
+    let preferred: NormalizedTranscript | undefined;
+    if (evidence.preferred) {
+      const lineage = await this.database.query<DbRow>(
+        `SELECT l.original_track_id, l.original_content_sha256,
+                l.target_language, l.provider, l.model,
+                l.normalization_schema_version
+         FROM transcript_translation_lineages l
+         JOIN transcript_translation_versions v ON v.id = l.active_version_id
+         WHERE l.project_id = $1 AND l.video_id = $2
+           AND l.base_transcript_version_id = $3
+           AND v.translated_track_id = $4 AND v.status = 'active'`,
+        [
+          projectId,
+          catalogVideoId,
+          String(activeVersionId),
+          evidence.preferred.trackId,
+        ],
+      );
+      const row = lineage.rows[0];
+      const identity = row
+        ? DerivedTranslationIdentitySchema.safeParse({
+            projectId,
+            catalogVideoId,
+            baseTranscriptVersionId: String(activeVersionId),
+            originalTrackId: row.original_track_id,
+            originalContentSha256: row.original_content_sha256,
+            targetLanguage: row.target_language,
+            provider: row.provider,
+            ...(row.model ? { model: row.model } : {}),
+            normalizationSchemaVersion: Number(
+              row.normalization_schema_version,
+            ),
+          })
+        : undefined;
+      if (!identity?.success) throw mismatch();
+      preferred = (
+        await this.getDerivedTranslation(actor, projectId, identity.data)
+      )?.transcript;
+      if (
+        !preferred ||
+        preferred.track.kind !== "translation" ||
+        preferred.track.sourceTrackId !== original.track.id
+      ) {
+        throw mismatch();
+      }
+    }
+
+    // The selection is the token (or segment) interval its boundaries name,
+    // exactly. The server derives that interval; the request's times and text
+    // must equal it, and every role quotes the text of the derived interval.
+    const roles = [
+      { snapshot: evidence.native, transcript: original },
+      { snapshot: evidence.english, transcript: english },
+      ...(evidence.preferred && preferred
+        ? [{ snapshot: evidence.preferred, transcript: preferred }]
+        : []),
+    ];
+    const selected = roles.find(
+      ({ transcript }) => transcript.track.id === transcriptSelection.trackId,
+    )?.transcript;
+    if (!selected) throw mismatch();
+    const interval = this.deriveSelectionInterval(
+      selected,
+      transcriptSelection,
+      mismatch,
+      selection.selectionType === "player_time_range"
+        ? {
+            startMs: selection.sourceStartMs,
+            endMs: selection.sourceEndMs,
+          }
+        : undefined,
+    );
+    for (const { snapshot, transcript } of roles) {
+      let expectedText: string;
+      try {
+        expectedText = transcriptTextForTimeRange(
+          transcript,
+          interval.startMs,
+          interval.endMs,
+        );
+      } catch {
+        throw mismatch();
+      }
+      if (
+        transcript.track.id !== snapshot.trackId ||
+        transcript.track.version !== snapshot.trackVersion ||
+        !languagesEquivalent(transcript.track.language, snapshot.language) ||
+        transcript.track.timingPrecision !== snapshot.timingPrecision ||
+        snapshot.sourceTrackId !== transcript.track.sourceTrackId ||
+        snapshot.text !== expectedText
+      ) {
+        throw mismatch();
+      }
+    }
+  }
+
+  /**
+   * Derives the interval a selection's boundaries name and requires the
+   * request to state exactly it. With token ids the interval runs from the
+   * first token's start to the last token's end; without them, from the first
+   * segment's start to the last segment's end. A player range's attachment is
+   * additionally clamped to the player's own source bounds, as the client does
+   * when it attaches transcript evidence.
+   */
+  private deriveSelectionInterval(
+    transcript: NormalizedTranscript,
+    selection: TranscriptSelection,
+    mismatch: (detail?: string) => Error,
+    clamp?: { startMs: number; endMs: number },
+  ): { startMs: number; endMs: number } {
+    if (
+      (selection.firstTokenId === undefined) !==
+      (selection.lastTokenId === undefined)
+    ) {
+      throw mismatch();
+    }
+    for (const tokenId of [selection.firstTokenId, selection.lastTokenId]) {
+      if (tokenId === undefined) continue;
+      const token = transcript.tokens.find(({ id }) => id === tokenId);
+      if (token?.startMs === undefined || token.endMs === undefined) {
+        throw mismatch();
+      }
+    }
+    let derived: TranscriptSelection;
+    try {
+      derived = deriveTranscriptSelection({
+        transcript,
+        anchor: {
+          segmentId: selection.firstSegmentId,
+          ...(selection.firstTokenId
+            ? { tokenId: selection.firstTokenId }
+            : {}),
+        },
+        focus: {
+          segmentId: selection.lastSegmentId,
+          ...(selection.lastTokenId ? { tokenId: selection.lastTokenId } : {}),
+        },
+      });
+    } catch {
+      throw mismatch();
+    }
+    // The boundaries must be given first to last, as the interval derives.
+    if (
+      derived.firstSegmentId !== selection.firstSegmentId ||
+      derived.lastSegmentId !== selection.lastSegmentId ||
+      derived.firstTokenId !== selection.firstTokenId ||
+      derived.lastTokenId !== selection.lastTokenId
+    ) {
+      throw mismatch();
+    }
+    const startMs = clamp
+      ? Math.max(clamp.startMs, derived.transcriptStartMs)
+      : derived.transcriptStartMs;
+    const endMs = clamp
+      ? Math.min(clamp.endMs, derived.transcriptEndMs)
+      : derived.transcriptEndMs;
+    if (
+      selection.transcriptStartMs !== startMs ||
+      selection.transcriptEndMs !== endMs ||
+      normalizeSelectionText(selection.text) !==
+        normalizeSelectionText(derived.text)
+    ) {
+      // An attachment skips untimed tokens when it quotes its text.
+      const timedOnly =
+        clamp && selection.firstTokenId
+          ? normalizeSelectionText(
+              transcript.tokens
+                .filter(
+                  (token) =>
+                    token.startMs !== undefined &&
+                    token.endMs !== undefined &&
+                    token.endMs > startMs &&
+                    token.startMs < endMs,
+                )
+                .toSorted((left, right) => left.startMs! - right.startMs!)
+                .map((token) => token.text)
+                .join(" "),
+            )
+          : undefined;
+      if (
+        selection.transcriptStartMs !== startMs ||
+        selection.transcriptEndMs !== endMs ||
+        timedOnly === undefined ||
+        normalizeSelectionText(selection.text) !== timedOnly
+      ) {
+        throw mismatch();
+      }
+    }
+    return { startMs, endMs };
   }
 
   async listClipComments(
@@ -4637,11 +5306,7 @@ export class SharedProjectCatalog {
       }
       const clips = [];
       for (const requested of parsed.clips) {
-        const clip = await this.getClipCandidate(
-          actor,
-          projectId,
-          requested.clipId,
-        );
+        const clip = await this.readClipCandidate(projectId, requested.clipId);
         if (clip.version !== requested.expectedClipVersion) {
           throw new CatalogConflictError(
             "A selected clip changed before the authoring snapshot was created.",
@@ -4761,8 +5426,15 @@ export class SharedProjectCatalog {
         "An explicit re-export must preserve the source version's language, subtitle, and speech evidence.",
       );
     }
+    // A re-export reproduces an earlier version. Once the clip's range was
+    // revised it would silently export the new range under the old pin. The
+    // comparison happens under the clip lock inside the enqueue transaction,
+    // so a save cannot slip in between the check and the queued request.
     return this.createClipExportInternal(actor, projectId, clipId, parsed, {
       artifactVersionId,
+      selectionFingerprint: sha256Fingerprint(
+        normalizeHistoricalSelection(source.selection),
+      ),
     });
   }
 
@@ -4771,33 +5443,34 @@ export class SharedProjectCatalog {
     projectId: string,
     clipId: string,
     input: CreateClipExportRequest,
-    reexport?: { artifactVersionId: string },
+    reexport?: { artifactVersionId: string; selectionFingerprint: string },
   ): Promise<ExportRequest> {
     await this.authorize(actor, projectId, "write");
-    const clip = await this.getClipCandidate(actor, projectId, clipId);
-    const clipNoSpeechAttestation =
-      clip.selection.selectionType === "player_time_range"
-        ? clip.selection.noSpeechAttestation
+    const noSpeechAttestationOf = (candidate: ClipCandidate) =>
+      candidate.selection.selectionType === "player_time_range"
+        ? candidate.selection.noSpeechAttestation
         : undefined;
-    if (
-      JSON.stringify(input.noSpeechAttestation ?? null) !==
-      JSON.stringify(clipNoSpeechAttestation ?? null)
-    ) {
-      throw new CatalogValidationError(
-        "Export speech attestation must match the immutable logged clip selection.",
-      );
-    }
-    if (
-      clip.selection.selectionType === "player_time_range" &&
-      clip.selection.speechStatus !== "no_speech" &&
-      !clip.selection.transcriptAttachment
-    ) {
-      throw new CatalogValidationError(
-        clip.selection.speechStatus === "transcript_unavailable"
-          ? "This clip can be logged, but export requires a new selection after exact transcript evidence becomes available."
-          : "This speech range can be logged, but export requires exact attached transcript evidence.",
-      );
-    }
+    const assertExportable = (candidate: ClipCandidate) => {
+      if (
+        JSON.stringify(input.noSpeechAttestation ?? null) !==
+        JSON.stringify(noSpeechAttestationOf(candidate) ?? null)
+      ) {
+        throw new CatalogValidationError(
+          "Export speech attestation must match the immutable logged clip selection.",
+        );
+      }
+      if (
+        candidate.selection.selectionType === "player_time_range" &&
+        candidate.selection.speechStatus !== "no_speech" &&
+        !candidate.selection.transcriptAttachment
+      ) {
+        throw new CatalogValidationError(
+          candidate.selection.speechStatus === "transcript_unavailable"
+            ? "This clip can be logged, but export requires a new selection after exact transcript evidence becomes available."
+            : "This speech range can be logged, but export requires exact attached transcript evidence.",
+        );
+      }
+    };
     const idempotencyKey = reexport
       ? `clip-reexport:${clipId}:${reexport.artifactVersionId}:${input.idempotencyKey}`
       : `clip-export:${clipId}:${input.idempotencyKey}`;
@@ -4831,17 +5504,17 @@ export class SharedProjectCatalog {
        WHERE j.idempotency_key = $1 AND er.project_id = $2`,
       [idempotencyKey, projectId],
     );
-    if (existing.rows[0]) {
-      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
-      return adoptCompatibleReplay(existing.rows[0]);
-    }
+    if (existing.rows[0]) return adoptCompatibleReplay(existing.rows[0]);
+
+    // A concurrent caller may enqueue this key before we acquire the clip
+    // lock. Replay that request before validating the current range.
     const requestId = randomUUID();
     let resolvedRequestId: string = requestId;
     const jobId = randomUUID();
     const now = this.now().toISOString();
     await this.transaction(async () => {
-      const lockedClip = await this.database.query<{ export_status: string }>(
-        `SELECT export_status FROM clip_candidates
+      const lockedClip = await this.database.query<DbRow>(
+        `SELECT * FROM clip_candidates
          WHERE id = $1 AND project_id = $2
          FOR UPDATE`,
         [clipId, projectId],
@@ -4849,7 +5522,6 @@ export class SharedProjectCatalog {
       if (!lockedClip.rows[0]) {
         throw new CatalogNotFoundError("Clip candidate not found.");
       }
-      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
       const racedReplay = await this.database.query<DbRow>(
         `${loggedExportRequestSelect}
          WHERE j.idempotency_key = $1 AND er.project_id = $2`,
@@ -4859,6 +5531,23 @@ export class SharedProjectCatalog {
         resolvedRequestId = adoptCompatibleReplay(racedReplay.rows[0]).id;
         return;
       }
+      const clip = mapClipCandidate(
+        lockedClip.rows[0],
+        await this.loadClipTags(clipId),
+        await this.loadClipLanguageEvidence(clipId),
+      );
+      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
+      if (
+        reexport &&
+        reexport.selectionFingerprint !==
+          sha256Fingerprint(normalizeHistoricalSelection(clip.selection))
+      ) {
+        throw new CatalogConflictError(
+          "This artifact version was exported from an earlier range of the clip. Export the current range as a new request instead.",
+        );
+      }
+      assertExportable(clip);
+      const clipNoSpeechAttestation = noSpeechAttestationOf(clip);
       if (
         !reexport &&
         input.requestOrigin === "clip_library" &&
@@ -17855,6 +18544,26 @@ export class SharedProjectCatalog {
     requirePermission(result.rows[0]?.role, permission);
   }
 
+  /**
+   * Re-checks a permission inside the caller's open transaction and holds a
+   * share lock on the membership row until it ends, so a removal or downgrade
+   * cannot commit between this check and the writes that depend on it.
+   */
+  private async authorizeLocked(
+    actor: AuthenticatedActor,
+    projectId: string,
+    permission: "read" | "write" | "manage_members",
+  ) {
+    await this.requireRegistered(actor);
+    const result = await this.database.query<{ role: ProjectRole }>(
+      `SELECT role FROM project_members
+       WHERE project_id = $1 AND user_id = $2
+       FOR SHARE`,
+      [projectId, actor.userId],
+    );
+    requirePermission(result.rows[0]?.role, permission);
+  }
+
   private async transaction<Result>(
     action: () => Promise<Result>,
     options: { repeatableRead?: boolean } = {},
@@ -17865,6 +18574,83 @@ export class SharedProjectCatalog {
           readOnly: true,
         })
       : this.database.transaction(action);
+  }
+}
+
+/**
+ * Brings a selection stored before migration 0037 to the shape current code
+ * writes, mirroring that migration's backfill: a missing selectionType is a
+ * transcript_range, unset fields stored as null are dropped, and keys are in
+ * canonical order. Both sides of a "same range?" comparison go through it, so
+ * an old artifact with an unchanged range compares equal and one from an
+ * earlier range does not.
+ */
+export function normalizeHistoricalSelection(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  const top = canonicalizeSelectionFields(value);
+  return top.selectionType === undefined
+    ? canonicalizeSelectionFields({ ...top, selectionType: "transcript_range" })
+    : top;
+}
+
+/** Drops unset (null) fields and puts keys in canonical order, recursively. */
+function canonicalizeSelectionFields(value: object): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, field]) => field !== null && field !== undefined)
+      .map(([key, field]): [string, unknown] => [
+        key,
+        field !== null && typeof field === "object" && !Array.isArray(field)
+          ? canonicalizeSelectionFields(field)
+          : field,
+      ])
+      .toSorted(([left], [right]) => (left < right ? -1 : 1)),
+  );
+}
+
+/**
+ * The one display-track rule for logging a clip and for saving a new range:
+ * the evidence must carry a preferred role exactly when the requesting user's
+ * preference needs one, and the selection must sit on the track that
+ * preference reads (preferred translation, native, or English), at that
+ * track's version and timing precision.
+ */
+function assertDisplayTrackMatchesPreference(
+  user: { preferredLanguage: string },
+  evidence: NonNullable<ReviseClipRangeRequest["languageEvidence"]>,
+  transcriptSelection: {
+    trackId: string;
+    transcriptVersion: number;
+    timingPrecision: string;
+  },
+  staleMessage: string,
+): void {
+  const preferredIsDistinct =
+    !languagesEquivalent(user.preferredLanguage, "en") &&
+    !languagesEquivalent(user.preferredLanguage, evidence.native.language);
+  if (
+    preferredIsDistinct !== Boolean(evidence.preferred) ||
+    (evidence.preferred &&
+      !languagesEquivalent(evidence.preferred.language, user.preferredLanguage))
+  ) {
+    throw new CatalogValidationError(
+      "Clip evidence does not match the requesting user's snapshotted preference.",
+    );
+  }
+  const displayEvidence = preferredIsDistinct
+    ? evidence.preferred
+    : languagesEquivalent(user.preferredLanguage, evidence.native.language)
+      ? evidence.native
+      : evidence.english;
+  if (
+    !displayEvidence ||
+    transcriptSelection.trackId !== displayEvidence.trackId ||
+    transcriptSelection.transcriptVersion !== displayEvidence.trackVersion ||
+    transcriptSelection.timingPrecision !== displayEvidence.timingPrecision
+  ) {
+    throw new CatalogValidationError(staleMessage);
   }
 }
 
@@ -18687,6 +19473,7 @@ function mapClipCandidate(
     exportStatus: row.export_status,
     createdBy: row.created_by,
     version: Number(row.version),
+    rangeRevision: Number(row.range_revision ?? 1),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   });
@@ -18763,7 +19550,9 @@ function mapLoggedExportBatchRows(rows: DbRow[]): LoggedExportBatch {
 }
 
 function mapLoggedExportRequest(row: DbRow): ExportRequest {
-  const selection = ClipSelectionSchema.parse(row.selection_snapshot);
+  const selection = ClipSelectionSchema.parse(
+    normalizeHistoricalSelection(row.selection_snapshot),
+  );
   const noSpeechAttestation =
     selection.selectionType === "player_time_range"
       ? selection.noSpeechAttestation
@@ -18861,7 +19650,9 @@ function mapArtifactVersionSummary(row: DbRow) {
     );
   }
   const packageIdentity = result.artifacts[0]!.packageIdentity;
-  const selection = ClipSelectionSchema.parse(row.selection_snapshot);
+  const selection = ClipSelectionSchema.parse(
+    normalizeHistoricalSelection(row.selection_snapshot),
+  );
   const noSpeechAttestation =
     selection.selectionType === "player_time_range"
       ? selection.noSpeechAttestation

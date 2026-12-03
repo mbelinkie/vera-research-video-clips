@@ -121,6 +121,7 @@ import {
   ProjectVideoActivityQuerySchema,
   MarkProjectVideoActivitySeenRequestSchema,
   UpdateClipCandidateRequestSchema,
+  ReviseClipRangeRequestSchema,
   ReviseExportPresetRequestSchema,
   SetExportPresetDefaultRequestSchema,
   SourceProviderCapabilitiesResponseSchema,
@@ -2495,6 +2496,35 @@ export function createCloudApi(
       UpdateClipCandidateRequestSchema.parse(request.body),
     );
   });
+
+  app.post(
+    "/api/projects/:projectId/clips/:clipId/range-revisions",
+    async (request) => {
+      const { projectId, clipId } = ProjectClipParamsSchema.parse(
+        request.params,
+      );
+      return catalog.reviseClipRange(
+        await authenticate(request),
+        projectId,
+        clipId,
+        ReviseClipRangeRequestSchema.parse(request.body),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/clips/:clipId/range-revisions",
+    async (request) => {
+      const { projectId, clipId } = ProjectClipParamsSchema.parse(
+        request.params,
+      );
+      return catalog.listClipRangeRevisions(
+        await authenticate(request),
+        projectId,
+        clipId,
+      );
+    },
+  );
 
   app.post(
     "/api/projects/:projectId/clips/:clipId/exports",

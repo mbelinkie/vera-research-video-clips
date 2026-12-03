@@ -1375,6 +1375,60 @@ describe("local agent", () => {
     });
   });
 
+  it("looks up a pinned clip cut only for an authenticated, well-formed pin", async () => {
+    const locatePinnedClipCut = vi.fn(async () => ({
+      state: "unavailable" as const,
+      reason: "not_cut" as const,
+    }));
+    const app = createLocalAgent({ locatePinnedClipCut });
+    apps.add(app);
+    const projectId = "019fbb95-cd76-7920-93fa-e23ba755e391";
+    const clipId = "019fbb95-cd76-7920-93fa-e23ba755e392";
+    const url = `/api/projects/${projectId}/clips/${clipId}/pinned-cut`;
+    const headers = { authorization: "Bearer fixture-session" };
+
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url,
+          payload: { clipVersion: 1 },
+        })
+      ).statusCode,
+    ).toBe(401);
+    for (const bad of [
+      {},
+      { clipVersion: 0 },
+      { clipVersion: 1.5 },
+      { clipVersion: 1, exportStartMs: 0 },
+      { clipVersion: 1, folder: "/tmp/attacker" },
+    ]) {
+      expect(
+        (await app.inject({ method: "POST", url, payload: bad, headers }))
+          .statusCode,
+      ).toBe(400);
+    }
+    expect(locatePinnedClipCut).not.toHaveBeenCalled();
+
+    const response = await app.inject({
+      method: "POST",
+      url,
+      payload: { clipVersion: 3 },
+      headers,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      state: "unavailable",
+      reason: "not_cut",
+    });
+    expect(locatePinnedClipCut).toHaveBeenCalledExactlyOnceWith({
+      projectId,
+      clipId,
+      clipVersion: 3,
+      authorization: "Bearer fixture-session",
+    });
+  });
+
   it("returns the explicit disabled-provider error without acquiring anything", async () => {
     const app = createLocalAgent({
       cutLoggedClips: async () => {
