@@ -487,7 +487,10 @@ app = createLocalAgent({
         cloudOrigin: fileCatalogOrigin,
         locations: new LocalFileLocations(database),
         tools: { ffmpeg: ffmpegPath, ffprobe: ffprobePath },
-        ...(audioTranscriber && { transcribe: audioTranscriber }),
+        ...(audioTranscriber && {
+          transcribe: audioTranscriber,
+          transcribeReference: audioTranscriber.reference,
+        }),
       },
     }),
   audioSpeech: {
