@@ -79,12 +79,15 @@ export function AudioPlayer({
   range,
   player,
   onOriginalError,
+  originalChecks = 0,
 }: {
   request: ResearchRequest;
   path: string;
   manifest: AudioAssetManifest;
   file?: File | undefined;
   onOriginalError?: (() => void) | undefined;
+  /** Completed availability checks; a newer one lets a failed original retry. */
+  originalChecks?: number;
   originalUrl?: string | undefined;
   range?: AudioRange | undefined;
   player: RefObject<HTMLAudioElement | null>;
@@ -101,6 +104,8 @@ export function AudioPlayer({
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const [failedOriginal, setFailedOriginal] = useState<string>();
+  const failedAt = useRef(0);
+  const retried = useRef<string | undefined>(undefined);
   const [notice, setNotice] = useState("");
   const stopAt = useRef<number | undefined>(undefined);
   // After the original fails, fall back to the shared preview.
@@ -109,7 +114,22 @@ export function AudioPlayer({
   useEffect(() => {
     setFailedOriginal(undefined);
     setNotice("");
+    retried.current = undefined;
   }, [originalUrl, path]);
+  // The recheck confirmed the same URL is still available: reload the
+  // original once. A second failure stays on the shared preview.
+  useEffect(() => {
+    if (
+      !originalUrl ||
+      failedOriginal !== originalUrl ||
+      originalChecks <= failedAt.current ||
+      retried.current === originalUrl
+    )
+      return;
+    retried.current = originalUrl;
+    setFailedOriginal(undefined);
+    setNotice("");
+  }, [failedOriginal, originalChecks, originalUrl]);
   const playableMs =
     file || activeOriginal ? manifest.durationMs : manifest.playbackDurationMs;
   const current =
@@ -186,6 +206,7 @@ export function AudioPlayer({
           onLoadedMetadata={() => setReady(true)}
           onError={() => {
             if (activeOriginal && current.url === activeOriginal) {
+              failedAt.current = originalChecks;
               setFailedOriginal(activeOriginal);
               setNotice(
                 "The original could not be played. Showing the shared preview.",

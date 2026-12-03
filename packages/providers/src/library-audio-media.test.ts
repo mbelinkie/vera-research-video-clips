@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { execFile } from "node:child_process";
 import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -13,6 +13,8 @@ import {
   MaxAudioDurationMs,
   MaxSpeechWavBytes,
 } from "@research-video/contracts";
+import { extractReferenceSpeech } from "@research-video/media/local-file-video";
+import { SpawnCommandRunner } from "./captions-local.ts";
 import {
   decodeAudio,
   monoPcmWave,
@@ -20,6 +22,7 @@ import {
   prepareReferenceAudioFile,
   type WithVerifiedAudioFile,
 } from "./library-audio-media.ts";
+import { createLibraryAudioTranscriber } from "./library-audio-speech.ts";
 
 const execFileAsync = promisify(execFile);
 const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
@@ -156,18 +159,158 @@ it("accepts an AAC M4A with embedded PNG cover art but refuses a real video trac
   await expect(prepareFile(join(dir, "video.mp4"))).rejects.toThrow(/video/i);
 });
 
-it("fits a 30-minute 16 kHz mono WAV under the speech cap, above the upload cap", async () => {
-  const wavBytes = 44 + (MaxAudioDurationMs / 1000) * 16_000 * 2;
-  expect(wavBytes).toBeGreaterThan(MaxAudioBytes);
-  expect(MaxSpeechWavBytes).toBeGreaterThanOrEqual(wavBytes);
-  // Passes the size gate (fails later, on format), unlike the 50 MiB default.
-  await expect(
-    decodeAudio(Buffer.alloc(wavBytes), 16_000, undefined, MaxSpeechWavBytes),
-  ).rejects.not.toThrow(/exceeds/);
-  await expect(decodeAudio(Buffer.alloc(wavBytes), 16_000)).rejects.toThrow(
-    /exceeds the 50 MiB/,
+// FFmpeg may add metadata chunks before PCM data; inspect chunk boundaries
+// rather than assuming its WAV uses the canonical 44-byte header.
+function expectFullSpeechWav(wav: Buffer) {
+  expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+  expect(wav.readUInt32LE(4)).toBe(wav.length - 8);
+  expect(wav.toString("ascii", 8, 12)).toBe("WAVE");
+  let formatSeen = false;
+  let dataSeen = false;
+  for (let offset = 12; offset + 8 <= wav.length;) {
+    const kind = wav.toString("ascii", offset, offset + 4);
+    const size = wav.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    expect(start + size).toBeLessThanOrEqual(wav.length);
+    if (kind === "fmt ") {
+      expect(size).toBeGreaterThanOrEqual(16);
+      expect(wav.readUInt16LE(start)).toBe(1);
+      expect(wav.readUInt16LE(start + 2)).toBe(1);
+      expect(wav.readUInt32LE(start + 4)).toBe(16_000);
+      expect(wav.readUInt32LE(start + 8)).toBe(32_000);
+      expect(wav.readUInt16LE(start + 12)).toBe(2);
+      expect(wav.readUInt16LE(start + 14)).toBe(16);
+      formatSeen = true;
+    } else if (kind === "data") {
+      // Independent literal for exactly 1800 seconds of 16-bit mono PCM.
+      expect(size).toBe(57_600_000);
+      let peak = 0;
+      for (let i = start + size - 32_000; i < start + size; i += 2) {
+        peak = Math.max(peak, Math.abs(wav.readInt16LE(i)));
+      }
+      expect(peak).toBeGreaterThan(1000);
+      dataSeen = true;
+    }
+    offset = start + size + (size % 2);
+  }
+  expect(formatSeen).toBe(true);
+  expect(dataSeen).toBe(true);
+}
+
+it("extracts a 30-minute video and passes the full 16 kHz mono WAV to Whisper", async () => {
+  const path = join(dir, "thirty-minute-video.mkv");
+  const durationMs = 1_800_000;
+  expect(MaxAudioDurationMs).toBe(durationMs);
+  // Lossless PCM avoids encoder priming/padding at the exact duration limit.
+  await execFileAsync(
+    ffmpeg,
+    [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=size=64x64:rate=1",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:sample_rate=16000:duration=1800",
+      "-t",
+      "1800",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "pcm_s16le",
+      path,
+    ],
+    { timeout: 60_000 },
   );
-});
+  const handle = await open(path, "r");
+  let extracted: Buffer;
+  try {
+    extracted = await extractReferenceSpeech(
+      handle.fd,
+      {
+        ffmpeg,
+        ffprobe: process.env.FFPROBE_PATH ?? "ffprobe",
+      },
+      durationMs,
+    );
+  } finally {
+    await handle.close();
+    await rm(path, { force: true });
+  }
+  expect(extracted.byteLength).toBeGreaterThan(MaxAudioBytes);
+  expect(extracted.byteLength).toBeLessThanOrEqual(MaxSpeechWavBytes);
+  expectFullSpeechWav(extracted);
+  await expect(decodeAudio(extracted, 16_000, ffmpeg)).rejects.toThrow(
+    /exceeds the 50 MiB upload limit/,
+  );
+
+  // Fake only the external Whisper command: the real transcriber must decode
+  // the extracted audio, construct PCM WAV stdin, and parse Whisper's JSON.
+  const run = vi
+    .spyOn(SpawnCommandRunner.prototype, "run")
+    .mockImplementation(async (executable, args) => {
+      expect(executable).toBe("fixture-whisper");
+      const outputIndex = args.indexOf("-of");
+      expect(outputIndex).toBeGreaterThanOrEqual(0);
+      const outputBase = args[outputIndex + 1]!;
+      await writeFile(
+        outputBase + ".json",
+        JSON.stringify({
+          result: { language: "en" },
+          transcription: [
+            {
+              offsets: { from: 1_798_500, to: 1_799_500 },
+              text: "Synthetic cue",
+            },
+          ],
+        }),
+      );
+      return { stdout: "", stderr: "" };
+    });
+  try {
+    const transcribe = createLibraryAudioTranscriber({
+      executable: "fixture-whisper",
+      modelPath: "fixture-model.bin",
+      modelName: "fixture",
+      ffmpeg,
+    });
+    const transcript = await transcribe(randomUUID(), extracted, durationMs);
+    expect(run).toHaveBeenCalledTimes(1);
+    const [executable, args, opts] = run.mock.calls[0]!;
+    expect(executable).toBe("fixture-whisper");
+    const inputIndex = args.indexOf("-f");
+    expect(inputIndex).toBeGreaterThanOrEqual(0);
+    expect(args[inputIndex + 1]).toBe("-");
+    expect(args).toContain("-ojf");
+    const input = opts?.stdin;
+    expect(input).toBeDefined();
+    if (!input) throw new Error("Missing Whisper WAV stdin");
+    const wav = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+    expect(wav.length).toBe(57_600_044);
+    expect(wav.length).toBeGreaterThan(MaxAudioBytes);
+    expect(wav.length).toBeLessThanOrEqual(MaxSpeechWavBytes);
+    expect(wav.toString("ascii", 12, 16)).toBe("fmt ");
+    expect(wav.toString("ascii", 36, 40)).toBe("data");
+    expectFullSpeechWav(wav);
+    expect(transcript).toMatchObject({
+      audioSha256: createHash("sha256").update(extracted).digest("hex"),
+      language: "en",
+      model: "fixture",
+      segments: [
+        { startMs: 1_798_500, endMs: 1_799_500, text: "Synthetic cue" },
+      ],
+    });
+  } finally {
+    run.mockRestore();
+  }
+}, 180_000);
 
 it("rejects over-cap speech audio with an actionable message", async () => {
   await expect(

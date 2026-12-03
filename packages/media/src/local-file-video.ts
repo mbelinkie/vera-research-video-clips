@@ -1,6 +1,8 @@
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import {
   LocalFileThumbnailUploadMaxBytes,
   LocalFileVideoPreviewLimitMs,
@@ -21,6 +23,8 @@ const environment = {
 };
 const scale =
   "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+const playbackScale =
+  "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
 const imageScale =
   "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease,setsar=1";
 const imageDemuxers = "png_pipe,jpeg_pipe,webp_pipe";
@@ -315,6 +319,154 @@ export async function renderReferenceVideo(
         : undefined,
     };
   });
+}
+
+// The caller supplies a freshly opened, verified seekable descriptor and
+// checks the upper offset bound against its source duration. It owns the fd
+// until done settles. Consume the stream or destroy it, and always await done.
+export function streamReferencePlayback(
+  fd: number,
+  tools: Tools,
+  { startSeconds, signal }: { startSeconds: number; signal?: AbortSignal },
+): { stream: Readable; done: Promise<void> } {
+  if (
+    !Number.isFinite(startSeconds) ||
+    startSeconds < 0 ||
+    startSeconds >= 1e21
+  )
+    throw new Error("Invalid playback start time.");
+  if (!tools.ffmpeg.trim() || tools.ffmpeg.includes("\0"))
+    throw new Error("Media provider executable is invalid.");
+  if (signal?.aborted) throw new Error("Playback canceled.");
+
+  const child = spawn(
+    tools.ffmpeg,
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-max_alloc",
+      "67108864",
+      ...inputOptions,
+      "-format_whitelist",
+      "mov,matroska,webm",
+      "-ss",
+      startSeconds.toFixed(6),
+      "-i",
+      "fd:",
+      "-map",
+      "0:V:0",
+      "-map",
+      "0:a:0?",
+      "-map_metadata",
+      "-1",
+      "-map_chapters",
+      "-1",
+      "-vf",
+      playbackScale,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-pix_fmt",
+      "yuv420p",
+      "-crf",
+      "23",
+      "-maxrate",
+      "4M",
+      "-bufsize",
+      "8M",
+      // Emit playable fragments regularly, including on low-frame-rate input.
+      "-force_key_frames",
+      "expr:gte(t,n_forced*2)",
+      "-c:a",
+      "aac",
+      "-movflags",
+      "frag_keyframe+empty_moov+default_base_moof",
+      "-f",
+      "mp4",
+      "pipe:1",
+    ],
+    { shell: false, stdio: [fd, "pipe", "pipe"], env: { ...environment } },
+    // Node's numeric stdin descriptor overload does not express the two
+    // guaranteed output pipes in its return type.
+  ) as ChildProcessByStdio<null, Readable, Readable>;
+  const stream = child.stdout;
+  // Drain only stderr; stdout must remain binary and backpressure-aware.
+  let stderrTail = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+  });
+
+  let failure: Error | undefined;
+  let exited = false;
+  let closed = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearKill = () => {
+    if (killTimer) clearTimeout(killTimer);
+    killTimer = undefined;
+  };
+  const terminate = (reason: Error) => {
+    if (closed) return;
+    failure ??= reason;
+    if (!exited && child.pid !== undefined && !killTimer) {
+      // Arm escalation first: kill itself can synchronously emit an error.
+      killTimer = setTimeout(() => {
+        if (!exited && !closed) child.kill("SIGKILL");
+      }, 2_000);
+      killTimer.unref();
+      child.kill("SIGTERM");
+    }
+    if (!stream.destroyed) stream.destroy(failure);
+  };
+  const onAbort = () => terminate(new Error("Playback canceled."));
+
+  const done = new Promise<void>((resolve, reject) => {
+    child.on("error", () => {
+      terminate(new Error("Could not run the configured playback command."));
+    });
+    child.stderr.on("error", () => {
+      terminate(new Error("Could not read playback diagnostics."));
+    });
+    child.once("exit", () => {
+      exited = true;
+      clearKill();
+    });
+    stream.on("error", (error: Error) => terminate(error));
+    stream.once("close", () => {
+      if (!stream.readableEnded && !closed)
+        terminate(new Error("Playback stream closed before completion."));
+    });
+    child.once("close", (code, childSignal) => {
+      closed = true;
+      clearKill();
+      signal?.removeEventListener("abort", onAbort);
+      // Node's internal stdout close listener can emit child close before our
+      // stream close listener runs. Do not resolve a destroyed partial stream.
+      if (stream.destroyed && !stream.readableEnded && code === 0) {
+        failure ??= new Error("Playback stream closed before completion.");
+      }
+      if (code !== 0 && !failure) {
+        // Do not expose arbitrary source metadata or paths from FFmpeg stderr.
+        const status = childSignal ?? String(code ?? "unknown");
+        failure = new Error(
+          `Playback transcode failed (${status})${stderrTail.trim() ? ": FFmpeg reported an error" : ""}.`,
+        );
+      }
+      if (failure) {
+        if (!stream.destroyed) stream.destroy(failure);
+        reject(failure);
+      } else {
+        resolve();
+      }
+    });
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+  // A slow consumer can observe done after reading stdout; keep early child
+  // failures handled without changing the returned promise's rejection.
+  void done.catch(() => {});
+  return { stream, done };
 }
 
 export async function verifyReferencePreview(
