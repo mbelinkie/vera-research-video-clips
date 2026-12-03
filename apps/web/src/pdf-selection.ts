@@ -42,6 +42,13 @@ export function pdfQuoteFromSelection(
   return result.success ? result.data : undefined;
 }
 
+// PDF.js text is kept un-normalized so the layer matches the page, which leaves
+// ligature glyphs such as U+FB01. Normalize before saving, as the PDF.js viewer
+// does on copy, so Library search finds "final finding".
+export function normalizePdfText(text: string) {
+  return text.normalize("NFKC").replaceAll("\0", "");
+}
+
 export function readPdfSelection(
   page: number,
   wrapper: HTMLElement,
@@ -56,7 +63,7 @@ export function readPdfSelection(
     !layer.contains(selection.focusNode)
   )
     return undefined;
-  const selectedText = selection.toString();
+  const selectedText = normalizePdfText(selection.toString());
   if (selectedText.length > 100_000 || !selectedText.trim()) return undefined;
   const selectionRange = selection.getRangeAt(0);
   const textNodes = layer.ownerDocument.createTreeWalker(

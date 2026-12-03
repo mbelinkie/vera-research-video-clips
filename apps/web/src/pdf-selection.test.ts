@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { pdfQuoteFromSelection } from "./pdf-selection.ts";
+import { normalizePdfText, pdfQuoteFromSelection } from "./pdf-selection.ts";
 
 const page = { left: 100, top: 200, right: 500, bottom: 600 };
 
@@ -46,4 +46,9 @@ it("rejects selections without supported text or visible page geometry", () => {
   expect(
     pdfQuoteFromSelection(1, page, "hello", Array(201).fill(page)),
   ).toBeUndefined();
+});
+
+it("normalizes ligatures and NUL characters in selected text like the PDF.js viewer", () => {
+  expect(normalizePdfText("ﬁnal ﬁnding")).toBe("final finding");
+  expect(normalizePdfText("oﬀice ﬃx\0")).toBe("office ffix");
 });
