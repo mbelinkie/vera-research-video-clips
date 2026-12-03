@@ -1,6 +1,8 @@
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import {
   LocalFileThumbnailUploadMaxBytes,
   LocalFileVideoPreviewLimitMs,
@@ -19,8 +21,17 @@ const environment = {
   PATH: "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
   LC_ALL: "C",
 };
+// FFmpeg autorotates before this filter (including reciprocating SAR on a
+// quarter turn). Fit the displayed rectangle directly into 320x320, without
+// allocating an intermediate anamorphic expansion. Round the fitted axis to
+// the nearest even size, bounded by the original displayed axis and 320,
+// matching the existing square-pixel scaling for ordinary dimensions.
+const displayedWidth = "iw*if(gt(sar,0),sar,1)";
 const scale =
-  "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+  `scale=w='max(2,min(2*floor(min(320,${displayedWidth})/2),2*floor((320*(${displayedWidth})/ih+1)/2)))'` +
+  `:h='max(2,min(2*floor(min(320,ih)/2),2*floor((320*ih/(${displayedWidth})+1)/2)))',setsar=1`;
+const playbackScale =
+  "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
 const imageScale =
   "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease,setsar=1";
 const imageDemuxers = "png_pipe,jpeg_pipe,webp_pipe";
@@ -32,6 +43,7 @@ const ProbeSchema = z.object({
       codec_name: z.string().optional(),
       width: z.number().int().positive().optional(),
       height: z.number().int().positive().optional(),
+      sample_aspect_ratio: z.string().optional(),
       tags: z.object({ rotate: z.coerce.number().optional() }).optional(),
       side_data_list: z
         .array(z.object({ rotation: z.number().optional() }))
@@ -53,6 +65,21 @@ function quarterTurn(stream: {
     stream.tags?.rotate ??
     0;
   return Math.abs(Math.round(rotation)) % 180 === 90;
+}
+
+function sampleAspectRatio(value: string | undefined): number {
+  const match = /^(\d+):(\d+)$/u.exec(value ?? "");
+  if (!match) return 1;
+  const numerator = Number(match[1]);
+  const denominator = Number(match[2]);
+  if (
+    !Number.isSafeInteger(numerator) ||
+    !Number.isSafeInteger(denominator) ||
+    numerator <= 0 ||
+    denominator <= 0
+  )
+    return 1;
+  return numerator / denominator;
 }
 
 // Apply EXIF orientation explicitly for consistent results across decoders.
@@ -192,7 +219,7 @@ export async function probeReferenceVideo(
       "-format_whitelist",
       "mov,matroska,webm",
       "-show_entries",
-      "format=format_name,duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic",
+      "format=format_name,duration:stream=codec_type,codec_name,width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic",
       "-of",
       "json",
       "fd:",
@@ -214,10 +241,18 @@ export async function probeReferenceVideo(
     durationMs <= 0
   )
     throw new Error("No supported video track was found.");
+  // The sample aspect ratio applies to the coded horizontal axis, before
+  // display rotation. Keep raw stream dimensions for admission checks.
+  const displayWidth = Math.max(
+    1,
+    Math.round(video.width * sampleAspectRatio(video.sample_aspect_ratio)),
+  );
+  if (!Number.isSafeInteger(displayWidth) || displayWidth > 32_768)
+    throw new Error("No supported video track was found.");
   const turned = quarterTurn(video);
   return {
-    width: turned ? video.height : video.width,
-    height: turned ? video.width : video.height,
+    width: turned ? video.height : displayWidth,
+    height: turned ? displayWidth : video.height,
     durationMs,
     container: format.format_name,
     streams,
@@ -317,6 +352,154 @@ export async function renderReferenceVideo(
   });
 }
 
+// The caller supplies a freshly opened, verified seekable descriptor and
+// checks the upper offset bound against its source duration. It owns the fd
+// until done settles. Consume the stream or destroy it, and always await done.
+export function streamReferencePlayback(
+  fd: number,
+  tools: Tools,
+  { startSeconds, signal }: { startSeconds: number; signal?: AbortSignal },
+): { stream: Readable; done: Promise<void> } {
+  if (
+    !Number.isFinite(startSeconds) ||
+    startSeconds < 0 ||
+    startSeconds >= 1e21
+  )
+    throw new Error("Invalid playback start time.");
+  if (!tools.ffmpeg.trim() || tools.ffmpeg.includes("\0"))
+    throw new Error("Media provider executable is invalid.");
+  if (signal?.aborted) throw new Error("Playback canceled.");
+
+  const child = spawn(
+    tools.ffmpeg,
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-max_alloc",
+      "67108864",
+      ...inputOptions,
+      "-format_whitelist",
+      "mov,matroska,webm",
+      "-ss",
+      startSeconds.toFixed(6),
+      "-i",
+      "fd:",
+      "-map",
+      "0:V:0",
+      "-map",
+      "0:a:0?",
+      "-map_metadata",
+      "-1",
+      "-map_chapters",
+      "-1",
+      "-vf",
+      playbackScale,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-pix_fmt",
+      "yuv420p",
+      "-crf",
+      "23",
+      "-maxrate",
+      "4M",
+      "-bufsize",
+      "8M",
+      // Emit playable fragments regularly, including on low-frame-rate input.
+      "-force_key_frames",
+      "expr:gte(t,n_forced*2)",
+      "-c:a",
+      "aac",
+      "-movflags",
+      "frag_keyframe+empty_moov+default_base_moof",
+      "-f",
+      "mp4",
+      "pipe:1",
+    ],
+    { shell: false, stdio: [fd, "pipe", "pipe"], env: { ...environment } },
+    // Node's numeric stdin descriptor overload does not express the two
+    // guaranteed output pipes in its return type.
+  ) as ChildProcessByStdio<null, Readable, Readable>;
+  const stream = child.stdout;
+  // Drain only stderr; stdout must remain binary and backpressure-aware.
+  let stderrTail = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+  });
+
+  let failure: Error | undefined;
+  let exited = false;
+  let closed = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearKill = () => {
+    if (killTimer) clearTimeout(killTimer);
+    killTimer = undefined;
+  };
+  const terminate = (reason: Error) => {
+    if (closed) return;
+    failure ??= reason;
+    if (!exited && child.pid !== undefined && !killTimer) {
+      // Arm escalation first: kill itself can synchronously emit an error.
+      killTimer = setTimeout(() => {
+        if (!exited && !closed) child.kill("SIGKILL");
+      }, 2_000);
+      killTimer.unref();
+      child.kill("SIGTERM");
+    }
+    if (!stream.destroyed) stream.destroy(failure);
+  };
+  const onAbort = () => terminate(new Error("Playback canceled."));
+
+  const done = new Promise<void>((resolve, reject) => {
+    child.on("error", () => {
+      terminate(new Error("Could not run the configured playback command."));
+    });
+    child.stderr.on("error", () => {
+      terminate(new Error("Could not read playback diagnostics."));
+    });
+    child.once("exit", () => {
+      exited = true;
+      clearKill();
+    });
+    stream.on("error", (error: Error) => terminate(error));
+    stream.once("close", () => {
+      if (!stream.readableEnded && !closed)
+        terminate(new Error("Playback stream closed before completion."));
+    });
+    child.once("close", (code, childSignal) => {
+      closed = true;
+      clearKill();
+      signal?.removeEventListener("abort", onAbort);
+      // Node's internal stdout close listener can emit child close before our
+      // stream close listener runs. Do not resolve a destroyed partial stream.
+      if (stream.destroyed && !stream.readableEnded && code === 0) {
+        failure ??= new Error("Playback stream closed before completion.");
+      }
+      if (code !== 0 && !failure) {
+        // Do not expose arbitrary source metadata or paths from FFmpeg stderr.
+        const status = childSignal ?? String(code ?? "unknown");
+        failure = new Error(
+          `Playback transcode failed (${status})${stderrTail.trim() ? ": FFmpeg reported an error" : ""}.`,
+        );
+      }
+      if (failure) {
+        if (!stream.destroyed) stream.destroy(failure);
+        reject(failure);
+      } else {
+        resolve();
+      }
+    });
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+  // A slow consumer can observe done after reading stdout; keep early child
+  // failures handled without changing the returned promise's rejection.
+  void done.catch(() => {});
+  return { stream, done };
+}
+
 export async function verifyReferencePreview(
   bytes: Buffer,
   tools: Tools,
@@ -338,8 +521,18 @@ export async function verifyReferencePreview(
         tools,
         signal,
       );
+      const video = streams.find(
+        (stream) =>
+          stream.codec_type === "video" && !stream.disposition?.attached_pic,
+      );
       const audio = streams.filter(({ codec_type }) => codec_type === "audio");
+      // Display dimensions can conceal an oversized coded track when SAR
+      // compresses its width. Both rectangles must satisfy the admission cap.
       if (
+        !video?.width ||
+        !video.height ||
+        video.width > 320 ||
+        video.height > 320 ||
         width > 320 ||
         height > 320 ||
         durationMs >

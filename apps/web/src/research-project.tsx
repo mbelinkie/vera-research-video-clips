@@ -41,7 +41,10 @@ import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
-import { registeredFile } from "./local-file-player.tsx";
+import {
+  localFilesUnavailableInPilot,
+  registeredFile,
+} from "./local-file-player.tsx";
 import { LocalFilesWorkspace } from "./local-files-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
@@ -168,11 +171,13 @@ export function ResearchProject({
     bump();
   }
 
+  const pilot = localFilesUnavailableInPilot();
+
   async function registerFile() {
     const bridge = desktopBridge();
     setIntake("file");
     setFileError("");
-    if (!bridge?.chooseLocalFile || chooseFile.current) return;
+    if (pilot || !bridge?.chooseLocalFile || chooseFile.current) return;
     const operation = new AbortController();
     chooseFile.current = operation;
     setFilePending(true);
@@ -258,8 +263,11 @@ export function ResearchProject({
             void registerFile();
           }}
         >
-          File from this Mac
+          {pilot ? "File copy or preview" : "File from this Mac"}
         </button>
+        {pilot && (
+          <p>Registering originals by reference is unavailable in the pilot.</p>
+        )}
         <button
           type="button"
           disabled={!canWrite}
@@ -364,14 +372,16 @@ export function ResearchProject({
           ) : (
             <>
               {fileError && <p role="alert">{fileError}</p>}
-              {desktopBridge()?.chooseLocalFile ? (
+              {!pilot && desktopBridge()?.chooseLocalFile ? (
                 <button type="button" onClick={() => void registerFile()}>
                   Choose file again
                 </button>
               ) : (
                 <>
                   <p>
-                    Open Research desktop to register an original by reference.
+                    {pilot
+                      ? "Registering originals by reference is unavailable in the pilot."
+                      : "Open Research desktop to register an original by reference."}
                   </p>
                   <button type="button" onClick={() => setIntake("image-file")}>
                     Keep an image file copy

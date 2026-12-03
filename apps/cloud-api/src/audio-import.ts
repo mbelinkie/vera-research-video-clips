@@ -24,6 +24,7 @@ import {
   preparePublicAudio,
 } from "@research-video/providers/library-audio-media";
 import type { CloudApiDependencies } from "./app.ts";
+import { localFilesUnavailableInPilot } from "./browser-auth/routes.ts";
 
 const ProjectParams = z.object({ projectId: z.uuid() });
 const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
@@ -193,6 +194,8 @@ export function registerAudioRoutes(
     async (request, reply) => {
       const { peaks, durationMs, originalSha256, previewBase64, ...metadata } =
         AudioFileImportSchema.parse(request.body);
+      if (dependencies.browserAuth && metadata.localFile)
+        throw localFilesUnavailableInPilot();
       const preview = Buffer.from(previewBase64, "base64");
       if (
         metadata.localFile &&

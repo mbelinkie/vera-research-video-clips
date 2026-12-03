@@ -5,13 +5,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   AudioSpeechTranscriptSchema,
+  LibraryItemSchema,
   LibrarySourceSchema,
   LocalFileFormatSchema,
   LocalVideoTranscriptSchema,
-  MaxAudioBytes,
   MaxAudioDurationMs,
   localFileRegistrationKey,
   sameLocalFile,
+  type LibrarySource,
   type LocalFileDetails,
   type LocalFileIdentity,
 } from "@research-video/contracts";
@@ -28,8 +29,15 @@ import {
   renderReferenceImage,
   renderReferenceVideo,
 } from "@research-video/media/local-file-video";
-import { prepareReferenceAudio } from "@research-video/providers/library-audio-media";
-import type { LibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
+import {
+  prepareReferenceAudioFile,
+  type WithVerifiedAudioFile,
+} from "@research-video/providers/library-audio-media";
+import {
+  LibraryAudioSpeechError,
+  type LibraryAudioTranscriber,
+  type LibraryReferenceAudioTranscriber,
+} from "@research-video/providers/library-audio-speech";
 import {
   hashOriginal,
   openOriginal,
@@ -52,6 +60,7 @@ export type LocalFileDependencies = {
   locations: LocalFileLocations;
   tools: Tools;
   transcribe?: LibraryAudioTranscriber;
+  transcribeReference?: LibraryReferenceAudioTranscriber;
   fetch?: typeof globalThis.fetch;
 };
 
@@ -85,42 +94,28 @@ function fileError(statusCode: number, message: string) {
   });
 }
 
-async function readSmallOriginal(
-  location: FileLocation,
+function verifiedAudioFile(
+  location: FileLocation | undefined,
   identity: LocalFileIdentity,
-  limit: number,
   signal: AbortSignal,
-) {
-  if (identity.byteSize > limit)
-    throw fileError(
-      413,
-      `This file type supports originals up to ${limit / 1024 / 1024} MiB.`,
-    );
-  const original = await openOriginal(location);
-  try {
-    const bytes = Buffer.allocUnsafe(identity.byteSize);
-    let offset = 0;
-    while (offset < bytes.length) {
+): WithVerifiedAudioFile {
+  return async (work) => {
+    signal.throwIfAborted();
+    const original = await resolveOriginal(location, identity, signal);
+    try {
+      const result = await work(original.file);
       signal.throwIfAborted();
-      const { bytesRead } = await original.file.read(
-        bytes,
-        offset,
-        bytes.length - offset,
-        offset,
-      );
-      if (!bytesRead) throw new OriginalUnavailable();
-      offset += bytesRead;
+      return result;
+    } finally {
+      try {
+        // A decoder failure can also be caused by a replaced original.
+        // Preserve the relink error in that case; cancellation stays primary.
+        if (!signal.aborted) await original.check();
+      } finally {
+        await original.file.close();
+      }
     }
-    await original.check();
-    if (
-      original.byteSize !== identity.byteSize ||
-      createHash("sha256").update(bytes).digest("hex") !== identity.sha256
-    )
-      throw new OriginalUnavailable();
-    return bytes;
-  } finally {
-    await original.file.close();
-  }
+  };
 }
 
 async function deriveRegistration(
@@ -215,9 +210,11 @@ async function deriveRegistration(
       }
     }
   }
-  const decoded = await prepareReferenceAudio(
-    await readSmallOriginal(location, identity, MaxAudioBytes, signal),
+  const decoded = await prepareReferenceAudioFile(
+    verifiedAudioFile(location, identity, signal),
+    identity.sha256,
     tools.ffmpeg,
+    signal,
   );
   const localFile = { ...identity, format: audioFormats[decoded.mimeType] };
   return {
@@ -256,17 +253,166 @@ function disconnectSignal(reply: FastifyReply) {
   return abort.signal;
 }
 
+async function requestLocalFileCloud<T>(
+  dependencies: Pick<LocalFileDependencies, "cloudOrigin">,
+  requestCloud: typeof globalThis.fetch,
+  authorization: string | undefined,
+  path: string,
+  schema: z.ZodType<T>,
+  signal: AbortSignal,
+  method: "GET" | "HEAD" | "POST" = "GET",
+  body?: unknown,
+) {
+  if (!authorization)
+    throw fileError(401, "Sign in to access the selected project.");
+  let response: Response;
+  try {
+    response = await requestCloud(`${dependencies.cloudOrigin}${path}`, {
+      method,
+      headers: {
+        authorization,
+        ...(body !== undefined && { "content-type": "application/json" }),
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+      redirect: "error",
+      signal: AbortSignal.any([
+        signal,
+        AbortSignal.timeout(method === "POST" ? 75_000 : 10_000),
+      ]),
+    });
+  } catch {
+    throw fileError(
+      503,
+      "The project service could not be reached. Try again.",
+    );
+  }
+  if (!response.ok)
+    throw fileError(
+      response.status,
+      response.status === 401 || response.status === 403
+        ? "Sign in with access to this project."
+        : "The project service could not complete the file request. Try again.",
+    );
+  return schema.parse(method === "HEAD" ? undefined : await response.json());
+}
+
+function registeredSourceContext(
+  source: LibrarySource,
+  key: { userId: string; projectId: string; sourceId: string },
+  locations: LocalFileLocations,
+) {
+  const identity: LocalFileDetails | undefined =
+    "localFile" in source.details ? source.details.localFile : undefined;
+  if (
+    !identity ||
+    source.projectId !== key.projectId ||
+    source.id !== key.sourceId
+  )
+    return undefined;
+  return { source, identity, key, location: locations.get(key) };
+}
+
+export type LocalClipOriginalResult =
+  { kind: "not_local" } | { kind: "available" } | { kind: "relink_required" };
+
+export type LocalClipOriginalDependencies = Pick<
+  LocalFileDependencies,
+  "cloudOrigin" | "locations" | "fetch"
+> & { authorization: string };
+
+/**
+ * Internal-only check. The caller must supply the trusted account ID obtained
+ * from the authenticated profile for dependencies.authorization, never a
+ * client-provided user ID. The catalog independently authorizes both reads.
+ */
+export async function checkLocalClipOriginal(
+  input: {
+    projectId: string;
+    clipId: string;
+    userId: string;
+    signal: AbortSignal;
+  },
+  dependencies: LocalClipOriginalDependencies,
+): Promise<LocalClipOriginalResult> {
+  const { projectId, clipId, userId } = Project.extend({
+    clipId: z.uuid(),
+    userId: z.uuid(),
+  }).parse(input);
+  const { signal } = input;
+  const requestCloud = dependencies.fetch ?? globalThis.fetch;
+  const cloud = <T>(path: string, schema: z.ZodType<T>) =>
+    requestLocalFileCloud(
+      dependencies,
+      requestCloud,
+      dependencies.authorization,
+      path,
+      schema,
+      signal,
+    );
+
+  let item;
+  try {
+    item = await cloud(
+      `/api/projects/${projectId}/items/${clipId}`,
+      LibraryItemSchema,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "statusCode" in error &&
+      error.statusCode === 404
+    )
+      return { kind: "not_local" };
+    throw error;
+  }
+  if (item.projectId !== projectId || item.id !== clipId)
+    throw fileError(
+      502,
+      "The project service returned a different Library item.",
+    );
+  if (item.kind !== "clip") return { kind: "not_local" };
+
+  const source = await cloud(
+    `/api/projects/${projectId}/sources/${item.sourceId}`,
+    LibrarySourceSchema,
+  );
+  if (source.projectId !== projectId || source.id !== item.sourceId)
+    throw fileError(502, "The project service returned a different source.");
+  if (source.kind !== "local_video") return { kind: "not_local" };
+  const context = registeredSourceContext(
+    source,
+    { userId, projectId, sourceId: item.sourceId },
+    dependencies.locations,
+  );
+  if (!context) return { kind: "not_local" };
+
+  let original;
+  try {
+    original = await resolveOriginal(
+      context.location,
+      context.identity,
+      signal,
+    );
+  } catch (error) {
+    if (error instanceof OriginalUnavailable)
+      return { kind: "relink_required" };
+    throw error;
+  }
+  await original.file.close();
+  return { kind: "available" };
+}
+
 export function registerLocalFileRoutes(
   app: FastifyInstance,
   dependencies: LocalFileDependencies,
   requireNativeAction: (request: FastifyRequest) => void,
 ) {
-  const { locations, tools, transcribe } = dependencies;
+  const { locations, tools, transcribe, transcribeReference } = dependencies;
   const requestCloud = dependencies.fetch ?? globalThis.fetch;
   let registrationActive = false;
   let speechActive = false;
 
-  async function cloud<T>(
+  function cloud<T>(
     request: FastifyRequest,
     path: string,
     schema: z.ZodType<T>,
@@ -274,38 +420,16 @@ export function registerLocalFileRoutes(
     method: "GET" | "HEAD" | "POST" = "GET",
     body?: unknown,
   ) {
-    const authorization = request.headers.authorization;
-    if (!authorization)
-      throw fileError(401, "Sign in to access the selected project.");
-    let response: Response;
-    try {
-      response = await requestCloud(`${dependencies.cloudOrigin}${path}`, {
-        method,
-        headers: {
-          authorization,
-          ...(body !== undefined && { "content-type": "application/json" }),
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-        redirect: "error",
-        signal: AbortSignal.any([
-          signal,
-          AbortSignal.timeout(method === "POST" ? 75_000 : 10_000),
-        ]),
-      });
-    } catch {
-      throw fileError(
-        503,
-        "The project service could not be reached. Try again.",
-      );
-    }
-    if (!response.ok)
-      throw fileError(
-        response.status,
-        response.status === 401 || response.status === 403
-          ? "Sign in with access to this project."
-          : "The project service could not complete the file request. Try again.",
-      );
-    return schema.parse(method === "HEAD" ? undefined : await response.json());
+    return requestLocalFileCloud(
+      dependencies,
+      requestCloud,
+      request.headers.authorization,
+      path,
+      schema,
+      signal,
+      method,
+      body,
+    );
   }
 
   async function sourceContext(
@@ -331,12 +455,14 @@ export function registerLocalFileRoutes(
             signal,
           ),
     ]);
-    const identity: LocalFileDetails | undefined =
-      "localFile" in source.details ? source.details.localFile : undefined;
-    if (!identity || source.projectId !== projectId || source.id !== sourceId)
+    const context = registeredSourceContext(
+      source,
+      { userId: user.id, projectId, sourceId },
+      locations,
+    );
+    if (!context)
       throw fileError(404, "This source has no registered original.");
-    const key = { userId: user.id, projectId, sourceId };
-    return { source, identity, key, location: locations.get(key) };
+    return context;
   }
 
   app.post(
@@ -569,7 +695,7 @@ export function registerLocalFileRoutes(
         signal,
       );
       if (transcript) return transcript;
-      if (!transcribe)
+      if (audio ? !transcribeReference : !transcribe)
         throw fileError(
           503,
           "Set up FFmpeg and local Whisper in Research before transcribing.",
@@ -588,51 +714,74 @@ export function registerLocalFileRoutes(
         throw fileError(422, "This source has no verified duration.");
       if (!audio && duration > MaxAudioDurationMs)
         throw fileError(422, SpeechDurationMessage);
+      if (audio) {
+        const transcript = await transcribeReference!(
+          sourceId,
+          verifiedAudioFile(location, identity, signal),
+          identity.sha256,
+          duration,
+          signal,
+        ).catch((error: unknown) => {
+          signal.throwIfAborted();
+          if (
+            error instanceof OriginalUnavailable ||
+            error instanceof LibraryAudioSpeechError
+          )
+            throw error;
+          throw fileError(
+            422,
+            "Speech transcription failed. Check the audio format and local Whisper setup, then try again.",
+          );
+        });
+        // Whisper may run long after decoding. Reverify before publishing, even
+        // if the decoder already checked its descriptor.
+        const verified = await resolveOriginal(location, identity, signal);
+        await verified.file.close();
+        signal.throwIfAborted();
+        if (transcript.audioSha256 !== identity.sha256)
+          throw fileError(
+            409,
+            "Speech transcript does not match the original.",
+          );
+        return cloud(request, path, schema, signal, "POST", {
+          mode: "file",
+          transcript,
+        });
+      }
       const original = await resolveOriginal(location, identity, signal);
       let bytes: Buffer;
       try {
-        bytes = audio
-          ? await readSmallOriginal(location!, identity, MaxAudioBytes, signal)
-          : await extractReferenceSpeech(
-              original.file.fd,
-              tools,
-              duration,
-              signal,
-            ).catch((error: unknown) => {
-              if (error instanceof Error && error.message === SpeechSizeMessage)
-                throw fileError(422, SpeechSizeMessage);
-              throw fileError(
-                422,
-                "Could not read the video's speech track. Check its audio and local FFmpeg setup.",
-              );
-            });
+        bytes = await extractReferenceSpeech(
+          original.file.fd,
+          tools,
+          duration,
+          signal,
+        ).catch((error: unknown) => {
+          if (error instanceof Error && error.message === SpeechSizeMessage)
+            throw fileError(422, SpeechSizeMessage);
+          throw fileError(
+            422,
+            "Could not read the video's speech track. Check its audio and local FFmpeg setup.",
+          );
+        });
         await original.check();
       } finally {
         await original.file.close();
       }
-      const { audioSha256, ...speech } = await transcribe(
+      const { audioSha256: _audioSha256, ...speech } = await transcribe!(
         sourceId,
         bytes,
         duration,
         signal,
       );
-      return cloud(
-        request,
-        path,
-        schema,
-        signal,
-        "POST",
-        audio
-          ? { mode: "file", transcript: { ...speech, audioSha256 } }
-          : {
-              ...speech,
-              original: {
-                sha256: identity.sha256,
-                byteSize: identity.byteSize,
-              },
-              timingPrecision: "cue",
-            },
-      );
+      return cloud(request, path, schema, signal, "POST", {
+        ...speech,
+        original: {
+          sha256: identity.sha256,
+          byteSize: identity.byteSize,
+        },
+        timingPrecision: "cue",
+      });
     } finally {
       speechActive = false;
     }

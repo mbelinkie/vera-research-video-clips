@@ -1,7 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { AuthenticationError } from "@research-video/auth";
 import type { SharedProjectCatalog } from "@research-video/catalog";
-import type { AuthenticatedActor, User } from "@research-video/contracts";
+import {
+  LocalFileNativeSelectionPath,
+  type AuthenticatedActor,
+  type User,
+} from "@research-video/contracts";
 import { z } from "zod";
 import {
   beginLogin,
@@ -49,6 +53,14 @@ const invalidCallback = () =>
     new Error("Sign-in could not be completed. Please try again."),
     { statusCode: 400, code: "invalid_callback" },
   );
+export const localFilesUnavailableInPilot = () =>
+  Object.assign(
+    new Error(
+      "Registering or relinking files by reference is unavailable in the pilot.",
+    ),
+    { statusCode: 403, code: "local_files_unavailable_in_pilot" },
+  );
+
 export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
   const allowedHost = new URL(options.publicOrigin).host;
   const now = options.now ?? Date.now;
@@ -75,6 +87,15 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       // A TLS proxy must preserve the exact public Host. Forwarded headers
       // never override this allowlist or determine OAuth redirect targets.
       if (request.headers.host !== allowedHost) throw forbidden();
+      const path = request.url.split("?", 1)[0] ?? "";
+      if (
+        request.method === "POST" &&
+        LocalFileNativeSelectionPath.test(
+          path.replace(/^\/local-agent\//u, "/"),
+        )
+      )
+        throw localFilesUnavailableInPilot();
+
       // Internal transcription workers and direct transcript publication have
       // a separate trust boundary. A browser login is never worker authority.
       if (
@@ -101,7 +122,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         !options.trustedProxyPeers.includes(request.ip)
       )
         throw forbidden();
-      if (request.url.startsWith("/api/") || request.url === "/auth/logout") {
+      if (
+        request.url.startsWith("/api/") ||
+        request.routeOptions.url === "/auth/logout"
+      ) {
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
           if (
             typeof request.headers.origin !== "string" ||

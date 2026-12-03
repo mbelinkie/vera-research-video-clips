@@ -2,17 +2,16 @@ import {
   access,
   chmod,
   mkdir,
-  mkdtemp,
   readdir,
-  realpath,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
+
+import { createMediaTempDirectory } from "../../../tests/fixtures/media-temp-directory.ts";
 
 import {
   assertEditingFriendlyH264AacMp4Settings,
@@ -33,6 +32,7 @@ import {
   createMediaAcquisitionProvider,
   createFullVideoAcquirer,
   createExportSourceAcquisitionProvider,
+  hashMediaFile,
   inspectVerifiedExportSource,
   inspectAndValidateJpegThumbnail,
   resolveExportBounds,
@@ -40,7 +40,27 @@ import {
   withExportSourceScratch,
 } from "./index.ts";
 
-const testTempRoot = await realpath(tmpdir());
+it("uses a canonical fixture under a symlinked temp root and rejects its aliased media path", async () => {
+  const root = await createMediaTempDirectory("media-temp-root-");
+  try {
+    const tempRoot = join(root, "temp");
+    const alias = join(root, "temp-alias");
+    await mkdir(tempRoot);
+    await symlink(tempRoot, alias, "dir");
+
+    const fixture = await createMediaTempDirectory("media-", alias);
+    const filename = "source.mp4";
+    const media = join(fixture, filename);
+    await writeFile(media, "fixture source");
+
+    await expect(hashMediaFile(media)).resolves.toMatch(/^[a-f0-9]{64}$/u);
+    await expect(
+      hashMediaFile(join(alias, basename(fixture), filename)),
+    ).rejects.toThrow("Media directory is not a real directory.");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 async function waitForFile(path: string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -56,7 +76,7 @@ async function waitForFile(path: string): Promise<void> {
 
 describe("SpawnMediaCommandRunner", () => {
   it("waits for an aborted real child process to terminate, escalating when SIGTERM is ignored", async () => {
-    const root = await mkdtemp(join(testTempRoot, "media-command-abort-"));
+    const root = await createMediaTempDirectory("media-command-abort-");
     const ready = join(root, "ready");
     const controller = new AbortController();
     const runner = new SpawnMediaCommandRunner();
@@ -81,7 +101,7 @@ describe("SpawnMediaCommandRunner", () => {
 
 describe("FfprobeMediaInspector", () => {
   it("uses bounded argument arrays and parses only safe media provenance", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffprobe-source-"));
+    const scratch = await createMediaTempDirectory("ffprobe-source-");
     const source = join(scratch, "source.mp4");
     await writeFile(source, "fixture source");
     const runner = vi.fn<MediaCommandRunner["run"]>(
@@ -164,8 +184,8 @@ describe("FfprobeMediaInspector", () => {
   });
 
   it("rejects malformed output and sources outside their attempt scratch", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffprobe-source-"));
-    const elsewhere = await mkdtemp(join(testTempRoot, "ffprobe-outside-"));
+    const scratch = await createMediaTempDirectory("ffprobe-source-");
+    const elsewhere = await createMediaTempDirectory("ffprobe-outside-");
     const source = join(scratch, "source.mp4");
     const outsideSource = join(elsewhere, "source.mp4");
     await writeFile(source, "fixture source");
@@ -341,7 +361,7 @@ describe("FfmpegH264AacRangeRenderer", () => {
   });
 
   it("builds a precise, bounded H.264/AAC MP4 argument array", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffmpeg-render-"));
+    const scratch = await createMediaTempDirectory("ffmpeg-render-");
     const source = join(scratch, "source.mp4");
     const output = join(scratch, "rendered-range.mp4");
     await writeFile(source, "fixture source");
@@ -464,7 +484,7 @@ describe("FfmpegH264AacRangeRenderer", () => {
 
 describe("FfmpegJpegThumbnailExtractor", () => {
   it("uses one bounded argument-array extraction from the rendered MP4", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffmpeg-thumbnail-"));
+    const scratch = await createMediaTempDirectory("ffmpeg-thumbnail-");
     const rendered = join(scratch, "rendered-range.mp4");
     const output = join(scratch, "thumbnail.jpg");
     await writeFile(rendered, "fixture render");
@@ -517,7 +537,7 @@ describe("FfmpegJpegThumbnailExtractor", () => {
   });
 
   it("independently validates one in-policy MJPEG thumbnail", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffprobe-thumbnail-"));
+    const scratch = await createMediaTempDirectory("ffprobe-thumbnail-");
     const output = join(scratch, "thumbnail.jpg");
     await writeFile(output, "fixture thumbnail");
     try {
@@ -553,7 +573,7 @@ describe("FfmpegJpegThumbnailExtractor", () => {
   });
 
   it("bounds image probe output and accepts only one safe image stream", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffprobe-thumbnail-"));
+    const scratch = await createMediaTempDirectory("ffprobe-thumbnail-");
     const output = join(scratch, "thumbnail.jpg");
     await writeFile(output, "fixture thumbnail");
     const runner = vi.fn<MediaCommandRunner["run"]>(async () => ({
@@ -593,7 +613,7 @@ describe("FfmpegJpegThumbnailExtractor", () => {
 
 describe("YtDlpAudioAcquisitionProvider", () => {
   it("is opt-in and acquires only audio into isolated scratch storage", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "audio-provider-"));
+    const scratch = await createMediaTempDirectory("audio-provider-");
     const runner = vi.fn<MediaCommandRunner["run"]>(
       async (_executable, args) => {
         const output = args[args.indexOf("--output") + 1]!;
@@ -662,7 +682,7 @@ describe("YtDlpAudioAcquisitionProvider", () => {
 
 describe("opt-in full video acquisition", () => {
   it("requires confirmed rights and an empty private source directory", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "video-provider-"));
+    const scratch = await createMediaTempDirectory("video-provider-");
     const runner = vi.fn<MediaCommandRunner["run"]>(async (_bin, args) => {
       const output = args[args.indexOf("--output") + 1]!;
       await writeFile(output.replace("%(ext)s", "mp4"), "authorized fixture");
@@ -717,7 +737,7 @@ describe("opt-in full video acquisition", () => {
   });
 
   it("rejects forged IDs, extra output and symbolic-link downloads", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "video-bad-"));
+    const scratch = await createMediaTempDirectory("video-bad-");
     const outside = join(scratch, "outside");
     const runner = vi.fn<MediaCommandRunner["run"]>(async (_bin, args) => {
       const output = args[args.indexOf("--output") + 1]!.replace(
@@ -771,7 +791,7 @@ describe("opt-in full video acquisition", () => {
   });
 
   it("refuses symlink scratch parents before invoking yt-dlp", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "video-link-"));
+    const scratch = await createMediaTempDirectory("video-link-");
     const link = join(scratch, "link");
     await mkdir(join(scratch, "safe"));
     await symlink(join(scratch, "safe"), link);
@@ -795,7 +815,7 @@ describe("opt-in full video acquisition", () => {
 
 describe("FFprobe/FFmpeg guarded cut adapters", () => {
   it("parses required streams, rejects malformed metadata", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffprobe-"));
+    const scratch = await createMediaTempDirectory("ffprobe-");
     const media = join(scratch, "fixture.mp4");
     await writeFile(media, "fake");
     const run = vi.fn<MediaCommandRunner["run"]>(async () => ({
@@ -890,7 +910,7 @@ describe("FFprobe/FFmpeg guarded cut adapters", () => {
   });
 
   it("does precise reencode, refuses invalid bounds and existing output", async () => {
-    const scratch = await mkdtemp(join(testTempRoot, "ffmpeg-"));
+    const scratch = await createMediaTempDirectory("ffmpeg-");
     const source = join(scratch, "source.mp4");
     const output = join(scratch, "cut.mp4");
     await writeFile(source, "source");
@@ -964,9 +984,7 @@ describe("FFprobe/FFmpeg guarded cut adapters", () => {
 
 describe("YtDlpFullSourceAcquisitionProvider", () => {
   it("requires authorization and builds a bounded no-config full-source command", async () => {
-    const scratch = await mkdtemp(
-      join(testTempRoot, "export-source-provider-"),
-    );
+    const scratch = await createMediaTempDirectory("export-source-provider-");
     const runner = vi.fn<MediaCommandRunner["run"]>(
       async (_executable, args) => {
         const output = args[args.indexOf("--output") + 1]!;
@@ -1025,9 +1043,7 @@ describe("YtDlpFullSourceAcquisitionProvider", () => {
   });
 
   it("rejects absent, empty, and non-regular provider output", async () => {
-    const scratch = await mkdtemp(
-      join(testTempRoot, "export-source-provider-"),
-    );
+    const scratch = await createMediaTempDirectory("export-source-provider-");
     const provider = new YtDlpFullSourceAcquisitionProvider({
       runner: { run: async () => ({ stdout: "", stderr: "" }) },
     });
@@ -1079,7 +1095,7 @@ describe("withExportSourceScratch", () => {
   });
 
   it("deletes the private attempt directory after a successful handoff", async () => {
-    const root = await mkdtemp(join(testTempRoot, "export-source-lifecycle-"));
+    const root = await createMediaTempDirectory("export-source-lifecycle-");
     const events: string[] = [];
     try {
       const result = await withExportSourceScratch({
@@ -1113,7 +1129,7 @@ describe("withExportSourceScratch", () => {
   });
 
   it("keeps sequential attempts under one validated job parent and cleans each exact child", async () => {
-    const root = await mkdtemp(join(testTempRoot, "export-source-lifecycle-"));
+    const root = await createMediaTempDirectory("export-source-lifecycle-");
     const jobId = "019fbb95-cd76-7920-93fa-e23ba755ef90";
     try {
       await withExportSourceScratch({
@@ -1145,7 +1161,7 @@ describe("withExportSourceScratch", () => {
   });
 
   it("cleans attempt scratch after acquisition failure and cancellation", async () => {
-    const root = await mkdtemp(join(testTempRoot, "export-source-lifecycle-"));
+    const root = await createMediaTempDirectory("export-source-lifecycle-");
     const cleanupEvents: string[] = [];
     const cancellation = new AbortController();
     cancellation.abort(new Error("canceled by researcher"));
@@ -1192,7 +1208,7 @@ describe("withExportSourceScratch", () => {
   });
 
   it("reports cleanup failure instead of reporting a successful handoff", async () => {
-    const root = await mkdtemp(join(testTempRoot, "export-source-lifecycle-"));
+    const root = await createMediaTempDirectory("export-source-lifecycle-");
     let cleanupFailure: string | undefined;
     try {
       await expect(

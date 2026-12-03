@@ -1,5 +1,16 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, open, rm, stat, utimes, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,6 +39,85 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(scratch, { recursive: true, force: true });
+});
+
+async function staleDeviceLocation(filePath = path) {
+  const location = await pickedLocation(filePath);
+  return {
+    ...location,
+    rootDevice: String(BigInt(location.rootDevice) + 1n),
+  };
+}
+
+async function expectUnavailable(
+  location: Awaited<ReturnType<typeof pickedLocation>>,
+) {
+  // Close even on unexpected acceptance, so a guard regression cannot leak a handle.
+  await expect(
+    resolveOriginal(location, identity).then(async (original) => {
+      await original.file.close();
+    }),
+  ).rejects.toBeInstanceOf(OriginalUnavailable);
+}
+
+it("resolves the registered bytes when only the saved root device differs", async () => {
+  const location = await staleDeviceLocation();
+  const rootStats = await stat(location.root, { bigint: true });
+  expect(location.rootDevice).not.toBe(String(rootStats.dev));
+  expect(location.rootInode).toBe(String(rootStats.ino));
+
+  const original = await resolveOriginal(location, identity);
+  try {
+    expect(original.byteSize).toBe(identity.byteSize);
+    expect(await original.file.readFile()).toEqual(bytes);
+  } finally {
+    await original.file.close();
+  }
+});
+
+it("refuses different same-size bytes even when the saved root device differs", async () => {
+  const location = await staleDeviceLocation();
+  const replacement = Buffer.from(bytes);
+  replacement[0] = 0;
+  expect(replacement.length).toBe(identity.byteSize);
+  expect(createHash("sha256").update(replacement).digest("hex")).not.toBe(
+    identity.sha256,
+  );
+  await writeFile(path, replacement);
+  await expectUnavailable(location);
+});
+
+it("still refuses a different saved root inode with a stale device", async () => {
+  const location = await staleDeviceLocation();
+  await expectUnavailable({
+    ...location,
+    rootInode: String(BigInt(location.rootInode) + 1n),
+  });
+});
+
+it("still refuses a symlink in place of the saved directory", async () => {
+  const location = await pickedLocation(path);
+  const alias = join(location.root, "alias");
+  await symlink(location.root, alias, "dir");
+  await expectUnavailable({ ...location, root: alias });
+});
+
+it("still refuses a noncanonical root reached through a parent symlink", async () => {
+  const canonical = await pickedLocation(path);
+  const nested = join(canonical.root, "nested");
+  await mkdir(nested);
+  const nestedPath = join(nested, "video.mp4");
+  await writeFile(nestedPath, bytes);
+  const location = await staleDeviceLocation(nestedPath);
+  const alias = join(canonical.root, "alias");
+  await symlink(canonical.root, alias, "dir");
+  const noncanonicalRoot = join(alias, "nested");
+  const stats = await lstat(noncanonicalRoot, { bigint: true });
+  expect(stats.isDirectory()).toBe(true);
+  expect(String(stats.ino)).toBe(location.rootInode);
+  expect(await realpath(noncanonicalRoot)).toBe(location.root);
+  expect(noncanonicalRoot).not.toBe(location.root);
+  await expectUnavailable({ ...location, root: noncanonicalRoot });
 });
 
 it("shares a cold verification and reuses it on freshly opened handles", async () => {

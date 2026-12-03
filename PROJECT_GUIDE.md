@@ -853,6 +853,29 @@ package is prohibited. Script-specific trim, crop, layer, speed, audio, and
 timeline placement remain authoring usage choices and do not mutate the logged
 clip or reusable package.
 
+#### Pinned foreground clip timing
+
+The foreground clip cutter records an optional `audioStartOffset` as signed
+rational seconds (`numerator` and positive `denominator`). It measures where
+alignment PCM zero lands in the same normalized source clock used for the
+logged export range. The evidence requires matching alignment audio and a
+verified retained frame clock. For zero-based cut frame `i`, source player time
+is `audioStartOffset + transcriptClock.firstFrame + i * transcriptClock.frameDuration`.
+Use rational arithmetic and express logged milliseconds as fractions of 1,000
+seconds when comparing intervals.
+
+Timeline can read the exact pinned package with its existing project-local
+reader. Match the package to the frozen clip revision and saved media hash,
+verify the transcript clock as usual, and then verify `audioStartOffset` against
+the preceding MP4 UUID box. That 56-byte box has UUID
+`c30e9fa558be458a9873487a4c1824c6` and sits immediately before the final
+transcript-clock box. Its 32-byte payload is the SHA-256 of compact UTF-8 JSON
+with recursively sorted keys for `audioStartOffset`, `clipId`, `clipVersion`,
+`exportEndMs`, `exportStartMs`, `projectId`, and `transcriptClockSha256`.
+`transcriptClockSha256` is the lowercase hex of the final box's 32-byte payload.
+An absent field and absent offset box mean the offset is unknown. An invalid
+value, mismatched pin, or failed commitment invalidates the offset evidence.
+
 ## 8. Spreadsheet and external logging
 
 ### 8.1 MVP: CSV

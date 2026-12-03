@@ -655,6 +655,7 @@ function ItemSummary({
           file={audioFile}
           originalUrl={original.url}
           onOriginalError={original.refresh}
+          originalChecks={original.checks}
         />
       )}
       {item.kind === "audio" && (
@@ -687,12 +688,14 @@ function AudioItemPlayer({
   file,
   originalUrl,
   onOriginalError,
+  originalChecks,
 }: {
   item: Extract<LibraryItem, { kind: "audio" }>;
   request: ResearchRequest;
   file: File | undefined;
   originalUrl: string | undefined;
   onOriginalError: () => void;
+  originalChecks: number;
 }) {
   const player = useRef<HTMLAudioElement>(null);
   const path = `${projectPath(item.projectId)}/audio/${item.sourceId}`;
@@ -712,6 +715,7 @@ function AudioItemPlayer({
       file={file}
       originalUrl={originalUrl}
       onOriginalError={onOriginalError}
+      originalChecks={originalChecks}
       player={player}
       range={item.content}
     />

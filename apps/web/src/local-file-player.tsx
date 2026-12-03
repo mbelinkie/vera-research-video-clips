@@ -10,12 +10,17 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import { desktopBridge } from "./api-client.ts";
+import { browserMode } from "./browser-api.ts";
 import {
   projectPath,
   readResearch,
   verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
+
+export function localFilesUnavailableInPilot() {
+  return browserMode && !desktopBridge();
+}
 
 export function registeredFile(source: LibrarySource | undefined) {
   return source && "localFile" in source.details
@@ -118,6 +123,10 @@ export function LocalOriginalStatus({
   original: ReturnType<typeof useLocalOriginal>;
   canWrite: boolean;
 }) {
+  if (localFilesUnavailableInPilot())
+    return (
+      <p className="muted">Relinking originals is unavailable in the pilot.</p>
+    );
   if (!original.path)
     return (
       <p className="muted">

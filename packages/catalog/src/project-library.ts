@@ -182,7 +182,7 @@ async function readLocalVideoTranscript(
   return row ? LocalVideoTranscriptSchema.parse(row.transcript) : null;
 }
 
-async function validateLocalVideoClip(
+async function resolveLocalVideoClipContent(
   tx: Session,
   source: LibrarySource,
   content: Extract<LibraryItem, { kind: "clip" }>["content"],
@@ -200,7 +200,7 @@ async function validateLocalVideoClip(
       "Keep the clip within the original video duration.",
     );
   const selection = content.transcriptSelection;
-  if (!selection) return;
+  if (!selection) return content;
   if (
     !localVideo ||
     !content.text ||
@@ -215,15 +215,30 @@ async function validateLocalVideoClip(
     source.projectId,
     source.id,
   );
+  if (!transcript || !sameLocalFile(localVideo, transcript.original))
+    throw new CatalogConflictError(
+      "The selection does not match the saved video transcript.",
+    );
+
+  // Selection timing is cue-level: only complete, contained cues are evidence.
+  const cues = transcript.segments.filter(
+    (cue) => cue.startMs >= selection.startMs && cue.endMs <= selection.endMs,
+  );
   if (
-    !transcript ||
-    !sameLocalFile(localVideo, transcript.original) ||
-    !transcript.segments.some(({ startMs }) => startMs === selection.startMs) ||
-    !transcript.segments.some(({ endMs }) => endMs === selection.endMs)
+    !cues.some(({ startMs }) => startMs === selection.startMs) ||
+    !cues.some(({ endMs }) => endMs === selection.endMs)
   )
     throw new CatalogConflictError(
       "The selection does not match the saved video transcript.",
     );
+
+  const text = cues.map((cue) => cue.text.trim()).join(" ");
+  if (!text || text.length > 100_000)
+    throw new CatalogConflictError(
+      "The saved transcript excerpt is empty or too long.",
+    );
+
+  return { ...content, text };
 }
 
 function automatic<T>(value: T) {
@@ -831,8 +846,18 @@ export class ProjectLibrary {
         throw new CatalogConflictError(
           "Logging a YouTube clip requires its transcript selection and idempotency key in the clip field.",
         );
-      if (input.kind === "clip")
-        await validateLocalVideoClip(tx, source, input.content);
+      // Keep the replay fingerprint of the original request, not its derived text.
+      const validatedInput =
+        input.kind === "clip"
+          ? {
+              ...input,
+              content: await resolveLocalVideoClipContent(
+                tx,
+                source,
+                input.content,
+              ),
+            }
+          : input;
       const id = randomUUID();
       const now = this.now().toISOString();
       if (
@@ -842,7 +867,7 @@ export class ProjectLibrary {
           id,
           actor.userId,
           now,
-          input,
+          validatedInput,
           retry,
         ))
       ) {
@@ -1794,7 +1819,7 @@ export class ProjectLibrary {
         input.content &&
         (!legacy || updated.content.transcriptSelection)
       )
-        await validateLocalVideoClip(
+        updated.content = await resolveLocalVideoClipContent(
           tx,
           await readLibrarySource(tx, projectId, updated.sourceId),
           updated.content,

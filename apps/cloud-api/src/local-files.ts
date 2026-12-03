@@ -12,6 +12,7 @@ import {
 import { prepareReferenceThumbnail } from "@research-video/media/still-images";
 import { verifyReferencePreview } from "@research-video/media/local-file-video";
 import type { CloudApiDependencies } from "./app.ts";
+import { localFilesUnavailableInPilot } from "./browser-auth/routes.ts";
 
 const base = "/api/projects/:projectId/local-files";
 const ProjectParams = z.object({ projectId: z.uuid() });
@@ -36,7 +37,7 @@ const invalidDerivative = () =>
 
 export function registerLocalFilePublication(
   app: FastifyInstance,
-  { catalog, authenticate }: CloudApiDependencies,
+  { catalog, authenticate, browserAuth }: CloudApiDependencies,
 ) {
   const writers = new WeakMap<FastifyRequest, AuthenticatedActor>();
   let active = 0;
@@ -45,6 +46,8 @@ export function registerLocalFilePublication(
   };
   app.addHook("onRequest", async (request) => {
     if (request.method !== "POST") return;
+    if (browserAuth && request.routeOptions.url === base)
+      throw localFilesUnavailableInPilot();
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);

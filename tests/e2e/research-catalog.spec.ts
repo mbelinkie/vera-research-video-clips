@@ -12,15 +12,21 @@ const id = (number: number) =>
   `019fbd01-1c70-72ea-8dbc-${number.toString().padStart(12, "0")}`;
 const projectId = id(1);
 const userId = id(2);
+const secondMemberId = id(20);
 const articleId = id(3);
 const videoId = id(4);
 const audioId = id(11);
 const localVideoId = id(12);
 const localVideoIdentity = { sha256: "a".repeat(64), byteSize: 125_000 };
+const localAudioIdentity = {
+  sha256: "c".repeat(64),
+  byteSize: 512_044,
+  format: "wav" as const,
+};
 
-function generatedAudio() {
+function generatedAudio(seconds = 12) {
   const rate = 8000;
-  const bytes = Buffer.alloc(44 + rate * 12 * 2);
+  const bytes = Buffer.alloc(44 + rate * seconds * 2);
   bytes.write("RIFF", 0);
   bytes.writeUInt32LE(bytes.length - 8, 4);
   bytes.write("WAVEfmt ", 8);
@@ -35,6 +41,13 @@ function generatedAudio() {
   bytes.writeUInt32LE(bytes.length - 44, 40);
   return bytes;
 }
+const retryOriginalAudio = generatedAudio(12);
+const retryPreviewAudio = generatedAudio(2);
+const retryAudioIdentity = {
+  sha256: createHash("sha256").update(retryOriginalAudio).digest("hex"),
+  byteSize: retryOriginalAudio.length,
+  format: "wav" as const,
+};
 const articleText =
   "First  line.\nLiteral <strong>markup</strong> followed by a quote.\nEnd.";
 const now = "2026-11-25T12:00:00.000Z";
@@ -47,10 +60,17 @@ async function research(
     markReadFailures?: number;
     quoteSaveFailures?: number;
     speech?: boolean;
+    localAudio?: boolean | "retry";
+    sessionUserId?: string;
     localVideo?: boolean;
     localImage?: boolean;
   } = {},
 ) {
+  const sessionUserId = options.sessionUserId ?? userId;
+  const retryAudio = options.localAudio === "retry";
+  const audioIdentity = retryAudio ? retryAudioIdentity : localAudioIdentity;
+  const audioDurationMs = retryAudio ? 12000 : 32_000;
+  const playbackDurationMs = retryAudio ? 2000 : 12000;
   const article = LibrarySourceSchema.parse({
     projectId,
     id: articleId,
@@ -95,26 +115,32 @@ async function research(
         kind,
         version: 1,
         details:
-          kind === "audio" && options.speech
-            ? { role: "speech" }
-            : kind === "image" && options.localImage
-              ? {
-                  localFile: {
-                    sha256: "b".repeat(64),
-                    byteSize: 5000,
-                    format: "png",
-                  },
-                  width: 480,
-                  height: 240,
-                }
-              : kind === "local_video" && options.localVideo
+          kind === "audio" && options.localAudio
+            ? {
+                localFile: audioIdentity,
+                role: "ambience",
+                durationMs: audioDurationMs,
+              }
+            : kind === "audio" && options.speech
+              ? { role: "speech" }
+              : kind === "image" && options.localImage
                 ? {
-                    localFile: { ...localVideoIdentity, format: "mp4" },
-                    width: 640,
-                    height: 360,
-                    durationMs: 32_000,
+                    localFile: {
+                      sha256: "b".repeat(64),
+                      byteSize: 5000,
+                      format: "png",
+                    },
+                    width: 480,
+                    height: 240,
                   }
-                : {},
+                : kind === "local_video" && options.localVideo
+                  ? {
+                      localFile: { ...localVideoIdentity, format: "mp4" },
+                      width: 640,
+                      height: 360,
+                      durationMs: 32_000,
+                    }
+                  : {},
         bibliography: { title: confirmed(`Fixture ${kind}`) },
       }),
     ),
@@ -139,8 +165,8 @@ async function research(
       kind: "audio",
       sourceId: id(11),
       content: {
-        startMs: 10,
-        endMs: 1000,
+        startMs: retryAudio ? 8000 : 10,
+        endMs: retryAudio ? 10000 : 1000,
         title: "Ambient audio",
         role: "ambience",
       },
@@ -178,7 +204,7 @@ async function research(
   );
   // Deliberately differ from UUID order: the browser must preserve server order.
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
-  const audio = generatedAudio();
+  const audio = retryAudio ? retryPreviewAudio : generatedAudio();
   const audioHash = createHash("sha256").update(audio).digest("hex");
   const sourceQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
@@ -216,7 +242,7 @@ async function research(
             createdAt: now,
             updatedAt: now,
             version: 1,
-            memberCount: 1,
+            memberCount: sessionUserId === userId ? 1 : 2,
             currentUserRole: options.reader ? "viewer" : "owner",
           },
         ],
@@ -254,19 +280,26 @@ async function research(
           )
           .slice(offset, offset + limit),
       });
-    if (options.speech && path === `/audio/${audioId}`)
+    if ((options.speech || options.localAudio) && path === `/audio/${audioId}`)
       return route.fulfill({
         json: {
-          durationMs: 12000,
-          playbackDurationMs: 12000,
+          durationMs: options.localAudio ? audioDurationMs : 12000,
+          playbackDurationMs,
           playbackSha256: audioHash,
           mimeType: "audio/wav",
-          origin: { kind: "url" },
+          origin: options.localAudio
+            ? { kind: "file", originalSha256: audioIdentity.sha256 }
+            : { kind: "url" },
           peaks: Array(256).fill(0),
         },
       });
-    if (options.speech && path === `/audio/${audioId}/playback`)
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/playback`
+    )
       return route.fulfill({ contentType: "audio/wav", body: audio });
+    if (options.localAudio && path === `/audio/${audioId}/transcript`)
+      return route.fulfill({ json: { transcript: null } });
     if (options.speech && path === `/audio/${audioId}/transcript`)
       return route.fulfill({
         json: {
@@ -295,7 +328,7 @@ async function research(
         ),
         projectId,
         sourceId: draft.sourceId,
-        createdBy: userId,
+        createdBy: sessionUserId,
         content: draft.content,
         topics: draft.topics,
         notes: draft.notes,
@@ -397,12 +430,271 @@ async function research(
   await page.goto("/");
   await page
     .getByLabel("Development session credential")
-    .fill(`Bearer ${userId}|fixture:research`);
+    .fill(`Bearer ${sessionUserId}|fixture:research`);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
-  return { sent, sources, replies, markReadRequests, sourceQueries };
+  return { sent, sources, items, replies, markReadRequests, sourceQueries };
+}
+
+test("a second member plays a shared audio preview without the original", async ({
+  page,
+}) => {
+  const { items } = await research(page, {
+    localAudio: true,
+    reader: true,
+    sessionUserId: secondMemberId,
+  });
+  expect(items.find((item) => item.sourceId === audioId)?.createdBy).toBe(
+    userId,
+  );
+  expect(secondMemberId).not.toBe(userId);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "researchVideoDesktop")),
+  ).toBeUndefined();
+
+  const playbackPath = `/cloud-api/api/projects/${projectId}/audio/${audioId}/playback`;
+  const responsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === playbackPath &&
+      response.request().method() === "GET",
+  );
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const response = await responsePromise;
+  expect(await response.request().headerValue("authorization")).toBe(
+    `Bearer ${secondMemberId}|fixture:research`,
+  );
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toContain("audio/wav");
+
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByText(
+      "Open in Research on the workstation with the original for full media access.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText(
+      "Shared preview · 0:12.000. Relink the original for full-quality playback.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("img", { name: "Waveform, 0:32.000" }),
+  ).toBeVisible();
+  const player = workspace.getByLabel("Audio playback", { exact: true });
+  await expect(player).toBeVisible();
+  await expect
+    .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.readyState))
+    .toBeGreaterThanOrEqual(1);
+  await expect
+    .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.duration))
+    .toBe(12);
+  expect(
+    await player.evaluate((audio: HTMLAudioElement) => audio.currentTime),
+  ).toBe(0);
+  await player.evaluate(async (audio: HTMLAudioElement) => {
+    audio.muted = true;
+    await audio.play();
+  });
+  await expect
+    .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime))
+    .toBeGreaterThan(0);
+});
+
+for (const surface of ["Library", "workspace"] as const) {
+  for (const persistent of [false, true]) {
+    test(`local audio original retry: ${surface}, ${persistent ? "persistent" : "transient"}`, async ({
+      page,
+    }) => {
+      const { sources } = await research(page, { localAudio: "retry" });
+      const source = sources.find(({ id }) => id === audioId)!;
+      const originalPath = `/api/projects/${projectId}/local-files/${audioId}/original`;
+      let originalRequests = 0;
+      let availabilityRequests = 0;
+      let completedChecks = 0;
+      let checksAtFirstLoad = 0;
+      let checksAtSecondLoad = 0;
+      let recheckReleased = false;
+      let releaseRecheck!: () => void;
+      const recheckAllowed = new Promise<void>((resolve) => {
+        releaseRecheck = resolve;
+      });
+      await page.route("**/fixture-audio-availability", async (route) => {
+        availabilityRequests += 1;
+        if (originalRequests > 0) await recheckAllowed;
+        await route.fulfill({ json: { status: "available" } });
+        completedChecks += 1;
+      });
+      await page.route(`**${originalPath}`, (route) => {
+        originalRequests += 1;
+        if (originalRequests === 1) checksAtFirstLoad = availabilityRequests;
+        if (originalRequests === 2) checksAtSecondLoad = availabilityRequests;
+        return persistent || originalRequests === 1
+          ? route.fulfill({ status: 503, body: "busy" })
+          : route.fulfill({
+              contentType: "audio/wav",
+              body: retryOriginalAudio,
+            });
+      });
+      await page.evaluate(
+        ({ source, userId }) => {
+          Object.assign(window, {
+            researchVideoDesktop: {
+              async chooseLocalFile() {
+                return source;
+              },
+              async request(input: {
+                target: "cloud" | "local";
+                path: string;
+                method: string;
+              }) {
+                if (
+                  input.target === "local" &&
+                  input.path.endsWith("/availability")
+                ) {
+                  const response = await fetch("/fixture-audio-availability");
+                  return {
+                    status: response.status,
+                    body: await response.text(),
+                    contentType: "application/json",
+                  };
+                }
+                if (input.target !== "cloud")
+                  return { status: 404, body: "{}" };
+                const response = await fetch("/cloud-api" + input.path, {
+                  method: input.method,
+                  headers: {
+                    authorization: `Bearer ${userId}|fixture:research`,
+                  },
+                });
+                const contentType =
+                  response.headers.get("content-type") ?? "application/json";
+                if (contentType.startsWith("audio/"))
+                  return {
+                    status: response.status,
+                    contentType,
+                    body: "",
+                    bytes: new Uint8Array(await response.arrayBuffer()),
+                  };
+                return {
+                  status: response.status,
+                  contentType,
+                  body: await response.text(),
+                };
+              },
+            },
+          });
+        },
+        { source, userId },
+      );
+      try {
+        if (surface === "Library") {
+          await page
+            .getByRole("navigation", { name: "Research", exact: true })
+            .getByRole("button", { name: "Library" })
+            .click();
+          await page
+            .getByRole("listitem")
+            .filter({ hasText: "Ambient audio" })
+            .getByRole("button", { name: "View audio" })
+            .click();
+        } else {
+          await page
+            .getByRole("button", { name: "Fixture audio", exact: true })
+            .click();
+        }
+        const detail =
+          surface === "Library"
+            ? page.getByRole("complementary", { name: "Library item detail" })
+            : page.getByRole("region", { name: "Audio workspace" });
+        const audio = detail.getByLabel("Audio playback", { exact: true });
+        const preview = detail.getByText(/Shared preview ·/u);
+        const notice = detail.getByText(
+          "The original could not be played. Showing the shared preview.",
+          { exact: true },
+        );
+        const selection = detail.getByRole("button", {
+          name: "Play selection",
+          exact: true,
+        });
+
+        // The first failure starts a recheck, but its response is held. Only
+        // the preview should load while the completed-check count is unchanged.
+        await expect.poll(() => originalRequests).toBe(1);
+        await expect
+          .poll(() => availabilityRequests)
+          .toBeGreaterThan(checksAtFirstLoad);
+        await expect(preview).toBeVisible();
+        await expect(notice).toBeVisible();
+        await expect(audio).toHaveAttribute("src", /^blob:/u);
+        await expect
+          .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
+          .toBe(2);
+        await expect(selection).toBeDisabled();
+        expect(originalRequests).toBe(1);
+        expect(availabilityRequests).toBeGreaterThan(checksAtFirstLoad);
+        recheckReleased = true;
+        releaseRecheck();
+
+        await expect.poll(() => originalRequests).toBeGreaterThanOrEqual(2);
+        if (persistent) {
+          // A successful check after the second failed load must not trigger a
+          // third attempt, nor should a further explicit focus recheck.
+          await expect
+            .poll(() => completedChecks)
+            .toBeGreaterThan(checksAtSecondLoad);
+          await expect(preview).toBeVisible();
+          await expect(notice).toBeVisible();
+          await expect(audio).toHaveAttribute("src", /^blob:/u);
+          await expect
+            .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
+            .toBe(2);
+          await expect(selection).toBeDisabled();
+          const beforeFocus = availabilityRequests;
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await expect.poll(() => completedChecks).toBeGreaterThan(beforeFocus);
+          await page.waitForTimeout(1000);
+          expect(originalRequests).toBe(2);
+        } else {
+          await expect(audio).toHaveAttribute("src", originalPath);
+          await expect
+            .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
+            .toBe(12);
+          await expect(preview).toHaveCount(0);
+          await expect(notice).toHaveCount(0);
+          await expect(selection).toBeEnabled();
+        }
+        await audio.evaluate(async (el: HTMLAudioElement) => {
+          el.muted = true;
+          await el.play();
+        });
+        await expect
+          .poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime))
+          .toBeGreaterThan(0);
+        if (persistent) {
+          expect(originalRequests).toBe(2);
+          await expect(audio).toHaveAttribute("src", /^blob:/u);
+          await expect(preview).toBeVisible();
+        }
+        await expect(
+          detail.getByText("Original available on this Mac"),
+        ).toBeVisible();
+      } catch (error) {
+        // Distinguish a guard regression from unrelated browser/setup failures.
+        console.error(
+          `audio retry failure: attempts=${originalRequests} released=${recheckReleased}`,
+        );
+        throw error;
+      } finally {
+        releaseRecheck();
+      }
+    });
+  }
 }
 
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
@@ -896,6 +1188,138 @@ test("retries the original once when the recheck confirms it is available at the
     )
     .toBe(4);
   expect(originalRequests).toBeGreaterThanOrEqual(2);
+});
+
+test("keeps the shared preview playing after two failed original loads at the same URL", async ({
+  page,
+}) => {
+  const { sources } = await research(page, { localVideo: true });
+  const source = sources.find(({ id }) => id === localVideoId)!;
+  const asset = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  let originalRequests = 0;
+  let checksBeforeSecondFailure = 0;
+  await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
+    async (route) => {
+      originalRequests += 1;
+      if (originalRequests === 2) {
+        checksBeforeSecondFailure = await page.evaluate(() =>
+          Number(Reflect.get(window, "persistentOriginalAvailabilityChecks")),
+        );
+      }
+      await route.fulfill({ status: 503, body: "busy" });
+    },
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/thumbnail`,
+    (route) => route.fulfill({ status: 404, json: {} }),
+  );
+  await page.evaluate(
+    ({ source, userId }) => {
+      Reflect.set(window, "persistentOriginalAvailabilityChecks", 0);
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (
+              input.target === "local" &&
+              input.path.endsWith("/availability")
+            ) {
+              Reflect.set(
+                window,
+                "persistentOriginalAvailabilityChecks",
+                Number(
+                  Reflect.get(window, "persistentOriginalAvailabilityChecks"),
+                ) + 1,
+              );
+              return {
+                status: 200,
+                body: JSON.stringify({ status: "available" }),
+                contentType: "application/json",
+              };
+            }
+            if (input.target !== "cloud") return { status: 404, body: "{}" };
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            const contentType =
+              response.headers.get("content-type") ?? "application/json";
+            if (contentType.startsWith("video/"))
+              return {
+                status: response.status,
+                contentType,
+                body: "",
+                bytes: new Uint8Array(await response.arrayBuffer()),
+              };
+            return {
+              status: response.status,
+              contentType,
+              body: await response.text(),
+            };
+          },
+        },
+      });
+    },
+    { source, userId },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Saved local range" })
+    .getByRole("button", { name: "View clip" })
+    .click();
+  const detail = page.getByRole("complementary", {
+    name: "Library item detail",
+  });
+  await expect.poll(() => originalRequests).toBeGreaterThanOrEqual(2);
+  // Observe a recheck after the second failed load, not just a temporary
+  // fallback while the first retry is still pending.
+  await expect.poll(() => checksBeforeSecondFailure).toBeGreaterThanOrEqual(2);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Number(Reflect.get(window, "persistentOriginalAvailabilityChecks")),
+      ),
+    )
+    .toBeGreaterThan(checksBeforeSecondFailure);
+
+  // The same URL remains available. Give an erroneous third load a bounded
+  // opportunity to occur before asserting the exact request count.
+  await page.waitForTimeout(1000);
+  expect(originalRequests).toBe(2);
+
+  const preview = detail.getByLabel("Shared video preview", { exact: true });
+  const original = detail.getByLabel("Original video", { exact: true });
+  await expect(preview).toBeVisible();
+  await expect(original).toHaveCount(0);
+  await preview.evaluate(async (element: HTMLVideoElement) => {
+    element.muted = true;
+    await element.play();
+  });
+  await expect
+    .poll(() =>
+      preview.evaluate((element: HTMLVideoElement) => element.currentTime),
+    )
+    .toBeGreaterThan(0);
+  await expect(preview).toBeVisible();
+  await expect(original).toHaveCount(0);
+  expect(originalRequests).toBe(2);
 });
 
 test("shows a missing local image original in saved still detail and relinks it", async ({

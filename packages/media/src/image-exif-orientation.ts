@@ -53,6 +53,21 @@ function jpegExif(bytes: Buffer) {
   }
 }
 
+// PNG uses IEEE CRC-32 over the chunk type and payload.
+const pngCrcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit++)
+    crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  return crc >>> 0;
+});
+
+function pngCrc32(bytes: Buffer) {
+  let crc = 0xffffffff;
+  for (const byte of bytes)
+    crc = (crc >>> 8) ^ pngCrcTable[(crc ^ byte) & 0xff]!;
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 function pngExif(bytes: Buffer) {
   let offset = pngSignature.length;
   while (offset + 12 <= bytes.length) {
@@ -60,7 +75,11 @@ function pngExif(bytes: Buffer) {
     const end = offset + 8 + length;
     if (end + 4 > bytes.length) return;
     const type = bytes.toString("latin1", offset + 4, offset + 8);
-    if (type === "eXIf") return bytes.subarray(offset + 8, end);
+    if (type === "eXIf") {
+      if (pngCrc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end))
+        return;
+      return bytes.subarray(offset + 8, end);
+    }
     if (type === "IEND") return;
     offset = end + 4; // CRC
   }
