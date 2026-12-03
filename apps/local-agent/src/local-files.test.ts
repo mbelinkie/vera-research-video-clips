@@ -392,6 +392,82 @@ describe("files registered by reference", () => {
     expect((await request(videoPath, viewer)).statusCode).toBe(503);
   }, 45_000);
 
+  it("registers anamorphic display dimensions and shares square-pixel derivatives with another member", async () => {
+    const path = join(root, "Anamorphic video.mp4");
+    await execFileAsync(tools.ffmpeg, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=size=720x480:rate=10",
+      "-vf",
+      "setsar=32/27",
+      "-t",
+      "1",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      path,
+    ]);
+    // Inspect the actual files, independently of the production display probe.
+    const rawVideoStreams = async (file: string) => {
+      const { stdout } = await execFileAsync(tools.ffprobe, [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name,width,height,sample_aspect_ratio",
+        "-of",
+        "json",
+        file,
+      ]);
+      return JSON.parse(stdout).streams;
+    };
+    expect(await rawVideoStreams(path)).toEqual([
+      {
+        codec_name: "h264",
+        width: 720,
+        height: 480,
+        sample_aspect_ratio: "32:27",
+      },
+    ]);
+    const source = await register(path);
+    expect(source).toMatchObject({
+      kind: "local_video",
+      details: { width: 853, height: 480, durationMs: 1000 },
+    });
+    const shared = await request("/sources/" + source.id, viewer);
+    expect(shared.statusCode, shared.body).toBe(200);
+    expect(LibrarySourceSchema.parse(shared.json())).toEqual(source);
+    const file = `/local-files/${source.id}`;
+
+    const thumbnail = await request(file + "/thumbnail", viewer);
+    expect(thumbnail.statusCode, thumbnail.body).toBe(200);
+    expect(thumbnail.headers["content-type"]).toBe("image/webp");
+    expect(await sharp(thumbnail.rawPayload).metadata()).toMatchObject({
+      format: "webp",
+      width: 320,
+      height: 180,
+    });
+
+    const preview = await request(file + "/preview", viewer);
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.headers["content-type"]).toBe("video/mp4");
+    const previewPath = join(scratch, "shared-anamorphic-preview.mp4");
+    await writeFile(previewPath, preview.rawPayload);
+    expect(await rawVideoStreams(previewPath)).toEqual([
+      {
+        codec_name: "h264",
+        width: 320,
+        height: 180,
+        sample_aspect_ratio: "1:1",
+      },
+    ]);
+  }, 45_000);
+
   it("keeps in/out, Topics and transcript identity through a move and rejects a different original", async () => {
     const path = join(root, "Log this video.mp4");
     await copyFile(video, path);
