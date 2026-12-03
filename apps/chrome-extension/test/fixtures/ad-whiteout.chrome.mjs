@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { chromium } from "playwright";
+import { chromium } from "@playwright/test";
 import {
   highlightFromVisibleRects,
   pngDimensions,
@@ -31,6 +31,9 @@ function article(frameUrl) {
       .rail { position: absolute; top: 0; bottom: 0; right: 10px; }
       body { position: relative; }
       #sticky { position: sticky; top: 20px; }
+      #sticky-wrapper { position: sticky; top: 100px; }
+      #fixed-wrapper { position: fixed; top: 180px; right: 10px; }
+      #partial-ad { position: absolute; top: 413px; right: 10px; }
       .spacer { height: 450px; }
     </style>
     <article>
@@ -47,7 +50,16 @@ function article(frameUrl) {
       <aside id="text-only">Advertisement</aside>
       <div class="spacer"></div>
     </article>
-    <div class="rail"><aside id="sticky" aria-label="Advertisement">Advertisement</aside></div>`;
+    <div class="rail">
+      <aside id="sticky" aria-label="Advertisement">Advertisement</aside>
+      <div id="sticky-wrapper">
+        <iframe id="wrapped-sticky" title="Advertisement" src="${frameUrl}"></iframe>
+      </div>
+    </div>
+    <div id="fixed-wrapper">
+      <iframe id="wrapped-fixed" title="Advertisement" src="${frameUrl}"></iframe>
+    </div>
+    <aside id="partial-ad" aria-label="Advertisement">Advertisement</aside>`;
 }
 
 async function inspect(page) {
@@ -72,12 +84,15 @@ async function inspect(page) {
       ),
     )
       .filter((element) => {
-        const { position } = getComputedStyle(element);
-        return (
-          position !== "fixed" &&
-          position !== "sticky" &&
-          visible(rect(element.getBoundingClientRect()))
-        );
+        for (
+          let ancestor = element;
+          ancestor;
+          ancestor = ancestor.parentElement
+        ) {
+          const { position } = getComputedStyle(ancestor);
+          if (position === "fixed" || position === "sticky") return false;
+        }
+        return visible(rect(element.getBoundingClientRect()));
       })
       .map((element) => ({
         id: element.id,
@@ -96,6 +111,16 @@ async function inspect(page) {
       frames,
       quote: Array.from(range.getClientRects(), rect),
       sticky: rect(document.querySelector("#sticky").getBoundingClientRect()),
+      wrappedAds: ["wrapped-sticky", "wrapped-fixed"].map((id) => {
+        const element = document.getElementById(id);
+        return {
+          position: getComputedStyle(element).position,
+          rect: rect(element.getBoundingClientRect()),
+        };
+      }),
+      partialAd: rect(
+        document.querySelector("#partial-ad").getBoundingClientRect(),
+      ),
     };
   });
 }
@@ -217,10 +242,26 @@ try {
       await page.goto(site.url);
       const top = await inspect(page);
       assert.equal(top.sticky.top, 20);
+      for (const { position, rect } of top.wrappedAds) {
+        assert.equal(position, "static");
+        assert.ok(rect.width > 0 && rect.height > 0);
+        assert.ok(
+          rect.left >= 0 && rect.left + rect.width <= top.viewport.width,
+        );
+        assert.ok(
+          rect.top >= 0 && rect.top + rect.height <= top.viewport.height,
+        );
+      }
+      assert.ok(
+        top.partialAd.top >= 0 && top.partialAd.top < top.viewport.height,
+      );
+      assert.ok(top.partialAd.top + top.partialAd.height > top.viewport.height);
       assert.deepEqual(top.frames, [
         { id: "labeled-frame", title: "Advertisement", readable: false },
         { id: "unlabeled-frame", title: "", readable: false },
         { id: "embed", title: "Weather report", readable: false },
+        { id: "wrapped-sticky", title: "Advertisement", readable: false },
+        { id: "wrapped-fixed", title: "Advertisement", readable: false },
       ]);
       await proveWhiteout(page, top, ["top-ad", "labeled-frame"], false);
       await page.locator("#embed").evaluate((element) => {
