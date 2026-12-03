@@ -519,6 +519,7 @@ for (const surface of ["Library", "workspace"] as const) {
       let completedChecks = 0;
       let checksAtFirstLoad = 0;
       let checksAtSecondLoad = 0;
+      let recheckReleased = false;
       let releaseRecheck!: () => void;
       const recheckAllowed = new Promise<void>((resolve) => {
         releaseRecheck = resolve;
@@ -637,6 +638,7 @@ for (const surface of ["Library", "workspace"] as const) {
         await expect(selection).toBeDisabled();
         expect(originalRequests).toBe(1);
         expect(availabilityRequests).toBeGreaterThan(checksAtFirstLoad);
+        recheckReleased = true;
         releaseRecheck();
 
         await expect.poll(() => originalRequests).toBeGreaterThanOrEqual(2);
@@ -682,6 +684,12 @@ for (const surface of ["Library", "workspace"] as const) {
         await expect(
           detail.getByText("Original available on this Mac"),
         ).toBeVisible();
+      } catch (error) {
+        // Distinguish a guard regression from unrelated browser/setup failures.
+        console.error(
+          `audio retry failure: attempts=${originalRequests} released=${recheckReleased}`,
+        );
+        throw error;
       } finally {
         releaseRecheck();
       }
