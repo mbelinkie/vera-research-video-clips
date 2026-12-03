@@ -8,6 +8,7 @@ type FakeElement = {
   value: string;
   checked: boolean;
   textContent: string;
+  href?: string;
   selectedOptions: Array<{ text: string }>;
   focus(): void;
   replaceChildren(...children: unknown[]): void;
@@ -186,6 +187,37 @@ it("samples a frozen time once and sends a separate moment note", async () => {
     ),
   ).toHaveLength(1);
 });
+
+it.each([
+  ["general", "Video"],
+  ["moment", "Moment"],
+] as const)(
+  "reports language confirmation for a %s capture",
+  async (kind, label) => {
+    const fixture = await runConfirmation({
+      captureResponses: [
+        {
+          status: "needs_language_confirmation",
+          sourcePath: "/?projectId=project&sourceId=source-id",
+        },
+      ],
+    });
+    if (kind === "moment") {
+      fixture.byId("time").checked = true;
+      await fixture.byId("time").onchange!();
+    }
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.captures).toHaveLength(1);
+    expect(fixture.captures[0]).toMatchObject({ youtubeDetails: { kind } });
+    expect(fixture.byId("open-source").hidden).toBe(false);
+    expect(fixture.byId("open-source").href).toBe(
+      "https://vera.example/?projectId=project&sourceId=source-id",
+    );
+    expect(fixture.byId("status").textContent).toBe(
+      `${label} saved in Editorial. Open Research and confirm the spoken language before transcription can continue.`,
+    );
+  },
+);
 
 it.each(["rejects", "resolves"] as const)(
   "keeps the completed moment save unchanged when the pending reason lookup %s",

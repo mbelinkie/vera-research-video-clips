@@ -413,9 +413,11 @@ byId("save").onsubmit = async (event) => {
           ? "The transcript is ready for review."
           : receipt.status === "queued"
             ? "The video is in the transcription queue."
-            : ["blocked", "canceled"].includes(receipt.status)
-              ? "Open the batch in Research to check its status."
-              : "Transcription is in progress.";
+            : receipt.status === "needs_language_confirmation"
+              ? "Open Research and confirm the spoken language before transcription can continue."
+              : ["blocked", "canceled"].includes(receipt.status)
+                ? "Open the batch in Research to check its status."
+                : "Transcription is in progress.";
       status.textContent = action + " in " + projectName + ". " + stateMessage;
       if (body.youtubeDetails.kind === "general") {
         reasonDrafts.set(projectId, reason.value);
