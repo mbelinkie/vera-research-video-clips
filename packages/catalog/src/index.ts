@@ -6649,7 +6649,7 @@ export class SharedProjectCatalog {
     expectedTargetVersion: number,
   ): Promise<void> {
     await this.memberWrite(actor, projectId, async (tx) => {
-      if (targetUserId === actor.userId) {
+      if (targetUserId.toLowerCase() === actor.userId.toLowerCase()) {
         throw new CatalogConflictError(
           "Cannot transfer ownership to yourself.",
         );
@@ -6687,12 +6687,16 @@ export class SharedProjectCatalog {
       if (!demoted.rows.length) {
         throw new CatalogConflictError("Owner version has changed.");
       }
-      await tx.query(
+      const promoted = await tx.query(
         `UPDATE project_members
          SET role = 'owner', version = version + 1, updated_at = $1
-         WHERE project_id = $2 AND user_id = $3 AND version = $4`,
+         WHERE project_id = $2 AND user_id = $3 AND version = $4
+         RETURNING user_id`,
         [now, projectId, targetUserId, expectedTargetVersion],
       );
+      if (!promoted.rows.length) {
+        throw new CatalogConflictError("Target version has changed.");
+      }
     });
   }
 
