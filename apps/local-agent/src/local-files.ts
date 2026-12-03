@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   AudioSpeechTranscriptSchema,
+  LibraryItemSchema,
   LibrarySourceSchema,
   LocalFileFormatSchema,
   LocalVideoTranscriptSchema,
@@ -12,6 +13,7 @@ import {
   MaxAudioDurationMs,
   localFileRegistrationKey,
   sameLocalFile,
+  type LibrarySource,
   type LocalFileDetails,
   type LocalFileIdentity,
 } from "@research-video/contracts";
@@ -256,6 +258,155 @@ function disconnectSignal(reply: FastifyReply) {
   return abort.signal;
 }
 
+async function requestLocalFileCloud<T>(
+  dependencies: Pick<LocalFileDependencies, "cloudOrigin">,
+  requestCloud: typeof globalThis.fetch,
+  authorization: string | undefined,
+  path: string,
+  schema: z.ZodType<T>,
+  signal: AbortSignal,
+  method: "GET" | "HEAD" | "POST" = "GET",
+  body?: unknown,
+) {
+  if (!authorization)
+    throw fileError(401, "Sign in to access the selected project.");
+  let response: Response;
+  try {
+    response = await requestCloud(`${dependencies.cloudOrigin}${path}`, {
+      method,
+      headers: {
+        authorization,
+        ...(body !== undefined && { "content-type": "application/json" }),
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+      redirect: "error",
+      signal: AbortSignal.any([
+        signal,
+        AbortSignal.timeout(method === "POST" ? 75_000 : 10_000),
+      ]),
+    });
+  } catch {
+    throw fileError(
+      503,
+      "The project service could not be reached. Try again.",
+    );
+  }
+  if (!response.ok)
+    throw fileError(
+      response.status,
+      response.status === 401 || response.status === 403
+        ? "Sign in with access to this project."
+        : "The project service could not complete the file request. Try again.",
+    );
+  return schema.parse(method === "HEAD" ? undefined : await response.json());
+}
+
+function registeredSourceContext(
+  source: LibrarySource,
+  key: { userId: string; projectId: string; sourceId: string },
+  locations: LocalFileLocations,
+) {
+  const identity: LocalFileDetails | undefined =
+    "localFile" in source.details ? source.details.localFile : undefined;
+  if (
+    !identity ||
+    source.projectId !== key.projectId ||
+    source.id !== key.sourceId
+  )
+    return undefined;
+  return { source, identity, key, location: locations.get(key) };
+}
+
+export type LocalClipOriginalResult =
+  { kind: "not_local" } | { kind: "available" } | { kind: "relink_required" };
+
+export type LocalClipOriginalDependencies = Pick<
+  LocalFileDependencies,
+  "cloudOrigin" | "locations" | "fetch"
+> & { authorization: string };
+
+/**
+ * Internal-only check. The caller must supply the trusted account ID obtained
+ * from the authenticated profile for dependencies.authorization, never a
+ * client-provided user ID. The catalog independently authorizes both reads.
+ */
+export async function checkLocalClipOriginal(
+  input: {
+    projectId: string;
+    clipId: string;
+    userId: string;
+    signal: AbortSignal;
+  },
+  dependencies: LocalClipOriginalDependencies,
+): Promise<LocalClipOriginalResult> {
+  const { projectId, clipId, userId } = Project.extend({
+    clipId: z.uuid(),
+    userId: z.uuid(),
+  }).parse(input);
+  const { signal } = input;
+  const requestCloud = dependencies.fetch ?? globalThis.fetch;
+  const cloud = <T>(path: string, schema: z.ZodType<T>) =>
+    requestLocalFileCloud(
+      dependencies,
+      requestCloud,
+      dependencies.authorization,
+      path,
+      schema,
+      signal,
+    );
+
+  let item;
+  try {
+    item = await cloud(
+      `/api/projects/${projectId}/items/${clipId}`,
+      LibraryItemSchema,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "statusCode" in error &&
+      error.statusCode === 404
+    )
+      return { kind: "not_local" };
+    throw error;
+  }
+  if (item.projectId !== projectId || item.id !== clipId)
+    throw fileError(
+      502,
+      "The project service returned a different Library item.",
+    );
+  if (item.kind !== "clip") return { kind: "not_local" };
+
+  const source = await cloud(
+    `/api/projects/${projectId}/sources/${item.sourceId}`,
+    LibrarySourceSchema,
+  );
+  if (source.projectId !== projectId || source.id !== item.sourceId)
+    throw fileError(502, "The project service returned a different source.");
+  if (source.kind !== "local_video") return { kind: "not_local" };
+  const context = registeredSourceContext(
+    source,
+    { userId, projectId, sourceId: item.sourceId },
+    dependencies.locations,
+  );
+  if (!context) return { kind: "not_local" };
+
+  let original;
+  try {
+    original = await resolveOriginal(
+      context.location,
+      context.identity,
+      signal,
+    );
+  } catch (error) {
+    if (error instanceof OriginalUnavailable)
+      return { kind: "relink_required" };
+    throw error;
+  }
+  await original.file.close();
+  return { kind: "available" };
+}
+
 export function registerLocalFileRoutes(
   app: FastifyInstance,
   dependencies: LocalFileDependencies,
@@ -266,7 +417,7 @@ export function registerLocalFileRoutes(
   let registrationActive = false;
   let speechActive = false;
 
-  async function cloud<T>(
+  function cloud<T>(
     request: FastifyRequest,
     path: string,
     schema: z.ZodType<T>,
@@ -274,38 +425,16 @@ export function registerLocalFileRoutes(
     method: "GET" | "HEAD" | "POST" = "GET",
     body?: unknown,
   ) {
-    const authorization = request.headers.authorization;
-    if (!authorization)
-      throw fileError(401, "Sign in to access the selected project.");
-    let response: Response;
-    try {
-      response = await requestCloud(`${dependencies.cloudOrigin}${path}`, {
-        method,
-        headers: {
-          authorization,
-          ...(body !== undefined && { "content-type": "application/json" }),
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-        redirect: "error",
-        signal: AbortSignal.any([
-          signal,
-          AbortSignal.timeout(method === "POST" ? 75_000 : 10_000),
-        ]),
-      });
-    } catch {
-      throw fileError(
-        503,
-        "The project service could not be reached. Try again.",
-      );
-    }
-    if (!response.ok)
-      throw fileError(
-        response.status,
-        response.status === 401 || response.status === 403
-          ? "Sign in with access to this project."
-          : "The project service could not complete the file request. Try again.",
-      );
-    return schema.parse(method === "HEAD" ? undefined : await response.json());
+    return requestLocalFileCloud(
+      dependencies,
+      requestCloud,
+      request.headers.authorization,
+      path,
+      schema,
+      signal,
+      method,
+      body,
+    );
   }
 
   async function sourceContext(
@@ -331,12 +460,14 @@ export function registerLocalFileRoutes(
             signal,
           ),
     ]);
-    const identity: LocalFileDetails | undefined =
-      "localFile" in source.details ? source.details.localFile : undefined;
-    if (!identity || source.projectId !== projectId || source.id !== sourceId)
+    const context = registeredSourceContext(
+      source,
+      { userId: user.id, projectId, sourceId },
+      locations,
+    );
+    if (!context)
       throw fileError(404, "This source has no registered original.");
-    const key = { userId: user.id, projectId, sourceId };
-    return { source, identity, key, location: locations.get(key) };
+    return context;
   }
 
   app.post(
