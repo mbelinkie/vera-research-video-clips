@@ -247,6 +247,7 @@ export function VirtualTranscript({
                             aria-label={`${token.text}${token.alignmentStatus === "unaligned" ? ", unaligned, cue timing only" : ""}`}
                             className={`transcript-token${activeTokenId === token.id ? " active" : ""}${selectedTokenIds?.has(token.id) ? " selected" : ""}${token.alignmentStatus === "unaligned" ? " unaligned" : ""}${tokenMatches.length ? " search-match" : ""}${activeSearch ? " active-search-match" : ""}`}
                             title={
+                              !onActivateToken &&
                               navigationTarget.timingPrecision === "estimated"
                                 ? `Estimated word position ${formatTime(navigationTarget.startMs)}`
                                 : token.startMs === undefined
