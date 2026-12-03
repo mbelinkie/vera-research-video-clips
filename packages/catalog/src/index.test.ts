@@ -13234,7 +13234,7 @@ describe("clip range revisions", () => {
         selection: { ...selection, exportEndMs: selection.exportEndMs + 500 },
         languageEvidence: clip.languageEvidence as ClipLanguageEvidenceV2,
       });
-    for (const state of ["queued", "processing"] as const) {
+    for (const state of ["queued", "processing", "failed"] as const) {
       await fixture.database.query(
         "UPDATE clip_candidates SET export_status = $2 WHERE id = $1",
         [clipId, state],
@@ -13251,6 +13251,58 @@ describe("clip range revisions", () => {
         range_revision: 1,
       });
     }
+  });
+
+  it("keeps editing a time-anchored comment after a range save moved the clip", async () => {
+    const { catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture();
+    const anchor = (clip.selection as { exportStartMs: number }).exportStartMs;
+    const comment = await catalog.createClipComment(
+      owner,
+      project.id,
+      clip.id,
+      {
+        idempotencyKey: "anchor-create",
+        body: "Anchored note.",
+        sourceTimeMs: anchor,
+      },
+    );
+    const revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
+      expectedVersion: clip.version,
+      ...rangeOver(tracks.french, 2, 2),
+    });
+    const range = revised.selection as {
+      exportStartMs: number;
+      exportEndMs: number;
+    };
+    expect(anchor < range.exportStartMs || anchor > range.exportEndMs).toBe(
+      true,
+    );
+    const edited = await catalog.updateClipComment(
+      owner,
+      project.id,
+      clip.id,
+      comment.id,
+      {
+        idempotencyKey: "anchor-edit",
+        expectedVersion: comment.version,
+        body: "Anchored note, typo fixed.",
+        sourceTimeMs: anchor,
+      },
+    );
+    expect(edited).toMatchObject({
+      body: "Anchored note, typo fixed.",
+      sourceTimeMs: anchor,
+    });
+    // A moved anchor is still checked against the current range.
+    await expect(
+      catalog.updateClipComment(owner, project.id, clip.id, comment.id, {
+        idempotencyKey: "anchor-move",
+        expectedVersion: edited.version,
+        body: "Moved.",
+        sourceTimeMs: anchor + 1,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_request" });
   });
 
   it("builds a new export from the range under the clip lock, not an earlier read", async () => {

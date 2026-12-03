@@ -4139,6 +4139,13 @@ export class SharedProjectCatalog {
           "This clip has an export in progress. Wait for it to finish before saving a new range.",
         );
       }
+      // Retrying a failed export copies the old range, so a save is refused
+      // until the failure is resolved (full retry semantics are deferred).
+      if (row.export_status === "failed") {
+        throw new CatalogConflictError(
+          "This clip has a failed export. Resolve it before saving a new range.",
+        );
+      }
       const current = mapClipCandidate(
         row,
         await this.loadClipTags(clipId),
@@ -4964,7 +4971,15 @@ export class SharedProjectCatalog {
         );
       }
       const range = await this.requireClipCommentRange(projectId, clipId);
-      if (parsed.sourceTimeMs !== null)
+      // An unchanged anchor stays valid after a range save moved the clip, so
+      // only a new or moved anchor is checked against the current range.
+      if (
+        parsed.sourceTimeMs !== null &&
+        parsed.sourceTimeMs !==
+          (row.source_time_ms === null || row.source_time_ms === undefined
+            ? undefined
+            : Number(row.source_time_ms))
+      )
         assertClipCommentSourceTime(parsed.sourceTimeMs, range);
       const nextSourceTime = Object.hasOwn(parsed, "sourceTimeMs")
         ? (parsed.sourceTimeMs ?? null)
