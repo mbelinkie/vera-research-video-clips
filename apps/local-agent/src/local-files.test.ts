@@ -486,6 +486,35 @@ describe("files registered by reference", () => {
     const cueClip = await cloudWrite("/items", excerpt);
     expect(cueClip.statusCode, cueClip.body).toBe(201);
     expect(cueClip.json()).toMatchObject({ content: excerpt.content });
+    const spoofedClip = await cloudWrite("/items", {
+      ...excerpt,
+      content: { ...excerpt.content, text: "Unrelated submitted excerpt" },
+    });
+    expect(spoofedClip.statusCode, spoofedClip.body).toBe(201);
+    const spoofed = LibraryItemSchema.parse(spoofedClip.json());
+    expect(spoofed.content).toEqual(excerpt.content);
+    const honest = LibraryItemSchema.parse(cueClip.json());
+    expect((await request("/items/" + honest.id, viewer)).json()).toEqual(
+      cueClip.json(),
+    );
+    // PATCH an independently honest clip; a correct CREATE cannot mask a
+    // missing canonicalization step at the update boundary.
+    const spoofedPatch = await cloud.inject({
+      method: "PATCH",
+      url: project + "/items/" + honest.id,
+      headers: auth(owner),
+      payload: {
+        expectedVersion: honest.version,
+        content: { ...excerpt.content, text: "Unrelated edited excerpt" },
+      },
+    });
+    expect(spoofedPatch.statusCode, spoofedPatch.body).toBe(200);
+    const edited = LibraryItemSchema.parse(spoofedPatch.json());
+    expect(edited).toMatchObject({
+      id: honest.id,
+      version: honest.version + 1,
+      content: excerpt.content,
+    });
     expect(
       (
         await agent.inject({
@@ -527,11 +556,12 @@ describe("files registered by reference", () => {
       true,
     );
     expect((await request("/items/" + clip.id, viewer)).json()).toEqual(clip);
-    expect(
-      (
-        await request("/items/" + cueClip.json<{ id: string }>().id, viewer)
-      ).json(),
-    ).toEqual(cueClip.json());
+    expect((await request("/items/" + honest.id, viewer)).json()).toEqual(
+      spoofedPatch.json(),
+    );
+    expect((await request("/items/" + spoofed.id, viewer)).json()).toEqual(
+      spoofedClip.json(),
+    );
     expect((await request(file + "/transcript", viewer)).json()).toEqual({
       transcript: speech.json(),
     });

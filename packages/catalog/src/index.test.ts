@@ -12465,8 +12465,15 @@ function compatibilityRequirementsForVersion(
 }
 
 describe("local video transcript excerpt authority", () => {
-  async function fixture() {
-    const { catalog } = await authorityCatalog();
+  async function fixture(
+    segments = [
+      { startMs: 17_000, endMs: 18_000, text: "Outside before" },
+      { startMs: 18_000, endMs: 19_000, text: "First  cue." },
+      { startMs: 20_000, endMs: 21_000, text: "Second cue!" },
+      { startMs: 21_000, endMs: 22_000, text: "Outside after" },
+    ],
+  ) {
+    const { database, catalog } = await authorityCatalog();
     const actor = authorityActor("local-excerpt");
     await catalog.registerUser(actor, "Local excerpt researcher");
     const project = await catalog.createProject(actor, {
@@ -12493,23 +12500,20 @@ describe("local video transcript excerpt authority", () => {
       new Uint8Array([1]),
       new Uint8Array([2]),
     );
-    await catalog.library.publishLocalVideoTranscript(
-      actor,
-      project.id,
-      source.id,
-      {
-        original,
-        language: "en",
-        model: "fixture",
-        timingPrecision: "cue",
-        segments: [
-          { startMs: 17_000, endMs: 18_000, text: "Outside before" },
-          { startMs: 18_000, endMs: 19_000, text: "First  cue." },
-          { startMs: 20_000, endMs: 21_000, text: "Second cue!" },
-          { startMs: 21_000, endMs: 22_000, text: "Outside after" },
-        ],
-      },
-    );
+    const publish = () =>
+      catalog.library.publishLocalVideoTranscript(
+        actor,
+        project.id,
+        source.id,
+        {
+          original,
+          language: "en",
+          model: "fixture",
+          timingPrecision: "cue",
+          segments,
+        },
+      );
+    await publish();
     const content = {
       title: "Keep this title",
       startMs: 17_000,
@@ -12543,7 +12547,78 @@ describe("local video transcript excerpt authority", () => {
         id,
         UpdateItemRequestSchema.parse(request),
       );
-    return { input, create, get, update };
+    const snapshot = async () => ({
+      items: (
+        await database.query(
+          "SELECT * FROM library_items WHERE project_id=$1 ORDER BY id",
+          [project.id],
+        )
+      ).rows,
+      topics: (
+        await database.query(
+          "SELECT * FROM library_item_topics WHERE project_id=$1 ORDER BY item_id, tag_id",
+          [project.id],
+        )
+      ).rows,
+      tags: (
+        await database.query(
+          "SELECT * FROM clip_tags WHERE project_id=$1 ORDER BY id",
+          [project.id],
+        )
+      ).rows,
+    });
+    // Only tests deliberately constructing inconsistent persisted evidence bypass
+    // the publication API (which otherwise refuses a mismatched original).
+    const replaceOriginal = (identity: typeof original) =>
+      database.query(
+        "UPDATE library_local_video_transcripts SET transcript=jsonb_set(transcript,'{original}',$3::jsonb) WHERE project_id=$1 AND source_id=$2",
+        [project.id, source.id, JSON.stringify(identity)],
+      );
+    const removeTranscript = () =>
+      database.query(
+        "DELETE FROM library_local_video_transcripts WHERE project_id=$1 AND source_id=$2",
+        [project.id, source.id],
+      );
+    return {
+      input,
+      create,
+      get,
+      update,
+      snapshot,
+      original,
+      replaceOriginal,
+      removeTranscript,
+      publish,
+    };
+  }
+
+  async function rejectedWrites(
+    f: Awaited<ReturnType<typeof fixture>>,
+    content: unknown,
+    message: string,
+    saved: Awaited<ReturnType<typeof f.create>>,
+  ) {
+    const before = await f.snapshot();
+    await expect(f.create({ ...f.input, content })).rejects.toThrow(message);
+    expect(await f.snapshot()).toEqual(before);
+    await expect(
+      f.update(saved.id, {
+        expectedVersion: saved.version,
+        content,
+        notes: "Must not persist",
+        topics: ["Must not persist"],
+      }),
+    ).rejects.toThrow(message);
+    expect(await f.get(saved.id)).toEqual(saved);
+    expect(await f.snapshot()).toEqual(before);
+  }
+
+  function manualRequest(f: Awaited<ReturnType<typeof fixture>>) {
+    return {
+      ...f.input,
+      idempotencyKey: randomUUID(),
+      content: { startMs: 1000, endMs: 2000, title: "Manual control" },
+    };
   }
 
   it("replaces spoofed text on create and preserves the original retry fingerprint", async () => {
@@ -12600,6 +12675,184 @@ describe("local video transcript excerpt authority", () => {
       topics: input.topics,
     });
     expect(await get(saved.id)).toEqual(edited);
+  });
+
+  it("rejects missing text, nonexact cue bounds, out-of-clip selections and out-of-duration clips without changing rows", async () => {
+    const f = await fixture();
+    const saved = await f.create(manualRequest(f));
+    const { content } = f.input;
+    const selection = content.transcriptSelection;
+    for (const invalid of [
+      { ...content, text: undefined },
+      { ...content, startMs: 18_001 },
+      { ...content, endMs: 20_999 },
+    ]) {
+      await rejectedWrites(
+        f,
+        invalid,
+        "Keep the transcript selection within the local video clip.",
+        saved,
+      );
+    }
+    for (const invalidSelection of [
+      { ...selection, startMs: 18_001 },
+      { ...selection, endMs: 20_999 },
+      { ...selection, startMs: 19_000, endMs: 20_000 },
+    ]) {
+      await rejectedWrites(
+        f,
+        { ...content, transcriptSelection: invalidSelection },
+        "The selection does not match the saved video transcript.",
+        saved,
+      );
+    }
+    await rejectedWrites(
+      f,
+      { ...content, endMs: 30_001 },
+      "Keep the clip within the original video duration.",
+      saved,
+    );
+    // A rejected create must not reserve its retry key or insert any item.
+    const accepted = await f.create(f.input);
+    expect(accepted.content).toEqual({
+      ...content,
+      text: "First  cue. Second cue!",
+    });
+    expect(await f.create(f.input)).toEqual(accepted);
+    expect((await f.snapshot()).items).toHaveLength(2);
+  });
+
+  it("requires a stored transcript with both original identity fields matching", async () => {
+    const f = await fixture();
+    const saved = await f.create(manualRequest(f));
+    const message = "The selection does not match the saved video transcript.";
+    await f.removeTranscript();
+    await rejectedWrites(f, f.input.content, message, saved);
+    await f.publish();
+    for (const different of [
+      { ...f.original, sha256: digest(new Uint8Array([4, 5, 6])) },
+      { ...f.original, byteSize: f.original.byteSize + 1 },
+    ]) {
+      await f.replaceOriginal(different);
+      await rejectedWrites(f, f.input.content, message, saved);
+    }
+    await f.replaceOriginal(f.original);
+    const accepted = await f.create(f.input);
+    expect(accepted.content).toEqual({
+      ...f.input.content,
+      text: "First  cue. Second cue!",
+    });
+  });
+
+  it("uses complete contained overlapping cues in stored order and requires both endpoints among them", async () => {
+    const f = await fixture([
+      { startMs: 16_000, endMs: 18_000, text: "Touch before" },
+      { startMs: 17_000, endMs: 20_000, text: "Cross before" },
+      { startMs: 18_000, endMs: 19_000, text: "First" },
+      { startMs: 18_000, endMs: 19_500, text: "Same start" },
+      { startMs: 19_000, endMs: 21_000, text: "Last" },
+      { startMs: 20_000, endMs: 22_000, text: "Cross after" },
+      { startMs: 21_000, endMs: 23_000, text: "Touch after" },
+    ]);
+    const saved = await f.create(manualRequest(f));
+    const { content } = f.input;
+    const selection = content.transcriptSelection;
+    // Each range has one endpoint supplied only by a crossing, excluded cue.
+    for (const invalidSelection of [
+      { ...selection, startMs: 17_000, endMs: 19_000 },
+      { ...selection, endMs: 20_000 },
+    ]) {
+      await rejectedWrites(
+        f,
+        { ...content, transcriptSelection: invalidSelection },
+        "The selection does not match the saved video transcript.",
+        saved,
+      );
+    }
+    const canonical = { ...content, text: "First Same start Last" };
+    const accepted = await f.create(f.input);
+    expect(accepted.content).toEqual(canonical);
+    const edited = await f.update(saved.id, {
+      expectedVersion: saved.version,
+      content,
+    });
+    expect(edited.content).toEqual(canonical);
+    expect(await f.get(edited.id)).toEqual(edited);
+  });
+
+  it("accepts the exact excerpt length cap but rejects separator overflow atomically", async () => {
+    const first = "a".repeat(49_999);
+    const second = "b".repeat(50_000);
+    const f = await fixture([
+      { startMs: 18_000, endMs: 19_000, text: first },
+      { startMs: 19_000, endMs: 20_000, text: second },
+      { startMs: 20_000, endMs: 21_000, text: "c" },
+    ]);
+    const saved = await f.create(manualRequest(f));
+    await rejectedWrites(
+      f,
+      f.input.content,
+      "The saved transcript excerpt is empty or too long.",
+      saved,
+    );
+    const withinCap = {
+      ...f.input.content,
+      transcriptSelection: {
+        ...f.input.content.transcriptSelection,
+        endMs: 20_000,
+      },
+    };
+    const canonical = { ...withinCap, text: first + " " + second };
+    expect(canonical.text).toHaveLength(100_000);
+    const accepted = await f.create({ ...f.input, content: withinCap });
+    expect(accepted.content).toEqual(canonical);
+    expect(await f.get(accepted.id)).toEqual(accepted);
+    const edited = await f.update(saved.id, {
+      expectedVersion: saved.version,
+      content: withinCap,
+    });
+    expect(edited.content).toEqual(canonical);
+  });
+
+  it("preserves canonical content across metadata edits and refuses stale content updates", async () => {
+    const f = await fixture();
+    const saved = await f.create(f.input);
+    const edited = await f.update(saved.id, {
+      expectedVersion: saved.version,
+      notes: "Changed note",
+      topics: ["Changed topic"],
+    });
+    expect(edited).toMatchObject({
+      content: saved.content,
+      version: saved.version + 1,
+      notes: "Changed note",
+      topics: ["Changed topic"],
+    });
+    const before = await f.snapshot();
+    await expect(
+      f.update(saved.id, {
+        expectedVersion: saved.version,
+        content: {
+          ...f.input.content,
+          transcriptSelection: {
+            ...f.input.content.transcriptSelection,
+            endMs: 19_000,
+          },
+        },
+        notes: "Stale note",
+        topics: ["Stale topic"],
+      }),
+    ).rejects.toThrow("Reload the updated item before saving edits.");
+    expect(await f.get(saved.id)).toEqual(edited);
+    expect(await f.snapshot()).toEqual(before);
+    expect(await f.create(f.input)).toEqual(edited);
+    await expect(
+      f.create({
+        ...f.input,
+        content: { ...f.input.content, text: "Changed retry" },
+      }),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    expect(await f.snapshot()).toEqual(before);
   });
 
   it("preserves ordinary matched selections and manual trims", async () => {
