@@ -1,15 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   copyFile,
-  mkdtemp,
   readFile,
   readdir,
-  realpath,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -27,6 +24,7 @@ import {
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createMediaTempDirectory } from "../../../tests/fixtures/media-temp-directory.ts";
 import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
 import bilingualFixture from "../../../tests/fixtures/transcripts/spanish-bilingual.json" with { type: "json" };
 
@@ -89,7 +87,7 @@ afterEach(async () => {
 });
 
 async function fakeCutter(clips: ClipCandidate[]) {
-  const root = await mkdtemp(join(await realpath(tmpdir()), "logged-cut-"));
+  const root = await createMediaTempDirectory("logged-cut-");
   tempRoots.push(root);
   const exportDirectory = join(root, "exports");
   const sources: string[] = [];
