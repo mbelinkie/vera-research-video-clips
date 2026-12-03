@@ -58,7 +58,7 @@ function sameStat(a: BigIntStats, b: BigIntStats) {
 }
 
 export async function openOriginal(location: FileLocation) {
-  const { root, filename, rootDevice, rootInode } = location;
+  const { root, filename, rootInode } = location;
   if (
     !isAbsolute(root) ||
     !filename ||
@@ -73,7 +73,6 @@ export async function openOriginal(location: FileLocation) {
     const stats = await lstat(root, { bigint: true });
     if (
       !stats.isDirectory() ||
-      String(stats.dev) !== rootDevice ||
       String(stats.ino) !== rootInode ||
       (await realpath(root)) !== root
     )
