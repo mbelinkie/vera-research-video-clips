@@ -1,4 +1,6 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { fstatSync, readSync } from "node:fs";
 import {
   mkdtemp,
   open,
@@ -11,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readImageExifOrientation } from "./image-exif-orientation.ts";
 import {
   probeReferenceImage,
@@ -23,6 +25,11 @@ import {
 } from "./local-file-video.ts";
 
 const execFileAsync = promisify(execFile);
+// Observe the actual subprocess and argv, never replace FFmpeg with a mock.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 const tools = {
   ffmpeg: process.env.FFMPEG_PATH ?? "ffmpeg",
   ffprobe: process.env.FFPROBE_PATH ?? "ffprobe",
@@ -51,6 +58,65 @@ async function collectPlayback(fd: number, startSeconds: number) {
     if (!stream.readableEnded) stream.destroy();
     await done.catch(() => {});
   }
+}
+
+async function bounded<T>(promise: Promise<T>, ms = 15_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Playback did not settle")),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Keep ownership of the test's own subprocess even if a regression causes
+// done to settle too early or never settle. Never kill any unrelated process.
+async function withPlaybackChild(
+  fd: number,
+  options: Parameters<typeof streamReferencePlayback>[2],
+  work: (
+    playback: ReturnType<typeof streamReferencePlayback>,
+    child: ReturnType<typeof spawn>,
+  ) => Promise<void>,
+  executable = tools.ffmpeg,
+) {
+  const playback = streamReferencePlayback(
+    fd,
+    { ...tools, ffmpeg: executable },
+    options,
+  );
+  const child = vi.mocked(spawn).mock.results.at(-1)?.value;
+  if (!child) throw new Error("Expected a real playback child");
+  const closed = new Promise<void>((resolve) =>
+    child.once("close", () => resolve()),
+  );
+  try {
+    await work(playback, child);
+  } finally {
+    playback.stream.destroy();
+    if (
+      child.pid !== undefined &&
+      child.exitCode === null &&
+      child.signalCode === null
+    )
+      child.kill("SIGKILL");
+    await bounded(closed);
+    await bounded(playback.done.catch(() => {}));
+  }
+}
+
+function expectReaped(child: ReturnType<typeof spawn>) {
+  expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+  expect(child.pid).toBeDefined();
+  expect(() => process.kill(child.pid!, 0)).toThrow(/ESRCH/);
 }
 
 // Walk actual top-level MP4 boxes rather than searching arbitrary payload bytes.
@@ -244,6 +310,311 @@ describe("full-length reference playback", () => {
     expect(streams).toHaveLength(1);
     expect(Math.abs(duration - 3)).toBeLessThanOrEqual(1);
   }, 120_000);
+
+  it.each(["abort", "destroy", "destroy with error"] as const)(
+    "reaps a real FFmpeg child after midstream %s without closing the caller's fd",
+    async (action) => {
+      const controller = new AbortController();
+      await withFile(original(), async (fd) => {
+        const before = fstatSync(fd);
+        const header = Buffer.alloc(16);
+        expect(readSync(fd, header, 0, header.length, 0)).toBe(header.length);
+        await withPlaybackChild(
+          fd,
+          { startSeconds: 0, signal: controller.signal },
+          async ({ stream, done }, child) => {
+            // Wait for real bytes, then stop reading so a full-length
+            // transcode cannot race to completion before cancellation.
+            await bounded(once(stream, "readable"));
+            const first = stream.read(8) as Buffer | null;
+            expect(first?.toString("ascii", 4)).toBe("ftyp");
+            expect(child.exitCode).toBeNull();
+            expect(child.signalCode).toBeNull();
+            const reason =
+              action === "abort"
+                ? /Playback canceled/
+                : action === "destroy"
+                  ? /Playback stream closed before completion/
+                  : /consumer failed/;
+            const rejected = expect(bounded(done)).rejects.toThrow(reason);
+            if (action === "abort") controller.abort();
+            else if (action === "destroy") stream.destroy();
+            else stream.destroy(new Error("consumer failed"));
+            await rejected;
+            expect(stream.destroyed).toBe(true);
+            expectReaped(child);
+          },
+        );
+        expect(fstatSync(fd)).toMatchObject({
+          ino: before.ino,
+          size: before.size,
+        });
+        const after = Buffer.alloc(header.length);
+        expect(readSync(fd, after, 0, after.length, 0)).toBe(after.length);
+        expect(after).toEqual(header);
+      });
+    },
+    40_000,
+  );
+
+  it("escalates to SIGKILL if a subprocess ignores SIGTERM", async () => {
+    // A real, deterministic child which installs its signal handler before
+    // emitting readiness. Real FFmpeg cancellation is exercised separately.
+    const executable = join(dir, "ignore-term.cjs");
+    await writeFile(
+      executable,
+      "#!/usr/bin/env node\nprocess.on('SIGTERM', () => {});\nprocess.stdout.write('ready');\nsetInterval(() => {}, 1000);\n",
+      { mode: 0o700 },
+    );
+    const controller = new AbortController();
+    await withFile(original(), (fd) =>
+      withPlaybackChild(
+        fd,
+        { startSeconds: 0, signal: controller.signal },
+        async ({ stream, done }, child) => {
+          await bounded(once(stream, "readable"));
+          expect(stream.read()?.toString()).toBe("ready");
+          const rejected = expect(bounded(done)).rejects.toThrow(
+            /Playback canceled/,
+          );
+          controller.abort();
+          await rejected;
+          expect(child.signalCode).toBe("SIGKILL");
+          expectReaped(child);
+        },
+        executable,
+      ),
+    );
+  }, 40_000);
+
+  it("does not treat a canceled child that exits zero as successful playback", async () => {
+    const executable = join(dir, "clean-term.cjs");
+    await writeFile(
+      executable,
+      "#!/usr/bin/env node\nprocess.on('SIGTERM', () => process.exit(0));\nprocess.stdout.write('ready');\nsetInterval(() => {}, 1000);\n",
+      { mode: 0o700 },
+    );
+    await withFile(original(), (fd) =>
+      withPlaybackChild(
+        fd,
+        { startSeconds: 0 },
+        async ({ stream, done }, child) => {
+          await bounded(once(stream, "readable"));
+          expect(stream.read()?.toString()).toBe("ready");
+          const rejected = expect(bounded(done)).rejects.toThrow(
+            /Playback stream closed before completion/,
+          );
+          stream.destroy();
+          await rejected;
+          expect(child.exitCode).toBe(0);
+          expectReaped(child);
+        },
+        executable,
+      ),
+    );
+  }, 40_000);
+
+  it("reports failure after partial output and drains diagnostics without exposing them", async () => {
+    const executable = join(dir, "partial-output.cjs");
+    await writeFile(
+      executable,
+      "#!/usr/bin/env node\nprocess.stdout.write('partial');\nprocess.stderr.write('private-source-metadata '.repeat(50000), () => { process.exitCode = 7; });\n",
+      { mode: 0o700 },
+    );
+    await withFile(original(), (fd) =>
+      withPlaybackChild(
+        fd,
+        { startSeconds: 0 },
+        async ({ stream, done }, child) => {
+          const chunks: Buffer[] = [];
+          stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+          await expect(bounded(done)).rejects.toThrow(
+            "Playback transcode failed (7): FFmpeg reported an error.",
+          );
+          expect(Buffer.concat(chunks).toString()).toBe("partial");
+          expect(child.exitCode).toBe(7);
+          expectReaped(child);
+        },
+        executable,
+      ),
+    );
+  }, 40_000);
+
+  it("rejects invalid offsets, bad executables and pre-aborted signals before spawn", async () => {
+    await withFile(original(), async (fd) => {
+      const calls = vi.mocked(spawn).mock.calls.length;
+      for (const startSeconds of [-1, NaN, Infinity, -Infinity, 1e21]) {
+        expect(() =>
+          streamReferencePlayback(fd, tools, { startSeconds }),
+        ).toThrow(/Invalid playback start time/);
+      }
+      for (const ffmpeg of ["", "  ", "ffmpeg\0invalid"]) {
+        expect(() =>
+          streamReferencePlayback(
+            fd,
+            { ...tools, ffmpeg },
+            { startSeconds: 0 },
+          ),
+        ).toThrow(/Media provider executable is invalid/);
+      }
+      expect(() =>
+        streamReferencePlayback(fd, tools, {
+          startSeconds: 0,
+          signal: AbortSignal.abort(),
+        }),
+      ).toThrow(/Playback canceled/);
+      expect(vi.mocked(spawn).mock.calls).toHaveLength(calls);
+      expect(fstatSync(fd).size).toBeGreaterThan(0);
+    });
+  });
+
+  it("rejects an unavailable executable and closes the stream", async () => {
+    await withFile(original(), (fd) =>
+      withPlaybackChild(
+        fd,
+        { startSeconds: 0 },
+        async ({ stream, done }, child) => {
+          await expect(bounded(done)).rejects.toThrow(
+            /Could not run the configured playback command/,
+          );
+          expect(stream.destroyed).toBe(true);
+          expect(child.pid).toBeUndefined();
+          expect(fstatSync(fd).size).toBeGreaterThan(0);
+        },
+        join(dir, "missing-executable"),
+      ),
+    );
+  }, 40_000);
+
+  it.each(["corrupt.mov", "audio-only.mov", "forbidden.avi"])(
+    "rejects %s without leaving a subprocess",
+    async (name) => {
+      const path = join(dir, name);
+      if (name === "corrupt.mov") {
+        await writeFile(path, "not media");
+      } else {
+        await execFileAsync(tools.ffmpeg, [
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          name === "audio-only.mov"
+            ? "sine=duration=1"
+            : "testsrc2=size=64x64:rate=10:duration=1",
+          ...(name === "audio-only.mov"
+            ? ["-c:a", "pcm_s16le"]
+            : ["-c:v", "mpeg4"]),
+          path,
+        ]);
+      }
+      if (name === "forbidden.avi") {
+        // Valid video in a container deliberately excluded by admission.
+        const { stdout } = await execFileAsync(tools.ffprobe, [
+          "-v",
+          "error",
+          "-show_entries",
+          "format=format_name:stream=codec_type",
+          "-of",
+          "json",
+          path,
+        ]);
+        expect(JSON.parse(stdout)).toMatchObject({
+          format: { format_name: "avi" },
+          streams: [{ codec_type: "video" }],
+        });
+      }
+      const before = (await readdir(dir)).sort();
+      await withFile(path, (fd) =>
+        withPlaybackChild(
+          fd,
+          { startSeconds: 0 },
+          async ({ stream, done }, child) => {
+            stream.resume();
+            await expect(bounded(done)).rejects.toThrow(
+              /Playback transcode failed/,
+            );
+            expectReaped(child);
+            expect(child.exitCode).not.toBe(0);
+            expect(fstatSync(fd).size).toBeGreaterThan(0);
+          },
+        ),
+      );
+      expect((await readdir(dir)).sort()).toEqual(before);
+    },
+    40_000,
+  );
+
+  it("uses only guarded descriptor input and a fragmented MP4 stdout destination", async () => {
+    const before = (await readdir(dir)).sort();
+    await withFile(original(), async (fd) => {
+      const sourceStat = fstatSync(fd);
+      const bytes = await collectPlayback(fd, 39);
+      expectFragmentedMp4(bytes, 1);
+      expect(vi.mocked(spawn).mock.lastCall).toEqual([
+        tools.ffmpeg,
+        [
+          "-nostdin",
+          "-v",
+          "error",
+          "-max_alloc",
+          "67108864",
+          "-protocol_whitelist",
+          "fd",
+          "-format_whitelist",
+          "mov,matroska,webm",
+          "-ss",
+          "39.000000",
+          "-i",
+          "fd:",
+          "-map",
+          "0:V:0",
+          "-map",
+          "0:a:0?",
+          "-map_metadata",
+          "-1",
+          "-map_chapters",
+          "-1",
+          "-vf",
+          expect.stringContaining("min(1280,iw)"),
+          "-c:v",
+          "libx264",
+          "-preset",
+          "veryfast",
+          "-pix_fmt",
+          "yuv420p",
+          "-crf",
+          "23",
+          "-maxrate",
+          "4M",
+          "-bufsize",
+          "8M",
+          "-force_key_frames",
+          "expr:gte(t,n_forced*2)",
+          "-c:a",
+          "aac",
+          "-movflags",
+          "frag_keyframe+empty_moov+default_base_moof",
+          "-f",
+          "mp4",
+          "pipe:1",
+        ],
+        {
+          shell: false,
+          stdio: [fd, "pipe", "pipe"],
+          env: {
+            PATH: "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+            LC_ALL: "C",
+          },
+        },
+      ]);
+      expect(fstatSync(fd)).toMatchObject({
+        ino: sourceStat.ino,
+        size: sourceStat.size,
+      });
+    });
+    expect((await readdir(dir)).sort()).toEqual(before);
+  }, 40_000);
 });
 
 function corruptPngExifCrc(valid: Buffer) {

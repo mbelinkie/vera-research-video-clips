@@ -397,7 +397,6 @@ export function streamReferencePlayback(
   child.stderr.on("data", (chunk: Buffer) => {
     stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
   });
-  child.stderr.on("error", () => {});
 
   let failure: Error | undefined;
   let exited = false;
@@ -411,11 +410,12 @@ export function streamReferencePlayback(
     if (closed) return;
     failure ??= reason;
     if (!exited && child.pid !== undefined && !killTimer) {
-      child.kill("SIGTERM");
+      // Arm escalation first: kill itself can synchronously emit an error.
       killTimer = setTimeout(() => {
         if (!exited && !closed) child.kill("SIGKILL");
       }, 2_000);
       killTimer.unref();
+      child.kill("SIGTERM");
     }
     if (!stream.destroyed) stream.destroy(failure);
   };
@@ -424,6 +424,9 @@ export function streamReferencePlayback(
   const done = new Promise<void>((resolve, reject) => {
     child.on("error", () => {
       terminate(new Error("Could not run the configured playback command."));
+    });
+    child.stderr.on("error", () => {
+      terminate(new Error("Could not read playback diagnostics."));
     });
     child.once("exit", () => {
       exited = true;
@@ -438,6 +441,11 @@ export function streamReferencePlayback(
       closed = true;
       clearKill();
       signal?.removeEventListener("abort", onAbort);
+      // Node's internal stdout close listener can emit child close before our
+      // stream close listener runs. Do not resolve a destroyed partial stream.
+      if (stream.destroyed && !stream.readableEnded && code === 0) {
+        failure ??= new Error("Playback stream closed before completion.");
+      }
       if (code !== 0 && !failure) {
         // Do not expose arbitrary source metadata or paths from FFmpeg stderr.
         const status = childSignal ?? String(code ?? "unknown");
