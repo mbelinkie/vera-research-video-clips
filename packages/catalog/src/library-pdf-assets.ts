@@ -1,0 +1,129 @@
+import { createHash } from "node:crypto";
+import { MaxPdfBytes } from "@research-video/contracts";
+import type { SqlDatabase } from "@research-video/db-cloud";
+import type { TranscriptObjectStore } from "@research-video/storage";
+import { CatalogNotFoundError } from "./catalog-errors.ts";
+
+type Session = Pick<SqlDatabase, "query">;
+type PdfAsset = { versionId: string; sha256: string; byteSize: number };
+
+class PdfUnavailable extends Error {
+  readonly statusCode = 503;
+  readonly code = "pdf_asset_unavailable";
+  constructor() {
+    super("The retained PDF asset could not be verified. Try again later.");
+  }
+}
+
+export const pdfDigest = (bytes: Uint8Array) =>
+  createHash("sha256").update(bytes).digest("hex");
+
+function assetPath(projectId: string, sourceId: string, page?: number) {
+  return `projects/${projectId.toLowerCase()}/library/pdfs/${sourceId.toLowerCase()}/${page ?? "document"}`;
+}
+
+export async function readPdfDocumentRow(
+  tx: Session,
+  projectId: string,
+  sourceId: string,
+  forUpdate = false,
+) {
+  const { rows } = await tx.query<PdfAsset & { pageCount: number }>(
+    `SELECT object_version_id AS "versionId", sha256, byte_size AS "byteSize", page_count AS "pageCount"
+     FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2${forUpdate ? " FOR UPDATE" : ""}`,
+    [projectId, sourceId],
+  );
+  if (!rows[0])
+    throw new CatalogNotFoundError("This source has no retained PDF.");
+  return rows[0];
+}
+
+export async function readPdfPageRow(
+  tx: Session,
+  projectId: string,
+  sourceId: string,
+  page: number,
+) {
+  const { rows } = await tx.query<PdfAsset>(
+    `SELECT object_version_id AS "versionId", sha256, byte_size AS "byteSize"
+     FROM library_pdf_pages WHERE project_id=$1 AND source_id=$2 AND page_number=$3`,
+    [projectId, sourceId, page],
+  );
+  return rows[0];
+}
+
+export async function readPdfAsset(
+  store: TranscriptObjectStore,
+  projectId: string,
+  sourceId: string,
+  ref: PdfAsset,
+  page?: number,
+) {
+  const key = `${assetPath(projectId, sourceId, page)}/${ref.sha256}`;
+  const contentType = page === undefined ? "application/pdf" : "image/png";
+  try {
+    const object = await store.getBounded(key, ref.versionId, ref.byteSize);
+    if (
+      !object ||
+      object.key !== key ||
+      object.versionId !== ref.versionId ||
+      object.contentType !== contentType ||
+      object.sha256 !== ref.sha256 ||
+      object.bytes.byteLength !== ref.byteSize ||
+      pdfDigest(object.bytes) !== ref.sha256
+    )
+      throw new PdfUnavailable();
+    return object;
+  } catch {
+    throw new PdfUnavailable();
+  }
+}
+
+export async function insertPdfAsset(
+  tx: Session,
+  store: TranscriptObjectStore,
+  projectId: string,
+  sourceId: string,
+  bytes: Uint8Array,
+  asset: { pageCount: number } | { page: number },
+) {
+  const page = "page" in asset ? asset.page : undefined;
+  const byteSize = bytes.byteLength;
+  if (byteSize < 1 || byteSize > MaxPdfBytes) throw new PdfUnavailable();
+  const sha256 = pdfDigest(bytes);
+  const key = `${assetPath(projectId, sourceId, page)}/${sha256}`;
+  const contentType = page === undefined ? "application/pdf" : "image/png";
+  const object = await store
+    .put({ key, bytes, contentType, sha256 })
+    .catch(() => {
+      throw new PdfUnavailable();
+    });
+  await readPdfAsset(
+    store,
+    projectId,
+    sourceId,
+    { versionId: object.versionId, sha256, byteSize },
+    page,
+  );
+
+  if ("page" in asset) {
+    await tx.query(
+      `INSERT INTO library_pdf_pages(project_id,source_id,page_number,object_version_id,sha256,byte_size)
+       VALUES($1,$2,$3,$4,$5,$6)`,
+      [projectId, sourceId, asset.page, object.versionId, sha256, byteSize],
+    );
+  } else {
+    await tx.query(
+      `INSERT INTO library_pdf_documents(project_id,source_id,page_count,object_version_id,sha256,byte_size)
+       VALUES($1,$2,$3,$4,$5,$6)`,
+      [
+        projectId,
+        sourceId,
+        asset.pageCount,
+        object.versionId,
+        sha256,
+        byteSize,
+      ],
+    );
+  }
+}

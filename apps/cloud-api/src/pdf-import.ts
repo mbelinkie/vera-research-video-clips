@@ -1,0 +1,279 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
+import {
+  CreateSourceRequestSchema,
+  MaxPdfBytes,
+  PdfFileImportSchema,
+  PdfPageNumberSchema,
+  PdfQuoteRequestSchema,
+  PdfUrlImportSchema,
+  type AuthenticatedActor,
+} from "@research-video/contracts";
+import {
+  renderPdfPage,
+  validatePdf,
+} from "@research-video/media/pdf-documents";
+import {
+  CaptureDenied,
+  NodePinnedTransport,
+  PublicEgressGuard,
+  SystemDnsResolver,
+} from "@research-video/providers/public-egress";
+import type { CloudApiDependencies } from "./app.ts";
+
+const base = "/api/projects/:projectId/pdfs";
+const ProjectParams = z.object({ projectId: z.uuid() });
+const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
+const PageParams = SourceParams.extend({
+  page: z
+    .string()
+    .regex(/^[1-9]\d*$/)
+    .transform(Number)
+    .pipe(PdfPageNumberSchema),
+});
+const metadataLimit = 8192;
+const multipartLimit = MaxPdfBytes + 2 * metadataLimit;
+
+class PdfRequestError extends Error {
+  readonly code = "pdf_request_failed";
+  constructor(
+    readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function createPublicPdfReader(
+  guard: Pick<PublicEgressGuard, "fetch"> = new PublicEgressGuard(
+    new SystemDnsResolver(),
+    new NodePinnedTransport(),
+    { maxRedirects: 5, maxResponseBytes: MaxPdfBytes },
+  ),
+) {
+  let active = 0;
+  return async (url: string) => {
+    if (active >= 2)
+      throw new PdfRequestError(
+        429,
+        "Other PDFs are downloading. Try again shortly.",
+      );
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    active++;
+    const fetch = guard
+      .fetch(url, "GET", controller.signal)
+      .finally(() => active--);
+    try {
+      const response = await Promise.race([
+        fetch,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new PdfRequestError(504, "The PDF download timed out."));
+            controller.abort();
+          }, 12_000);
+        }),
+      ]);
+      if (response.status !== 200)
+        throw new PdfRequestError(
+          422,
+          "The URL did not return an accessible PDF.",
+        );
+      return response.body;
+    } catch (error) {
+      if (error instanceof PdfRequestError) throw error;
+      if (error instanceof CaptureDenied)
+        throw new PdfRequestError(
+          error.code === "response_too_large" ? 413 : 400,
+          error.safeMessage,
+        );
+      throw new PdfRequestError(422, "The PDF could not be downloaded.");
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+async function readUpload(request: FastifyRequest) {
+  const invalid = () =>
+    new PdfRequestError(
+      400,
+      "Send one PDF and its JSON metadata as multipart form data.",
+    );
+  const type = request.headers["content-type"];
+  if (
+    !type?.startsWith("multipart/form-data;") ||
+    !Buffer.isBuffer(request.body)
+  )
+    throw invalid();
+  let form: FormData;
+  try {
+    form = await new Response(new Uint8Array(request.body), {
+      headers: { "content-type": type },
+    }).formData();
+  } catch {
+    throw invalid();
+  }
+  const metadata = form.get("metadata");
+  const pdf = form.get("pdf");
+  if (
+    [...form.keys()].length !== 2 ||
+    typeof metadata !== "string" ||
+    !pdf ||
+    typeof pdf === "string" ||
+    Buffer.byteLength(metadata) > metadataLimit
+  )
+    throw invalid();
+  if (pdf.size > MaxPdfBytes)
+    throw new PdfRequestError(413, "The PDF exceeds the 20 MiB limit.");
+  let fields: unknown;
+  try {
+    fields = JSON.parse(metadata);
+  } catch {
+    throw invalid();
+  }
+  return {
+    ...PdfFileImportSchema.parse(fields),
+    bytes: new Uint8Array(await pdf.arrayBuffer()),
+  };
+}
+
+export function registerPdfRoutes(
+  app: FastifyInstance,
+  { catalog, authenticate, publicPdfReader }: CloudApiDependencies,
+) {
+  const readPublicPdf = publicPdfReader ?? createPublicPdfReader();
+  const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
+  let inFlight = 0;
+  function finish(request: FastifyRequest) {
+    if (writes.delete(request)) inFlight--;
+  }
+  app.addContentTypeParser(
+    "multipart/form-data",
+    { parseAs: "buffer", bodyLimit: multipartLimit },
+    (_request, body, done) => done(null, body),
+  );
+  app.addHook("onRequest", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    if (request.method !== "POST") return;
+    const { projectId } = ProjectParams.parse(request.params);
+    const actor = await authenticate(request);
+    await catalog.authorizeSourceWrite(actor, projectId);
+    if (inFlight >= 2)
+      throw new PdfRequestError(
+        429,
+        "Other PDFs are being processed. Try again shortly.",
+      );
+    writes.set(request, actor);
+    inFlight++;
+  });
+  app.addHook("onResponse", async (request) => finish(request));
+  app.addHook("onRequestAbort", async (request) => finish(request));
+
+  function writer(request: FastifyRequest) {
+    const actor = writes.get(request);
+    if (!actor)
+      throw new PdfRequestError(400, "The PDF request was interrupted.");
+    return actor;
+  }
+
+  async function publish(
+    request: FastifyRequest,
+    {
+      title,
+      idempotencyKey,
+      bytes,
+      url,
+    }: {
+      title?: string;
+      idempotencyKey: string;
+      bytes: Uint8Array;
+      url?: string;
+    },
+  ) {
+    const { projectId } = ProjectParams.parse(request.params);
+    const actor = writer(request);
+    const pageCount = await validatePdf(bytes);
+    const source = CreateSourceRequestSchema.parse({
+      kind: "pdf",
+      idempotencyKey,
+      bibliography: {
+        ...(title ? { title: { value: title, state: "automatic" } } : {}),
+        ...(url ? { url: { value: url, state: "automatic" } } : {}),
+      },
+      details: { pageCount },
+    });
+    return catalog.library.publishPdf(
+      actor,
+      projectId,
+      source,
+      pageCount,
+      bytes,
+    );
+  }
+
+  app.post(
+    base + "/from-file",
+    { bodyLimit: multipartLimit },
+    async (request, reply) =>
+      reply.code(201).send(await publish(request, await readUpload(request))),
+  );
+
+  app.post(base + "/from-url", async (request, reply) => {
+    const { url, idempotencyKey } = PdfUrlImportSchema.parse(request.body);
+    const address = new URL(url);
+    if (address.username || address.password)
+      throw new PdfRequestError(
+        400,
+        "Use a public PDF URL without credentials.",
+      );
+    address.hash = "";
+    const bytes = await readPublicPdf(address.href);
+    return reply
+      .code(201)
+      .send(
+        await publish(request, { url: address.href, idempotencyKey, bytes }),
+      );
+  });
+
+  app.get(base + "/:sourceId/document", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const object = await catalog.library.getPdfDocument(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
+    return reply
+      .type(object.contentType)
+      .header("content-disposition", 'attachment; filename="document.pdf"')
+      .header("x-content-type-options", "nosniff")
+      .send(Buffer.from(object.bytes));
+  });
+
+  app.post(base + "/:sourceId/quotes", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const quote = await catalog.library.capturePdfQuote(
+      writer(request),
+      projectId,
+      sourceId,
+      PdfQuoteRequestSchema.parse(request.body),
+      renderPdfPage,
+    );
+    return reply.code(201).send(quote);
+  });
+
+  app.get(base + "/:sourceId/pages/:page/picture", async (request, reply) => {
+    const { projectId, sourceId, page } = PageParams.parse(request.params);
+    const object = await catalog.library.getPdfPagePicture(
+      await authenticate(request),
+      projectId,
+      sourceId,
+      page,
+    );
+    return reply
+      .type(object.contentType)
+      .header("etag", `"${object.sha256}"`)
+      .header("x-content-type-options", "nosniff")
+      .send(Buffer.from(object.bytes));
+  });
+}

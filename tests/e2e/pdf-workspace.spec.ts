@@ -1,0 +1,280 @@
+import { randomUUID } from "node:crypto";
+import { expect, test, type Locator } from "@playwright/test";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import {
+  authenticateDevBearer,
+  createCloudApi,
+} from "../../apps/cloud-api/src/app.ts";
+import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
+import {
+  firstPdfLine,
+  pdfFixture,
+  secondPdfLine,
+} from "../fixtures/pdf-document.ts";
+
+async function selectText(page: Locator) {
+  return page.evaluate((element) => {
+    const spans = [...element.querySelectorAll(".pdf-text-layer span")].filter(
+      (span) => span.firstChild?.nodeType === Node.TEXT_NODE,
+    );
+    const first = spans[0]?.firstChild;
+    const last = spans.at(-1)?.firstChild;
+    if (!first || !last) throw new Error("PDF text layer is empty.");
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(first, 0, last, last.textContent!.length);
+    return selection.toString();
+  });
+}
+
+async function highlightsCoverText(page: Locator) {
+  return page.evaluate((element) => {
+    let canvas = element.querySelector("canvas");
+    if (!canvas) {
+      const image = element.querySelector("img")!;
+      canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      canvas.getContext("2d")!.drawImage(image, 0, 0);
+    }
+    const context = canvas.getContext("2d")!;
+    return [...element.querySelectorAll<HTMLElement>(".pdf-highlight")].every(
+      ({ style }) => {
+        const pixels = context.getImageData(
+          Math.floor((parseFloat(style.left) / 100) * canvas.width),
+          Math.floor((parseFloat(style.top) / 100) * canvas.height),
+          Math.ceil((parseFloat(style.width) / 100) * canvas.width),
+          Math.ceil((parseFloat(style.height) / 100) * canvas.height),
+        ).data;
+        return pixels.some((value, index) => index % 4 === 0 && value < 80);
+      },
+    );
+  });
+}
+
+test("adds a file in Sources, logs an exact multiline selection at zoom, and reopens the retained page", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const database = await createMigratedCloudTestDatabase();
+  const cloud = createCloudApi({
+    catalog: new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    ),
+    authenticate: authenticateDevBearer,
+  });
+  const userId = randomUUID();
+  const authorization = `Bearer ${userId}|fixture:pdf-workspace`;
+  try {
+    const headers = { authorization };
+    expect(
+      (
+        await cloud.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers,
+          payload: { displayName: "PDF researcher" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    async function makeProject(name: string) {
+      const response = await cloud.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers,
+        payload: { name },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json<{ id: string }>().id;
+    }
+    const research = await makeProject("PDF research");
+    const secondProject = await makeProject("Other research");
+    const savedQuotes: unknown[] = [];
+    let pauseDocument = false;
+    let documentRequested = false;
+    let resumeDocument!: () => void;
+    const resume = new Promise<void>((resolve) => {
+      resumeDocument = resolve;
+    });
+    await page.route("**/cloud-api/api/**", async (route) => {
+      const request = route.request();
+      const target = new URL(request.url());
+      const url = target.pathname.slice("/cloud-api".length) + target.search;
+      if (url.endsWith("/document") && pauseDocument) {
+        documentRequested = true;
+        await resume;
+      }
+      const response = await cloud.inject({
+        method: request.method() as "GET" | "POST" | "PATCH" | "DELETE",
+        url,
+        headers: await request.allHeaders(),
+        ...(request.postDataBuffer()
+          ? { payload: request.postDataBuffer()! }
+          : {}),
+      });
+      if (url.endsWith("/quotes") && response.statusCode === 201)
+        savedQuotes.push(response.json());
+      await route.fulfill({
+        status: response.statusCode,
+        body: response.rawPayload,
+        ...(response.headers["content-type"]
+          ? { contentType: String(response.headers["content-type"]) }
+          : {}),
+      });
+    });
+
+    await page.goto("/");
+    await page.getByLabel("Development session credential").fill(authorization);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.getByLabel("Target project").selectOption(research);
+    await page
+      .getByLabel("Research sources")
+      .getByText("+ Add", { exact: true })
+      .click();
+    await page.getByRole("button", { name: "PDF", exact: true }).click();
+    await page.getByLabel("PDF file").setInputFiles({
+      name: "Public record.pdf",
+      mimeType: "application/pdf",
+      buffer: pdfFixture(),
+    });
+    await page.getByRole("button", { name: "Add PDF", exact: true }).click();
+
+    const workspace = page.getByLabel("PDF workspace");
+    const page1 = workspace.getByRole("group", { name: "PDF page 1" });
+    await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+      firstPdfLine,
+      { timeout: 30_000 },
+    );
+    await expect(page1.locator(".pdf-text-layer span").last()).toHaveText(
+      secondPdfLine,
+    );
+    expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
+    await expect(page1.locator(".pdf-highlight")).toHaveCount(2);
+    expect(await highlightsCoverText(page1)).toBe(true);
+    const bounds = await page1
+      .locator(".pdf-highlight")
+      .evaluateAll((marks) =>
+        marks.map((mark) => (mark as HTMLElement).style.top),
+      );
+    await page1.evaluate((element) => {
+      const start = element.querySelector(".pdf-text-layer span")!.firstChild!;
+      const end = element
+        .closest(".pdf-workspace")!
+        .querySelector("h3")!.firstChild!;
+      window.getSelection()!.setBaseAndExtent(start, 0, end, 3);
+    });
+    await expect(
+      workspace.getByRole("button", { name: "Log selected text" }),
+    ).toBeDisabled();
+    expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
+    await workspace.getByRole("button", { name: "Log selected text" }).click();
+    await workspace
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    expect(savedQuotes).toHaveLength(0);
+
+    await workspace.getByLabel("Zoom").selectOption("1.5");
+    await expect(page1).toBeVisible();
+    expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
+    await expect(page1.locator(".pdf-highlight")).toHaveCount(2);
+    const zoomed = await page1
+      .locator(".pdf-highlight")
+      .evaluateAll((marks) =>
+        marks.map((mark) => (mark as HTMLElement).style.top),
+      );
+    expect(parseFloat(zoomed[0]!)).toBeCloseTo(parseFloat(bounds[0]!), 1);
+    expect(parseFloat(zoomed[1]!)).toBeCloseTo(parseFloat(bounds[1]!), 1);
+
+    await workspace.getByRole("button", { name: "Log selected text" }).click();
+    const form = workspace.getByRole("form", { name: "Log PDF quote" });
+    await expect(form.locator("blockquote")).toHaveJSProperty(
+      "textContent",
+      `${firstPdfLine}\n${secondPdfLine}`,
+    );
+    await form.getByLabel("Topics").fill("Court records");
+    await form.getByLabel("Note").fill("Verify on page one.");
+    await form.getByRole("button", { name: "Save quote" }).click();
+    const preview = workspace.getByRole("img", {
+      name: "Saved picture of PDF page 1",
+    });
+    await expect(preview).toBeVisible();
+    await expect
+      .poll(() =>
+        preview.evaluate((image: HTMLImageElement) => image.naturalWidth),
+      )
+      .toBeGreaterThan(2000);
+    await expect(
+      workspace.locator(".pdf-saved-page .pdf-highlight"),
+    ).toHaveCount(2);
+    expect(
+      await highlightsCoverText(workspace.locator(".pdf-saved-page")),
+    ).toBe(true);
+    expect(savedQuotes).toMatchObject([
+      {
+        content: {
+          text: `${firstPdfLine}\n${secondPdfLine}`,
+          highlight: { page: 1 },
+          location: "p. 1",
+        },
+        topics: ["Court records"],
+        notes: "Verify on page one.",
+      },
+    ]);
+
+    await workspace.getByRole("button", { name: "Back to PDF" }).click();
+    await workspace.getByRole("button", { name: "Next page" }).click();
+    const rotated = workspace.getByRole("group", { name: "PDF page 2" });
+    await expect(rotated).toBeVisible();
+    expect(await selectText(rotated)).toBe("Rotated finding.");
+    await expect(rotated.locator(".pdf-highlight")).toHaveCount(1);
+    const geometry = await rotated
+      .locator(".pdf-highlight")
+      .evaluate((mark) => {
+        const style = (mark as HTMLElement).style;
+        return {
+          left: parseFloat(style.left),
+          top: parseFloat(style.top),
+          width: parseFloat(style.width),
+          height: parseFloat(style.height),
+        };
+      });
+    expect(geometry.left).toBeGreaterThan(74);
+    expect(geometry.left).toBeLessThan(81);
+    expect(geometry.top).toBeCloseTo((100 * 20) / 240, 0);
+    expect(geometry.height).toBeGreaterThan(geometry.width);
+    expect(await highlightsCoverText(rotated)).toBe(true);
+    await workspace.getByLabel("PDF page", { exact: true }).selectOption("3");
+    await expect(
+      workspace.getByText("This page has no selectable text."),
+    ).toBeVisible();
+    await expect(
+      workspace.getByRole("button", { name: "Log selected text" }),
+    ).toBeDisabled();
+    await workspace
+      .getByRole("button", { name: /The record includes the first finding/ })
+      .click();
+    await expect(preview).toBeVisible();
+
+    await page.getByLabel("Target project").selectOption(secondProject);
+    await expect(workspace).toHaveCount(0);
+    await page.getByLabel("Target project").selectOption(research);
+    pauseDocument = true;
+    try {
+      await page
+        .getByRole("button", { name: "Public record.pdf", exact: true })
+        .click();
+      await expect.poll(() => documentRequested).toBe(true);
+      await page.getByLabel("Target project").selectOption(secondProject);
+      await expect(workspace).toHaveCount(0);
+    } finally {
+      resumeDocument();
+    }
+    await expect(
+      page.getByRole("button", { name: "Public record.pdf", exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await cloud.close();
+    await database.close();
+  }
+});

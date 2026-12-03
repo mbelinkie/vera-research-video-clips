@@ -222,19 +222,19 @@ export const DesktopStatusSchema = z
   })
   .strict();
 
-const MaxDesktopResearchImageBytes = 24 * 1024 * 1024;
-const DesktopResearchImageBytes = z
+const MaxDesktopResearchAssetBytes = 24 * 1024 * 1024;
+const DesktopResearchAssetBytes = z
   .instanceof(Uint8Array)
   .refine(
     (bytes) =>
-      bytes.byteLength > 0 && bytes.byteLength <= MaxDesktopResearchImageBytes,
+      bytes.byteLength > 0 && bytes.byteLength <= MaxDesktopResearchAssetBytes,
   );
 
 const desktopProjectPath = /^\/api\/projects\/[a-f0-9-]{36}\//iu;
-const desktopImageUploadPath =
-  /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
+const desktopAssetUploadPath =
+  /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}|pdfs\/from-file)$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail)$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pdfs\/[a-f0-9-]{36}\/pages\/[1-9][0-9]{0,3}\/picture)$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
@@ -246,6 +246,12 @@ export function isDesktopResearchImageRead(path: string) {
 
 export function isDesktopAudioPlaybackPath(path: string) {
   return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/playback$/iu.test(
+    path,
+  );
+}
+
+export function isDesktopPdfDocumentPath(path: string) {
+  return /^\/api\/projects\/[a-f0-9-]{36}\/pdfs\/[a-f0-9-]{36}\/document$/iu.test(
     path,
   );
 }
@@ -301,13 +307,13 @@ export const DesktopApiRequestSchema = z
         request.contentType?.startsWith("multipart/"))
     ) {
       if (
-        !DesktopResearchImageBytes.safeParse(request.bytes).success ||
+        !DesktopResearchAssetBytes.safeParse(request.bytes).success ||
         request.body !== undefined ||
         !request.contentType?.startsWith("multipart/") ||
         request.target !== "cloud" ||
         request.method !== "POST" ||
         !desktopProjectPath.test(request.path) ||
-        !desktopImageUploadPath.test(
+        !desktopAssetUploadPath.test(
           request.path.replace(desktopProjectPath, ""),
         )
       )
@@ -315,7 +321,7 @@ export const DesktopApiRequestSchema = z
           code: "custom",
           path: ["bytes"],
           message:
-            "Desktop multipart uploads are limited to Research pictures.",
+            "Desktop multipart uploads are limited to Research pictures and PDFs.",
         });
     }
     let canonical: URL;
@@ -356,7 +362,7 @@ export const DesktopApiResponseSchema = z
     if (
       bytes &&
       !AudioMimeSchema.safeParse(contentType).success &&
-      !DesktopResearchImageBytes.safeParse(bytes).success
+      !DesktopResearchAssetBytes.safeParse(bytes).success
     ) {
       context.addIssue({
         code: "custom",

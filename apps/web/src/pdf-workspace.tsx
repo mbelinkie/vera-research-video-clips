@@ -1,0 +1,539 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import {
+  getDocument,
+  PDFWorker,
+  VerbosityLevel,
+  type PDFDocumentProxy,
+} from "pdfjs-dist";
+import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import {
+  LibraryItemSchema,
+  PdfQuoteRequestSchema,
+  type LibraryItem,
+  type LibrarySource,
+  type PdfQuoteRequest,
+} from "@research-video/contracts";
+import { PdfHighlights, PdfPage } from "./pdf-page.tsx";
+import {
+  researchError,
+  useResearchMutation,
+  useResearchRead,
+} from "./research-catalog.tsx";
+import {
+  jsonWrite,
+  listItems,
+  projectPath,
+  readResearch,
+  researchPageSize,
+  verifyItem,
+  type ResearchRequest,
+} from "./research-library-data.ts";
+
+const assetPaths = import.meta.glob<string>(
+  [
+    "../../../node_modules/pdfjs-dist/cmaps/*.bcmap",
+    "../../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}",
+    "../../../node_modules/pdfjs-dist/wasm/{jbig2,openjpeg,qcms_bg}.wasm",
+  ],
+  { query: "?url&inline", import: "default" },
+);
+const assets = new Map(
+  Object.entries(assetPaths).map(([path, load]) => [
+    path.split("/").at(-1),
+    load,
+  ]),
+);
+
+class BundledPdfData {
+  async fetch({ filename }: { filename: string }) {
+    const load = assets.get(filename);
+    if (!load) throw new Error("Unknown PDF renderer asset.");
+    // The desktop renderer's rvc: scheme cannot use fetch. Load each
+    // packaged binary as a module only when PDF.js requests it.
+    const data = await load();
+    return Uint8Array.from(atob(data.slice(data.indexOf(",") + 1)), (byte) =>
+      byte.charCodeAt(0),
+    );
+  }
+}
+
+type Quote = Extract<LibraryItem, { kind: "quote" }>;
+
+async function readAsset(
+  request: ResearchRequest,
+  path: string,
+  mime: string,
+  signal: AbortSignal,
+) {
+  const response = await request(path, { signal });
+  if (
+    !response.ok ||
+    response.headers.get("content-type")?.split(";")[0] !== mime
+  ) {
+    const body = await response.json().catch(() => undefined);
+    throw new Error(
+      typeof body?.error?.message === "string"
+        ? body.error.message
+        : "This PDF asset is unavailable.",
+    );
+  }
+  return response;
+}
+
+export function PdfWorkspace({
+  request,
+  source,
+  canWrite,
+  onLogged,
+  onEdit,
+  refresh,
+  recentQuote,
+}: {
+  request: ResearchRequest;
+  source: LibrarySource;
+  canWrite: boolean;
+  refresh: number;
+  recentQuote: Quote | undefined;
+  onLogged(): void;
+  onEdit(quote: Quote): void;
+}) {
+  const { projectId, id: sourceId } = source;
+  const base = `${projectPath(projectId)}/pdfs/${sourceId}`;
+  const [view, setView] = useState<{
+    pdf?: PDFDocumentProxy;
+    error?: string;
+  }>();
+  const [retry, setRetry] = useState(0);
+  const [page, setPage] = useState(1);
+  const [zoom, setZoom] = useState(1);
+  const [selected, setSelected] = useState<PdfQuoteRequest["content"]>();
+  const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
+  const [saved, setSaved] = useState<Quote>();
+  const [quotePage, setQuotePage] = useState(0);
+
+  useEffect(() => {
+    if (recentQuote) setSaved(recentQuote);
+  }, [recentQuote]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let loading: ReturnType<typeof getDocument> | undefined;
+    let port: Worker | undefined;
+    let worker: PDFWorker | undefined;
+    let loaded = false;
+    function releaseWorker() {
+      worker?.destroy();
+      port?.terminate();
+    }
+    setView(undefined);
+    async function load() {
+      const response = await readAsset(
+        request,
+        `${base}/document`,
+        "application/pdf",
+        controller.signal,
+      );
+      const data = await response.arrayBuffer();
+      if (controller.signal.aborted) return;
+      // Pass a dedicated worker directly so PDF.js does not wrap the custom
+      // desktop scheme's same-origin script in a blob URL.
+      const documentPort = new Worker(pdfWorker, { type: "module" });
+      port = documentPort;
+      const workerError = new Promise<never>((_, reject) => {
+        documentPort.addEventListener(
+          "error",
+          () => reject(new Error("The PDF worker could not start.")),
+          {
+            once: true,
+            signal: controller.signal,
+          },
+        );
+      });
+      worker = PDFWorker.create({ port });
+      loading = getDocument({
+        data,
+        worker,
+        BinaryDataFactory: BundledPdfData,
+        useWorkerFetch: false,
+        disableWorkerRendering: true,
+        useSystemFonts: false,
+        maxImageSize: 16_000_000,
+        canvasMaxAreaInBytes: 64_000_000,
+        stopAtErrors: true,
+        verbosity: VerbosityLevel.ERRORS,
+      });
+      const pdf = await Promise.race([loading.promise, workerError]);
+      loaded = true;
+      if (!controller.signal.aborted) setView({ pdf });
+    }
+    void load().catch((error: unknown) => {
+      releaseWorker();
+      if (!controller.signal.aborted)
+        setView({
+          error: researchError(error, "This PDF could not be opened."),
+        });
+    });
+    return () => {
+      controller.abort();
+      if (loaded && loading)
+        void loading
+          .destroy()
+          .catch(() => {})
+          .finally(releaseWorker);
+      else releaseWorker();
+    };
+  }, [base, request, retry]);
+
+  const loadQuotes = useCallback(
+    (signal: AbortSignal) =>
+      listItems(
+        request,
+        projectId,
+        new URLSearchParams({
+          kind: "quote",
+          sourceId,
+          limit: String(researchPageSize),
+          offset: String(quotePage * researchPageSize),
+        }),
+        signal,
+      ),
+    [request, projectId, sourceId, quotePage],
+  );
+  const quotes = useResearchRead(loadQuotes, true, refresh);
+  const previewPage = saved?.content.highlight?.page;
+  const pdf = view?.pdf;
+
+  function openPage(next: number) {
+    setPage(next);
+    setSelected(undefined);
+    setSaved(undefined);
+  }
+
+  return (
+    <div className="research-detail pdf-workspace" aria-label="PDF workspace">
+      {view?.error && (
+        <p role="alert">
+          {view.error}{" "}
+          <button type="button" onClick={() => setRetry((value) => value + 1)}>
+            Retry
+          </button>
+        </p>
+      )}
+      {!view && <p role="status">Opening PDF…</p>}
+      {saved && previewPage ? (
+        <SavedPdfPage
+          key={saved.id}
+          request={request}
+          path={`${base}/pages/${previewPage}/picture`}
+          quote={saved}
+        />
+      ) : (
+        pdf && (
+          <>
+            <div className="research-toolbar" aria-label="PDF page controls">
+              <button
+                type="button"
+                disabled={page <= 1 || Boolean(pending)}
+                onClick={() => openPage(page - 1)}
+              >
+                Previous page
+              </button>
+              <label>
+                Page{" "}
+                <select
+                  aria-label="PDF page"
+                  value={page}
+                  disabled={Boolean(pending)}
+                  onChange={(event) => openPage(Number(event.target.value))}
+                >
+                  {Array.from({ length: pdf.numPages }, (_, index) => (
+                    <option key={index + 1} value={index + 1}>
+                      {index + 1}
+                    </option>
+                  ))}
+                </select>{" "}
+                of {pdf.numPages}
+              </label>
+              <button
+                type="button"
+                disabled={page >= pdf.numPages || Boolean(pending)}
+                onClick={() => openPage(page + 1)}
+              >
+                Next page
+              </button>
+              <label>
+                Zoom{" "}
+                <select
+                  value={zoom}
+                  onChange={(event) => {
+                    setSelected(undefined);
+                    setZoom(Number(event.target.value));
+                  }}
+                >
+                  <option value={0.75}>75%</option>
+                  <option value={1}>100%</option>
+                  <option value={1.25}>125%</option>
+                  <option value={1.5}>150%</option>
+                  <option value={2}>200%</option>
+                </select>
+              </label>
+              {canWrite && (
+                <button
+                  type="button"
+                  disabled={!selected || Boolean(pending)}
+                  onClick={() => setPending(selected)}
+                >
+                  Log selected text
+                </button>
+              )}
+            </div>
+            <PdfPage
+              key={`${page}:${zoom}`}
+              pdf={pdf}
+              page={page}
+              zoom={zoom}
+              highlight={(pending ?? selected)?.highlight}
+              {...(canWrite && !pending ? { onSelection: setSelected } : {})}
+            />
+          </>
+        )
+      )}
+      {pending && canWrite && (
+        <PdfQuoteForm
+          request={request}
+          path={`${base}/quotes`}
+          source={source}
+          selection={pending}
+          onClose={() => {
+            setPending(undefined);
+            setSelected(undefined);
+          }}
+          onSaved={(quote) => {
+            setPending(undefined);
+            setSelected(undefined);
+            setSaved(quote);
+            setQuotePage(0);
+            onLogged();
+          }}
+        />
+      )}
+      <section className="research-quotes" aria-label="Saved PDF quotes">
+        <div className="research-toolbar">
+          <h3>Saved quotes</h3>
+          {saved && (
+            <button type="button" onClick={() => openPage(previewPage ?? page)}>
+              Back to PDF
+            </button>
+          )}
+          {canWrite && saved && (
+            <button type="button" onClick={() => onEdit(saved)}>
+              Edit selected quote
+            </button>
+          )}
+        </div>
+        {quotes.error && <p role="alert">{quotes.error}</p>}
+        {quotes.data?.length === 0 && <p>No saved quotes.</p>}
+        <ul>
+          {quotes.data?.map(
+            (item) =>
+              item.kind === "quote" && (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    disabled={Boolean(pending)}
+                    aria-pressed={saved?.id === item.id}
+                    onClick={() => {
+                      setSaved(item);
+                      setSelected(undefined);
+                    }}
+                  >
+                    {item.content.text}
+                    {item.content.location && (
+                      <small>{item.content.location}</small>
+                    )}
+                  </button>
+                </li>
+              ),
+          )}
+        </ul>
+        {(quotePage > 0 || quotes.data?.length === researchPageSize) && (
+          <div className="research-toolbar">
+            <button
+              type="button"
+              disabled={!quotePage}
+              onClick={() => setQuotePage(quotePage - 1)}
+            >
+              Previous quotes
+            </button>
+            <button
+              type="button"
+              disabled={
+                quotes.data?.length !== researchPageSize || quotePage >= 3333
+              }
+              onClick={() => setQuotePage(quotePage + 1)}
+            >
+              More quotes
+            </button>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SavedPdfPage({
+  request,
+  path,
+  quote,
+}: {
+  request: ResearchRequest;
+  path: string;
+  quote: Quote;
+}) {
+  const [url, setUrl] = useState<string>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    void readAsset(request, path, "image/png", controller.signal)
+      .then((response) => response.blob())
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      })
+      .catch((caught: unknown) => {
+        if (!controller.signal.aborted)
+          setError(
+            researchError(caught, "The saved page could not be displayed."),
+          );
+      });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path, request]);
+  if (error) return <p role="alert">{error}</p>;
+  if (!url) return <p role="status">Loading the saved page…</p>;
+
+  return (
+    <div className="pdf-page pdf-saved-page">
+      <img
+        src={url}
+        alt={`Saved picture of PDF page ${quote.content.highlight?.page}`}
+      />
+      <PdfHighlights highlight={quote.content.highlight} />
+    </div>
+  );
+}
+
+function PdfQuoteForm({
+  request,
+  path,
+  source,
+  selection,
+  onClose,
+  onSaved,
+}: {
+  request: ResearchRequest;
+  path: string;
+  source: LibrarySource;
+  selection: PdfQuoteRequest["content"];
+  onClose(): void;
+  onSaved(quote: Quote): void;
+}) {
+  const [key, setKey] = useState(() => crypto.randomUUID());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const write = useResearchMutation();
+  const speakerInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    speakerInput.current?.focus();
+  }, []);
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (write.current) return;
+    const fields = new FormData(event.currentTarget);
+    const speaker = String(fields.get("speaker")).trim();
+    const speakerTitle = String(fields.get("speakerTitle")).trim();
+    const body = PdfQuoteRequestSchema.safeParse({
+      idempotencyKey: key,
+      content: {
+        ...selection,
+        ...(speaker ? { speaker } : {}),
+        ...(speakerTitle ? { speakerTitle } : {}),
+      },
+      notes: fields.get("notes"),
+      topics: String(fields.get("topics"))
+        .split(",")
+        .map((topic) => topic.trim())
+        .filter(Boolean),
+    });
+    if (!body.success) {
+      setError(body.error.issues[0]?.message ?? "Check the quote fields.");
+      return;
+    }
+    const controller = new AbortController();
+    write.current = controller;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const item = verifyItem(
+        await readResearch(request, path, LibraryItemSchema, {
+          ...jsonWrite("POST", body.data),
+          signal: controller.signal,
+        }),
+        source.projectId,
+        source.id,
+      );
+      if (item.kind !== "quote")
+        throw new Error("The server did not return a quote.");
+      if (!controller.signal.aborted) onSaved(item);
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setError(researchError(caught, "The PDF quote could not be saved."));
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+      write.current = null;
+    }
+  }
+  return (
+    <form
+      className="research-quote-form pdf-quote-form"
+      aria-label="Log PDF quote"
+      onChange={() => setKey(crypto.randomUUID())}
+      onSubmit={(event) => void save(event)}
+    >
+      <blockquote>{selection.text}</blockquote>
+      <p>Page {selection.highlight.page}</p>
+      <fieldset disabled={busy}>
+        <label>
+          Speaker name{" "}
+          <input ref={speakerInput} name="speaker" maxLength={300} />
+        </label>
+        <label>
+          Speaker title <input name="speakerTitle" maxLength={300} />
+        </label>
+        <label>
+          Topics <input name="topics" placeholder="Comma-separated Topics" />
+        </label>
+        <label>
+          Note <textarea name="notes" maxLength={20_000} />
+        </label>
+        <div className="research-toolbar">
+          <button type="submit">{busy ? "Saving…" : "Save quote"}</button>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </fieldset>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}

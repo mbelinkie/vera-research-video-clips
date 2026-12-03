@@ -1,0 +1,59 @@
+import { Worker } from "node:worker_threads";
+import { MaxPdfBytes } from "@research-video/contracts";
+
+export class InvalidPdf extends Error {
+  readonly code = "invalid_pdf";
+  readonly statusCode = 422;
+}
+
+type PdfResult = { pageCount: number } | { picture: Uint8Array };
+
+async function processPdf(
+  bytes: Uint8Array,
+  page?: number,
+): Promise<PdfResult> {
+  if (
+    bytes.byteLength > MaxPdfBytes ||
+    Buffer.from(bytes.subarray(0, 5)).toString("ascii") !== "%PDF-"
+  )
+    throw new InvalidPdf("Choose a PDF file up to 20 MiB.");
+
+  // PDF.js uses a fake worker in Node. Keep untrusted parsing and rendering
+  // off the API event loop and terminate work that exceeds its deadline.
+  const copy = Uint8Array.from(bytes);
+  const worker = new Worker(new URL("./pdf-worker.mjs", import.meta.url), {
+    workerData: { bytes: copy, page },
+    transferList: [copy.buffer],
+    execArgv: [],
+    resourceLimits: { maxOldGenerationSizeMb: 256 },
+  });
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<PdfResult>((resolve, reject) => {
+      const fail = () =>
+        reject(new InvalidPdf("This PDF could not be processed."));
+      deadline = setTimeout(fail, 15_000);
+      worker.once("message", (result: PdfResult | { error: string }) => {
+        if ("error" in result) reject(new InvalidPdf(result.error));
+        else resolve(result);
+      });
+      worker.once("error", fail);
+      worker.once("exit", fail);
+    });
+  } finally {
+    clearTimeout(deadline);
+    await worker.terminate();
+  }
+}
+
+export async function validatePdf(bytes: Uint8Array) {
+  const result = await processPdf(bytes);
+  if (!("pageCount" in result)) throw new Error("Missing PDF page count.");
+  return result.pageCount;
+}
+
+export async function renderPdfPage(bytes: Uint8Array, page: number) {
+  const result = await processPdf(bytes, page);
+  if (!("picture" in result)) throw new Error("Missing PDF page picture.");
+  return result.picture;
+}
