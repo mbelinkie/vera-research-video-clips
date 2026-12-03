@@ -101,7 +101,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         !options.trustedProxyPeers.includes(request.ip)
       )
         throw forbidden();
-      if (request.url.startsWith("/api/") || request.url === "/auth/logout") {
+      if (
+        request.url.startsWith("/api/") ||
+        request.routeOptions.url === "/auth/logout"
+      ) {
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
           if (
             typeof request.headers.origin !== "string" ||
