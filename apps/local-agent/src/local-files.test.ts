@@ -22,6 +22,7 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  MaxSpeechWavBytes,
   type LibrarySource,
 } from "@research-video/contracts";
 import {
@@ -29,6 +30,7 @@ import {
   openLocalDatabase,
   runLocalMigrations,
 } from "@research-video/db-local";
+import { SpawnMediaCommandRunner } from "@research-video/media";
 import { probeReferenceVideo } from "@research-video/media/local-file-video";
 import { monoPcmWave } from "@research-video/providers/library-audio-media";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
@@ -620,6 +622,69 @@ describe("files registered by reference", () => {
       error: { message: expect.stringContaining("up to 30 minutes") },
     });
   }, 90_000);
+
+  it("reports the speech extraction size limit without starting transcription", async () => {
+    const path = join(root, "Oversize speech output.mp4");
+    await writeFile(
+      path,
+      Buffer.concat([
+        await readFile(video),
+        Buffer.from("oversized-speech-route fixture"),
+      ]),
+    );
+    const source = await register(path);
+    expect(source.kind).toBe("local_video");
+    const file = `/local-files/${source.id}`;
+    const before = await request(file + "/transcript");
+    expect(before.statusCode, before.body).toBe(200);
+    expect(before.json()).toEqual({ transcript: null });
+    const callsBefore = transcribe.mock.calls.length;
+    const writesBefore = writes.length;
+
+    // Stub only FFmpeg's output, not the extractor or its error mapping.
+    // A sparse file crosses the speech cap without allocating a large buffer.
+    const run = vi
+      .spyOn(SpawnMediaCommandRunner.prototype, "run")
+      .mockImplementation(async (_executable, args) => {
+        const output = args.at(-1)!;
+        expect(output.endsWith("/speech.wav")).toBe(true);
+        const out = await open(output, "wx");
+        try {
+          await out.truncate(MaxSpeechWavBytes + 1);
+        } finally {
+          await out.close();
+        }
+        return { stdout: "", stderr: "" };
+      });
+    try {
+      const response = await agent.inject({
+        method: "POST",
+        url: project + file + "/transcript",
+        headers: desktopHeaders(),
+      });
+      expect(run).toHaveBeenCalledTimes(1);
+      const [executable, args, options] = run.mock.calls[0]!;
+      expect(executable).toBe(tools.ffmpeg);
+      expect(args).toEqual(
+        expect.arrayContaining(["-i", "fd:", "-c:a", "pcm_s16le"]),
+      );
+      expect(options?.inputFd).toEqual(expect.any(Number));
+      expect(response.statusCode, response.body).toBe(422);
+      expect(response.json()).toMatchObject({
+        error: {
+          message:
+            "The extracted speech audio is too large to transcribe. Use a recording of 30 minutes or less.",
+        },
+      });
+      expect(transcribe.mock.calls.length).toBe(callsBefore);
+      expect(writes.slice(writesBefore)).toEqual([]);
+      const after = await request(file + "/transcript");
+      expect(after.statusCode, after.body).toBe(200);
+      expect(after.json()).toEqual({ transcript: null });
+    } finally {
+      run.mockRestore();
+    }
+  }, 30_000);
 
   it("refuses symlinks, hardlinks, root substitution and stale locator updates", async () => {
     const aliases = join(scratch, "aliases");
