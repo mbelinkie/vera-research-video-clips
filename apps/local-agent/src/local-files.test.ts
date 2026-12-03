@@ -677,6 +677,14 @@ describe("files registered by reference", () => {
     expect(locations.get(key)?.revision).toBe(2);
     expect(locations.get({ ...key, userId: viewer })).toBeUndefined();
   });
+  it("refuses a real video disguised as an audio original before publishing", async () => {
+    const disguised = join(root, "Not audio.m4a");
+    await copyFile(video, disguised);
+    const before = writes.length;
+    expect((await choose(disguised)).statusCode).toBe(422);
+    expect(writes).toHaveLength(before);
+  });
+
   it("registers a WAV over the upload limit and shares only bounded audio derivatives", async () => {
     const large = join(root, "Five minute audio.wav");
     await execFileAsync(tools.ffmpeg, [

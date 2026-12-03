@@ -250,6 +250,34 @@ it("does not open a descriptor after cancellation", async () => {
   ).rejects.toBe(reason);
 });
 
+it("refuses oversized decoder output before accepting PCM", async () => {
+  const path = join(dir, "oversized-output.wav");
+  await writeFile(path, monoPcmWave(Buffer.alloc(16_000), 8000));
+  const executable = join(dir, "oversized-decoder");
+  await writeFile(
+    executable,
+    `#!/usr/bin/env node
+const chunk = Buffer.alloc(1024 * 1024);
+let remaining = 29;
+process.stdout.on("error", () => process.exit(1));
+function send() {
+  if (!remaining--) return;
+  process.stdout.write(chunk, send);
+}
+send();
+`,
+    { mode: 0o700 },
+  );
+  await expect(
+    prepareReferenceAudioFile(
+      fixtureFile(path),
+      await fileHash(path),
+      executable,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/output limit/);
+}, 15_000);
+
 it("terminates a running descriptor decoder before the caller closes its handle", async () => {
   const path = join(dir, "abort.wav");
   await writeFile(path, monoPcmWave(Buffer.alloc(16_000), 8000));

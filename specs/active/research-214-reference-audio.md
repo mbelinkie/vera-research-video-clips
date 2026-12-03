@@ -19,3 +19,28 @@ Verification: synthetic large WAV registration and viewer playback, seekable
 M4A, attached picture versus video, tiny identical preview, duration guard,
 legacy buffer decoding, Speech provenance and rewrite/cancellation regression,
 format/typecheck and full gate. No schema, auth, pilot or UI changes.
+
+## Verification evidence and delivery
+
+- Base: `8abcd67c17506c2dac3a3102e5bd238c5c4c184c`. The original
+  size guard returns 413 for a 57,600,044-byte identity (isolated guard
+  reproduction; not a full pre-fix agent run).
+- Registration implementation: `a80abb749f0d08bc3060bd96e928f88d7c2eafe6`;
+  managed phase 1 preflight and focused receipt passed.
+- Speech implementation: `44ac2cb4b920a75dae75d1e820c6f665df56a5ad`;
+  managed phase 2 receipt recorded 8 passing files, 42 passing tests,
+  full format check and typecheck, including provider, local agent, cloud
+  audio import/media, identity, and Whisper adapter tests.
+- Final phase adds a native-selection regression for a video disguised as
+  audio and an excessive decoder-output regression. The opt-in
+  `scripts/verify-research-214-mutations.mjs` checks byte-cap regression,
+  original hash, descriptor post-check, final Speech identity, real-video
+  refusal, distinct preview, preview size, decoder output, duration and
+  both transcript hash guards. It requires a clean disposable Linux
+  checkout, checks intended assertion failures and restores each edit
+  before rerunning the same test.
+- The final exact-SHA focused suites, mutation campaign, standard preflight
+  and unchanged `npm run check` require the shared managed validation
+  slot. Final receipts are pending Conductor execution; previous phase
+  receipts do not establish a final gate pass. No live GUI, real Whisper
+  model, pilot, or production operations are required or performed.
