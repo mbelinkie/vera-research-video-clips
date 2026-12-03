@@ -714,21 +714,24 @@ it("isolates catalog writes when reusing the migrated template", async () => {
   });
 });
 
-async function membershipFixture() {
+async function membershipFixture(ownerUserId?: string) {
   const database = await createCatalogTestDatabase();
   const catalog = new SharedProjectCatalog(
     database,
     new MemoryTranscriptObjectStore(),
   );
-  const register = async (name: string): Promise<AuthenticatedActor> => {
+  const register = async (
+    name: string,
+    userId: string = randomUUID(),
+  ): Promise<AuthenticatedActor> => {
     const actor: AuthenticatedActor = {
-      userId: randomUUID(),
+      userId,
       externalSubject: "fixture:" + randomUUID(),
     };
     await catalog.registerUser(actor, name);
     return actor;
   };
-  const owner = await register("Owner");
+  const owner = await register("Owner", ownerUserId);
   const project = await catalog.createProject(owner, {
     name: "Membership fixture",
   });
@@ -1154,6 +1157,58 @@ describe("safe project membership", () => {
     await expect(
       f.catalog.addMember(f.owner, f.project.id, randomUUID(), "viewer"),
     ).rejects.toMatchObject({ statusCode: 404 });
+    expect(await f.ownerCount()).toBe(1);
+  });
+
+  it("rejects case-variant self-transfer without changing the Owner", async () => {
+    const f = await membershipFixture("abcdef01-2345-4678-9abc-def012345678");
+    await expect(
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        f.owner.userId.toUpperCase(),
+        1,
+        1,
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: "Cannot transfer ownership to yourself.",
+    });
+    expect(await f.member(f.owner.userId)).toMatchObject({
+      role: "owner",
+      version: 1,
+    });
+    expect(await f.ownerCount()).toBe(1);
+  });
+
+  it("rolls back the Owner demotion if the target promotion changes no row", async () => {
+    const f = await membershipFixture();
+    const target = await f.register("Target");
+    await f.catalog.addMember(f.owner, f.project.id, target.userId, "viewer");
+    await f.database.exec(`
+      CREATE FUNCTION skip_owner_promotion() RETURNS trigger AS $$
+      BEGIN
+        RETURN NULL;
+      END;
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER skip_owner_promotion
+      BEFORE UPDATE ON project_members FOR EACH ROW
+      WHEN (NEW.role = 'owner') EXECUTE FUNCTION skip_owner_promotion();
+    `);
+    await expect(
+      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: "Target version has changed.",
+    });
+    expect(await f.member(f.owner.userId)).toMatchObject({
+      role: "owner",
+      version: 1,
+    });
+    expect(await f.member(target.userId)).toMatchObject({
+      role: "viewer",
+      version: 1,
+    });
     expect(await f.ownerCount()).toBe(1);
   });
 
