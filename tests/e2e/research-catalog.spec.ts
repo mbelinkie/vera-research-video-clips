@@ -898,6 +898,138 @@ test("retries the original once when the recheck confirms it is available at the
   expect(originalRequests).toBeGreaterThanOrEqual(2);
 });
 
+test("keeps the shared preview playing after two failed original loads at the same URL", async ({
+  page,
+}) => {
+  const { sources } = await research(page, { localVideo: true });
+  const source = sources.find(({ id }) => id === localVideoId)!;
+  const asset = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  let originalRequests = 0;
+  let checksBeforeSecondFailure = 0;
+  await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
+    async (route) => {
+      originalRequests += 1;
+      if (originalRequests === 2) {
+        checksBeforeSecondFailure = await page.evaluate(() =>
+          Number(Reflect.get(window, "persistentOriginalAvailabilityChecks")),
+        );
+      }
+      await route.fulfill({ status: 503, body: "busy" });
+    },
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/thumbnail`,
+    (route) => route.fulfill({ status: 404, json: {} }),
+  );
+  await page.evaluate(
+    ({ source, userId }) => {
+      Reflect.set(window, "persistentOriginalAvailabilityChecks", 0);
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (
+              input.target === "local" &&
+              input.path.endsWith("/availability")
+            ) {
+              Reflect.set(
+                window,
+                "persistentOriginalAvailabilityChecks",
+                Number(
+                  Reflect.get(window, "persistentOriginalAvailabilityChecks"),
+                ) + 1,
+              );
+              return {
+                status: 200,
+                body: JSON.stringify({ status: "available" }),
+                contentType: "application/json",
+              };
+            }
+            if (input.target !== "cloud") return { status: 404, body: "{}" };
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            const contentType =
+              response.headers.get("content-type") ?? "application/json";
+            if (contentType.startsWith("video/"))
+              return {
+                status: response.status,
+                contentType,
+                body: "",
+                bytes: new Uint8Array(await response.arrayBuffer()),
+              };
+            return {
+              status: response.status,
+              contentType,
+              body: await response.text(),
+            };
+          },
+        },
+      });
+    },
+    { source, userId },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Saved local range" })
+    .getByRole("button", { name: "View clip" })
+    .click();
+  const detail = page.getByRole("complementary", {
+    name: "Library item detail",
+  });
+  await expect.poll(() => originalRequests).toBeGreaterThanOrEqual(2);
+  // Observe a recheck after the second failed load, not just a temporary
+  // fallback while the first retry is still pending.
+  await expect.poll(() => checksBeforeSecondFailure).toBeGreaterThanOrEqual(2);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Number(Reflect.get(window, "persistentOriginalAvailabilityChecks")),
+      ),
+    )
+    .toBeGreaterThan(checksBeforeSecondFailure);
+
+  // The same URL remains available. Give an erroneous third load a bounded
+  // opportunity to occur before asserting the exact request count.
+  await page.waitForTimeout(1000);
+  expect(originalRequests).toBe(2);
+
+  const preview = detail.getByLabel("Shared video preview", { exact: true });
+  const original = detail.getByLabel("Original video", { exact: true });
+  await expect(preview).toBeVisible();
+  await expect(original).toHaveCount(0);
+  await preview.evaluate(async (element: HTMLVideoElement) => {
+    element.muted = true;
+    await element.play();
+  });
+  await expect
+    .poll(() =>
+      preview.evaluate((element: HTMLVideoElement) => element.currentTime),
+    )
+    .toBeGreaterThan(0);
+  await expect(preview).toBeVisible();
+  await expect(original).toHaveCount(0);
+  expect(originalRequests).toBe(2);
+});
+
 test("shows a missing local image original in saved still detail and relinks it", async ({
   page,
 }) => {
