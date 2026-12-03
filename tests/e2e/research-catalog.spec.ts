@@ -12,11 +12,17 @@ const id = (number: number) =>
   `019fbd01-1c70-72ea-8dbc-${number.toString().padStart(12, "0")}`;
 const projectId = id(1);
 const userId = id(2);
+const secondMemberId = id(20);
 const articleId = id(3);
 const videoId = id(4);
 const audioId = id(11);
 const localVideoId = id(12);
 const localVideoIdentity = { sha256: "a".repeat(64), byteSize: 125_000 };
+const localAudioIdentity = {
+  sha256: "c".repeat(64),
+  byteSize: 512_044,
+  format: "wav" as const,
+};
 
 function generatedAudio() {
   const rate = 8000;
@@ -47,10 +53,13 @@ async function research(
     markReadFailures?: number;
     quoteSaveFailures?: number;
     speech?: boolean;
+    localAudio?: boolean;
+    sessionUserId?: string;
     localVideo?: boolean;
     localImage?: boolean;
   } = {},
 ) {
+  const sessionUserId = options.sessionUserId ?? userId;
   const article = LibrarySourceSchema.parse({
     projectId,
     id: articleId,
@@ -95,26 +104,32 @@ async function research(
         kind,
         version: 1,
         details:
-          kind === "audio" && options.speech
-            ? { role: "speech" }
-            : kind === "image" && options.localImage
-              ? {
-                  localFile: {
-                    sha256: "b".repeat(64),
-                    byteSize: 5000,
-                    format: "png",
-                  },
-                  width: 480,
-                  height: 240,
-                }
-              : kind === "local_video" && options.localVideo
+          kind === "audio" && options.localAudio
+            ? {
+                localFile: localAudioIdentity,
+                role: "ambience",
+                durationMs: 32_000,
+              }
+            : kind === "audio" && options.speech
+              ? { role: "speech" }
+              : kind === "image" && options.localImage
                 ? {
-                    localFile: { ...localVideoIdentity, format: "mp4" },
-                    width: 640,
-                    height: 360,
-                    durationMs: 32_000,
+                    localFile: {
+                      sha256: "b".repeat(64),
+                      byteSize: 5000,
+                      format: "png",
+                    },
+                    width: 480,
+                    height: 240,
                   }
-                : {},
+                : kind === "local_video" && options.localVideo
+                  ? {
+                      localFile: { ...localVideoIdentity, format: "mp4" },
+                      width: 640,
+                      height: 360,
+                      durationMs: 32_000,
+                    }
+                  : {},
         bibliography: { title: confirmed(`Fixture ${kind}`) },
       }),
     ),
@@ -216,7 +231,7 @@ async function research(
             createdAt: now,
             updatedAt: now,
             version: 1,
-            memberCount: 1,
+            memberCount: sessionUserId === userId ? 1 : 2,
             currentUserRole: options.reader ? "viewer" : "owner",
           },
         ],
@@ -254,19 +269,26 @@ async function research(
           )
           .slice(offset, offset + limit),
       });
-    if (options.speech && path === `/audio/${audioId}`)
+    if ((options.speech || options.localAudio) && path === `/audio/${audioId}`)
       return route.fulfill({
         json: {
-          durationMs: 12000,
+          durationMs: options.localAudio ? 32_000 : 12000,
           playbackDurationMs: 12000,
           playbackSha256: audioHash,
           mimeType: "audio/wav",
-          origin: { kind: "url" },
+          origin: options.localAudio
+            ? { kind: "file", originalSha256: localAudioIdentity.sha256 }
+            : { kind: "url" },
           peaks: Array(256).fill(0),
         },
       });
-    if (options.speech && path === `/audio/${audioId}/playback`)
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/playback`
+    )
       return route.fulfill({ contentType: "audio/wav", body: audio });
+    if (options.localAudio && path === `/audio/${audioId}/transcript`)
+      return route.fulfill({ json: { transcript: null } });
     if (options.speech && path === `/audio/${audioId}/transcript`)
       return route.fulfill({
         json: {
@@ -295,7 +317,7 @@ async function research(
         ),
         projectId,
         sourceId: draft.sourceId,
-        createdBy: userId,
+        createdBy: sessionUserId,
         content: draft.content,
         topics: draft.topics,
         notes: draft.notes,
@@ -397,13 +419,81 @@ async function research(
   await page.goto("/");
   await page
     .getByLabel("Development session credential")
-    .fill(`Bearer ${userId}|fixture:research`);
+    .fill(`Bearer ${sessionUserId}|fixture:research`);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
-  return { sent, sources, replies, markReadRequests, sourceQueries };
+  return { sent, sources, items, replies, markReadRequests, sourceQueries };
 }
+
+test("a second member plays a shared audio preview without the original", async ({
+  page,
+}) => {
+  const { items } = await research(page, {
+    localAudio: true,
+    reader: true,
+    sessionUserId: secondMemberId,
+  });
+  expect(items.find((item) => item.sourceId === audioId)?.createdBy).toBe(
+    userId,
+  );
+  expect(secondMemberId).not.toBe(userId);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "researchVideoDesktop")),
+  ).toBeUndefined();
+
+  const playbackPath = `/cloud-api/api/projects/${projectId}/audio/${audioId}/playback`;
+  const responsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === playbackPath &&
+      response.request().method() === "GET",
+  );
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const response = await responsePromise;
+  expect(await response.request().headerValue("authorization")).toBe(
+    `Bearer ${secondMemberId}|fixture:research`,
+  );
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toContain("audio/wav");
+
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByText(
+      "Open in Research on the workstation with the original for full media access.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText(
+      "Shared preview · 0:12.000. Relink the original for full-quality playback.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("img", { name: "Waveform, 0:32.000" }),
+  ).toBeVisible();
+  const player = workspace.getByLabel("Audio playback", { exact: true });
+  await expect(player).toBeVisible();
+  await expect
+    .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.readyState))
+    .toBeGreaterThanOrEqual(1);
+  await expect
+    .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.duration))
+    .toBe(12);
+  expect(
+    await player.evaluate((audio: HTMLAudioElement) => audio.currentTime),
+  ).toBe(0);
+  await player.evaluate(async (audio: HTMLAudioElement) => {
+    audio.muted = true;
+    await audio.play();
+  });
+  await expect
+    .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime))
+    .toBeGreaterThan(0);
+});
 
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
   page,
