@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { LocalFileVideoPreviewMaxBytes } from "@research-video/contracts";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { SpawnMediaCommandRunner } from "./index.ts";
@@ -12,6 +13,7 @@ import {
   renderReferenceImage,
   extractReferenceSpeech,
   renderReferenceVideo,
+  verifyReferencePreview,
 } from "./local-file-video.ts";
 
 const execFileAsync = promisify(execFile);
@@ -36,7 +38,7 @@ async function rawVideoInfo(file: string) {
     "-select_streams",
     "v:0",
     "-show_entries",
-    "stream=codec_name,width,height,sample_aspect_ratio:stream_side_data=rotation",
+    "stream=codec_name,width,height,sample_aspect_ratio,duration:stream_side_data=rotation",
     "-of",
     "json",
     file,
@@ -47,6 +49,7 @@ async function rawVideoInfo(file: string) {
       width: number;
       height: number;
       sample_aspect_ratio?: string;
+      duration?: string;
       side_data_list?: Array<{ rotation?: number }>;
     }>;
   };
@@ -91,9 +94,15 @@ describe("reference file orientation", () => {
         "copy",
         path(name),
       ]);
-    for (const [name, sar] of [
-      ["anamorphic.mp4", "32/27"],
-      ["compressed-sar.mp4", "8/9"],
+    for (const [name, size, sar] of [
+      ["anamorphic.mp4", "720x480", "32/27"],
+      ["compressed-sar.mp4", "720x480", "8/9"],
+      ["large-square.mp4", "720x480", "1/1"],
+      ["small-square.mp4", "160x90", "1/1"],
+      ["small-anamorphic.mp4", "160x90", "2/1"],
+      ["coded-oversize.mp4", "640x180", "1/2"],
+      ["display-oversize.mp4", "320x180", "2/1"],
+      ["bounded-anamorphic.mp4", "160x180", "2/1"],
     ] as const)
       await execFileAsync(tools.ffmpeg, [
         "-v",
@@ -101,7 +110,7 @@ describe("reference file orientation", () => {
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=720x480:rate=10",
+        `testsrc2=size=${size}:rate=10`,
         "-vf",
         `setsar=${sar}`,
         "-t",
@@ -207,13 +216,114 @@ describe("reference file orientation", () => {
     30_000,
   );
 
-  it("renders a portrait poster for a rotated video", async () => {
-    const { thumbnail } = await withFile(path("rotated.mp4"), (fd) =>
-      renderReferenceVideo(fd, tools),
-    );
-    const { width, height } = await sharp(thumbnail).metadata();
-    expect(height).toBeGreaterThan(width!);
+  async function expectSquarePreview(
+    bytes: Buffer,
+    name: string,
+    width: number,
+    height: number,
+  ) {
+    const output = path(name);
+    await writeFile(output, bytes);
+    const raw = await rawVideoInfo(output);
+    expect(raw).toMatchObject({
+      codec_name: "h264",
+      width,
+      height,
+      sample_aspect_ratio: "1:1",
+    });
+    expect(raw.side_data_list?.some(({ rotation }) => rotation)).not.toBe(true);
+  }
+
+  it.each([
+    ["anamorphic.mp4", 320, 180, 16 / 9],
+    ["compressed-sar.mp4", 320, 240, 4 / 3],
+    ["rotated-anamorphic.mp4", 180, 320, 9 / 16],
+    ["landscape.mp4", 320, 180, 16 / 9],
+    ["rotated.mp4", 180, 320, 9 / 16],
+    ["upside-down.mp4", 320, 180, 16 / 9],
+    ["large-square.mp4", 320, 214, 3 / 2],
+    ["small-square.mp4", 160, 90, 16 / 9],
+    ["small-anamorphic.mp4", 320, 90, 32 / 9],
+  ] as const)(
+    "renders bounded square-pixel preview and poster for %s",
+    async (name, width, height, aspect) => {
+      const { preview, thumbnail } = await withFile(path(name), (fd) =>
+        renderReferenceVideo(fd, tools),
+      );
+      await expectSquarePreview(preview, `preview-${name}`, width, height);
+      const posterPath = path(`poster-${name}.png`);
+      await writeFile(posterPath, thumbnail!);
+      expect(await rawVideoInfo(posterPath)).toMatchObject({
+        codec_name: "png",
+        width,
+        height,
+        sample_aspect_ratio: "1:1",
+      });
+      const meta = await sharp(thumbnail).metadata();
+      expect(meta).toMatchObject({ width, height });
+      expect(Math.abs(meta.width! / meta.height! / aspect - 1)).toBeLessThan(
+        0.01,
+      );
+      expect(Math.max(meta.width!, meta.height!)).toBeLessThanOrEqual(320);
+      expect(meta.width! % 2).toBe(0);
+      expect(meta.height! % 2).toBe(0);
+    },
+    60_000,
+  );
+
+  it.each([
+    ["anamorphic.mp4", 320, 180],
+    ["compressed-sar.mp4", 320, 240],
+    ["rotated-anamorphic.mp4", 180, 320],
+  ] as const)(
+    "preserves the square-pixel derivative of %s on cloud re-encode",
+    async (name, width, height) => {
+      const { preview } = await withFile(path(name), (fd) =>
+        renderReferenceVideo(fd, tools, undefined, false),
+      );
+      const shared = await verifyReferencePreview(preview, tools, 1000);
+      await expectSquarePreview(shared, `shared-${name}`, width, height);
+    },
+    60_000,
+  );
+
+  it("admits an in-bounds non-square preview and normalizes its SAR", async () => {
+    const bytes = await readFile(path("bounded-anamorphic.mp4"));
+    expect(await rawVideoInfo(path("bounded-anamorphic.mp4"))).toMatchObject({
+      width: 160,
+      height: 180,
+      sample_aspect_ratio: "2:1",
+    });
+    const shared = await verifyReferencePreview(bytes, tools, 1000);
+    await expectSquarePreview(shared, "shared-bounded.mp4", 320, 180);
   }, 60_000);
+
+  it.each([
+    ["coded-oversize.mp4", 640, "1:2", 320],
+    ["display-oversize.mp4", 320, "2:1", 640],
+  ] as const)(
+    "refuses %s before cloud re-encode",
+    async (name, codedWidth, sar, displayWidth) => {
+      const bytes = await readFile(path(name));
+      expect(bytes.toString("ascii", 4, 8)).toBe("ftyp");
+      expect(bytes.length).toBeLessThan(LocalFileVideoPreviewMaxBytes);
+      const raw = await rawVideoInfo(path(name));
+      expect(raw).toMatchObject({
+        codec_name: "h264",
+        width: codedWidth,
+        height: 180,
+        sample_aspect_ratio: sar,
+      });
+      expect(Number(raw.duration)).toBe(1);
+      expect(
+        await withFile(path(name), (fd) => probeReferenceVideo(fd, tools)),
+      ).toMatchObject({ width: displayWidth, height: 180, durationMs: 1000 });
+      await expect(verifyReferencePreview(bytes, tools, 1000)).rejects.toThrow(
+        "Invalid MP4 preview tracks or bounds.",
+      );
+    },
+    30_000,
+  );
 
   it.each(["exif.jpg", "exif.png", "exif.webp"])(
     "stores displayed dimensions and renders an upright thumbnail for %s",

@@ -19,8 +19,15 @@ const environment = {
   PATH: "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
   LC_ALL: "C",
 };
+// FFmpeg autorotates before this filter (including reciprocating SAR on a
+// quarter turn). Fit the displayed rectangle directly into 320x320, without
+// allocating an intermediate anamorphic expansion. Round the fitted axis to
+// the nearest even size, bounded by the original displayed axis and 320,
+// matching the existing square-pixel scaling for ordinary dimensions.
+const displayedWidth = "iw*if(gt(sar,0),sar,1)";
 const scale =
-  "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+  `scale=w='max(2,min(2*floor(min(320,${displayedWidth})/2),2*floor((320*(${displayedWidth})/ih+1)/2)))'` +
+  `:h='max(2,min(2*floor(min(320,ih)/2),2*floor((320*ih/(${displayedWidth})+1)/2)))',setsar=1`;
 const imageScale =
   "scale=w='min(320,iw)':h='min(320,ih)':force_original_aspect_ratio=decrease,setsar=1";
 const imageDemuxers = "png_pipe,jpeg_pipe,webp_pipe";
@@ -367,6 +374,8 @@ export async function verifyReferencePreview(
           stream.codec_type === "video" && !stream.disposition?.attached_pic,
       );
       const audio = streams.filter(({ codec_type }) => codec_type === "audio");
+      // Display dimensions can conceal an oversized coded track when SAR
+      // compresses its width. Both rectangles must satisfy the admission cap.
       if (
         !video?.width ||
         !video.height ||
