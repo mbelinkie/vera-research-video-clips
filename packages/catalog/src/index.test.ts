@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type { PGlite } from "@electric-sql/pglite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   TranscriptionJobPayloadSchema,
@@ -12317,9 +12317,17 @@ describe("clip range revisions", () => {
    * (preferred-language) track by a user who prefers French.
    */
   async function publishedSourceFixture(
-    options: { cue?: boolean; englishOriginal?: boolean } = {},
+    options: {
+      cue?: boolean;
+      englishOriginal?: boolean;
+      untimedSecondSegment?: boolean;
+    } = {},
   ) {
-    const precision = options.cue ? ("cue" as const) : ("word" as const);
+    const precision = options.untimedSecondSegment
+      ? ("estimated" as const)
+      : options.cue
+        ? ("cue" as const)
+        : ("word" as const);
     const database = await createCatalogTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
@@ -12372,11 +12380,15 @@ describe("clip range revisions", () => {
               segmentId: segment.id,
               ordinal,
               text: word,
-              startMs: segment.startMs + ordinal * step,
-              endMs:
-                ordinal === words.length - 1
-                  ? segment.endMs
-                  : segment.startMs + (ordinal + 1) * step,
+              ...(options.untimedSecondSegment && segment.ordinal === 1
+                ? { alignmentStatus: "unaligned" as const }
+                : {
+                    startMs: segment.startMs + ordinal * step,
+                    endMs:
+                      ordinal === words.length - 1
+                        ? segment.endMs
+                        : segment.startMs + (ordinal + 1) * step,
+                  }),
             }));
           });
       return {
@@ -12581,6 +12593,66 @@ describe("clip range revisions", () => {
       first,
     };
   }
+
+  it("holds a project-video lock while reading verified transcript bytes", async () => {
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture({ englishOriginal: true });
+    const read = store.get.bind(store);
+    const observedLocks: string[][] = [];
+    vi.spyOn(store, "get").mockImplementation(async (key, versionId) => {
+      if (key.endsWith("/english.json")) {
+        // PGlite has one session. Observe PostgreSQL's relation lock for a
+        // locking SELECT while the external object read is in flight.
+        const locks = await asCloudDatabase(database).query<{ mode: string }>(
+          `SELECT mode FROM pg_locks
+           WHERE pid = pg_backend_pid() AND relation = 'project_videos'::regclass
+             AND granted`,
+        );
+        observedLocks.push(locks.rows.map(({ mode }) => mode));
+      }
+      return read(key, versionId);
+    });
+
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...rangeOver(tracks.english, 1, 1, false),
+      }),
+    ).resolves.toMatchObject({ rangeRevision: 2 });
+    expect(observedLocks).toEqual([expect.arrayContaining(["RowShareLock"])]);
+  });
+
+  it("rejects named endpoints that only resolve to the enclosing cue bounds", async () => {
+    const { catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture({
+        englishOriginal: true,
+        untimedSecondSegment: true,
+      });
+    const range = rangeOver(tracks.english, 1, 1, false);
+    expect(range.selection).toMatchObject({
+      firstTokenId: expect.any(String),
+      lastTokenId: expect.any(String),
+      transcriptStartMs: 2_000,
+      transcriptEndMs: 4_000,
+    });
+    await expect(
+      catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...range,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      catalog.getClipCandidate(owner, project.id, clip.id),
+    ).resolves.toEqual(clip);
+  });
 
   it("verifies a revised range against the published tracks, including the preferred-language translation", async () => {
     const { database, catalog, owner, project, clip, tracks, rangeOver } =
@@ -13315,6 +13387,85 @@ describe("clip range revisions", () => {
       [clipId],
     );
     expect(stored.rows[0]!.export_status).toBe("complete");
+  });
+
+  it("adopts an export queued after the initial key lookup missed", async () => {
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture({ englishOriginal: true });
+    const unexportable = await catalog.reviseClipRange(
+      owner,
+      project.id,
+      clip.id,
+      {
+        expectedVersion: clip.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+          origin: "manual_player",
+          speechStatus: "speech",
+        },
+      },
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const sourceLanguageClass = "confirmed_english" as const;
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      project.id,
+      {
+        sourceLanguageClass,
+        selection: settingsSelection,
+      },
+    );
+    const command = {
+      idempotencyKey: "raced-range-export",
+      sourceLanguageClass,
+      settingsSelection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+    };
+    let persisted: ExportRequest | undefined;
+    const revised = rangeOver(tracks.english, 1, 1, false);
+    const racing = racingCatalog(database, store, {
+      afterQuery: {
+        sqlFragment: "WHERE j.idempotency_key = $1 AND er.project_id = $2",
+        run: async () => {
+          await catalog.reviseClipRange(owner, project.id, clip.id, {
+            expectedVersion: unexportable.version,
+            ...revised,
+          });
+          persisted = await catalog.createClipExport(
+            owner,
+            project.id,
+            clip.id,
+            command,
+          );
+        },
+      },
+    });
+
+    const replayed = await racing.createClipExport(
+      owner,
+      project.id,
+      clip.id,
+      command,
+    );
+    expect(persisted).toBeDefined();
+    expect(replayed).toEqual(persisted);
+    expect(replayed.selection).toEqual(revised.selection);
   });
 
   it("replays a completed export's request after the clip's range changed", async () => {

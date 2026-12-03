@@ -1173,6 +1173,82 @@ describe("saved range revisions of a logged clip", () => {
     }
   });
 
+  it("rejects a byte-different recut for a pin to an earlier range", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    const [first] = await cutLoggedClips(f.request, f.deps);
+    await rm(first!.folder, { recursive: true });
+    f.renderer.render.mockImplementationOnce(async ({ outputPath }) => {
+      await writeFile(outputPath, "different rendered bytes");
+    });
+    await cutLoggedClips(f.request, f.deps);
+
+    await expect(
+      locatePinnedClipCut(
+        {
+          projectId,
+          clipId: original.id,
+          clipVersion: original.version,
+          authorization: f.request.authorization,
+        },
+        {
+          revisions: {
+            getAuthorizedRangeRevisions: async () =>
+              revisionHistory(original, revisedClip(original, 2)),
+          },
+          exportDirectory: f.exportDirectory,
+        },
+      ),
+    ).resolves.toEqual({
+      state: "unavailable",
+      reason: "bytes_unverifiable",
+    });
+  });
+
+  it("resolves the first cut from a history of 1,001 saved ranges", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    const [first] = await cutLoggedClips(f.request, f.deps);
+    const history = revisionHistory(original, revisedClip(original, 2));
+    const archived = history.revisions[0]!;
+    await expect(
+      locatePinnedClipCut(
+        {
+          projectId,
+          clipId: original.id,
+          clipVersion: original.version,
+          authorization: f.request.authorization,
+        },
+        {
+          revisions: {
+            getAuthorizedRangeRevisions: async () =>
+              ClipRangeRevisionListSchema.parse({
+                ...history,
+                currentClipVersion: 1_001,
+                revisions: [
+                  ...Array.from({ length: 1_000 }, (_, index) => ({
+                    ...archived,
+                    rangeRevision: index + 1,
+                    firstClipVersion: index + 1,
+                    lastClipVersion: index + 1,
+                  })),
+                  {
+                    ...history.revisions[1]!,
+                    rangeRevision: 1_001,
+                    firstClipVersion: 1_001,
+                  },
+                ],
+              }),
+          },
+          exportDirectory: f.exportDirectory,
+        },
+      ),
+    ).resolves.toMatchObject({
+      state: "available",
+      cut: { folder: first!.folder },
+    });
+  });
+
   it("never resolves a pin to current media unless the version exists", async () => {
     const original = makeClip();
     const f = await fakeCutter([original]);

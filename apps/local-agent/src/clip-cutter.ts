@@ -306,10 +306,6 @@ async function writeCutDigestRecord(
   await mkdir(directory, { mode: 0o700, recursive: true });
   await assertSafeDirectory(directory);
   const path = cutDigestPath(root, packageName);
-  // The caller has just confirmed no package exists under this name, so any
-  // record left here belongs to a package that was removed. A record is never
-  // replaced while its package exists (the write below is exclusive).
-  if (!record.legacyAdopted) await rm(path, { force: true });
   await writeFile(path, JSON.stringify(record, null, 2) + "\n", {
     flag: "wx",
     mode: 0o600,
@@ -540,6 +536,8 @@ async function renderClip(
     if (await exists(target))
       throw new Error("Clip package already exists; refusing overwrite.");
     const packageName = clipCutPackageName(clip.id, clip.rangeRevision);
+    // A recut may restore the package, but the first trusted digest still
+    // determines whether a saved pin can use it.
     const digestRecordPath = await writeCutDigestRecord(root, packageName, {
       schemaVersion: 1,
       clipId: clip.id,
@@ -548,12 +546,20 @@ async function renderClip(
       exportEndMs: endMs,
       manifestSha256,
       artifacts,
+    }).catch((error: NodeJS.ErrnoException) => {
+      if (
+        error.code !== "EEXIST" ||
+        error.path !== cutDigestPath(root, packageName)
+      ) {
+        throw error;
+      }
+      return undefined;
     });
     try {
       await rename(stage, target);
       await verifyPackage(target, manifestName, manifestSha256, artifacts);
     } catch (error) {
-      await rm(digestRecordPath, { force: true });
+      if (digestRecordPath) await rm(digestRecordPath, { force: true });
       throw error;
     }
     return {

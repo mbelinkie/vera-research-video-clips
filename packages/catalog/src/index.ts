@@ -4481,9 +4481,11 @@ export class SharedProjectCatalog {
     }
     if (!evidence || !transcriptSelection) return;
 
+    // Keep the published version active until the range and evidence commit.
     const active = await this.database.query<DbRow>(
       `SELECT active_transcript_version_id FROM project_videos
-       WHERE project_id = $1 AND video_id = $2`,
+       WHERE project_id = $1 AND video_id = $2
+       FOR SHARE`,
       [projectId, catalogVideoId],
     );
     const activeVersionId = active.rows[0]?.active_transcript_version_id;
@@ -4654,6 +4656,13 @@ export class SharedProjectCatalog {
       (selection.lastTokenId === undefined)
     ) {
       throw mismatch();
+    }
+    for (const tokenId of [selection.firstTokenId, selection.lastTokenId]) {
+      if (tokenId === undefined) continue;
+      const token = transcript.tokens.find(({ id }) => id === tokenId);
+      if (token?.startMs === undefined || token.endMs === undefined) {
+        throw mismatch();
+      }
     }
     let derived: TranscriptSelection;
     try {
@@ -5462,10 +5471,6 @@ export class SharedProjectCatalog {
         );
       }
     };
-    // Fast-fail read only. The request below is built from the clip as it is
-    // under the lock, never from this earlier read, so a range saved in the
-    // gap cannot be queued under the previous range's identity.
-    const initialClip = await this.getClipCandidate(actor, projectId, clipId);
     const idempotencyKey = reexport
       ? `clip-reexport:${clipId}:${reexport.artifactVersionId}:${input.idempotencyKey}`
       : `clip-export:${clipId}:${input.idempotencyKey}`;
@@ -5499,16 +5504,10 @@ export class SharedProjectCatalog {
        WHERE j.idempotency_key = $1 AND er.project_id = $2`,
       [idempotencyKey, projectId],
     );
-    if (existing.rows[0]) {
-      assertExportSourceRightsMatchVideo(input.sourceRights, initialClip.video);
-      return adoptCompatibleReplay(existing.rows[0]);
-    }
-    // A replay is answered above from what its own request stored, whatever
-    // range the clip holds now. Only a new request is judged against the
-    // current range. A re-export is first judged against the range its source
-    // version was exported from, under the lock below, so it answers 409 for
-    // an earlier range even when the current range is not exportable.
-    if (!reexport) assertExportable(initialClip);
+    if (existing.rows[0]) return adoptCompatibleReplay(existing.rows[0]);
+
+    // A concurrent caller may enqueue this key before we acquire the clip
+    // lock. Replay that request before validating the current range.
     const requestId = randomUUID();
     let resolvedRequestId: string = requestId;
     const jobId = randomUUID();
@@ -5523,12 +5522,6 @@ export class SharedProjectCatalog {
       if (!lockedClip.rows[0]) {
         throw new CatalogNotFoundError("Clip candidate not found.");
       }
-      const clip = mapClipCandidate(
-        lockedClip.rows[0],
-        await this.loadClipTags(clipId),
-        await this.loadClipLanguageEvidence(clipId),
-      );
-      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
       const racedReplay = await this.database.query<DbRow>(
         `${loggedExportRequestSelect}
          WHERE j.idempotency_key = $1 AND er.project_id = $2`,
@@ -5538,6 +5531,12 @@ export class SharedProjectCatalog {
         resolvedRequestId = adoptCompatibleReplay(racedReplay.rows[0]).id;
         return;
       }
+      const clip = mapClipCandidate(
+        lockedClip.rows[0],
+        await this.loadClipTags(clipId),
+        await this.loadClipLanguageEvidence(clipId),
+      );
+      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
       if (
         reexport &&
         reexport.selectionFingerprint !==

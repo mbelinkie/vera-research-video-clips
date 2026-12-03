@@ -3672,7 +3672,7 @@ export const ClipRangeRevisionListSchema = z.object({
   projectId: IdSchema,
   clipId: IdSchema,
   /** Oldest first; the last entry is the current saved range. */
-  revisions: z.array(ClipRangeRevisionSchema).min(1).max(1000),
+  revisions: z.array(ClipRangeRevisionSchema).min(1),
   /**
    * The clip's version in the same snapshot as the revisions. A pin above it,
    * or below 1, names a version that never existed.
