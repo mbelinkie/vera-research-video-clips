@@ -32,6 +32,7 @@ const ProbeSchema = z.object({
       codec_name: z.string().optional(),
       width: z.number().int().positive().optional(),
       height: z.number().int().positive().optional(),
+      sample_aspect_ratio: z.string().optional(),
       tags: z.object({ rotate: z.coerce.number().optional() }).optional(),
       side_data_list: z
         .array(z.object({ rotation: z.number().optional() }))
@@ -53,6 +54,21 @@ function quarterTurn(stream: {
     stream.tags?.rotate ??
     0;
   return Math.abs(Math.round(rotation)) % 180 === 90;
+}
+
+function sampleAspectRatio(value: string | undefined): number {
+  const match = /^(\d+):(\d+)$/u.exec(value ?? "");
+  if (!match) return 1;
+  const numerator = Number(match[1]);
+  const denominator = Number(match[2]);
+  if (
+    !Number.isSafeInteger(numerator) ||
+    !Number.isSafeInteger(denominator) ||
+    numerator <= 0 ||
+    denominator <= 0
+  )
+    return 1;
+  return numerator / denominator;
 }
 
 // Apply EXIF orientation explicitly for consistent results across decoders.
@@ -192,7 +208,7 @@ export async function probeReferenceVideo(
       "-format_whitelist",
       "mov,matroska,webm",
       "-show_entries",
-      "format=format_name,duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic",
+      "format=format_name,duration:stream=codec_type,codec_name,width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic",
       "-of",
       "json",
       "fd:",
@@ -214,10 +230,18 @@ export async function probeReferenceVideo(
     durationMs <= 0
   )
     throw new Error("No supported video track was found.");
+  // The sample aspect ratio applies to the coded horizontal axis, before
+  // display rotation. Keep raw stream dimensions for admission checks.
+  const displayWidth = Math.max(
+    1,
+    Math.round(video.width * sampleAspectRatio(video.sample_aspect_ratio)),
+  );
+  if (!Number.isSafeInteger(displayWidth) || displayWidth > 32_768)
+    throw new Error("No supported video track was found.");
   const turned = quarterTurn(video);
   return {
-    width: turned ? video.height : video.width,
-    height: turned ? video.width : video.height,
+    width: turned ? video.height : displayWidth,
+    height: turned ? displayWidth : video.height,
     durationMs,
     container: format.format_name,
     streams,
@@ -338,8 +362,16 @@ export async function verifyReferencePreview(
         tools,
         signal,
       );
+      const video = streams.find(
+        (stream) =>
+          stream.codec_type === "video" && !stream.disposition?.attached_pic,
+      );
       const audio = streams.filter(({ codec_type }) => codec_type === "audio");
       if (
+        !video?.width ||
+        !video.height ||
+        video.width > 320 ||
+        video.height > 320 ||
         width > 320 ||
         height > 320 ||
         durationMs >

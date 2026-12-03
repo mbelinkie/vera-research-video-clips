@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { SpawnMediaCommandRunner } from "./index.ts";
 import {
   probeReferenceImage,
   probeReferenceVideo,
@@ -26,6 +27,31 @@ async function withFile<T>(path: string, work: (fd: number) => Promise<T>) {
   } finally {
     await handle.close();
   }
+}
+
+async function rawVideoInfo(file: string) {
+  const { stdout } = await execFileAsync(tools.ffprobe, [
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-show_entries",
+    "stream=codec_name,width,height,sample_aspect_ratio:stream_side_data=rotation",
+    "-of",
+    "json",
+    file,
+  ]);
+  const parsed = JSON.parse(stdout) as {
+    streams: Array<{
+      codec_name: string;
+      width: number;
+      height: number;
+      sample_aspect_ratio?: string;
+      side_data_list?: Array<{ rotation?: number }>;
+    }>;
+  };
+  expect(parsed.streams).toHaveLength(1);
+  return parsed.streams[0]!;
 }
 
 describe("reference file orientation", () => {
@@ -65,6 +91,38 @@ describe("reference file orientation", () => {
         "copy",
         path(name),
       ]);
+    for (const [name, sar] of [
+      ["anamorphic.mp4", "32/27"],
+      ["compressed-sar.mp4", "8/9"],
+    ] as const)
+      await execFileAsync(tools.ffmpeg, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=720x480:rate=10",
+        "-vf",
+        `setsar=${sar}`,
+        "-t",
+        "1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        path(name),
+      ]);
+    await execFileAsync(tools.ffmpeg, [
+      "-v",
+      "error",
+      "-display_rotation",
+      "90",
+      "-i",
+      path("anamorphic.mp4"),
+      "-c",
+      "copy",
+      path("rotated-anamorphic.mp4"),
+    ]);
     // Stored 480x240 with EXIF orientation 6: shown as 240x480.
     for (const [name, format] of [
       ["exif.jpg", "jpeg"],
@@ -118,6 +176,36 @@ describe("reference file orientation", () => {
       height: 180,
     });
   }, 30_000);
+
+  it.each([
+    ["anamorphic.mp4", "32:27", 853, 480, false],
+    ["compressed-sar.mp4", "8:9", 640, 480, false],
+    ["rotated-anamorphic.mp4", "32:27", 480, 853, true],
+  ] as const)(
+    "stores the displayed dimensions of %s",
+    async (name, sar, width, height, rotated) => {
+      const raw = await rawVideoInfo(path(name));
+      expect(raw).toMatchObject({
+        codec_name: "h264",
+        width: 720,
+        height: 480,
+        sample_aspect_ratio: sar,
+      });
+      if (rotated)
+        expect(Math.abs(raw.side_data_list?.[0]?.rotation ?? 0)).toBe(90);
+      const metadata = await withFile(path(name), (fd) =>
+        probeReferenceVideo(fd, tools),
+      );
+      expect(metadata).toMatchObject({ width, height });
+      // Raw stream geometry remains available for coded-dimension admission.
+      expect(metadata.streams[0]).toMatchObject({
+        width: 720,
+        height: 480,
+        sample_aspect_ratio: sar,
+      });
+    },
+    30_000,
+  );
 
   it("renders a portrait poster for a rotated video", async () => {
     const { thumbnail } = await withFile(path("rotated.mp4"), (fd) =>
@@ -197,6 +285,78 @@ describe("reference file orientation", () => {
       expect(actual.data.equals(expected.data)).toBe(true);
     },
     30_000,
+  );
+});
+
+describe("reference video probe sample aspect ratio", () => {
+  function mockProbe(sar: string | undefined, width = 720, height = 480) {
+    return vi
+      .spyOn(SpawnMediaCommandRunner.prototype, "run")
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          format: { format_name: "mov", duration: "1" },
+          streams: [
+            {
+              codec_type: "video",
+              codec_name: "h264",
+              width,
+              height,
+              sample_aspect_ratio: sar,
+            },
+          ],
+        }),
+        stderr: "",
+      });
+  }
+
+  it.each([
+    [undefined, 720],
+    ["N/A", 720],
+    ["0:1", 720],
+    ["1:0", 720],
+    ["-1:2", 720],
+    ["1.5:2", 720],
+    ["nonsense", 720],
+    ["9007199254740992:1", 720],
+    ["1:9007199254740992", 720],
+    ["1:1", 720],
+    ["32:27", 853],
+    ["8:9", 640],
+    ["1:10000", 1],
+  ] as const)("interprets probe SAR %s", async (sar, width) => {
+    const run = mockProbe(sar);
+    try {
+      expect(await probeReferenceVideo(0, tools)).toMatchObject({
+        width,
+        height: 480,
+        durationMs: 1000,
+      });
+      expect(run.mock.calls[0]?.[1]).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("sample_aspect_ratio"),
+        ]),
+      );
+    } finally {
+      run.mockRestore();
+    }
+  });
+
+  it.each([
+    ["32768:1", 720, 480],
+    ["1:2", 32769, 480],
+    ["1:1", 720, 32769],
+  ] as const)(
+    "rejects out-of-bounds video with SAR %s and coded size %ix%i",
+    async (sar, width, height) => {
+      const run = mockProbe(sar, width, height);
+      try {
+        await expect(probeReferenceVideo(0, tools)).rejects.toThrow(
+          "No supported video track was found.",
+        );
+      } finally {
+        run.mockRestore();
+      }
+    },
   );
 });
 
