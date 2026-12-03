@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -35,6 +36,16 @@ type AudioFormat = {
   /** Containers that can carry video must be checked before audio decoding. */
   mayContainVideo: boolean;
 };
+
+type AudioInput =
+  | { kind: "buffer"; bytes: Buffer; path?: string }
+  | { kind: "descriptor"; fd: number };
+
+/** The caller opens, verifies and closes a fresh original for every pass. */
+export type WithVerifiedAudioFile = <T>(
+  work: (file: FileHandle) => Promise<T>,
+) => Promise<T>;
+type WithInput = <T>(work: (input: AudioInput) => Promise<T>) => Promise<T>;
 
 type ProcessResult = {
   code: number | null;
@@ -94,9 +105,41 @@ export async function prepareReferenceAudio(bytes: Buffer, executable: string) {
     PCM_SAMPLE_RATE,
     executable,
   );
+  return referencePreview(pcm, durationMs, mimeType, (preview) =>
+    preview.equals(bytes),
+  );
+}
+
+export async function prepareReferenceAudioFile(
+  withFile: WithVerifiedAudioFile,
+  originalSha256: string,
+  executable: string,
+  signal: AbortSignal,
+) {
+  const { pcm, durationMs, mimeType } = await decodeReferenceAudioFile(
+    withFile,
+    PCM_SAMPLE_RATE,
+    executable,
+    signal,
+  );
+  return referencePreview(
+    pcm,
+    durationMs,
+    mimeType,
+    (preview) =>
+      createHash("sha256").update(preview).digest("hex") === originalSha256,
+  );
+}
+
+function referencePreview(
+  pcm: Buffer,
+  durationMs: number,
+  mimeType: PublicAudioMimeType,
+  isOriginal: (preview: Buffer) => boolean,
+) {
   const samples = pcm.subarray(0, AudioPreviewLimitMs * 16);
   let preview = monoPcmWave(samples, PCM_SAMPLE_RATE);
-  if (preview.equals(bytes)) {
+  if (isOriginal(preview)) {
     if (samples.length > 2)
       preview = monoPcmWave(samples.subarray(0, -2), PCM_SAMPLE_RATE);
     else preview[44] = (preview[44] ?? 0) ^ 1;
@@ -142,51 +185,101 @@ export async function decodeAudio(
     try {
       const path = join(dir, "input.mp4");
       await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
-      return await decodeVerified(bytes, format, sampleRate, executable, path);
+      return await decodeVerified(
+        (work) => work({ kind: "buffer", bytes, path }),
+        format,
+        sampleRate,
+        executable,
+      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   }
-  return decodeVerified(bytes, format, sampleRate, executable);
+  return decodeVerified(
+    (work) => work({ kind: "buffer", bytes }),
+    format,
+    sampleRate,
+    executable,
+  );
+}
+
+export async function decodeReferenceAudioFile(
+  withFile: WithVerifiedAudioFile,
+  sampleRate: 8000 | 16000,
+  executable: string,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const format = await withFile(async (file) => {
+    // A bounded positional read preserves both MPEG sniffing lookahead and
+    // the descriptor offset. The original itself is never buffered.
+    const prefix = Buffer.allocUnsafe(64 * 1024 + 2);
+    let offset = 0;
+    while (offset < prefix.length) {
+      signal.throwIfAborted();
+      const { bytesRead } = await file.read(
+        prefix,
+        offset,
+        prefix.length - offset,
+        offset,
+      );
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    return detectFormat(prefix.subarray(0, offset));
+  });
+  signal.throwIfAborted();
+  if (!format) throw new InvalidAudio("Unsupported audio format.");
+  return decodeVerified(
+    (work) => withFile((file) => work({ kind: "descriptor", fd: file.fd })),
+    format,
+    sampleRate,
+    executable,
+    signal,
+  );
 }
 
 async function decodeVerified(
-  bytes: Buffer,
+  withInput: WithInput,
   format: AudioFormat,
   sampleRate: number,
   executable: string | undefined,
-  inputPath?: string,
+  signal?: AbortSignal,
 ) {
   if (format.mayContainVideo)
-    await rejectVideo(bytes, format, executable, inputPath);
+    await withInput((input) => rejectVideo(input, format, executable, signal));
 
-  const result = await runFfmpeg(
-    [
-      ...commonInputArgs(format, inputPath),
-      "-map",
-      "0:a:0",
-      "-vn",
-      "-sn",
-      "-dn",
-      "-ac",
-      "1",
-      "-ar",
-      String(sampleRate),
-      "-t",
-      String(MAX_AUDIO_SECONDS + DURATION_PROBE_GRACE_SECONDS),
-      "-f",
-      "s16le",
-      "pipe:1",
-    ],
-    bytes,
-    Math.ceil(
-      (MAX_AUDIO_SECONDS + DURATION_PROBE_GRACE_SECONDS) *
-        sampleRate *
-        PCM_BYTES_PER_SAMPLE,
+  const result = await withInput((input) =>
+    runFfmpeg(
+      [
+        ...commonInputArgs(format, input),
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        String(sampleRate),
+        "-t",
+        String(MAX_AUDIO_SECONDS + DURATION_PROBE_GRACE_SECONDS),
+        "-f",
+        "s16le",
+        "pipe:1",
+      ],
+      input,
+      Math.ceil(
+        (MAX_AUDIO_SECONDS + DURATION_PROBE_GRACE_SECONDS) *
+          sampleRate *
+          PCM_BYTES_PER_SAMPLE,
+      ),
+      executable,
+      signal,
     ),
-    executable,
   );
 
+  signal?.throwIfAborted();
   if (result.timedOut || result.outputLimitExceeded) {
     throw new InvalidAudio(
       result.timedOut
@@ -281,10 +374,11 @@ function looksLikeMpegAudio(bytes: Buffer): boolean {
   return false;
 }
 
-function commonInputArgs(format: AudioFormat, inputPath?: string): string[] {
-  // The only permitted input is stdin, or the one private file we wrote. Do
-  // not let a container's metadata or an FFmpeg demuxer resolve a URL or any
-  // other local path.
+function commonInputArgs(format: AudioFormat, input: AudioInput): string[] {
+  const inputPath = input.kind === "buffer" ? input.path : undefined;
+  // Reference inputs inherit only the verified seekable descriptor. Buffered
+  // uploads retain their existing stdin/private temporary file behavior.
+  // Do not allow a container to resolve external URLs or paths.
   return [
     "-hide_banner",
     "-nostdin",
@@ -293,23 +387,23 @@ function commonInputArgs(format: AudioFormat, inputPath?: string): string[] {
     "-loglevel",
     "error",
     "-protocol_whitelist",
-    inputPath ? "file" : "pipe",
+    input.kind === "descriptor" ? "fd" : inputPath ? "file" : "pipe",
     "-f",
     format.demuxer,
     "-i",
-    inputPath ?? "pipe:0",
+    input.kind === "descriptor" ? "fd:" : (inputPath ?? "pipe:0"),
   ];
 }
 
 async function rejectVideo(
-  bytes: Buffer,
+  input: AudioInput,
   format: AudioFormat,
   executable?: string,
-  inputPath?: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const result = await runFfmpeg(
     [
-      ...commonInputArgs(format, inputPath),
+      ...commonInputArgs(format, input),
       "-map",
       "0:V:0",
       "-frames:v",
@@ -321,9 +415,10 @@ async function rejectVideo(
       "null",
       "pipe:1",
     ],
-    bytes,
+    input,
     VIDEO_PROBE_STDOUT_BYTES,
     executable,
+    signal,
   );
   if (result.timedOut || result.outputLimitExceeded) {
     throw new InvalidAudio("The audio could not be inspected safely.");
@@ -338,10 +433,12 @@ async function rejectVideo(
 
 function runFfmpeg(
   args: readonly string[],
-  input: Buffer,
+  input: AudioInput,
   maxOutputBytes: number,
   executable = process.env.FFMPEG_PATH?.trim() || "ffmpeg",
+  signal?: AbortSignal,
 ): Promise<ProcessResult> {
+  signal?.throwIfAborted();
   if (executable.includes("\0")) {
     throw new Error("FFMPEG_PATH contains a null byte.");
   }
@@ -351,7 +448,11 @@ function runFfmpeg(
     try {
       child = spawn(executable, [...args], {
         shell: false,
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: [
+          input.kind === "descriptor" ? input.fd : "pipe",
+          "pipe",
+          "pipe",
+        ],
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C" },
       });
     } catch (error) {
@@ -362,9 +463,8 @@ function runFfmpeg(
     const stdoutChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = "";
-    let timedOut = false;
-    let outputLimitExceeded = false;
-    let settled = false;
+    let reason: "timeout" | "output" | "abort" | undefined;
+    let processError: Error | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
 
     const appendStderr = (chunk: Buffer) => {
@@ -372,18 +472,18 @@ function runFfmpeg(
         -MAX_PROCESS_STDERR_BYTES,
       );
     };
-    const terminate = (reason: "timeout" | "output") => {
-      if (reason === "timeout") timedOut = true;
-      else outputLimitExceeded = true;
-      if (!child.killed) child.kill("SIGTERM");
+    const terminate = (cause: NonNullable<typeof reason>) => {
+      if (reason) return;
+      reason = cause;
+      child.kill("SIGTERM");
       killTimer = setTimeout(() => child.kill("SIGKILL"), 2_000);
       killTimer.unref?.();
     };
+    const abort = () => terminate("abort");
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      if (settled || outputLimitExceeded) return;
+      if (reason) return;
       if (stdoutBytes + chunk.byteLength > maxOutputBytes) {
-        outputLimitExceeded = true;
         terminate("output");
         return;
       }
@@ -391,35 +491,36 @@ function runFfmpeg(
       stdoutBytes += chunk.byteLength;
     });
     child.stderr?.on("data", appendStderr);
-    // A killed child can close stdin before the buffered upload is consumed.
-    // That is an expected path, not a second process failure.
     child.stdin?.on("error", () => undefined);
 
     const timeout = setTimeout(() => terminate("timeout"), FFMPEG_TIMEOUT_MS);
     timeout.unref?.();
-
+    // Even on spawn error, close follows error. Keep the original alive until
+    // all child stdio closes, rather than releasing it while a child can read.
     child.once("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      if (killTimer) clearTimeout(killTimer);
-      reject(error);
+      processError = error;
     });
     child.once("close", (code) => {
-      if (settled) return;
-      settled = true;
       clearTimeout(timeout);
       if (killTimer) clearTimeout(killTimer);
-      resolve({
-        code,
-        stdout: Buffer.concat(stdoutChunks),
-        stderr,
-        timedOut,
-        outputLimitExceeded,
-      });
+      signal?.removeEventListener("abort", abort);
+      if (reason === "abort") {
+        reject(signal?.reason);
+      } else if (processError) {
+        reject(processError);
+      } else {
+        resolve({
+          code,
+          stdout: Buffer.concat(stdoutChunks),
+          stderr,
+          timedOut: reason === "timeout",
+          outputLimitExceeded: reason === "output",
+        });
+      }
     });
-
-    child.stdin?.end(input);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    if (input.kind === "buffer") child.stdin?.end(input.bytes);
   });
 }
 

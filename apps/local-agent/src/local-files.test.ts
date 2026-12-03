@@ -8,6 +8,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -22,6 +23,9 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  MaxAudioBytes,
+  AudioPeakCount,
+  AudioPreviewLimitMs,
   type LibrarySource,
 } from "@research-video/contracts";
 import {
@@ -648,4 +652,48 @@ describe("files registered by reference", () => {
     expect(locations.get(key)?.revision).toBe(2);
     expect(locations.get({ ...key, userId: viewer })).toBeUndefined();
   });
+  it("registers a WAV over the upload limit and shares only bounded audio derivatives", async () => {
+    const large = join(root, "Five minute audio.wav");
+    await execFileAsync(tools.ffmpeg, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:sample_rate=48000:duration=300",
+      "-ac",
+      "2",
+      "-c:a",
+      "pcm_s16le",
+      large,
+    ]);
+    const { size } = await stat(large);
+    expect(size).toBeGreaterThan(MaxAudioBytes);
+    const before = writes.length;
+    const source = await register(large);
+    expect(source.kind).toBe("audio");
+    expect(source.details).toMatchObject({
+      localFile: { byteSize: size, format: "wav" },
+    });
+    const manifest = await request(`/audio/${source.id}`, viewer);
+    expect(manifest.statusCode, manifest.body).toBe(200);
+    expect(manifest.json()).toMatchObject({
+      durationMs: 300_000,
+      playbackDurationMs: AudioPreviewLimitMs,
+    });
+    expect(manifest.json().peaks).toHaveLength(AudioPeakCount);
+    expect(
+      manifest.json().peaks.every((peak: number) => peak > 0 && peak <= 1),
+    ).toBe(true);
+    const playback = await request(`/audio/${source.id}/playback`, viewer);
+    expect(playback.statusCode).toBe(200);
+    expect(playback.rawPayload.length).toBe(44 + AudioPreviewLimitMs * 16);
+    expect(playback.rawPayload.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(writes.slice(before)).toHaveLength(1);
+    expect(writes[before]?.path).toBe(project + "/audio/from-file");
+    expect(Buffer.byteLength(writes[before]?.body ?? "")).toBeLessThan(
+      350 * 1024,
+    );
+    expect(JSON.parse(writes[before]!.body!)).not.toHaveProperty("path");
+  }, 90_000);
 });

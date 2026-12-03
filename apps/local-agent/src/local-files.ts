@@ -28,7 +28,7 @@ import {
   renderReferenceImage,
   renderReferenceVideo,
 } from "@research-video/media/local-file-video";
-import { prepareReferenceAudio } from "@research-video/providers/library-audio-media";
+import { prepareReferenceAudioFile } from "@research-video/providers/library-audio-media";
 import type { LibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
 import {
   hashOriginal,
@@ -215,9 +215,24 @@ async function deriveRegistration(
       }
     }
   }
-  const decoded = await prepareReferenceAudio(
-    await readSmallOriginal(location, identity, MaxAudioBytes, signal),
+  const decoded = await prepareReferenceAudioFile(
+    async (work) => {
+      const original = await resolveOriginal(location, identity, signal);
+      try {
+        return await work(original.file);
+      } finally {
+        try {
+          // A decoder failure can also be caused by a replaced original.
+          // Preserve the relink error in that case; cancellation stays primary.
+          if (!signal.aborted) await original.check();
+        } finally {
+          await original.file.close();
+        }
+      }
+    },
+    identity.sha256,
     tools.ffmpeg,
+    signal,
   );
   const localFile = { ...identity, format: audioFormats[decoded.mimeType] };
   return {
