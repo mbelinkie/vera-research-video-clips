@@ -350,7 +350,30 @@ function App() {
     "source" | "23.976" | "24" | "25" | "29.97" | "30"
   >("source");
   const [exportAudioBitrate, setExportAudioBitrate] = useState(192);
-  const [sourceRightsConfirmed, setSourceRightsConfirmed] = useState(false);
+  const [confirmedSourceRights, setConfirmedSourceRights] = useState<{
+    scope: string;
+    snapshot: ReturnType<typeof exportSourceRights>;
+  }>();
+  // A confirmation belongs to the exact source and selected export range.
+  const sourceRightsScope =
+    videoId && selection
+      ? JSON.stringify([
+          projectId,
+          videoId,
+          selectionCommandId,
+          selection.exportStartMs,
+          selection.exportEndMs,
+        ])
+      : undefined;
+  const sourceRights =
+    confirmedSourceRights?.scope === sourceRightsScope
+      ? confirmedSourceRights?.snapshot
+      : undefined;
+  const sourceRightsConfirmed = sourceRights !== undefined;
+
+  useEffect(() => {
+    setConfirmedSourceRights(undefined);
+  }, [sourceRightsScope]);
   const [omitEnglishSubtitles, setOmitEnglishSubtitles] = useState(false);
   const [embedEnglishSubtitles, setEmbedEnglishSubtitles] = useState(false);
   const playerRef = useRef<YouTubePlayerHandle>(null);
@@ -821,7 +844,14 @@ function App() {
   }
 
   async function requestLoggedExport() {
-    if (!authorization || !projectId || !selection) return;
+    if (
+      !authorization ||
+      !projectId ||
+      !selection ||
+      !sourceRights ||
+      sourceRights.youtubeVideoId !== videoId
+    )
+      return;
     const clipId =
       loggedClipId ?? (await queueClipOnly().then((clip) => clip?.id));
     if (!clipId) return;
@@ -829,9 +859,7 @@ function App() {
       idempotencyKey: `logged-export:${selectionCommandId}`,
       sourceLanguageClass: "confirmed_english",
       preset: exportPreset,
-      ...(videoId && sourceRightsConfirmed
-        ? { sourceRights: exportSourceRights(videoId) }
-        : {}),
+      sourceRights,
     });
     if (!command.success) {
       setClipActionMessage(
@@ -880,16 +908,20 @@ function App() {
 
   async function requestExportOnly() {
     const video = selectedVideoSnapshot();
-    if (browserMode || !video || !selection) return;
+    if (
+      browserMode ||
+      !video ||
+      !selection ||
+      sourceRights?.youtubeVideoId !== video.youtubeVideoId
+    )
+      return;
     const command = CreateExportOnlyRequestSchema.safeParse({
       idempotencyKey: `export-only:${selectionCommandId}`,
       video,
       selection,
       sourceLanguageClass: "confirmed_english",
       preset: exportPreset,
-      ...(sourceRightsConfirmed
-        ? { sourceRights: exportSourceRights(video.youtubeVideoId) }
-        : {}),
+      sourceRights,
     });
     if (!command.success) {
       setClipActionMessage(
@@ -1693,7 +1725,14 @@ function App() {
                   type="checkbox"
                   checked={sourceRightsConfirmed}
                   onChange={(event) =>
-                    setSourceRightsConfirmed(event.target.checked)
+                    setConfirmedSourceRights(
+                      event.target.checked && videoId && sourceRightsScope
+                        ? {
+                            scope: sourceRightsScope,
+                            snapshot: exportSourceRights(videoId),
+                          }
+                        : undefined,
+                    )
                   }
                 />
                 I confirm I am authorized to process this exact YouTube source

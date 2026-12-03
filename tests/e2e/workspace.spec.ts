@@ -609,6 +609,141 @@ test("switching project and video discards late transcript responses", async ({
   ]);
 });
 
+test("#212 hosted export rights reset when the source selection changes", async ({
+  page,
+}) => {
+  const otherVideo = "abcdefghijk";
+  let requestedVideo = liveVideo;
+  await page.route("**/cloud-api/api/projects/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/review-inbox"))
+      return route.fulfill({ json: { items: [] } });
+    if (path.endsWith("/transcription-batches")) {
+      if (request.method() === "GET")
+        return route.fulfill({ json: { batches: [] } });
+      requestedVideo = new URL(
+        request.postDataJSON().inputs[0],
+      ).searchParams.get("v")!;
+      return route.fulfill({
+        json: fakeBatch(
+          path.split("/")[4]!,
+          liveBatch,
+          requestedVideo,
+          "ready_for_review",
+        ),
+      });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.route("**/local-agent/api/projects/**", (route) =>
+    route.fulfill({ json: verifiedFixture(requestedVideo, "caption") }),
+  );
+  const exportRequests: string[] = [];
+  await page.route("**/local-agent/api/exports", (route) => {
+    const body = CreateExportOnlyRequestSchema.parse(
+      route.request().postDataJSON(),
+    );
+    expect(body.video.youtubeVideoId).toBe(otherVideo);
+    expect(body.sourceRights?.youtubeVideoId).toBe(otherVideo);
+    exportRequests.push(body.video.youtubeVideoId);
+    return route.fulfill({
+      status: 201,
+      json: {
+        id: liveItem,
+        jobId: liveBatch,
+        mode: "export_only",
+        video: body.video,
+        selection: body.selection,
+        sourceLanguageClass: body.sourceLanguageClass,
+        sourceRights: body.sourceRights,
+        preset: body.preset,
+        state: "queued",
+        createdAt: liveTime,
+        updatedAt: liveTime,
+      },
+    });
+  });
+
+  await connectFakeProject(page, [liveProject, secondProject]);
+  const load = async (id: string) => {
+    await page.getByLabel("YouTube URL or video ID").fill(id);
+    await page.getByRole("button", { name: "Load video" }).click();
+    await expect(page.getByRole("button", { name: "closely" })).toBeVisible();
+    await waitForHostedPlayer(page);
+  };
+  const selectRange = async (anchorText: string, focusText: string) => {
+    await page.evaluate(
+      ({ anchorText, focusText }) => {
+        const words = Array.from(
+          document.querySelectorAll<HTMLElement>("[data-transcript-token-id]"),
+        );
+        const anchor = words.find((word) => word.textContent === anchorText);
+        const focus = words.find((word) => word.textContent === focusText);
+        if (!anchor?.firstChild || !focus?.firstChild || !focus.textContent)
+          throw new Error("Missing transcript words for selection.");
+        const range = document.createRange();
+        range.setStart(anchor.firstChild, 0);
+        range.setEnd(focus.firstChild, focus.textContent.length);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        focus.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      },
+      { anchorText, focusText },
+    );
+  };
+  const panel = page.getByLabel("Clip selection");
+  const rights = panel.getByLabel(
+    /I confirm I am authorized to process this exact YouTube source/,
+  );
+  const loggedExport = panel.getByRole("button", { name: "Export + log" });
+  const exportOnly = panel.getByRole("button", { name: "Export only" });
+  const expectUnconfirmed = async () => {
+    await expect(rights).not.toBeChecked();
+    await expect(loggedExport).toBeDisabled();
+    await expect(exportOnly).toBeDisabled();
+  };
+  const confirm = async () => {
+    await rights.check();
+    await expect(loggedExport).toBeEnabled();
+    await expect(exportOnly).toBeEnabled();
+  };
+
+  await load(liveVideo);
+  await selectRange("closely", "please");
+  await expect(panel).toContainText("Transcript selection: 11.840s–13.100s");
+  await expectUnconfirmed();
+  await confirm();
+
+  await load(otherVideo);
+  await selectRange("closely", "please");
+  await expect(panel).toContainText("Transcript selection: 11.840s–13.100s");
+  await expectUnconfirmed();
+  await confirm();
+
+  await selectRange("Résumé", "José");
+  await expect(panel).toContainText("Transcript selection: 13.200s–14.700s");
+  await expectUnconfirmed();
+  await confirm();
+
+  await panel.getByRole("button", { name: "Add 0.5s handles" }).click();
+  await expect(panel.getByLabel("Export start (seconds)")).toHaveValue(
+    "12.700",
+  );
+  await expectUnconfirmed();
+  await confirm();
+
+  await panel.getByLabel("Logging project").selectOption(secondProject);
+  await expectUnconfirmed();
+  await expect(page.getByRole("button", { name: "closely" })).toBeVisible();
+  expect(exportRequests).toEqual([]);
+
+  await confirm();
+  await exportOnly.click();
+  await expect(panel).toContainText("Queued a local export-only job");
+  expect(exportRequests).toEqual([otherVideo]);
+});
+
 test("rejects a mismatched immutable version without showing any transcript", async ({
   page,
 }) => {
