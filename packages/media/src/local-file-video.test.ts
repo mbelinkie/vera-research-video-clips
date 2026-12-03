@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readImageExifOrientation } from "./image-exif-orientation.ts";
 import {
   probeReferenceImage,
   probeReferenceVideo,
@@ -26,6 +27,23 @@ async function withFile<T>(path: string, work: (fd: number) => Promise<T>) {
   } finally {
     await handle.close();
   }
+}
+
+function corruptPngExifCrc(valid: Buffer) {
+  const corrupt = Buffer.from(valid);
+  let offset = 8;
+  while (offset + 12 <= corrupt.length) {
+    const end = offset + 8 + corrupt.readUInt32BE(offset);
+    if (end + 4 > corrupt.length) break;
+    const type = corrupt.toString("latin1", offset + 4, offset + 8);
+    if (type === "eXIf") {
+      corrupt[end] = corrupt[end]! ^ 1;
+      return corrupt;
+    }
+    if (type === "IEND") break;
+    offset = end + 4;
+  }
+  throw new Error("Expected a complete PNG eXIf chunk in fixture");
 }
 
 describe("reference file orientation", () => {
@@ -96,6 +114,10 @@ describe("reference file orientation", () => {
           .withMetadata({ orientation: 6 })
           .toBuffer(),
       );
+    await writeFile(
+      path("bad-exif-crc.png"),
+      corruptPngExifCrc(await readFile(path("exif.png"))),
+    );
   }, 30_000);
 
   afterAll(async () => {
@@ -153,6 +175,42 @@ describe("reference file orientation", () => {
     },
     30_000,
   );
+
+  it("reads orientation 6 only when the PNG eXIf CRC is valid", async () => {
+    const readOrientation = (name: string) =>
+      withFile(path(name), async (fd) => readImageExifOrientation(fd));
+    expect(await readOrientation("exif.png")).toBe(6);
+    expect(await readOrientation("bad-exif-crc.png")).toBe(1);
+  });
+
+  it("stores coded dimensions for a bad PNG eXIf CRC", async () => {
+    expect(
+      await withFile(path("bad-exif-crc.png"), (fd) =>
+        probeReferenceImage(fd, tools),
+      ),
+    ).toMatchObject({ width: 480, height: 240, format: "png" });
+  }, 30_000);
+
+  it("renders unrotated pixels for a bad PNG eXIf CRC", async () => {
+    const thumbnail = await withFile(path("bad-exif-crc.png"), (fd) =>
+      renderReferenceImage(fd, tools),
+    );
+    const { data, info } = await sharp(thumbnail)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    expect(info).toMatchObject({ width: 320, height: 160, channels: 3 });
+    const pixel = (x: number) => {
+      const at = (Math.floor(info.height / 2) * info.width + x) * info.channels;
+      return [data[at]!, data[at + 1]!, data[at + 2]!];
+    };
+    const left = pixel(Math.floor(info.width * 0.25));
+    const right = pixel(Math.floor(info.width * 0.75));
+    expect(left[0]).toBeGreaterThan(150);
+    expect(left[2]).toBeLessThan(100);
+    expect(right[2]).toBeGreaterThan(150);
+    expect(right[0]).toBeLessThan(100);
+  }, 30_000);
 
   it.each([1, 2, 3, 4, 5, 6, 7, 8])(
     "orients a PNG with EXIF orientation %i like sharp does",
