@@ -636,7 +636,7 @@ describe("files registered by reference", () => {
         version: 1,
       });
       const controller = new AbortController();
-      const input = {
+      const input: Parameters<typeof checkLocalClipOriginal>[0] = {
         projectId,
         clipId,
         userId: viewer,
