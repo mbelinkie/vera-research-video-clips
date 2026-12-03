@@ -28,6 +28,7 @@ import { createMediaTempDirectory } from "../../../tests/fixtures/media-temp-dir
 import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
 import bilingualFixture from "../../../tests/fixtures/transcripts/spanish-bilingual.json" with { type: "json" };
 
+import { verifyCutAudioStartOffset } from "./clip-cut-clock.ts";
 import {
   cutLoggedClips,
   type ClipCutterDependencies,
@@ -216,6 +217,8 @@ describe("foreground logged clip cutter", () => {
       "lavfi",
       "-i",
       "testsrc2=s=64x64:r=24000/1001:d=4",
+      "-itsoffset",
+      "0.217125",
       "-f",
       "lavfi",
       "-i",
@@ -238,6 +241,8 @@ describe("foreground logged clip cutter", () => {
       "colorprim=bt709:transfer=bt709:colormatrix=bt709",
       "-c:a",
       "aac",
+      "-movie_timescale",
+      "48000",
       "-output_ts_offset",
       "2",
       sourcePath,
@@ -336,6 +341,7 @@ describe("foreground logged clip cutter", () => {
     const a = JSON.parse(await readFile(verified!.manifestPath, "utf8"));
     const b = JSON.parse(await readFile(mismatch!.manifestPath, "utf8"));
     const mediaSha256 = await hashMediaFile(verified!.mediaPath);
+    expect(a.audioStartOffset).toEqual({ numerator: 9398, denominator: 48000 });
     expect(a.transcriptClock).toMatchObject({
       schemaVersion: 1,
       mediaSha256,
@@ -344,17 +350,20 @@ describe("foreground logged clip cutter", () => {
       frameCount: expect.any(Number),
     });
     const { firstFrame } = a.transcriptClock;
+    const { numerator, denominator } = a.audioStartOffset;
+    // The first retained source frame is frame 10 at 24000/1001 fps.
     expect(
-      firstFrame.numerator / firstFrame.denominator,
-    ).toBeGreaterThanOrEqual(0.4);
-    expect(firstFrame.numerator / firstFrame.denominator).toBeLessThan(0.45);
+      (BigInt(firstFrame.numerator) * BigInt(denominator) +
+        BigInt(numerator) * BigInt(firstFrame.denominator)) *
+        24000n,
+    ).toBe(10010n * BigInt(firstFrame.denominator) * BigInt(denominator));
     expect(b.transcriptClock).toBeUndefined();
+    expect(b.audioStartOffset).toBeUndefined();
     const baseline = await readFile(mismatch!.mediaPath);
     const bound = await readFile(verified!.mediaPath);
     expect(bound.subarray(0, baseline.length)).toEqual(baseline);
-    expect(
-      bound.subarray(baseline.length + 4, baseline.length + 8).toString(),
-    ).toBe("uuid");
+    expect(bound.length - baseline.length).toBe(112);
+    expect(bound.subarray(-52, -48).toString()).toBe("uuid");
     const { mediaSha256: _mediaDigest, ...embeddedEvidence } =
       a.transcriptClock;
     const fields = [
@@ -362,14 +371,113 @@ describe("foreground logged clip cutter", () => {
       "denominator",
       "numerator",
     ].sort();
-    expect(bound.subarray(baseline.length + 24)).toEqual(
+    expect(bound.subarray(-32)).toEqual(
       createHash("sha256")
         .update(JSON.stringify(embeddedEvidence, fields))
         .digest(),
     );
+    // Match the wire format independently of the producer and verifier helpers.
+    const offsetEvidence = {
+      audioStartOffset: { denominator, numerator },
+      clipId: clip.id,
+      clipVersion: 1,
+      exportEndMs: clip.selection.exportEndMs,
+      exportStartMs: clip.selection.exportStartMs,
+      projectId,
+      transcriptClockSha256: bound.subarray(-32).toString("hex"),
+    };
+    expect(bound.subarray(-104, -88).toString("hex")).toBe(
+      "c30e9fa558be458a9873487a4c1824c6",
+    );
+    expect(bound.subarray(-88, -56)).toEqual(
+      createHash("sha256").update(JSON.stringify(offsetEvidence)).digest(),
+    );
     expect(await f.deps.inspector.inspect(verified!.mediaPath)).toEqual(
       await f.deps.inspector.inspect(mismatch!.mediaPath),
     );
+
+    const [pinned] = await cutLoggedClips(
+      { ...f.request, clipIds: [clip.id], expectedClipVersion: 1 },
+      f.deps,
+    );
+    expect(pinned!.folder).toBe(join(f.exportDirectory, `${clip.id}-v1`));
+    const savedManifest = await readFile(pinned!.manifestPath, "utf8");
+    const savedMedia = await readFile(pinned!.mediaPath);
+    const record = JSON.parse(savedManifest);
+    const pin = { projectId, clipId: clip.id, clipVersion: 1, mediaSha256 };
+    clip.version = 2;
+    const catalogReads = f.catalog.getAuthorizedClip.mock.calls.length;
+    await expect(
+      verifyCutAudioStartOffset(pinned!.mediaPath, record, pin),
+    ).resolves.toEqual(a.audioStartOffset);
+    expect(f.catalog.getAuthorizedClip).toHaveBeenCalledTimes(catalogReads);
+    expect(await readFile(pinned!.manifestPath, "utf8")).toBe(savedManifest);
+    expect(await readFile(pinned!.mediaPath)).toEqual(savedMedia);
+
+    await expect(
+      verifyCutAudioStartOffset(pinned!.mediaPath, record, {
+        ...pin,
+        clipVersion: 2,
+      }),
+    ).rejects.toThrow(/pinned revision/u);
+    await expect(
+      verifyCutAudioStartOffset(
+        pinned!.mediaPath,
+        { ...record, clipVersion: 2 },
+        { ...pin, clipVersion: 2 },
+      ),
+    ).rejects.toThrow(/offset failed/u);
+    await expect(
+      verifyCutAudioStartOffset(
+        pinned!.mediaPath,
+        { ...record, audioStartOffset: { numerator: 0, denominator } },
+        pin,
+      ),
+    ).rejects.toThrow(/offset failed/u);
+    const { audioStartOffset: _offset, ...legacyRecord } = record;
+    await expect(
+      verifyCutAudioStartOffset(pinned!.mediaPath, legacyRecord, pin),
+    ).rejects.toThrow(/offset failed/u);
+
+    const legacyPath = join(f.root, "legacy.mp4");
+    await writeFile(
+      legacyPath,
+      Buffer.concat([baseline, savedMedia.subarray(-56)]),
+    );
+    const legacyHash = await hashMediaFile(legacyPath);
+    legacyRecord.transcriptClock.mediaSha256 = legacyHash;
+    await expect(
+      verifyCutAudioStartOffset(legacyPath, legacyRecord, {
+        ...pin,
+        mediaSha256: legacyHash,
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      verifyCutAudioStartOffset(
+        legacyPath,
+        { ...legacyRecord, audioStartOffset: record.audioStartOffset },
+        { ...pin, mediaSha256: legacyHash },
+      ),
+    ).rejects.toThrow(/offset failed/u);
+
+    const tamperedPath = join(f.root, "tampered.mp4");
+    const tampered = Buffer.from(savedMedia);
+    tampered[tampered.length - 57] = tampered[tampered.length - 57]! ^ 1;
+    await writeFile(tamperedPath, tampered);
+    const tamperedHash = await hashMediaFile(tamperedPath);
+    await expect(
+      verifyCutAudioStartOffset(
+        tamperedPath,
+        {
+          ...record,
+          transcriptClock: {
+            ...record.transcriptClock,
+            mediaSha256: tamperedHash,
+          },
+        },
+        { ...pin, mediaSha256: tamperedHash },
+      ),
+    ).rejects.toThrow(/offset failed/u);
   }, 45_000);
 
   it.each([

@@ -15,6 +15,8 @@ type PcmClock = { first: bigint; rate: bigint; samples: bigint };
 export type SourceAudioClock = { audio: AlignmentAudio; native: PcmClock };
 
 export type VerifiedVideoClock = {
+  /** Alignment PCM zero in the normalized source input clock used for seeking. */
+  audioStartOffset: Rational;
   firstFrame: Rational;
   frameDuration: Rational;
   frameCount: number;
@@ -146,8 +148,14 @@ function verifyVideoClock(
     return;
   const firstFrame = wire(firstInAudio, audioScale);
   const frameDuration = wire(step * sourceN, sourceD);
-  if (!firstFrame || !frameDuration) return;
-  return { firstFrame, frameDuration, frameCount: rows.length };
+  const audioStartOffset = wire(sourceAudio.first, sourceAudio.rate);
+  if (!firstFrame || !frameDuration || !audioStartOffset) return;
+  return {
+    firstFrame,
+    frameDuration,
+    audioStartOffset,
+    frameCount: rows.length,
+  };
 }
 
 type ClockTools = {

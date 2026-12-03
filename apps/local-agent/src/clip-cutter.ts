@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  appendFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -32,6 +31,12 @@ import {
   deriveClipRelativeSrtCues,
 } from "@research-video/transcript";
 import { z } from "zod";
+
+import {
+  commitCutClock,
+  verifyCutAudioStartOffset,
+  type TranscriptClockEvidence,
+} from "./clip-cut-clock.ts";
 
 const ClipCutRequestSchema = z
   .object({
@@ -195,23 +200,6 @@ type ManifestArtifact = {
   cueCount?: number;
 };
 
-/** An ISO BMFF UUID box added after the verified media. Existing offsets
- * and the encoded picture/audio payload stay exactly as rendered. */
-async function bindTranscriptClock(
-  path: string,
-  record: object,
-): Promise<void> {
-  const fields = [...Object.keys(record), "denominator", "numerator"].sort();
-  const payload = createHash("sha256")
-    .update(JSON.stringify(record, fields))
-    .digest();
-  const header = Buffer.alloc(24);
-  header.writeUInt32BE(header.length + payload.length);
-  header.write("uuid", 4, "ascii");
-  Buffer.from("8a4266a98b524776bd451c894db33d53", "hex").copy(header, 8);
-  await appendFile(path, Buffer.concat([header, payload]));
-}
-
 async function verifiedArtifact(
   stage: string,
   name: string,
@@ -301,21 +289,29 @@ async function renderClip(
   const stage = await mkdtemp(join(root, ".stage-"));
   const mediaName = `${clip.id}.mp4`;
   const manifestName = `${clip.id}.json`;
+  const mediaPath = join(stage, mediaName);
+  const identity = {
+    clipId: clip.id,
+    clipVersion: clip.version,
+    projectId: clip.projectId,
+    exportStartMs: startMs,
+    exportEndMs: endMs,
+  };
   try {
     if (signal?.aborted) throw new Error("Clip cut canceled.");
     const selectedTrack = pinnedTrack(item);
     const alignment = selectedTrack?.alignment;
     const clock = await deps.renderer.render({
       sourcePath,
-      outputPath: join(stage, mediaName),
+      outputPath: mediaPath,
       startMs,
       endMs,
       ...(alignment?.audio ? { alignmentAudio: alignment.audio } : {}),
       ...(sourceAudioClock ? { sourceAudioClock } : {}),
       ...(signal ? { signal } : {}),
     });
-    await assertRegularMediaFile(join(stage, mediaName));
-    const media = await deps.inspector.inspect(join(stage, mediaName));
+    await assertRegularMediaFile(mediaPath);
+    const media = await deps.inspector.inspect(mediaPath);
     const wanted = endMs - startMs;
     if (
       media.videoCodec !== "h264" ||
@@ -352,7 +348,7 @@ async function renderClip(
         "Rendered MP4 failed per-stream range coverage verification.",
       );
     }
-    const clockEvidence =
+    const clockEvidence: TranscriptClockEvidence | undefined =
       clock && selectedTrack && alignment?.audio
         ? {
             schemaVersion: 1,
@@ -362,14 +358,20 @@ async function renderClip(
             trackContentSha256: selectedTrack.contentSha256,
             alignmentFingerprint: alignment.fingerprint,
             alignmentAudioSha256: alignment.audio.hash,
-            ...clock,
+            firstFrame: clock.firstFrame,
+            frameDuration: clock.frameDuration,
+            frameCount: clock.frameCount,
           }
         : undefined;
-    if (clockEvidence)
-      await bindTranscriptClock(join(stage, mediaName), clockEvidence);
-    const artifacts: ManifestArtifact[] = [
-      await verifiedArtifact(stage, mediaName),
-    ];
+    if (clock && clockEvidence)
+      await commitCutClock(
+        mediaPath,
+        identity,
+        clockEvidence,
+        clock.audioStartOffset,
+      );
+    const videoArtifact = await verifiedArtifact(stage, mediaName);
+    const artifacts: ManifestArtifact[] = [videoArtifact];
     const subtitleNames: string[] = [];
     // An encoder may produce a slightly shorter actual duration. Sidecars
     // must never extend beyond it, regardless of the requested cut length.
@@ -422,28 +424,31 @@ async function renderClip(
     }
     const manifest = {
       schemaVersion: 1,
-      clipId: clip.id,
-      clipVersion: clip.version,
-      projectId: clip.projectId,
+      ...identity,
       catalogVideoId: clip.catalogVideoId,
       sourceVideoId: clip.video.youtubeVideoId,
       transcriptVersionId: tracks.transcriptVersionId,
       selectionTrackId: clip.selection.trackId,
       selectionTrackVersion: clip.selection.transcriptVersion,
       sourceLanguageClass: kind,
-      exportStartMs: startMs,
-      exportEndMs: endMs,
       outputDurationMs: media.durationMs,
-      ...(clockEvidence
+      ...(clock && clockEvidence
         ? {
+            audioStartOffset: clock.audioStartOffset,
             transcriptClock: {
-              mediaSha256: artifacts[0]!.sha256,
+              mediaSha256: videoArtifact.sha256,
               ...clockEvidence,
             },
           }
         : {}),
       artifacts,
     };
+    if (clockEvidence) {
+      await verifyCutAudioStartOffset(mediaPath, manifest, {
+        ...identity,
+        mediaSha256: videoArtifact.sha256,
+      });
+    }
     const manifestBytes = JSON.stringify(manifest, null, 2) + "\n";
     const manifestSha256 = createHash("sha256")
       .update(manifestBytes)
