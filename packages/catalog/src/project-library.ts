@@ -1045,6 +1045,7 @@ export class ProjectLibrary {
     return this.write(actor, projectId, async (tx) => {
       const locked = await readPdfDocumentRow(tx, projectId, sourceId, true);
       if (
+        locked.key !== original.key ||
         locked.versionId !== original.versionId ||
         locked.sha256 !== original.sha256
       )

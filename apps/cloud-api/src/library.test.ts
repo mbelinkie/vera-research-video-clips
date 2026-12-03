@@ -377,7 +377,7 @@ describe("project Library API", () => {
       ).rows,
       items: (
         await database.query(
-          "SELECT to_jsonb(i)::text AS row FROM library_items i ORDER BY id",
+          "SELECT (to_jsonb(i)-'pdf_page_number')::text AS row FROM library_items i ORDER BY id",
         )
       ).rows,
       clips: (
@@ -413,6 +413,13 @@ describe("project Library API", () => {
     ]);
     await runCloudMigrations(database);
     expect(await snapshot()).toEqual(before);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE pdf_page_number IS NOT NULL",
+        )
+      ).rows,
+    ).toEqual([]);
     expect(await owner.read("GET", `${base}/items`)).toEqual(itemsBefore);
     const listIds = async (query: string) =>
       (

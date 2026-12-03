@@ -5,7 +5,12 @@ import type { TranscriptObjectStore } from "@research-video/storage";
 import { CatalogNotFoundError } from "./catalog-errors.ts";
 
 type Session = Pick<SqlDatabase, "query">;
-type PdfAsset = { versionId: string; sha256: string; byteSize: number };
+type PdfAsset = {
+  key: string;
+  versionId: string;
+  sha256: string;
+  byteSize: number;
+};
 
 class PdfUnavailable extends Error {
   readonly statusCode = 503;
@@ -29,7 +34,7 @@ export async function readPdfDocumentRow(
   forUpdate = false,
 ) {
   const { rows } = await tx.query<PdfAsset & { pageCount: number }>(
-    `SELECT object_version_id AS "versionId", sha256, byte_size AS "byteSize", page_count AS "pageCount"
+    `SELECT object_key AS key, object_version_id AS "versionId", sha256, byte_size AS "byteSize", page_count AS "pageCount"
      FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2${forUpdate ? " FOR UPDATE" : ""}`,
     [projectId, sourceId],
   );
@@ -45,7 +50,7 @@ export async function readPdfPageRow(
   page: number,
 ) {
   const { rows } = await tx.query<PdfAsset>(
-    `SELECT object_version_id AS "versionId", sha256, byte_size AS "byteSize"
+    `SELECT object_key AS key, object_version_id AS "versionId", sha256, byte_size AS "byteSize"
      FROM library_pdf_pages WHERE project_id=$1 AND source_id=$2 AND page_number=$3`,
     [projectId, sourceId, page],
   );
@@ -60,6 +65,7 @@ export async function readPdfAsset(
   page?: number,
 ) {
   const key = `${assetPath(projectId, sourceId, page)}/${ref.sha256}`;
+  if (ref.key !== key) throw new PdfUnavailable();
   const contentType = page === undefined ? "application/pdf" : "image/png";
   try {
     const object = await store.getBounded(key, ref.versionId, ref.byteSize);
@@ -102,24 +108,33 @@ export async function insertPdfAsset(
     store,
     projectId,
     sourceId,
-    { versionId: object.versionId, sha256, byteSize },
+    { key, versionId: object.versionId, sha256, byteSize },
     page,
   );
 
   if ("page" in asset) {
     await tx.query(
-      `INSERT INTO library_pdf_pages(project_id,source_id,page_number,object_version_id,sha256,byte_size)
-       VALUES($1,$2,$3,$4,$5,$6)`,
-      [projectId, sourceId, asset.page, object.versionId, sha256, byteSize],
+      `INSERT INTO library_pdf_pages(project_id,source_id,page_number,object_key,object_version_id,sha256,byte_size)
+       VALUES($1,$2,$3,$4,$5,$6,$7)`,
+      [
+        projectId,
+        sourceId,
+        asset.page,
+        key,
+        object.versionId,
+        sha256,
+        byteSize,
+      ],
     );
   } else {
     await tx.query(
-      `INSERT INTO library_pdf_documents(project_id,source_id,page_count,object_version_id,sha256,byte_size)
-       VALUES($1,$2,$3,$4,$5,$6)`,
+      `INSERT INTO library_pdf_documents(project_id,source_id,page_count,object_key,object_version_id,sha256,byte_size)
+       VALUES($1,$2,$3,$4,$5,$6,$7)`,
       [
         projectId,
         sourceId,
         asset.pageCount,
+        key,
         object.versionId,
         sha256,
         byteSize,

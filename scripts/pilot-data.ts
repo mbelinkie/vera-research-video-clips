@@ -193,6 +193,7 @@ async function readSnapshot(pool: Pool) {
     const hasReferencePictures = schemaVersions.includes(
       "0062_library_reference_pictures",
     );
+    const hasPdfs = schemaVersions.includes("0067_library_pdf_assets");
     const references =
       await client.query<Ref>(`SELECT object_key, object_version_id, sha256, byte_size::text
        FROM transcript_artifacts ORDER BY object_key, object_version_id`);
@@ -247,6 +248,7 @@ async function readSnapshot(pool: Pool) {
         ? ["youtube_source_moments"]
         : []),
       ...(hasReferencePictures ? ["library_reference_pictures"] : []),
+      ...(hasPdfs ? ["library_pdf_documents", "library_pdf_pages"] : []),
     ];
     for (const table of snapshotTables) {
       const result = await client.query<{ total: string }>(
@@ -287,6 +289,16 @@ async function readSnapshot(pool: Pool) {
           )
         ).rows
       : [];
+    const pdfReferences = hasPdfs
+      ? (
+          await client.query<Ref>(
+            `SELECT object_key,object_version_id,sha256,byte_size::text FROM library_pdf_documents
+             UNION ALL
+             SELECT object_key,object_version_id,sha256,byte_size::text FROM library_pdf_pages
+             ORDER BY object_key,object_version_id`,
+          )
+        ).rows
+      : [];
     await client.query("COMMIT");
     return {
       schemaVersions,
@@ -295,6 +307,7 @@ async function readSnapshot(pool: Pool) {
         ...stillReferences,
         ...captureReferences,
         ...pictureReferences,
+        ...pdfReferences,
       ],
       tableCounts: counts,
       tableDigests,
