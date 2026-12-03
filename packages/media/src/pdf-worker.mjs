@@ -19,7 +19,9 @@ const loading = getDocument({
   standardFontDataUrl: assetDirectory("standard_fonts"),
   wasmUrl: assetDirectory("wasm"),
   stopAtErrors: true,
-  maxImageSize: 16_000_000,
+  // Hard image cap: 40 MP admits a 600 dpi letter/A4 scan (~33.7 MP) while
+  // bounding decoded-image memory (~160 MB RGBA worst case). Do not remove.
+  maxImageSize: 40_000_000,
   canvasMaxAreaInBytes: 64_000_000,
   verbosity: VerbosityLevel.ERRORS,
 });
