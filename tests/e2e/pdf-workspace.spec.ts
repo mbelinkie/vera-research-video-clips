@@ -222,6 +222,31 @@ test("adds a file in Sources, logs an exact multiline selection at zoom, and reo
       },
     ]);
 
+    await workspace
+      .getByRole("button", { name: "Edit selected quote" })
+      .click();
+    const quoteText = page.getByLabel("Quote text");
+    await expect(quoteText).toHaveValue(`${firstPdfLine}\n${secondPdfLine}`);
+    await expect(quoteText).toHaveJSProperty("readOnly", true);
+    await page.getByLabel("Quote note").fill("Checked against page one.");
+    const [edited] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          response.url().includes(`/projects/${research}/items/`),
+      ),
+      page.getByRole("button", { name: "Save changes" }).click(),
+    ]);
+    expect(edited.ok()).toBe(true);
+    expect(await edited.json()).toMatchObject({
+      content: {
+        text: `${firstPdfLine}\n${secondPdfLine}`,
+        highlight: { page: 1 },
+      },
+      notes: "Checked against page one.",
+    });
+    await expect(quoteText).toHaveCount(0);
+
     await workspace.getByRole("button", { name: "Back to PDF" }).click();
     await workspace.getByRole("button", { name: "Next page" }).click();
     const rotated = workspace.getByRole("group", { name: "PDF page 2" });

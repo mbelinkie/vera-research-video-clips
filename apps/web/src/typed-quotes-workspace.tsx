@@ -153,6 +153,9 @@ export function TypedQuotesWorkspace({
   const [editingItem, setEditingItem] = useState<QuoteItem | undefined>(
     initialQuote,
   );
+  const isPdfCapture =
+    selectedSource?.kind === "pdf" &&
+    editingItem?.content.highlight?.page !== undefined;
   const [editLoading, setEditLoading] = useState(false);
   const [editConflict, setEditConflict] = useState(false);
   const [sourcePicture, setSourcePicture] = useState<File>();
@@ -1031,8 +1034,9 @@ export function TypedQuotesWorkspace({
             <h3>{editingItem ? "2. Correct quote details" : "2. Quote"}</h3>
             {editingItem && (
               <p className="muted">
-                Editing a saved quote. The source and browser capture provenance
-                stay unchanged.
+                {isPdfCapture
+                  ? "The quote text is read-only because it was captured from a PDF page."
+                  : "Editing a saved quote. The source and browser capture provenance stay unchanged."}
               </p>
             )}
             <label>
@@ -1040,6 +1044,7 @@ export function TypedQuotesWorkspace({
               <textarea
                 ref={quoteTextRef}
                 required
+                readOnly={isPdfCapture}
                 disabled={saving || Boolean(savedPendingPictures.current)}
                 rows={5}
                 maxLength={100000}

@@ -270,7 +270,7 @@ it("retains a file and one upright page picture for repeated quotes, with scoped
     (await cloud.inject({ url: imagePath, headers: auth(viewer) })).rawPayload,
   ).toEqual(picture.rawPayload);
 
-  const edited = await cloud.inject({
+  const rejected = await cloud.inject({
     method: "PATCH",
     url: `${base}/items/${item.id}`,
     headers: jsonHeaders,
@@ -279,9 +279,28 @@ it("retains a file and one upright page picture for repeated quotes, with scoped
       content: { text: "Incorrect replacement.", speaker: "Fixture speaker" },
     },
   });
+  expect(rejected.statusCode, rejected.body).toBe(409);
+  expect(rejected.json()).toMatchObject({
+    error: { message: "The captured text of a PDF quote cannot be changed." },
+  });
+
+  const edited = await cloud.inject({
+    method: "PATCH",
+    url: `${base}/items/${item.id}`,
+    headers: jsonHeaders,
+    payload: {
+      expectedVersion: 1,
+      content: {
+        text: quote.content.text,
+        speaker: "Fixture speaker",
+        location: "p. 2",
+      },
+    },
+  });
   expect(edited.statusCode, edited.body).toBe(200);
   expect(edited.json()).toMatchObject({
-    content: { ...quote.content, speaker: "Fixture speaker" },
+    version: 2,
+    content: { ...quote.content, speaker: "Fixture speaker", location: "p. 2" },
   });
 }, 30_000);
 

@@ -1775,7 +1775,10 @@ export class ProjectLibrary {
           [projectId, id],
         );
         if (rows.length) {
-          updated.content.text = item.content.text;
+          if (updated.content.text !== item.content.text)
+            throw new CatalogConflictError(
+              "The captured text of a PDF quote cannot be changed.",
+            );
           updated.content.highlight = item.content.highlight!;
         }
       }
