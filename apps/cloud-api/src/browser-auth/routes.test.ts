@@ -450,6 +450,57 @@ describe("browser BFF and catalog authorization", () => {
       ).json(),
     ).toMatchObject({ authenticated: false });
   }, 60_000);
+  it.each(["", "?probe=1"])(
+    "enforces Origin and CSRF on logout with suffix %j",
+    async (suffix) => {
+      const { login, inject } = await setup();
+      const { cookie, csrf } = await login("alice");
+      const url = `/cloud-api/auth/logout${suffix}`;
+      const session = () =>
+        inject({
+          method: "GET",
+          url: "/cloud-api/api/session",
+          headers: { cookie },
+        });
+      expect((await session()).json()).toMatchObject({
+        authenticated: true,
+        csrfToken: csrf,
+      });
+      const rejectedHeaders: Record<string, string>[] = [
+        { origin: "https://evil.example" },
+        { origin: "https://evil.example", "x-vera-csrf": csrf },
+        { origin },
+        { origin, "x-vera-csrf": "wrong" },
+      ];
+      for (const headers of rejectedHeaders) {
+        const rejected = await inject({
+          method: "POST",
+          url,
+          headers: { cookie, ...headers },
+        });
+        expect(rejected.statusCode).toBe(403);
+        expect(rejected.cookies).toEqual([]);
+        expect((await session()).json()).toMatchObject({
+          authenticated: true,
+          csrfToken: csrf,
+        });
+      }
+      const logout = await inject({
+        method: "POST",
+        url,
+        headers: { cookie, origin, "x-vera-csrf": csrf },
+      });
+      expect(logout.statusCode).toBe(200);
+      expect(logout.json()).toEqual({
+        logoutUrl: "https://idp.example/logout",
+      });
+      expect(
+        logout.cookies.find((entry) => entry.name === SESSION_COOKIE)?.value,
+      ).toBe("");
+      expect((await session()).json()).toMatchObject({ authenticated: false });
+    },
+    60_000,
+  );
   it("rejects wrong callback binding and an expired state even after a login attempt exists", async () => {
     const { login, advance, inject } = await setup();
     const hostileHost = await inject({
