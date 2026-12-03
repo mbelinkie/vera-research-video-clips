@@ -17,7 +17,7 @@ import {
   type SourceAudioClock,
   type VerifiedVideoClock,
 } from "./video-clock.ts";
-export type { SourceAudioClock } from "./video-clock.ts";
+export type { SourceAudioClock, VerifiedVideoClock } from "./video-clock.ts";
 
 /** Follow no symlink at any component of an owned local media path. */
 export async function assertSafeDirectory(directory: string): Promise<void> {
