@@ -1,5 +1,12 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, spawnSync } from "node:child_process";
+import {
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -12,6 +19,7 @@ import {
   renderReferenceImage,
   extractReferenceSpeech,
   renderReferenceVideo,
+  streamReferencePlayback,
 } from "./local-file-video.ts";
 
 const execFileAsync = promisify(execFile);
@@ -28,6 +36,215 @@ async function withFile<T>(path: string, work: (fd: number) => Promise<T>) {
     await handle.close();
   }
 }
+
+async function collectPlayback(fd: number, startSeconds: number) {
+  const { stream, done } = streamReferencePlayback(fd, tools, { startSeconds });
+  const chunks: Buffer[] = [];
+  try {
+    for await (const chunk of stream) {
+      expect(Buffer.isBuffer(chunk)).toBe(true);
+      chunks.push(chunk);
+    }
+    await done;
+    return Buffer.concat(chunks);
+  } finally {
+    if (!stream.readableEnded) stream.destroy();
+    await done.catch(() => {});
+  }
+}
+
+// Walk actual top-level MP4 boxes rather than searching arbitrary payload bytes.
+function expectFragmentedMp4(bytes: Buffer, minimumFragments: number) {
+  const boxes: string[] = [];
+  for (let offset = 0; offset < bytes.length;) {
+    expect(bytes.length - offset).toBeGreaterThanOrEqual(8);
+    const size = bytes.readUInt32BE(offset);
+    expect(size).toBeGreaterThanOrEqual(8);
+    expect(offset + size).toBeLessThanOrEqual(bytes.length);
+    boxes.push(bytes.toString("ascii", offset + 4, offset + 8));
+    offset += size;
+  }
+  expect(boxes.slice(0, 2)).toEqual(["ftyp", "moov"]);
+  expect(boxes.filter((box) => box === "moof").length).toBeGreaterThanOrEqual(
+    minimumFragments,
+  );
+  expect(boxes.filter((box) => box === "mdat")).toHaveLength(
+    boxes.filter((box) => box === "moof").length,
+  );
+  for (const [index, box] of boxes.entries()) {
+    if (box === "moof") expect(boxes[index + 1]).toBe("mdat");
+  }
+}
+
+type PlaybackProbe = {
+  streams: {
+    index: number;
+    codec_type: string;
+    codec_name: string;
+    width?: number;
+    height?: number;
+    pix_fmt?: string;
+  }[];
+  packets: {
+    stream_index: number;
+    pts_time?: string;
+    duration_time?: string;
+  }[];
+};
+
+function probePlayback(bytes: Buffer) {
+  const result = spawnSync(
+    tools.ffprobe,
+    [
+      "-v",
+      "error",
+      "-f",
+      "mp4",
+      "-i",
+      "pipe:0",
+      "-show_streams",
+      "-show_packets",
+      "-show_entries",
+      "stream=index,codec_type,codec_name,width,height,pix_fmt:packet=stream_index,pts_time,duration_time",
+      "-of",
+      "json",
+    ],
+    {
+      input: bytes,
+      encoding: "utf8",
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 30_000,
+    },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  const { streams, packets } = JSON.parse(result.stdout) as PlaybackProbe;
+  const video = streams.find((stream) => stream.codec_type === "video");
+  if (!video) throw new Error("Playback has no video track");
+  // Nonseekable fragmented MP4 may omit format.duration. Measure the actual
+  // packet presentation timeline, not the initial metadata or decode order.
+  const videoPackets = packets.filter(
+    (packet) => packet.stream_index === video.index,
+  );
+  const pts = videoPackets.map((packet) => Number(packet.pts_time));
+  expect(pts.length).toBeGreaterThan(0);
+  expect(pts.every(Number.isFinite)).toBe(true);
+  const end = Math.max(
+    ...videoPackets.map((packet) => {
+      const duration = Number(packet.duration_time);
+      return (
+        Number(packet.pts_time) +
+        (Number.isFinite(duration) && duration > 0 ? duration : 0.1)
+      );
+    }),
+  );
+  return { video, streams, duration: end - Math.min(...pts) };
+}
+
+describe("full-length reference playback", () => {
+  let dir: string;
+  const original = () => join(dir, "prores.mov");
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "research-playback-test-"));
+    await execFileAsync(tools.ffmpeg, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc=size=640x360:rate=10",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:sample_rate=48000",
+      "-t",
+      "40",
+      "-c:v",
+      "prores_ks",
+      "-pix_fmt",
+      "yuv422p10le",
+      "-threads:v",
+      "2",
+      "-c:a",
+      "pcm_s16le",
+      original(),
+    ]);
+  }, 120_000);
+
+  afterAll(async () => {
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    [0, 40],
+    [31, 9],
+  ] as const)(
+    "streams from %is for approximately %is",
+    async (start, duration) => {
+      const before = (await readdir(dir)).sort();
+      const bytes = await withFile(original(), (fd) =>
+        collectPlayback(fd, start),
+      );
+      expectFragmentedMp4(bytes, 2);
+      const observed = probePlayback(bytes);
+      expect(observed.video).toMatchObject({
+        codec_name: "h264",
+        pix_fmt: "yuv420p",
+        width: 640,
+        height: 360,
+      });
+      expect(observed.streams).toHaveLength(2);
+      expect(
+        observed.streams.find((stream) => stream.codec_type === "audio")
+          ?.codec_name,
+      ).toBe("aac");
+      expect(Math.abs(observed.duration - duration)).toBeLessThanOrEqual(1);
+      expect((await readdir(dir)).sort()).toEqual(before);
+    },
+    120_000,
+  );
+
+  it("downscales an oversized original to bounded even dimensions", async () => {
+    const path = join(dir, "oversized.mov");
+    await execFileAsync(tools.ffmpeg, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc=size=1440x800:rate=10",
+      "-t",
+      "3",
+      "-c:v",
+      "prores_ks",
+      "-pix_fmt",
+      "yuv422p10le",
+      "-threads:v",
+      "2",
+      path,
+    ]);
+    const source = await withFile(path, (fd) => probeReferenceVideo(fd, tools));
+    expect(source).toMatchObject({ width: 1440, height: 800 });
+    const bytes = await withFile(path, (fd) => collectPlayback(fd, 0));
+    expectFragmentedMp4(bytes, 2);
+    const { video, duration, streams } = probePlayback(bytes);
+    expect(video).toMatchObject({
+      codec_name: "h264",
+      pix_fmt: "yuv420p",
+      width: 1280,
+    });
+    expect(video.height).toBeDefined();
+    expect(video.height!).toBeGreaterThan(0);
+    expect(video.height!).toBeLessThanOrEqual(1280);
+    expect(video.height! % 2).toBe(0);
+    expect(
+      Math.abs(video.width! / video.height! - source.width / source.height),
+    ).toBeLessThan(0.01);
+    expect(streams).toHaveLength(1);
+    expect(Math.abs(duration - 3)).toBeLessThanOrEqual(1);
+  }, 120_000);
+});
 
 function corruptPngExifCrc(valid: Buffer) {
   const corrupt = Buffer.from(valid);
