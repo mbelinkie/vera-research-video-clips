@@ -39,12 +39,18 @@ const ClipCutRequestSchema = z
     clipIds: z.array(z.uuid()).min(1).max(20),
     authorization: z.string().regex(/^Bearer\s+[^\s]+$/u),
     authorizationConfirmed: z.literal(true),
+    expectedClipVersion: z.number().int().positive().optional(),
   })
   .refine(
     (request) => new Set(request.clipIds).size === request.clipIds.length,
     {
       message: "Duplicate clip IDs are not allowed.",
     },
+  )
+  .refine(
+    (request) =>
+      request.expectedClipVersion === undefined || request.clipIds.length === 1,
+    { message: "An expected clip revision requires exactly one clip ID." },
   );
 
 type SourceLanguageClass =
@@ -95,6 +101,7 @@ type PreparedClip = {
   clip: ClipCandidate;
   tracks: VerifiedLoggedClipTracks;
   sourceLanguageClass: SourceLanguageClass;
+  target: string;
 };
 
 function pinnedTrack({ clip, tracks }: PreparedClip) {
@@ -288,7 +295,7 @@ async function renderClip(
   if (endMs > sourceDurationMs) {
     throw new Error("Logged clip range is beyond the available source video.");
   }
-  const target = join(root, clip.id);
+  const target = item.target;
   if (await exists(target))
     throw new Error("Clip package already exists; refusing overwrite.");
   const stage = await mkdtemp(join(root, ".stage-"));
@@ -416,6 +423,7 @@ async function renderClip(
     const manifest = {
       schemaVersion: 1,
       clipId: clip.id,
+      clipVersion: clip.version,
       projectId: clip.projectId,
       catalogVideoId: clip.catalogVideoId,
       sourceVideoId: clip.video.youtubeVideoId,
@@ -494,13 +502,27 @@ export async function cutLoggedClips(
         "Authenticated clip identity or source video does not match.",
       );
     }
+    if (
+      request.expectedClipVersion !== undefined &&
+      clip.version !== request.expectedClipVersion
+    ) {
+      throw new Error(
+        "Research catalog no longer matches the expected clip revision.",
+      );
+    }
     const kind = sourceLanguageClass(clip);
     const tracks = await deps.transcripts.getVerifiedTracks({
       clip,
       authorization: request.authorization,
       sourceLanguageClass: kind,
     });
-    const item = { clip, tracks, sourceLanguageClass: kind };
+    const target = join(
+      deps.exportDirectory,
+      request.expectedClipVersion === undefined
+        ? clip.id
+        : `${clip.id}-v${clip.version}`,
+    );
+    const item = { clip, tracks, sourceLanguageClass: kind, target };
     assertPinnedTracks(item);
     prepared.push(item);
   }
@@ -511,8 +533,7 @@ export async function cutLoggedClips(
   const acquiredLocks: string[] = [];
   try {
     for (const item of prepared) {
-      const target = join(deps.exportDirectory, item.clip.id);
-      if (await exists(target))
+      if (await exists(item.target))
         throw new Error("Clip package already exists; refusing overwrite.");
       const lockPath = join(lockRoot, `${item.clip.id}.lock`);
       const handle = await open(lockPath, "wx", 0o600);
