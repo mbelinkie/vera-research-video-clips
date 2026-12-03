@@ -496,11 +496,17 @@ const ClipCutBodySchema = z
   .object({
     clipIds: z.array(z.uuid()).min(1).max(20),
     authorizationConfirmed: z.literal(true),
+    expectedClipVersion: z.number().int().positive().optional(),
   })
   .strict()
   .refine((body) => new Set(body.clipIds).size === body.clipIds.length, {
     message: "Duplicate clip IDs are not allowed.",
-  });
+  })
+  .refine(
+    (body) =>
+      body.expectedClipVersion === undefined || body.clipIds.length === 1,
+    { message: "An expected clip revision requires exactly one clip ID." },
+  );
 const TranscriptQuerySchema = z
   .object({ preferredLanguage: LanguageTagSchema.optional() })
   .strict();
@@ -1572,6 +1578,9 @@ export function createLocalAgent(
           clipIds: body.clipIds,
           authorization,
           authorizationConfirmed: true,
+          ...(body.expectedClipVersion === undefined
+            ? {}
+            : { expectedClipVersion: body.expectedClipVersion }),
         });
         return { clips };
       } catch (error) {
