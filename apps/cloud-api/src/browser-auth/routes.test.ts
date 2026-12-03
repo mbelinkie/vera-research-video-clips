@@ -78,7 +78,7 @@ async function setup() {
   });
   apps.push(app);
   const inject = (options: {
-    method: "GET" | "POST";
+    method: "GET" | "HEAD" | "POST";
     url: string;
     headers?: Record<string, string>;
     payload?: object;
@@ -142,6 +142,94 @@ async function setup() {
     },
   };
 }
+
+it("disables by-reference registration and Relink in the pilot while rejecting bearer credentials", async () => {
+  const { login, inject } = await setup();
+  const alice = await login("alice");
+  const headers = { cookie: alice.cookie, origin, "x-vera-csrf": alice.csrf };
+  expect(
+    (
+      await inject({
+        method: "POST",
+        url: "/cloud-api/api/session/register",
+        headers,
+        payload: { displayName: "Alice" },
+      })
+    ).statusCode,
+  ).toBe(200);
+  const project = await inject({
+    method: "POST",
+    url: "/cloud-api/api/projects",
+    headers,
+    payload: { name: "Local files pilot" },
+  });
+  expect(project.statusCode).toBe(201);
+  const path = `/api/projects/${project.json<{ id: string }>().id}`;
+  const preflightUrl = "/cloud-api" + path + "/source-write-access";
+  const errorCode = "local_files_unavailable_in_pilot";
+  const preflight = await inject({
+    method: "HEAD",
+    url: preflightUrl,
+    headers,
+  });
+  expect(preflight.statusCode).toBe(403);
+  expect(preflight.headers["x-vera-error-code"]).toBe(errorCode);
+  expect(preflight.body).toBe("");
+
+  const sha256 = "a".repeat(64);
+  const requests = [
+    { url: "/cloud-api" + path + "/local-files", payload: {} },
+    {
+      url: "/cloud-api/local-agent" + path + "/local-files/native-selection",
+      payload: { path: "/synthetic/original.png" },
+    },
+    {
+      url: "/cloud-api/local-agent" + path + "/local-files/native-selection",
+      payload: { path: "/synthetic/original.png", sourceId: randomUUID() },
+    },
+    {
+      url: "/cloud-api" + path + "/audio/from-file",
+      payload: {
+        title: "Audio original",
+        durationMs: 1000,
+        peaks: Array.from({ length: 256 }, () => 0),
+        originalSha256: sha256,
+        localFile: { sha256, format: "wav", byteSize: 4096 },
+        idempotencyKey: randomUUID(),
+        previewBase64: "AAAA",
+      },
+    },
+  ];
+  for (const { url, payload } of requests) {
+    const result = await inject({ method: "POST", url, headers, payload });
+    expect(result.statusCode, result.body).toBe(403);
+    expect(result.json()).toMatchObject({
+      error: {
+        code: errorCode,
+        message: expect.stringContaining("unavailable in the pilot"),
+      },
+    });
+  }
+  const bearerHeaders = { ...headers, authorization: "Bearer ignored" };
+  expect(
+    (
+      await inject({
+        method: "HEAD",
+        url: preflightUrl,
+        headers: bearerHeaders,
+      })
+    ).statusCode,
+  ).toBe(401);
+  expect(
+    (
+      await inject({
+        method: "POST",
+        ...requests[0]!,
+        headers: bearerHeaders,
+      })
+    ).statusCode,
+  ).toBe(401);
+});
 
 describe("browser BFF and catalog authorization", () => {
   it("limits exact grants to Owners and available registered verified addresses", async () => {

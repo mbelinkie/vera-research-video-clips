@@ -184,7 +184,10 @@ import {
 } from "./audio-import.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
-import type { BrowserAuth } from "./browser-auth/routes.ts";
+import {
+  localFilesUnavailableInPilot,
+  type BrowserAuth,
+} from "./browser-auth/routes.ts";
 import {
   PilotWriteGate,
   PilotWritesPausedError,
@@ -1987,6 +1990,14 @@ export function createCloudApi(
   app.head(
     "/api/projects/:projectId/source-write-access",
     async (request, reply) => {
+      if (browserAuth) {
+        // HEAD responses have no body. Keep the error code available to callers.
+        const error = localFilesUnavailableInPilot();
+        return reply
+          .header("x-vera-error-code", error.code)
+          .code(error.statusCode)
+          .send();
+      }
       const { projectId } = IdParamsSchema.parse(request.params);
       await catalog.authorizeSourceWrite(
         await authenticate(request),
