@@ -4,7 +4,10 @@ import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  CreateItemRequestSchema,
+  CreateSourceRequestSchema,
   TranscriptionJobPayloadSchema,
+  UpdateItemRequestSchema,
   type ArtifactCompatibilityRequirements,
   type ArtifactVersionSummary,
   type AuthenticatedActor,
@@ -12460,3 +12463,171 @@ function compatibilityRequirementsForVersion(
     },
   };
 }
+
+describe("local video transcript excerpt authority", () => {
+  async function fixture() {
+    const { catalog } = await authorityCatalog();
+    const actor = authorityActor("local-excerpt");
+    await catalog.registerUser(actor, "Local excerpt researcher");
+    const project = await catalog.createProject(actor, {
+      name: "Local excerpts",
+      kind: "personal",
+    });
+    const original = {
+      sha256: digest(new Uint8Array([1, 2, 3])),
+      byteSize: 3,
+    };
+    const source = await catalog.library.publishLocalVisual(
+      actor,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "local_video",
+        bibliography: { title: { value: "Fixture", state: "automatic" } },
+        details: {
+          localFile: { ...original, format: "mp4" },
+          durationMs: 30_000,
+          width: 640,
+          height: 360,
+        },
+      }),
+      new Uint8Array([1]),
+      new Uint8Array([2]),
+    );
+    await catalog.library.publishLocalVideoTranscript(
+      actor,
+      project.id,
+      source.id,
+      {
+        original,
+        language: "en",
+        model: "fixture",
+        timingPrecision: "cue",
+        segments: [
+          { startMs: 17_000, endMs: 18_000, text: "Outside before" },
+          { startMs: 18_000, endMs: 19_000, text: "First  cue." },
+          { startMs: 20_000, endMs: 21_000, text: "Second cue!" },
+          { startMs: 21_000, endMs: 22_000, text: "Outside after" },
+        ],
+      },
+    );
+    const content = {
+      title: "Keep this title",
+      startMs: 17_000,
+      endMs: 22_000,
+      text: "Unrelated client text",
+      transcriptSelection: {
+        startMs: 18_000,
+        endMs: 21_000,
+        timingPrecision: "cue" as const,
+      },
+    };
+    const input = {
+      kind: "clip" as const,
+      sourceId: source.id,
+      idempotencyKey: randomUUID(),
+      notes: "Keep this note",
+      topics: ["Evidence"],
+      content,
+    };
+    const create = (request: unknown) =>
+      catalog.library.createItem(
+        actor,
+        project.id,
+        CreateItemRequestSchema.parse(request),
+      );
+    const get = (id: string) => catalog.library.getItem(actor, project.id, id);
+    const update = (id: string, request: unknown) =>
+      catalog.library.updateItem(
+        actor,
+        project.id,
+        id,
+        UpdateItemRequestSchema.parse(request),
+      );
+    return { input, create, get, update };
+  }
+
+  it("replaces spoofed text on create and preserves the original retry fingerprint", async () => {
+    const { input, create, get } = await fixture();
+    const saved = await create(input);
+    expect(saved).toMatchObject({
+      kind: "clip",
+      content: { ...input.content, text: "First  cue. Second cue!" },
+      notes: input.notes,
+      topics: input.topics,
+    });
+    expect(await get(saved.id)).toEqual(saved);
+    expect(await create(input)).toEqual(saved);
+    await expect(
+      create({
+        ...input,
+        content: { ...input.content, text: "Different retry" },
+      }),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    // Even the canonical text is a different request for this retry key.
+    await expect(
+      create({
+        ...input,
+        content: { ...input.content, text: "First  cue. Second cue!" },
+      }),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+  });
+
+  it("independently replaces partial or spoofed text on a versioned PATCH", async () => {
+    const { input, create, get, update } = await fixture();
+    // Start with honest text, so a broken create path cannot mask a PATCH bug.
+    const saved = await create({
+      ...input,
+      content: { ...input.content, text: "First  cue. Second cue!" },
+    });
+    const editedContent = {
+      ...input.content,
+      text: "cue",
+      transcriptSelection: {
+        startMs: 18_000,
+        endMs: 19_000,
+        timingPrecision: "cue" as const,
+      },
+    };
+    const edited = await update(saved.id, {
+      expectedVersion: saved.version,
+      content: editedContent,
+    });
+    expect(edited).toMatchObject({
+      kind: "clip",
+      content: { ...editedContent, text: "First  cue." },
+      version: saved.version + 1,
+      notes: input.notes,
+      topics: input.topics,
+    });
+    expect(await get(saved.id)).toEqual(edited);
+  });
+
+  it("preserves ordinary matched selections and manual trims", async () => {
+    const { input, create, get, update } = await fixture();
+    const normalContent = {
+      ...input.content,
+      text: "Second cue!",
+      transcriptSelection: {
+        startMs: 20_000,
+        endMs: 21_000,
+        timingPrecision: "cue" as const,
+      },
+    };
+    const normal = await create({ ...input, content: normalContent });
+    expect(normal.content).toEqual(normalContent);
+    const manualContent = { startMs: 1000, endMs: 2000, title: "Manual" };
+    const manual = await create({
+      kind: "clip",
+      sourceId: input.sourceId,
+      content: manualContent,
+    });
+    expect(manual.content).toEqual(manualContent);
+    const manualEdit = { ...manualContent, text: "Manual description" };
+    const updated = await update(manual.id, {
+      expectedVersion: manual.version,
+      content: manualEdit,
+    });
+    expect(updated.content).toEqual(manualEdit);
+    expect(await get(manual.id)).toEqual(updated);
+  });
+});
