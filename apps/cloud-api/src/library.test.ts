@@ -158,6 +158,7 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
 describe("project Library API", () => {
   it("orders historical sources by surviving project evidence, not the migration timestamp", async () => {
     const { database, register } = createFixture(new PGlite());
+    await database.exec("SET TIME ZONE 'UTC'");
     await migrateBefore(database, "0053_");
     const owner = await register("recent-history-fixture");
     const project = await owner.read("POST", "/api/projects", {
