@@ -39,6 +39,7 @@ import {
 } from "../../cloud-api/src/app.ts";
 import { createLocalAgent } from "./app.ts";
 import { openOriginal, pickedLocation } from "./local-file-original.ts";
+import { checkLocalClipOriginal } from "./local-files.ts";
 
 const tools = {
   ffmpeg: process.env.FFMPEG_PATH ?? "ffmpeg",
@@ -107,6 +108,32 @@ describe("files registered by reference", () => {
     return LibrarySourceSchema.parse(saved.json());
   };
 
+  const fetchCloud: typeof globalThis.fetch = async (input, init) => {
+    const req = new Request(input, init);
+    const { pathname } = new URL(req.url);
+    const body = await req.text();
+    if (req.method === "POST") writes.push({ path: pathname, body });
+    const response = await cloud.inject({
+      method: req.method as "HEAD" | "GET" | "POST",
+      url: pathname,
+      headers: Object.fromEntries(req.headers),
+      ...(body && { payload: body }),
+    });
+    return new Response(
+      response.statusCode === 204 || req.method === "HEAD"
+        ? null
+        : new Uint8Array(response.rawPayload),
+      {
+        status: response.statusCode,
+        headers: {
+          "content-type": String(
+            response.headers["content-type"] ?? "application/json",
+          ),
+        },
+      },
+    );
+  };
+
   function launch(localSpeech = true) {
     return createLocalAgent({
       desktopSession: session,
@@ -116,31 +143,7 @@ describe("files registered by reference", () => {
         tools,
         locations: new LocalFileLocations(local),
         ...(localSpeech && { transcribe }),
-        fetch: async (input, init) => {
-          const req = new Request(input, init);
-          const { pathname } = new URL(req.url);
-          const body = await req.text();
-          if (req.method === "POST") writes.push({ path: pathname, body });
-          const response = await cloud.inject({
-            method: req.method as "HEAD" | "GET" | "POST",
-            url: pathname,
-            headers: Object.fromEntries(req.headers),
-            ...(body && { payload: body }),
-          });
-          return new Response(
-            response.statusCode === 204 || req.method === "HEAD"
-              ? null
-              : new Uint8Array(response.rawPayload),
-            {
-              status: response.statusCode,
-              headers: {
-                "content-type": String(
-                  response.headers["content-type"] ?? "application/json",
-                ),
-              },
-            },
-          );
-        },
+        fetch: fetchCloud,
       },
     });
   }
@@ -535,6 +538,56 @@ describe("files registered by reference", () => {
     expect((await request(file + "/transcript", viewer)).json()).toEqual({
       transcript: speech.json(),
     });
+  }, 45_000);
+
+  it("checks a logged local clip's verified original, requiring relink for a missing viewer locator or changed file", async () => {
+    const path = join(root, "Clip original check.mp4");
+    const bytes = Buffer.concat([
+      await readFile(video),
+      Buffer.from("clip original check fixture"),
+    ]);
+    await writeFile(path, bytes);
+    const source = await register(path);
+    const saved = await cloudWrite("/items", {
+      kind: "clip",
+      sourceId: source.id,
+      content: { startMs: 18_000, endMs: 19_000, title: "Original check" },
+      topics: [],
+      notes: "",
+    });
+    expect(saved.statusCode, saved.body).toBe(201);
+    const clip = LibraryItemSchema.parse(saved.json());
+    expect(clip.id).not.toBe(source.id);
+    const check = (userId = owner) =>
+      checkLocalClipOriginal(
+        {
+          projectId: clip.projectId,
+          clipId: clip.id,
+          userId,
+          signal: new AbortController().signal,
+        },
+        {
+          cloudOrigin: "https://fixture.invalid",
+          locations: new LocalFileLocations(local),
+          authorization: auth(userId).authorization,
+          fetch: fetchCloud,
+        },
+      );
+
+    expect(await check()).toEqual({ kind: "available" });
+    expect(await check(viewer)).toEqual({ kind: "relink_required" });
+    const moved = join(scratch, "Moved clip original.mp4");
+    await rename(path, moved);
+    expect(await check()).toEqual({ kind: "relink_required" });
+    const replacement = Buffer.from(bytes);
+    replacement[replacement.length - 1] = bytes[bytes.length - 1]! ^ 1;
+    await writeFile(path, replacement);
+    expect(await check()).toEqual({ kind: "relink_required" });
+    const relinked = await choose(moved, source.id);
+    expect(relinked.statusCode, relinked.body).toBe(200);
+    expect(await check()).toEqual({ kind: "available" });
+    await rm(moved);
+    expect(await check()).toEqual({ kind: "relink_required" });
   }, 45_000);
 
   it("re-registering a moved file through the picker replaces the stale locator", async () => {
