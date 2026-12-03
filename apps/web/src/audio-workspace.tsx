@@ -609,6 +609,7 @@ export function AudioWorkspace({
             file={file}
             originalUrl={original.url}
             onOriginalError={original.refresh}
+            originalChecks={original.checks}
             range={validRange ? selection : undefined}
           />
           {reference && (
