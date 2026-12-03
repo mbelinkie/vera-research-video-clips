@@ -8,7 +8,6 @@ import {
   LibrarySourceSchema,
   LocalFileFormatSchema,
   LocalVideoTranscriptSchema,
-  MaxAudioBytes,
   MaxAudioDurationMs,
   localFileRegistrationKey,
   sameLocalFile,
@@ -28,8 +27,15 @@ import {
   renderReferenceImage,
   renderReferenceVideo,
 } from "@research-video/media/local-file-video";
-import { prepareReferenceAudioFile } from "@research-video/providers/library-audio-media";
-import type { LibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
+import {
+  prepareReferenceAudioFile,
+  type WithVerifiedAudioFile,
+} from "@research-video/providers/library-audio-media";
+import {
+  LibraryAudioSpeechError,
+  type LibraryAudioTranscriber,
+  type LibraryReferenceAudioTranscriber,
+} from "@research-video/providers/library-audio-speech";
 import {
   hashOriginal,
   openOriginal,
@@ -52,6 +58,7 @@ export type LocalFileDependencies = {
   locations: LocalFileLocations;
   tools: Tools;
   transcribe?: LibraryAudioTranscriber;
+  transcribeReference?: LibraryReferenceAudioTranscriber;
   fetch?: typeof globalThis.fetch;
 };
 
@@ -85,42 +92,28 @@ function fileError(statusCode: number, message: string) {
   });
 }
 
-async function readSmallOriginal(
-  location: FileLocation,
+function verifiedAudioFile(
+  location: FileLocation | undefined,
   identity: LocalFileIdentity,
-  limit: number,
   signal: AbortSignal,
-) {
-  if (identity.byteSize > limit)
-    throw fileError(
-      413,
-      `This file type supports originals up to ${limit / 1024 / 1024} MiB.`,
-    );
-  const original = await openOriginal(location);
-  try {
-    const bytes = Buffer.allocUnsafe(identity.byteSize);
-    let offset = 0;
-    while (offset < bytes.length) {
+): WithVerifiedAudioFile {
+  return async (work) => {
+    signal.throwIfAborted();
+    const original = await resolveOriginal(location, identity, signal);
+    try {
+      const result = await work(original.file);
       signal.throwIfAborted();
-      const { bytesRead } = await original.file.read(
-        bytes,
-        offset,
-        bytes.length - offset,
-        offset,
-      );
-      if (!bytesRead) throw new OriginalUnavailable();
-      offset += bytesRead;
+      return result;
+    } finally {
+      try {
+        // A decoder failure can also be caused by a replaced original.
+        // Preserve the relink error in that case; cancellation stays primary.
+        if (!signal.aborted) await original.check();
+      } finally {
+        await original.file.close();
+      }
     }
-    await original.check();
-    if (
-      original.byteSize !== identity.byteSize ||
-      createHash("sha256").update(bytes).digest("hex") !== identity.sha256
-    )
-      throw new OriginalUnavailable();
-    return bytes;
-  } finally {
-    await original.file.close();
-  }
+  };
 }
 
 async function deriveRegistration(
@@ -216,20 +209,7 @@ async function deriveRegistration(
     }
   }
   const decoded = await prepareReferenceAudioFile(
-    async (work) => {
-      const original = await resolveOriginal(location, identity, signal);
-      try {
-        return await work(original.file);
-      } finally {
-        try {
-          // A decoder failure can also be caused by a replaced original.
-          // Preserve the relink error in that case; cancellation stays primary.
-          if (!signal.aborted) await original.check();
-        } finally {
-          await original.file.close();
-        }
-      }
-    },
+    verifiedAudioFile(location, identity, signal),
     identity.sha256,
     tools.ffmpeg,
     signal,
@@ -276,7 +256,7 @@ export function registerLocalFileRoutes(
   dependencies: LocalFileDependencies,
   requireNativeAction: (request: FastifyRequest) => void,
 ) {
-  const { locations, tools, transcribe } = dependencies;
+  const { locations, tools, transcribe, transcribeReference } = dependencies;
   const requestCloud = dependencies.fetch ?? globalThis.fetch;
   let registrationActive = false;
   let speechActive = false;
@@ -584,7 +564,7 @@ export function registerLocalFileRoutes(
         signal,
       );
       if (transcript) return transcript;
-      if (!transcribe)
+      if (audio ? !transcribeReference : !transcribe)
         throw fileError(
           503,
           "Set up FFmpeg and local Whisper in Research before transcribing.",
@@ -603,51 +583,74 @@ export function registerLocalFileRoutes(
         throw fileError(422, "This source has no verified duration.");
       if (!audio && duration > MaxAudioDurationMs)
         throw fileError(422, SpeechDurationMessage);
+      if (audio) {
+        const transcript = await transcribeReference!(
+          sourceId,
+          verifiedAudioFile(location, identity, signal),
+          identity.sha256,
+          duration,
+          signal,
+        ).catch((error: unknown) => {
+          signal.throwIfAborted();
+          if (
+            error instanceof OriginalUnavailable ||
+            error instanceof LibraryAudioSpeechError
+          )
+            throw error;
+          throw fileError(
+            422,
+            "Speech transcription failed. Check the audio format and local Whisper setup, then try again.",
+          );
+        });
+        // Whisper may run long after decoding. Reverify before publishing, even
+        // if the decoder already checked its descriptor.
+        const verified = await resolveOriginal(location, identity, signal);
+        await verified.file.close();
+        signal.throwIfAborted();
+        if (transcript.audioSha256 !== identity.sha256)
+          throw fileError(
+            409,
+            "Speech transcript does not match the original.",
+          );
+        return cloud(request, path, schema, signal, "POST", {
+          mode: "file",
+          transcript,
+        });
+      }
       const original = await resolveOriginal(location, identity, signal);
       let bytes: Buffer;
       try {
-        bytes = audio
-          ? await readSmallOriginal(location!, identity, MaxAudioBytes, signal)
-          : await extractReferenceSpeech(
-              original.file.fd,
-              tools,
-              duration,
-              signal,
-            ).catch((error: unknown) => {
-              if (error instanceof Error && error.message === SpeechSizeMessage)
-                throw fileError(422, SpeechSizeMessage);
-              throw fileError(
-                422,
-                "Could not read the video's speech track. Check its audio and local FFmpeg setup.",
-              );
-            });
+        bytes = await extractReferenceSpeech(
+          original.file.fd,
+          tools,
+          duration,
+          signal,
+        ).catch((error: unknown) => {
+          if (error instanceof Error && error.message === SpeechSizeMessage)
+            throw fileError(422, SpeechSizeMessage);
+          throw fileError(
+            422,
+            "Could not read the video's speech track. Check its audio and local FFmpeg setup.",
+          );
+        });
         await original.check();
       } finally {
         await original.file.close();
       }
-      const { audioSha256, ...speech } = await transcribe(
+      const { audioSha256: _audioSha256, ...speech } = await transcribe!(
         sourceId,
         bytes,
         duration,
         signal,
       );
-      return cloud(
-        request,
-        path,
-        schema,
-        signal,
-        "POST",
-        audio
-          ? { mode: "file", transcript: { ...speech, audioSha256 } }
-          : {
-              ...speech,
-              original: {
-                sha256: identity.sha256,
-                byteSize: identity.byteSize,
-              },
-              timingPrecision: "cue",
-            },
-      );
+      return cloud(request, path, schema, signal, "POST", {
+        ...speech,
+        original: {
+          sha256: identity.sha256,
+          byteSize: identity.byteSize,
+        },
+        timingPrecision: "cue",
+      });
     } finally {
       speechActive = false;
     }

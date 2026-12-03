@@ -12,6 +12,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,7 +35,11 @@ import {
   runLocalMigrations,
 } from "@research-video/db-local";
 import { probeReferenceVideo } from "@research-video/media/local-file-video";
-import { monoPcmWave } from "@research-video/providers/library-audio-media";
+import {
+  decodeReferenceAudioFile,
+  monoPcmWave,
+} from "@research-video/providers/library-audio-media";
+import type { LibraryReferenceAudioTranscriber } from "@research-video/providers/library-audio-speech";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import {
@@ -73,6 +78,23 @@ const transcribe = vi.fn(
     segments: [{ startMs: 18_000, endMs: 19_000, text: "Synthetic cue" }],
   }),
 );
+
+const referenceSpeech = vi.fn<LibraryReferenceAudioTranscriber>(
+  async (_id, withFile, originalSha256, _duration, signal) => {
+    await decodeReferenceAudioFile(withFile, 16_000, tools.ffmpeg, signal);
+    return {
+      audioSha256: originalSha256,
+      language: "en",
+      model: "fixture",
+      segments: [{ startMs: 18_000, endMs: 19_000, text: "Synthetic cue" }],
+    };
+  },
+);
+async function fileDigest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
 
 describe("files registered by reference", () => {
   let scratch: string;
@@ -119,7 +141,10 @@ describe("files registered by reference", () => {
         cloudOrigin: "https://fixture.invalid",
         tools,
         locations: new LocalFileLocations(local),
-        ...(localSpeech && { transcribe }),
+        ...(localSpeech && {
+          transcribe,
+          transcribeReference: referenceSpeech,
+        }),
         fetch: async (input, init) => {
           const req = new Request(input, init);
           const { pathname } = new URL(req.url);
@@ -695,5 +720,116 @@ describe("files registered by reference", () => {
       350 * 1024,
     );
     expect(JSON.parse(writes[before]!.body!)).not.toHaveProperty("path");
+    const originalSha256 = await fileDigest(large);
+    expect(manifest.json()).toMatchObject({ origin: { originalSha256 } });
+    expect(digest(playback.rawPayload)).not.toBe(originalSha256);
+    expect(JSON.parse(writes[before]!.body!)).toMatchObject({ originalSha256 });
+    const transcriptPath = `/audio/${source.id}/transcript`;
+    const invokeSpeech = () =>
+      agent.inject({
+        method: "POST",
+        url: `${project}/local-files/${source.id}/transcript`,
+        headers: desktopHeaders(),
+      });
+    expect((await invokeSpeech()).statusCode).toBe(409);
+    const role = await cloud.inject({
+      method: "PATCH",
+      url: project + "/sources/" + source.id,
+      headers: auth(owner),
+      payload: {
+        expectedVersion: source.version,
+        details: { ...source.details, role: "speech" },
+      },
+    });
+    expect(role.statusCode, role.body).toBe(200);
+    const beforeSpeech = writes.length;
+    const bufferCalls = transcribe.mock.calls.length;
+    referenceSpeech.mockClear();
+    // A change inside the descriptor callback must be refused before Whisper
+    // can accept the result; the same file can be relinked after restoration.
+    const backup = join(scratch, "large-original-backup.wav");
+    await copyFile(large, backup);
+    const rewrite = async () => {
+      const writer = await open(large, "r+");
+      try {
+        await writer.write(Buffer.from([0xaa, 0xbb]), 0, 2, size - 2);
+      } finally {
+        await writer.close();
+      }
+    };
+    const fakeTranscript = {
+      audioSha256: originalSha256,
+      language: "en",
+      model: "fixture",
+      segments: [{ startMs: 18_000, endMs: 19_000, text: "Synthetic cue" }],
+    };
+    referenceSpeech.mockImplementationOnce(async (_id, withFile) => {
+      await withFile(async (file) => {
+        expect((await file.stat()).size).toBe(size);
+        await rewrite();
+      });
+      throw new Error("Descriptor verification did not reject the rewrite");
+    });
+    expect((await invokeSpeech()).statusCode).toBe(409);
+    expect(writes).toHaveLength(beforeSpeech);
+    expect((await request(transcriptPath, viewer)).json()).toEqual({
+      transcript: null,
+    });
+    expect((await choose(large, source.id)).statusCode).toBe(409);
+    const restore = async () => {
+      await rm(large);
+      await copyFile(backup, large);
+      expect((await choose(large, source.id)).statusCode).toBe(200);
+    };
+    await restore();
+    // A mutation after the descriptor closes (e.g. during Whisper) is also
+    // refused by the final verification, not just by the decoder.
+    referenceSpeech.mockImplementationOnce(async (_id, withFile) => {
+      await withFile(async (file) => {
+        expect((await file.stat()).size).toBe(size);
+      });
+      await rewrite();
+      return fakeTranscript;
+    });
+    expect((await invokeSpeech()).statusCode).toBe(409);
+    expect(writes).toHaveLength(beforeSpeech);
+    await restore();
+    referenceSpeech.mockImplementationOnce(async () => ({
+      ...fakeTranscript,
+      audioSha256: digest(playback.rawPayload),
+    }));
+    expect((await invokeSpeech()).statusCode).toBe(409);
+    expect(writes).toHaveLength(beforeSpeech);
+    const saved = await invokeSpeech();
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json()).toEqual(fakeTranscript);
+    expect(referenceSpeech.mock.lastCall).toEqual([
+      source.id,
+      expect.any(Function),
+      originalSha256,
+      300_000,
+      expect.any(AbortSignal),
+    ]);
+    expect(transcribe).toHaveBeenCalledTimes(bufferCalls);
+    expect(writes.slice(beforeSpeech)).toEqual([
+      { path: project + transcriptPath, body: expect.any(String) },
+    ]);
+    expect(JSON.parse(writes[beforeSpeech]!.body!)).toEqual({
+      mode: "file",
+      transcript: fakeTranscript,
+    });
+    expect(Buffer.byteLength(writes[beforeSpeech]!.body!)).toBeLessThan(4096);
+    expect((await request(transcriptPath, viewer)).json()).toEqual({
+      transcript: fakeTranscript,
+    });
+    await rm(large);
+    await agent.close();
+    agent = launch(false);
+    expect((await invokeSpeech()).json()).toEqual(fakeTranscript);
+    expect(referenceSpeech).toHaveBeenCalledTimes(4);
+    expect(writes).toHaveLength(beforeSpeech + 1);
+    expect(
+      (await request(`/audio/${source.id}/playback`, viewer)).rawPayload,
+    ).toEqual(playback.rawPayload);
   }, 90_000);
 });
