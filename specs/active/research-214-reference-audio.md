@@ -39,6 +39,14 @@ format/typecheck and full gate. No schema, auth, pilot or UI changes.
   both transcript hash guards. It requires a clean disposable Linux
   checkout, checks intended assertion failures and restores each edit
   before rerunning the same test.
+- Managed final attempt at `a4d7edcfb9e8ae53fc806970d3e4462329c780f4`
+  passed format, typecheck and all 44 tests across eight focused files.
+  Seven mutant/restored pairs passed; the eighth (decoder output cap)
+  failed its intended test with a duration error instead of the required
+  output-limit error, but the campaign matcher missed Vitest's truncated
+  diagnostic (`30 minut…`). The recovery fixes only that matcher, retaining
+  the exact intended assertion and requiring a restored green rerun.
+  The remaining mutation pairs and aggregate gate did not run.
 - The final exact-SHA focused suites, mutation campaign, standard preflight
   and unchanged `npm run check` require the shared managed validation
   slot. Final receipts are pending Conductor execution; previous phase

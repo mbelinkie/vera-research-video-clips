@@ -119,7 +119,9 @@ const cases = [
     edits: [["stdoutBytes + chunk.byteLength > maxOutputBytes", "false"]],
     tests: [media],
     filter: "refuses oversized decoder output",
-    failure: /30 minutes/i,
+    // Vitest truncates the actual error message in its rejection diagnostic.
+    failure:
+      /throw error matching .*output limit.*but got .Audio duration cannot exceed 30 minut/i,
   },
   {
     name: "duration bound",
