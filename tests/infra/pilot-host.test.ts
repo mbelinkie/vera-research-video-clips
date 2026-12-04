@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   BackupCryptoError,
@@ -26,6 +26,7 @@ import {
   RotatingLog,
   writeState,
 } from "../../scripts/pilot-host/files.ts";
+import * as pilotData from "../../scripts/pilot-data.ts";
 import { renderPlist } from "../../scripts/pilot-host/launchd.ts";
 import {
   clearStaleBackupGate,
@@ -35,6 +36,7 @@ import {
   destinationKind,
   formatStatus,
   hostSettings,
+  runBackup,
 } from "../../scripts/pilot-host/operations.ts";
 import {
   backupName,
@@ -325,6 +327,100 @@ describe("private env file, logs and settings", () => {
   });
 });
 
+describe("backup retry", () => {
+  const prepareBackup = async () => {
+    const root = await newRoot();
+    const settings = hostSettings({
+      PILOT_HOME: join(root, "home"),
+      PILOT_PG_URL: "postgresql://a:b@127.0.0.1:1/vera",
+      PILOT_OBJECT_ROOT: join(root, "objects"),
+      PILOT_BACKUP_DESTINATION: join(root, "destination"),
+      PILOT_BACKUP_KEY_FILE: join(root, "backup.key"),
+    });
+    await mkdir(settings.objectRoot, { mode: 0o700 });
+    await mkdir(settings.destination, { mode: 0o700 });
+    await createKeyFile(settings.keyFile);
+    return settings;
+  };
+  const now = new Date("2026-12-04T08:15:00Z");
+
+  it("retries an unreachable drain probe once before recording and notifying", async () => {
+    const settings = await prepareBackup();
+    const state = join(settings.home, "state", "backup.json");
+    const gate = join(settings.objectRoot, ".vera-backup-writes-blocked");
+    const probe = vi.fn(async () => {
+      await expect(stat(gate)).rejects.toMatchObject({ code: "ENOENT" });
+      throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+    });
+    const sendNotification = vi.fn(async () => {});
+    const waitForRetry = vi.fn(async () => {
+      await expect(stat(state)).rejects.toMatchObject({ code: "ENOENT" });
+      const lock = join(settings.home, "state", "backup.lock");
+      await expect(stat(lock)).resolves.toBeDefined();
+      await expect(readdir(join(settings.home, "staging"))).resolves.toEqual(
+        [],
+      );
+      expect(sendNotification).not.toHaveBeenCalled();
+    });
+    vi.stubGlobal("fetch", probe);
+    try {
+      await expect(
+        runBackup(settings, now, {
+          waitForRetry,
+          sendNotification,
+        }),
+      ).rejects.toThrow("Pilot API drain status unreachable (ECONNREFUSED)");
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(waitForRetry).toHaveBeenCalledExactlyOnceWith(180_000);
+      expect(sendNotification).toHaveBeenCalledExactlyOnceWith(
+        "VERA Research backup FAILED",
+        expect.stringContaining("ECONNREFUSED"),
+      );
+      expect(
+        JSON.parse(await readFile(state, "utf8")).lastFailure.message,
+      ).toContain("ECONNREFUSED");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("records only a verified success when the second attempt recovers", async () => {
+    const settings = await prepareBackup();
+    const snapshot = vi
+      .spyOn(pilotData, "backupPilot")
+      .mockRejectedValueOnce(new Error("Pilot API drain status unreachable"))
+      .mockImplementationOnce(async (_url, _root, staging) => {
+        await mkdir(staging);
+        await writeFile(join(staging, "manifest.json"), "{}");
+        return { objects: 0, tables: 0 };
+      });
+    const sendNotification = vi.fn(async () => {});
+    const waitForRetry = vi.fn(async () => {});
+    try {
+      const result = await runBackup(settings, now, {
+        waitForRetry,
+        sendNotification,
+      });
+      expect(snapshot).toHaveBeenCalledTimes(2);
+      expect(waitForRetry).toHaveBeenCalledTimes(1);
+      expect(sendNotification).not.toHaveBeenCalled();
+      expect(await readdir(settings.destination)).toEqual([result.name]);
+      const state = join(settings.home, "state", "backup.json");
+      expect(JSON.parse(await readFile(state, "utf8"))).toEqual({
+        lastSuccess: {
+          at: now.toISOString(),
+          name: result.name,
+          bytes: result.bytes,
+          sha256: result.sha256,
+          pruned: 0,
+        },
+      });
+    } finally {
+      snapshot.mockRestore();
+    }
+  });
+});
+
 describe("status report", () => {
   it("reports unavailability and stale or failed backups honestly", async () => {
     const root = await newRoot();
@@ -361,6 +457,9 @@ describe("status report", () => {
     }));
     expect(status.reachableByFriends).toBe(false);
     expect(status.restartsLast24h).toBe(2);
+    expect(status.problems[0]).toBe(
+      "Latest backup FAILED: Backup destination is missing",
+    );
     expect(status.problems).toEqual(
       expect.arrayContaining([
         "Research API is not running",
@@ -374,7 +473,12 @@ describe("status report", () => {
     const text = formatStatus(status);
     expect(text).toContain("Friends can reach it right now: NO");
     expect(text).toContain("No uptime guarantee");
-    expect(text).toContain("Needs attention");
+    expect(text).toContain(
+      "Needs attention:\n  • Latest backup FAILED: Backup destination is missing",
+    );
+    expect(text.indexOf("Latest backup FAILED")).toBeLessThan(
+      text.indexOf("Research API running"),
+    );
   });
 });
 

@@ -307,6 +307,36 @@ async function readSnapshot(pool: Pool) {
   }
 }
 
+async function readDrainStatus(apiOrigin: string) {
+  const origin = new URL(apiOrigin);
+  if (
+    origin.protocol !== "http:" ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname)
+  )
+    throw new Error("Backup probe must use loopback");
+  let detail = "invalid response";
+  try {
+    const response = await fetch(new URL("/__maintenance/status", origin), {
+      signal: AbortSignal.timeout(2_000),
+      redirect: "error",
+    });
+    if (response.ok)
+      return (await response.json()) as {
+        writesBlocked?: boolean;
+        inFlightWrites?: number;
+      };
+    detail = `HTTP ${response.status}`;
+  } catch (error) {
+    const code = (error as { cause?: NodeJS.ErrnoException }).cause?.code;
+    if (error instanceof Error && error.name === "TimeoutError")
+      detail = "timed out";
+    else if (typeof code === "string" && /^[A-Z_]+$/u.test(code)) detail = code;
+  }
+  throw new Error(
+    `Pilot API drain status unreachable (${detail}); check the pilot API and loopback operator port`,
+  );
+}
+
 async function drain(apiOrigin: string, offline: boolean, pool: Pool) {
   if (offline) {
     const connected = await pool.query<{
@@ -319,26 +349,8 @@ async function drain(apiOrigin: string, offline: boolean, pool: Pool) {
       );
     return;
   }
-  const origin = new URL(apiOrigin);
-  if (
-    origin.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname)
-  )
-    throw new Error("Backup probe must use loopback");
   for (let attempt = 0; attempt < 120; attempt++) {
-    let status: { writesBlocked?: boolean; inFlightWrites?: number };
-    try {
-      const response = await fetch(new URL("/__maintenance/status", origin), {
-        signal: AbortSignal.timeout(1_000),
-        redirect: "error",
-      });
-      if (!response.ok) throw new Error();
-      status = (await response.json()) as typeof status;
-    } catch {
-      throw new Error(
-        "Pilot API drain status unreachable; stop all services and use --offline only after verifying shutdown",
-      );
-    }
+    const status = await readDrainStatus(apiOrigin);
     if (status.writesBlocked && status.inFlightWrites === 0) return;
     await sleep(250);
   }
@@ -364,6 +376,10 @@ export async function backupPilot(
   await privateDir(objectRoot);
   await mustBeAbsent(destination);
   const pg = localPg(sourceUrl, false);
+  // API startup waits for an active gate to clear. Check that the operator
+  // endpoint is listening before taking the gate, then confirm quiescence
+  // again with the gate held.
+  if (!options.offline) await readDrainStatus(options.apiOrigin);
   const gate = pilotBackupGatePath(objectRoot);
   const stage = destination + ".incomplete-" + randomUUID();
   const pool = new Pool({
