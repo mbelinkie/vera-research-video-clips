@@ -1,6 +1,8 @@
 import {
   useCallback,
   useEffect,
+  lazy,
+  Suspense,
   useMemo,
   useRef,
   useState,
@@ -46,6 +48,11 @@ import {
 import { LocalFilesWorkspace } from "./local-files-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
+import { PdfIntake } from "./pdf-intake.tsx";
+
+const PdfWorkspace = lazy(async () => ({
+  default: (await import("./pdf-workspace.tsx")).PdfWorkspace,
+}));
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
@@ -91,6 +98,7 @@ export function ResearchProject({
     | "file"
     | "image-file"
     | "quote"
+    | "pdf"
     | "audio-url"
     | "audio-file"
   >();
@@ -260,8 +268,15 @@ export function ResearchProject({
         {pilot && (
           <p>Registering originals by reference is unavailable in the pilot.</p>
         )}
-        <button type="button" disabled>
-          PDF (unavailable)
+        <button
+          type="button"
+          disabled={!canWrite}
+          onClick={(event) => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            setIntake("pdf");
+          }}
+        >
+          PDF
         </button>
         <button
           type="button"
@@ -331,6 +346,17 @@ export function ResearchProject({
           onAuthUnavailable={onUnavailable}
           onSaved={bump}
           onClose={closeIntake}
+        />
+      )}
+      {tab === "sources" && !sourceId && intake === "pdf" && (
+        <PdfIntake
+          request={request}
+          projectId={projectId}
+          onCancel={closeIntake}
+          onCreated={(id) => {
+            closeIntake();
+            onOpenSource(id);
+          }}
         />
       )}
       {tab === "sources" && !sourceId && intake === "file" && (
@@ -512,6 +538,24 @@ export function ResearchProject({
               onLogged={bump}
             />
           )}
+          {source?.kind === "pdf" && (
+            <Suspense fallback={<p role="status">Loading PDF viewer…</p>}>
+              <PdfWorkspace
+                key={source.id}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                refresh={refresh}
+                recentQuote={
+                  recentQuote?.sourceId === source.id ? recentQuote : undefined
+                }
+                onLogged={bump}
+                onEdit={(quote) =>
+                  setManualQuote({ sourceId: source.id, quote })
+                }
+              />
+            </Suspense>
+          )}
           {source &&
             (source.kind === "image" || source.kind === "local_video") &&
             registeredFile(source) && (
@@ -542,9 +586,11 @@ export function ResearchProject({
                     New quote
                   </button>
                 )}
-                {source.kind !== "offline" && source.kind !== "audio" && (
-                  <p>Open Library to see logged items from this source.</p>
-                )}
+                {source.kind !== "offline" &&
+                  source.kind !== "audio" &&
+                  source.kind !== "pdf" && (
+                    <p>Open Library to see logged items from this source.</p>
+                  )}
               </div>
             )}
           {source && manualQuote?.sourceId === source.id && (

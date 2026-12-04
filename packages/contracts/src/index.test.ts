@@ -61,6 +61,8 @@ import {
   CreateTranscriptionBatchRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   DesktopApiRequestSchema,
+  isDesktopPdfDocumentPath,
+  isDesktopResearchImageRead,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopStatusSchema,
   ComponentHealthSchema,
@@ -4292,6 +4294,32 @@ describe("desktop boundary contracts", () => {
         }),
       ).toThrow();
     }
+  });
+
+  it("allows desktop PDF uploads and reads only on the scoped asset paths", () => {
+    const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee77";
+    const source = `${project}/pdfs/019fbb95-cd76-7920-93fa-e23ba755ee78`;
+    const upload = {
+      target: "cloud",
+      method: "POST",
+      path: `${project}/pdfs/from-file`,
+      bytes: Uint8Array.of(1),
+      contentType: "multipart/form-data; boundary=fixture",
+    };
+    expect(DesktopApiRequestSchema.safeParse(upload).success).toBe(true);
+    for (const overrides of [
+      { target: "local" },
+      { method: "GET" },
+      { path: `${source}/quotes` },
+    ]) {
+      expect(
+        DesktopApiRequestSchema.safeParse({ ...upload, ...overrides }).success,
+      ).toBe(false);
+    }
+    expect(isDesktopPdfDocumentPath(`${source}/document`)).toBe(true);
+    expect(isDesktopPdfDocumentPath(`${source}/document/extra`)).toBe(false);
+    expect(isDesktopResearchImageRead(`${source}/pages/1/picture`)).toBe(true);
+    expect(isDesktopResearchImageRead(`${source}/pages/0/picture`)).toBe(false);
   });
 
   it("keeps desktop status closed and credential-free", () => {

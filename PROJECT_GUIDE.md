@@ -1155,6 +1155,14 @@ For a transcript-backed YouTube clip, POST an item with `kind`, `sourceId` and `
 
 Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when at least one of its logged items carries it. The request and response schemas are exported from `@research-video/contracts`.
 
+### Retained PDFs
+
+In Research Sources, **+ Add → PDF** opens file and public URL intake. Open the saved source, select text on one page and choose **Log selected text** to review and save the quote. Saved quotes show the page image with the selected rectangles. Text selection is available on pages with a text layer.
+
+The authenticated API uses `/api/projects/:projectId/pdfs` as its base. POST `/from-file` with multipart `pdf` and JSON `metadata` containing `title` and `idempotencyKey`, or POST `/from-url` with JSON `url` and `idempotencyKey`. Both return a Library source after the system verifies and retains the original. GET `/:sourceId/document` returns its exact PDF bytes.
+
+POST `/:sourceId/quotes` with `idempotencyKey`, `content` containing exact text and normalized `highlight` coordinates with a one-based page, and optional speaker fields, notes and Topics. It returns an ordinary Library quote and commits the page picture reference with the quote. Both the background and Spotlight passage picture use the private PNG from GET `/:sourceId/pages/:page/picture`, identified by the quote's source and highlight page. Its ETag carries the SHA-256 digest. Quotes on the same page share that immutable raster.
+
 ### Kept stills
 
 Open **Stills** below the transcription queue for the selected project. Researchers can import a public image URL or upload a JPEG, PNG or WebP. For a page picture, choose an existing web-page source and supply a screenshot. Cropping a supplied picture or a saved still creates a separate Library item. The item records its title, Topics, credit and licence or usage note. A saved copy carries no assertion of usage rights.

@@ -46,7 +46,7 @@ jobs:
       - name: Install locked Playwright Chromium
         run: npx --no-install playwright install --with-deps chromium
       - name: Workspace browser tests
-        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium
+        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts tests/e2e/pdf-workspace.spec.ts --project=chromium
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"

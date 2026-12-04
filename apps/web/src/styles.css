@@ -3648,3 +3648,82 @@ h1 {
 .transcript-list-wrap .cue-time {
   white-space: nowrap;
 }
+.pdf-page-scroll {
+  overflow: auto;
+  max-block-size: 75vh;
+}
+
+.pdf-page {
+  position: relative;
+  background: white;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+}
+
+.pdf-page :is(canvas, img) {
+  display: block;
+  width: 100%;
+}
+
+.pdf-page canvas {
+  height: 100%;
+}
+
+.pdf-saved-page {
+  width: min(100%, 760px);
+}
+
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  transform-origin: left top;
+  --text-scale-factor: calc(
+    var(--total-scale-factor) * var(--min-font-size, 1)
+  );
+}
+
+.pdf-text-layer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.pdf-text-layer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.pdf-text-layer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.pdf-text-layer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  user-select: text;
+  transform-origin: left top;
+}
+
+.pdf-text-layer span:not(.markedContent) {
+  font-size: calc(var(--text-scale-factor) * var(--font-height, 0));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
+    scale(calc(1 / var(--min-font-size, 1)));
+}
+
+.pdf-text-layer .markedContent {
+  display: contents;
+}
+
+.pdf-highlight {
+  position: absolute;
+  background: rgb(251 191 36 / 45%);
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.pdf-quote-form blockquote {
+  white-space: pre-wrap;
+}

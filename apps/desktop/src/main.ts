@@ -25,6 +25,7 @@ import {
   LocalFilePickerRequestSchema,
   LocalFilePreviewPath,
   isDesktopResearchImageRead,
+  isDesktopPdfDocumentPath,
   isDesktopAudioPlaybackPath,
   AudioMimeSchema,
   CloudProviderLaunchGrantSchema,
@@ -449,7 +450,9 @@ async function serveTrustedRenderer(request: Request): Promise<Response> {
       headers: {
         "content-type": contentType(extname(filePath)),
         "content-security-policy":
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+          /^assets\/pdf\.worker\.min-[\w-]+\.mjs$/u.test(relativePath)
+            ? "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'"
+            : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
         "x-content-type-options": "nosniff",
       },
     });
@@ -1186,6 +1189,8 @@ function installIpcHandlers(options: {
       mediaType &&
       ((isDesktopResearchImageRead(input.path) &&
         ["image/png", "image/jpeg", "image/webp"].includes(mediaType)) ||
+        (isDesktopPdfDocumentPath(input.path) &&
+          mediaType === "application/pdf") ||
         (isDesktopAudioPlaybackPath(input.path) &&
           AudioMimeSchema.safeParse(mediaType).success) ||
         (LocalFilePreviewPath.test(input.path) && mediaType === "video/mp4"))
@@ -1757,6 +1762,7 @@ function contentType(extension: string): string {
     case ".html":
       return "text/html; charset=utf-8";
     case ".js":
+    case ".mjs":
       return "text/javascript; charset=utf-8";
     case ".css":
       return "text/css; charset=utf-8";
