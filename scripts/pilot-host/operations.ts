@@ -24,7 +24,11 @@ import { promisify } from "node:util";
 
 import { Pool } from "pg";
 
-import { backupPilot, restorePilot } from "../pilot-data.ts";
+import {
+  backupPilot,
+  restorePilot,
+  rollbackPilotCatalog,
+} from "../pilot-data.ts";
 import {
   decryptFile,
   encryptFile,
@@ -595,6 +599,35 @@ export async function recoverBackup(
   }
 }
 
+export async function restoreUpdateBackup(s: HostSettings, name: string) {
+  if (!parseBackupName(name)) throw new Error("Invalid update backup name");
+  const staging = join(
+    s.home,
+    "staging",
+    `update-${randomBytes(6).toString("hex")}`,
+  );
+  await ensurePrivateDir(staging);
+  try {
+    const archive = join(staging, "archive.tar");
+    await decryptFile(
+      join(s.destination, name),
+      await readKeyFile(s.keyFile),
+      archive,
+    );
+    await tar([
+      "-C",
+      staging,
+      "-xf",
+      archive,
+      "backup/catalog.dump",
+      "backup/manifest.json",
+    ]);
+    await rollbackPilotCatalog(s.pgUrl, join(staging, "backup"));
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
 // ---------- status ----------
 
 async function httpJson(url: string): Promise<unknown> {
@@ -663,6 +696,7 @@ export async function collectStatus(
   ).catch(() => undefined)) as
     | {
         process: { startedAt: string; counts: Record<string, number> };
+        release?: string | null;
         maintenance: { writesBlocked: boolean; diskPaused: boolean } | null;
       }
     | undefined;
@@ -689,6 +723,15 @@ export async function collectStatus(
   const backupAge = hoursSince(backup.lastSuccess?.at);
   const drillAge = hoursSince(drill.lastSuccess?.at);
   const problems: string[] = [];
+  if (
+    await lstat(stateFile(s, "update")).then(
+      () => true,
+      () => false,
+    )
+  )
+    problems.push(
+      "A pilot update is running or needs recovery. See the update runbook.",
+    );
   if (!diagnostics) problems.push("Research API is not running");
   if (!database) problems.push("PostgreSQL is not reachable");
   if (jobs.tunnel.loaded && !tunnelReady)
@@ -737,6 +780,7 @@ export async function collectStatus(
           running: true,
           since: diagnostics.process.startedAt,
           counts: diagnostics.process.counts,
+          release: diagnostics.release ?? null,
         }
       : { running: false },
     database: { reachable: database },
@@ -775,6 +819,9 @@ export function formatStatus(status: PilotStatus): string {
     `Friends can reach it right now: ${yes(status.reachableByFriends)}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
     "  (No uptime guarantee: while this Mac sleeps, restarts or is offline, friends see a Cloudflare error page.)",
     `Research API running: ${yes(status.api.running)}${status.api.running ? ` since ${status.api.since}` : ""}`,
+    ...(status.api.running && status.api.release
+      ? [`Research API release: ${status.api.release}`]
+      : []),
     `PostgreSQL reachable: ${yes(status.database.reachable)}`,
     `Tunnel: ${status.tunnel.loaded ? (status.tunnel.connected ? "connected" : "loaded, NOT connected") : "disconnected (not loaded)"}`,
     `API restarts in last 24h: ${status.restartsLast24h}`,

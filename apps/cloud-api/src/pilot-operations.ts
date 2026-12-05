@@ -8,7 +8,7 @@
  * therefore live on a separate port that the tunnel never targets, and that
  * listener additionally refuses any proxy or Cloudflare header.
  */
-import { statfs } from "node:fs/promises";
+import { lstat, statfs } from "node:fs/promises";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
@@ -139,6 +139,28 @@ export class OperatorCounters {
 
 const proxyHeaderPattern = /^(?:x-forwarded-|forwarded$|cf-|x-real-ip$)/u;
 
+export function guardPilotRelease(
+  app: FastifyInstance,
+  path: string | undefined,
+) {
+  const pending = async () => {
+    if (!path) return false;
+    return lstat(path).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => error.code !== "ENOENT",
+    );
+  };
+  if (path) {
+    // Browser session refreshes can write on GET, so hold all public traffic
+    // until the updater commits, while leaving the operator listener alone.
+    app.addHook("onRequest", async (_request, reply) => {
+      if (await pending())
+        return reply.code(503).send({ error: { code: "pilot_updating" } });
+    });
+  }
+  return pending;
+}
+
 /**
  * A loopback-only operator listener for `pilot status`, backups and drills.
  * Never point the tunnel at this port.
@@ -151,6 +173,8 @@ export function createOperatorApi(options: {
   publicOrigin?: string;
   /** The tunnel-facing port this process serves, so the tunnel can verify it. */
   publicPort?: number;
+  release?: string;
+  checkDatabase?: () => Promise<unknown>;
 }): FastifyInstance {
   const app = Fastify({ logger: false });
   const allowedHosts = new Set([
@@ -170,11 +194,18 @@ export function createOperatorApi(options: {
     )
       return reply.code(404).send({ error: { code: "not_found" } });
   });
-  app.get("/health", async () => ({
-    service: "cloud-api-operator",
-    status: "ok",
-    timestamp: new Date().toISOString(),
-  }));
+  app.get("/health", async (_request, reply) => {
+    try {
+      await options.checkDatabase?.();
+    } catch {
+      return reply.code(503).send({ status: "catalog_unavailable" });
+    }
+    return {
+      service: "cloud-api-operator",
+      status: "ok",
+      timestamp: new Date().toISOString(),
+    };
+  });
   app.get("/__maintenance/status", async () =>
     options.gate
       ? options.gate.status()
@@ -185,6 +216,7 @@ export function createOperatorApi(options: {
     node: process.version,
     publicOrigin: options.publicOrigin ?? null,
     publicPort: options.publicPort ?? null,
+    release: options.release ?? null,
     process: options.counters.snapshot(),
     maintenance: options.gate ? await options.gate.status() : null,
     disk: options.disk

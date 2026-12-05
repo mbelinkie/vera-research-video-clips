@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   chmod,
@@ -5,12 +6,14 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -42,6 +45,11 @@ import {
   parseBackupName,
 } from "../../scripts/pilot-host/retention.ts";
 import { renderTunnelConfig } from "../../scripts/pilot-host/tunnel.ts";
+import {
+  pendingReleasePath,
+  readReleaseCommit,
+  stagePilotRelease,
+} from "../../scripts/pilot-host/update.ts";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -54,6 +62,69 @@ const newRoot = async () => {
   roots.push(root);
   return root;
 };
+
+it("builds fetched main into a pending release outside the checkout", async () => {
+  const root = await realpath(await newRoot());
+  const repo = join(root, "checkout");
+  const home = join(root, "pilot");
+  await mkdir(repo);
+  await mkdir(home);
+  const run = promisify(execFile);
+  const git = (...args: string[]) => run("git", args, { cwd: repo });
+  const pkg = { name: "pilot-build-fixture", version: "1.0.0" };
+  await git("init", "--initial-branch=main");
+  await git("remote", "add", "origin", repo);
+  await writeFile(
+    join(repo, "package.json"),
+    JSON.stringify({ ...pkg, scripts: { "build:web": "node build.mjs" } }),
+  );
+  await writeFile(
+    join(repo, "package-lock.json"),
+    JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { "": pkg } }),
+  );
+  await writeFile(
+    join(repo, "build.mjs"),
+    `import { copyFileSync, mkdirSync } from "node:fs";
+mkdirSync("dist/web", { recursive: true });
+copyFileSync("site.html", "dist/web/index.html");
+`,
+  );
+  await writeFile(join(repo, "site.html"), "Recorded main");
+  await git(
+    "add",
+    "package.json",
+    "package-lock.json",
+    "build.mjs",
+    "site.html",
+  );
+  await git(
+    "-c",
+    "user.name=Pilot fixture",
+    "-c",
+    "user.email=pilot@example.test",
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "-m",
+    "Fixture main",
+  );
+  const head = (await git("rev-parse", "HEAD")).stdout.trim();
+  await writeFile(join(repo, "site.html"), "Uncommitted edit");
+
+  const release = await stagePilotRelease(repo, home, process.execPath);
+  expect(release.root).toMatch(`${home}/releases/`);
+  expect(release.commit).toBe(head);
+  expect(await readReleaseCommit(release.root)).toBe(head);
+  expect(
+    await readFile(join(release.root, "dist/web/index.html"), "utf8"),
+  ).toBe("Recorded main");
+  expect(await readFile(join(repo, "site.html"), "utf8")).toBe(
+    "Uncommitted edit",
+  );
+  expect(await stat(pendingReleasePath(release.root))).toBeDefined();
+}, 15_000);
 
 describe("encrypted backup files", () => {
   const key = randomBytes(32);

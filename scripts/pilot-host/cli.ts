@@ -19,6 +19,7 @@ import {
   readPrivateEnvFile,
   readState,
   RotatingLog,
+  writeAtomicFile,
   writeState,
 } from "./files.ts";
 import { labelFor, renderPlist, type PilotJob } from "./launchd.ts";
@@ -33,6 +34,17 @@ import {
   runRestoreDrill,
 } from "./operations.ts";
 import { renderTunnelConfig } from "./tunnel.ts";
+import {
+  activeRelease,
+  assertNoPendingUpdate,
+  pendingReleasePath,
+  readReleaseCommit,
+  recoverPilotUpdate,
+  stablePilotNode,
+  stagePilotRelease,
+  updatePilot,
+  waitForPilotRelease,
+} from "./update.ts";
 
 const run = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -151,6 +163,10 @@ const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
 async function runApi(): Promise<number> {
   const { env, settings } = await loadEnv();
   const childEnv = childEnvFrom(env);
+  const release = await readReleaseCommit(repoRoot);
+  delete childEnv.PILOT_RELEASE_COMMIT;
+  if (release) childEnv.PILOT_RELEASE_COMMIT = release;
+  childEnv.PILOT_RELEASE_PENDING_FILE = pendingReleasePath(repoRoot);
   assertFriendFacing(childEnv);
   await access(join(repoRoot, "dist/web/index.html")).catch(() => {
     throw new Error(
@@ -259,6 +275,7 @@ async function launchctl(args: string[]) {
 const domain = () => `gui/${process.getuid?.() ?? 0}`;
 const plistPath = (job: PilotJob) => join(agentsDir, `${labelFor(job)}.plist`);
 async function load(job: PilotJob) {
+  if (await isLoaded(job)) return;
   await launchctl(["bootstrap", domain(), plistPath(job)]).catch(
     (error: Error) => {
       if (!/already|service already loaded|37:/iu.test(error.message))
@@ -290,9 +307,11 @@ async function unload(job: PilotJob) {
   throw new Error(`${labelFor(job)} is still loaded; it may still be running`);
 }
 
-async function install(flags: Set<string>) {
-  const { envFile, env, settings } = await loadEnv();
-  assertFriendFacing({ PATH: process.env.PATH ?? "", ...env });
+async function launchdSettings(
+  { envFile, env, settings }: Awaited<ReturnType<typeof loadEnv>>,
+  nodePath: string,
+) {
+  assertFriendFacing(childEnvFrom(env));
   const cloudflared =
     env.PILOT_CLOUDFLARED ??
     (await run("/usr/bin/which", ["cloudflared"])
@@ -303,13 +322,12 @@ async function install(flags: Set<string>) {
       "cloudflared not found: install it or set PILOT_CLOUDFLARED",
     );
   const launchd = {
-    nodePath: process.execPath,
-    repoRoot,
+    nodePath,
     envFile,
     logDir: join(settings.home, "logs"),
     path: [
       env.PILOT_PG_BIN,
-      dirname(process.execPath),
+      dirname(nodePath),
       "/usr/local/bin",
       "/opt/homebrew/bin",
       "/usr/bin",
@@ -324,13 +342,27 @@ async function install(flags: Set<string>) {
     drillWeekday: Number(env.PILOT_DRILL_WEEKDAY ?? 0),
   };
   await ensurePrivateDir(launchd.logDir);
+  return launchd;
+}
+
+async function install(flags: Set<string>) {
+  const context = await loadEnv();
+  await assertNoPendingUpdate(context.settings.home);
+  const release = await activeRelease(context.settings.home);
+  const launchd = {
+    ...(await launchdSettings(
+      context,
+      release ? await stablePilotNode(repoRoot) : process.execPath,
+    )),
+    repoRoot: release?.root ?? repoRoot,
+  };
   for (const job of ["api", "tunnel", "backup", "drill"] as const) {
     const plist = renderPlist(job, launchd);
     if (flags.has("--dry-run")) {
       process.stdout.write(`--- ${plistPath(job)}\n${plist}`);
       continue;
     }
-    await writeFile(plistPath(job), plist, { mode: 0o644 });
+    await writeAtomicFile(plistPath(job), plist, 0o644);
   }
   if (flags.has("--dry-run")) return;
   process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
@@ -404,17 +436,23 @@ async function backupKey(action: string | undefined) {
 
 async function check() {
   const { env, settings } = await loadEnv();
+  const release = await activeRelease(settings.home);
   const results: Array<[string, () => Promise<unknown>]> = [
     [
       "Pilot settings are valid (production, Mac pilot, browser sign-in, Access)",
       async () => assertFriendFacing({ PATH: process.env.PATH ?? "", ...env }),
     ],
-    ["Website is built", () => access(join(repoRoot, "dist/web/index.html"))],
     [
-      "pg_dump and pg_restore are available",
+      "Website is built",
+      () => access(join(release?.root ?? repoRoot, "dist/web/index.html")),
+    ],
+    [
+      "pg_dump, pg_restore and psql are available",
       () =>
-        run("pg_dump", ["--version"]).then(() =>
-          run("pg_restore", ["--version"]),
+        Promise.all(
+          ["pg_dump", "pg_restore", "psql"].map((tool) =>
+            run(tool, ["--version"]),
+          ),
         ),
     ],
     ["Backup key is private and valid", () => readKeyFile(settings.keyFile)],
@@ -454,6 +492,7 @@ export async function main(argv: string[]): Promise<number> {
       return runTunnel();
     case "backup": {
       const { settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
       const result = await runBackup(settings, new Date(), {
         offline: flags.has("--offline"),
       });
@@ -464,6 +503,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "drill": {
       const { settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
       const result = await runRestoreDrill(settings);
       process.stdout.write(
         `Restore drill passed for ${result.backup}; disposable database removed.\n`,
@@ -498,6 +538,28 @@ export async function main(argv: string[]): Promise<number> {
     case "install":
       await install(flags);
       return 0;
+    case "update": {
+      if (rest.length > 1 || (rest.length === 1 && rest[0] !== "--recover"))
+        throw new Error("Usage: npm run pilot -- update [--recover]");
+      const context = await loadEnv();
+      const options = {
+        settings: context.settings,
+        launchd: { loaded: isLoaded, load, unload },
+        plistDir: agentsDir,
+        waitForApi: (commit?: string) =>
+          waitForPilotRelease(context.settings, commit),
+        log: (line: string) => process.stdout.write(`${line}\n`),
+      };
+      if (flags.has("--recover")) await recoverPilotUpdate(options);
+      else {
+        const node = await stablePilotNode(repoRoot);
+        const launchd = await launchdSettings(context, node);
+        await updatePilot(options, launchd, () =>
+          stagePilotRelease(repoRoot, context.settings.home, node),
+        );
+      }
+      return 0;
+    }
     case "tunnel-config":
       await tunnelConfig();
       return 0;
@@ -505,7 +567,8 @@ export async function main(argv: string[]): Promise<number> {
       await backupKey(rest[0]);
       return 0;
     case "connect": {
-      const { env } = await loadEnv();
+      const { env, settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
       const config = assertFriendFacing(childEnvFrom(env));
       if (
         !(await pilotApiIsOrigin(
@@ -523,28 +586,37 @@ export async function main(argv: string[]): Promise<number> {
       );
       return 0;
     }
-    case "disconnect":
+    case "disconnect": {
+      const { settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
       await unload("tunnel");
       process.stdout.write(
         "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
       );
       return 0;
-    case "start":
+    }
+    case "start": {
+      const { settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
       await load("api");
       process.stdout.write(
         "Research API started on this Mac (friends still need `connect`).\n",
       );
       return 0;
-    case "stop":
+    }
+    case "stop": {
+      const { settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
       await unload("tunnel");
       await unload("api");
       process.stdout.write(
         "Tunnel and Research API stopped. Backups stay scheduled.\n",
       );
       return 0;
+    }
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|update [--recover]|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }
