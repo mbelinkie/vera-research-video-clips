@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { execFile } from "node:child_process";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,7 @@ import {
 } from "@research-video/db-local";
 import { SpawnMediaCommandRunner } from "@research-video/media";
 import { probeReferenceVideo } from "@research-video/media/local-file-video";
+import * as referenceVideo from "@research-video/media/local-file-video";
 import {
   decodeReferenceAudioFile,
   monoPcmWave,
@@ -121,6 +123,8 @@ describe("files registered by reference", () => {
   let image: string;
   let audio: string;
   const writes: { path: string; body?: string }[] = [];
+  const cloudCalls: { method: string; path: string }[] = [];
+  let sourceOverride: LibrarySource | undefined;
   const store = new MemoryTranscriptObjectStore();
 
   const request = (path: string, id = owner) =>
@@ -149,6 +153,7 @@ describe("files registered by reference", () => {
     const req = new Request(input, init);
     const { pathname } = new URL(req.url);
     const body = await req.text();
+    cloudCalls.push({ method: req.method, path: pathname });
     if (req.method === "POST") writes.push({ path: pathname, body });
     const response = await cloud.inject({
       method: req.method as "HEAD" | "GET" | "POST",
@@ -156,6 +161,13 @@ describe("files registered by reference", () => {
       headers: Object.fromEntries(req.headers),
       ...(body && { payload: body }),
     });
+    if (
+      response.statusCode === 200 &&
+      req.method === "GET" &&
+      sourceOverride &&
+      pathname === `${project}/sources/${sourceOverride.id}`
+    )
+      return Response.json(sourceOverride);
     return new Response(
       response.statusCode === 204 || req.method === "HEAD"
         ? null
@@ -1182,6 +1194,411 @@ describe("files registered by reference", () => {
     });
     expect(availability.json()).toEqual({ status: "relink_required" });
   }, 30_000);
+
+  describe("verified full-length playable video", () => {
+    let path: string;
+    let source: LibrarySource;
+    const file = () => `${project}/local-files/${source.id}`;
+    const get = (
+      suffix: string,
+      headers: Record<string, string> = desktopHeaders(),
+    ) => agent.inject({ url: file() + suffix, headers });
+    function deferred() {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<void>((yes, no) => {
+        resolve = yes;
+        reject = no;
+      });
+      // The caller can await a different event first.
+      void promise.catch(() => {});
+      return { promise, resolve, reject };
+    }
+
+    beforeAll(async () => {
+      path = join(root, "Full-length ProRes.mov");
+      await execFileAsync(tools.ffmpeg, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=640x360:rate=10",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000",
+        "-t",
+        "40",
+        "-c:v",
+        "prores_ks",
+        "-pix_fmt",
+        "yuv422p10le",
+        "-threads:v",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        path,
+      ]);
+      source = await register(path);
+      expect(source).toMatchObject({
+        kind: "local_video",
+        details: { durationMs: 40_000 },
+      });
+    }, 120_000);
+
+    afterEach(() => {
+      sourceOverride = undefined;
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      ["", 40],
+      ["?start=31", 9],
+    ] as const)(
+      "streams H.264/AAC for about %s query / %i seconds without cloud writes",
+      async (query, duration) => {
+        const before = cloudCalls.length;
+        const result = await get("/playable" + query, {
+          ...desktopHeaders(),
+          ...(query && { range: "bytes=0-9" }),
+        });
+        expect(result.statusCode).toBe(200);
+        expect(result.headers).toMatchObject({
+          "content-type": "video/mp4",
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
+        });
+        for (const header of [
+          "content-length",
+          "content-range",
+          "accept-ranges",
+        ])
+          expect(result.headers[header]).toBeUndefined();
+        expect(result.rawPayload.includes(Buffer.from("moof"))).toBe(true);
+        expect(cloudCalls.slice(before)).toEqual(
+          expect.arrayContaining([
+            { method: "GET", path: project + "/sources/" + source.id },
+            { method: "GET", path: "/api/session/profile" },
+          ]),
+        );
+        expect(cloudCalls.slice(before)).toHaveLength(2);
+        // This file is only a test probe of the HTTP body, not an app derivative.
+        const output = join(scratch, `playback-${duration}.mp4`);
+        await writeFile(output, result.rawPayload);
+        const { stdout } = await execFileAsync(tools.ffprobe, [
+          "-v",
+          "error",
+          "-show_entries",
+          "format=duration:stream=codec_type,codec_name",
+          "-of",
+          "json",
+          output,
+        ]);
+        const probe = JSON.parse(stdout);
+        expect(probe.streams).toEqual([
+          { codec_name: "h264", codec_type: "video" },
+          { codec_name: "aac", codec_type: "audio" },
+        ]);
+        expect(
+          Math.abs(Number(probe.format.duration) - duration),
+        ).toBeLessThanOrEqual(1);
+      },
+      120_000,
+    );
+
+    it("refuses invalid offsets, duplicate or unknown keys and unverified durations", async () => {
+      const resolve = vi.spyOn(originals, "resolveOriginal");
+      for (const query of [
+        "?start=-1",
+        "?start=abc",
+        "?start=40.001",
+        "?start=Infinity",
+        "?start=",
+        "?start=%20",
+        "?start=0x10",
+        "?start=1&start=2",
+        "?path=elsewhere",
+      ]) {
+        const result = await get("/playable" + query);
+        expect(result.statusCode, query).toBe(400);
+      }
+      const details = { ...source.details };
+      if ("durationMs" in details) delete details.durationMs;
+      sourceOverride = { ...source, details };
+      expect((await get("/playable")).statusCode).toBe(422);
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it("admits the exact duration boundary and closes the descriptor if spawning throws", async () => {
+      const resolve = vi.spyOn(originals, "resolveOriginal");
+      const playback = vi
+        .spyOn(referenceVideo, "streamReferencePlayback")
+        .mockImplementation(() => {
+          throw new Error("Synthetic spawn failure");
+        });
+      expect((await get("/playable?start=40")).statusCode).toBe(500);
+      expect(playback).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Number),
+        tools,
+        { startSeconds: 40, signal: expect.any(AbortSignal) },
+      );
+      expect(resolve).toHaveBeenCalledTimes(1);
+      const original = await resolve.mock.results[0]!.value;
+      expect(original.file.fd).toBe(-1);
+    });
+
+    it("does not complete the HTTP response when FFmpeg fails after stdout ends", async () => {
+      const result = deferred();
+      const resolve = vi.spyOn(originals, "resolveOriginal");
+      const payload = Buffer.from("synthetic partial media");
+      vi.spyOn(referenceVideo, "streamReferencePlayback").mockReturnValue({
+        stream: Readable.from([payload], { objectMode: false }),
+        done: result.promise,
+      });
+      const server = launch();
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const address = await server.listen({ host: "127.0.0.1", port: 0 });
+        const response = await fetch(address + file() + "/playable", {
+          headers: desktopHeaders(),
+          signal: controller.signal,
+        });
+        expect(response.status).toBe(200);
+        const reader = response.body!.getReader();
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        expect(Buffer.from(first.value!)).toEqual(payload);
+        const original = await resolve.mock.results[0]!.value;
+        expect(original.file.fd).toBeGreaterThanOrEqual(0);
+        result.reject(new Error("Synthetic child exit failure"));
+        await expect(reader.read()).rejects.toThrow();
+        expect(controller.signal.aborted).toBe(false);
+        expect(original.file.fd).toBe(-1);
+      } finally {
+        clearTimeout(timeout);
+        result.reject(new Error("Test finished"));
+        controller.abort();
+        await server.close();
+      }
+    });
+
+    it("preserves original-route refusals for missing native action and other users", async () => {
+      const { "x-research-video-native-action": _native, ...noNative } =
+        desktopHeaders();
+      for (const headers of [
+        noNative,
+        { ...desktopHeaders(), "x-research-video-native-action": "wrong" },
+        desktopHeaders(viewer),
+        desktopHeaders(outsider),
+      ]) {
+        const original = await get("/original", headers);
+        const playable = await get("/playable", headers);
+        expect(playable.statusCode).toBe(original.statusCode);
+        expect(playable.json().error).toEqual(original.json().error);
+        expect(playable.statusCode).toBeGreaterThanOrEqual(400);
+      }
+      expect((await get("/playable", noNative)).statusCode).toBe(401);
+      expect((await get("/playable", desktopHeaders(viewer))).statusCode).toBe(
+        409,
+      );
+      for (const nonVideo of [image, audio]) {
+        const registered = await register(nonVideo);
+        const result = await agent.inject({
+          url: `${project}/local-files/${registered.id}/playable`,
+          headers: desktopHeaders(),
+        });
+        expect(result.statusCode).toBe(404);
+      }
+    }, 45_000);
+
+    it("refuses a moved or replaced original with the same relink error", async () => {
+      const originalPath = join(root, "Relink playback.mov");
+      await copyFile(path, originalPath);
+      // Distinct identity so the registration does not move the main fixture.
+      const padding = await open(originalPath, "a");
+      try {
+        await padding.writeFile("relink playback fixture");
+      } finally {
+        await padding.close();
+      }
+      const registered = await register(originalPath);
+      const url = `${project}/local-files/${registered.id}`;
+      const read = (suffix: string) =>
+        agent.inject({ url: url + suffix, headers: desktopHeaders() });
+      const moved = join(scratch, "Moved playable.mov");
+      await rename(originalPath, moved);
+      async function expectRelink() {
+        const original = await read("/original");
+        const playable = await read("/playable");
+        expect(original.statusCode).toBe(409);
+        expect(playable.statusCode).toBe(409);
+        expect(playable.json().error).toEqual(original.json().error);
+        expect((await read("/availability")).json()).toEqual({
+          status: "relink_required",
+        });
+      }
+      await expectRelink();
+      await copyFile(moved, originalPath);
+      const replacement = await open(originalPath, "r+");
+      try {
+        await replacement.write(Buffer.from("different"), 0, 9, 100);
+      } finally {
+        await replacement.close();
+      }
+      await expectRelink();
+    }, 120_000);
+
+    it.each(["rewrite", "disconnect"] as const)(
+      "aborts a real HTTP stream on %s and closes the fd only after FFmpeg exits",
+      async (action) => {
+        // Use real FFmpeg and the real guard. Pause at the second output
+        // check so the client can deterministically act after the first chunk.
+        const originalPath = join(root, `Playback ${action}.mov`);
+        await copyFile(path, originalPath);
+        const padding = await open(originalPath, "a");
+        try {
+          await padding.writeFile(`playback ${action} fixture`);
+        } finally {
+          await padding.close();
+        }
+        const registered = await register(originalPath);
+        const url = `${project}/local-files/${registered.id}`;
+        const server = launch();
+        const controller = new AbortController();
+        const reached = deferred();
+        const proceed = deferred();
+        const closed = deferred();
+        const aborted = deferred();
+        let childSettled = false;
+        let childFailed = false;
+        let closedAfterChild = false;
+        let deadlineExpired = false;
+        let descriptor = -2;
+        let checks = 0;
+        const realPlayback = referenceVideo.streamReferencePlayback;
+        const playback = vi
+          .spyOn(referenceVideo, "streamReferencePlayback")
+          .mockImplementation((...args) => {
+            const running = realPlayback(...args);
+            const signal = args[2].signal;
+            if (signal?.aborted) aborted.resolve();
+            else
+              signal?.addEventListener("abort", () => aborted.resolve(), {
+                once: true,
+              });
+            void running.done.then(
+              () => {
+                childSettled = true;
+              },
+              () => {
+                childSettled = true;
+                childFailed = true;
+              },
+            );
+            return running;
+          });
+        const realResolve = originals.resolveOriginal;
+        const resolve = vi
+          .spyOn(originals, "resolveOriginal")
+          .mockImplementation(async (...args) => {
+            const original = await realResolve(...args);
+            const check = original.checkContent;
+            vi.spyOn(original, "checkContent").mockImplementation(async () => {
+              if (++checks === 2) {
+                reached.resolve();
+                await proceed.promise;
+              }
+              await check();
+            });
+            const close = original.file.close.bind(original.file);
+            vi.spyOn(original.file, "close").mockImplementation(async () => {
+              closedAfterChild = childSettled;
+              await close();
+              descriptor = original.file.fd;
+              closed.resolve();
+            });
+            return original;
+          });
+        const timeout = setTimeout(() => {
+          deadlineExpired = true;
+          controller.abort();
+          proceed.resolve();
+          reached.reject(new Error("Second verified chunk did not arrive"));
+          closed.reject(new Error("Playback descriptor did not close"));
+          aborted.reject(new Error("Server did not observe disconnect"));
+        }, 30_000);
+        try {
+          const address = await server.listen({ host: "127.0.0.1", port: 0 });
+          const response = await fetch(address + url + "/playable", {
+            headers: desktopHeaders(),
+            signal: controller.signal,
+          });
+          expect(response.status).toBe(200);
+          const reader = response.body!.getReader();
+          const first = await reader.read();
+          expect(first.done).toBe(false);
+          expect(first.value!.byteLength).toBeGreaterThan(0);
+          await reached.promise;
+          if (action === "rewrite") {
+            const writer = await open(originalPath, "r+");
+            try {
+              // Modify padding, not the media bitstream: only the integrity
+              // guard should refuse this otherwise-decodable original.
+              await writer.write(
+                Buffer.from("changed"),
+                0,
+                7,
+                (await writer.stat()).size - 7,
+              );
+            } finally {
+              await writer.close();
+            }
+          } else {
+            expect(childSettled).toBe(false);
+            controller.abort();
+            await aborted.promise;
+          }
+          proceed.resolve();
+          await expect(
+            (async () => {
+              while (!(await reader.read()).done) {
+                /* drain until abort */
+              }
+            })(),
+          ).rejects.toThrow();
+          await closed.promise;
+          expect(deadlineExpired).toBe(false);
+          expect(playback).toHaveBeenCalledTimes(1);
+          expect(resolve).toHaveBeenCalledTimes(1);
+          expect(childSettled).toBe(true);
+          // A transcode may finish just before a rewrite is detected, but a
+          // disconnect while it is backpressured must cancel it.
+          if (action === "disconnect") expect(childFailed).toBe(true);
+          expect(closedAfterChild).toBe(true);
+          expect(descriptor).toBe(-1);
+          const opened = await resolve.mock.results[0]!.value;
+          expect(opened.file.close).toHaveBeenCalledTimes(1);
+        } finally {
+          clearTimeout(timeout);
+          controller.abort();
+          proceed.resolve();
+          await server.close();
+        }
+        resolve.mockRestore();
+        playback.mockRestore();
+        if (action === "rewrite") {
+          const availability = await agent.inject({
+            url: url + "/availability",
+            headers: desktopHeaders(),
+          });
+          expect(availability.json()).toEqual({ status: "relink_required" });
+        }
+      },
+      120_000,
+    );
+  });
 
   it("reports the 30-minute limit instead of a generic speech-track error", async () => {
     const long = join(root, "Forty minutes.mp4");
