@@ -1348,6 +1348,29 @@ describe("files registered by reference", () => {
       expect(original.file.fd).toBe(-1);
     });
 
+    it("checks every emitted playback chunk and the completed descriptor", async () => {
+      const realResolve = originals.resolveOriginal;
+      const resolve = vi
+        .spyOn(originals, "resolveOriginal")
+        .mockImplementation(async (...args) => {
+          const original = await realResolve(...args);
+          vi.spyOn(original, "checkContent");
+          return original;
+        });
+      vi.spyOn(referenceVideo, "streamReferencePlayback").mockReturnValue({
+        // Object mode makes the two synthetic chunks deterministic; the
+        // route itself still emits a byte-mode HTTP response.
+        stream: Readable.from([Buffer.from("one"), Buffer.from("two")]),
+        done: Promise.resolve(),
+      });
+      const response = await get("/playable");
+      expect(response.statusCode).toBe(200);
+      expect(response.rawPayload.toString()).toBe("onetwo");
+      const original = await resolve.mock.results[0]!.value;
+      expect(original.checkContent).toHaveBeenCalledTimes(3);
+      expect(original.file.fd).toBe(-1);
+    });
+
     it("does not complete the HTTP response when FFmpeg fails after stdout ends", async () => {
       const result = deferred();
       const resolve = vi.spyOn(originals, "resolveOriginal");
@@ -1443,7 +1466,14 @@ describe("files registered by reference", () => {
       await copyFile(moved, originalPath);
       const replacement = await open(originalPath, "r+");
       try {
-        await replacement.write(Buffer.from("different"), 0, 9, 100);
+        // Keep the media decodable and size unchanged: refusal must come
+        // from the verified hash, not FFmpeg failing to parse the file.
+        await replacement.write(
+          Buffer.from("different"),
+          0,
+          9,
+          (await replacement.stat()).size - 9,
+        );
       } finally {
         await replacement.close();
       }
