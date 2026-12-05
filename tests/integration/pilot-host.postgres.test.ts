@@ -33,6 +33,7 @@ import {
   createPostgresDatabase,
   runCloudMigrations,
 } from "@research-video/db-cloud";
+import { renderPdfPage } from "@research-video/media/pdf-documents";
 import {
   LocalStagedUploadUrlIssuer,
   LocalTranscriptObjectStore,
@@ -56,6 +57,7 @@ import {
   runBackup,
   runRestoreDrill,
 } from "../../scripts/pilot-host/operations.ts";
+import { firstPdfLine, pdfFixture } from "../fixtures/pdf-document.ts";
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 
 const adminUrl = process.env.VERA53_TEST_PG_ADMIN_URL;
@@ -289,7 +291,7 @@ describe.skipIf(!adminUrl || !pgBin)(
   "Ordinary pilot backup of retained library objects (real PostgreSQL)",
   () => {
     it.each([false, true])(
-      "round trips retained library objects (reference picture migration applied: %s)",
+      "round trips retained Library objects (current schema: %s)",
       async (hasPictures) => {
         process.env.PATH = `${pgBin}:${process.env.PATH ?? ""}`;
         const root = await mkdtemp(join(tmpdir(), "vera129-pg-"));
@@ -415,6 +417,40 @@ describe.skipIf(!adminUrl || !pgBin)(
                 );
               }
             }
+            const pdf = await catalog.library.publishPdf(
+              actor,
+              project.id,
+              { kind: "pdf", bibliography: {}, details: { pageCount: 3 } },
+              3,
+              pdfFixture(),
+            );
+            await catalog.library.capturePdfQuote(
+              actor,
+              project.id,
+              pdf.id,
+              {
+                idempotencyKey: "backup-fixture-pdf-quote",
+                content: {
+                  text: firstPdfLine,
+                  highlight: {
+                    page: 1,
+                    rectangles: [{ x: 0.1, y: 0.1, width: 0.5, height: 0.05 }],
+                  },
+                },
+                notes: "",
+                topics: [],
+              },
+              renderPdfPage,
+            );
+            expected.push(
+              await catalog.library.getPdfDocument(actor, project.id, pdf.id),
+              await catalog.library.getPdfPagePicture(
+                actor,
+                project.id,
+                pdf.id,
+                1,
+              ),
+            );
           }
           await database.close();
           const backup = await backupPilot(
@@ -449,10 +485,18 @@ describe.skipIf(!adminUrl || !pgBin)(
           expect(manifest.tableCounts.extension_capture_assets).toBe(2);
           if (hasPictures) {
             expect(manifest.tableCounts.library_reference_pictures).toBe(6);
+            expect(manifest.tableCounts.library_pdf_documents).toBe(1);
+            expect(manifest.tableCounts.library_pdf_pages).toBe(1);
             expect(manifest.tableDigests.library_reference_pictures).toMatch(
               /^[a-f0-9]{64}$/u,
             );
           } else {
+            expect(manifest.tableCounts).not.toHaveProperty(
+              "library_pdf_documents",
+            );
+            expect(manifest.tableCounts).not.toHaveProperty(
+              "library_pdf_pages",
+            );
             expect(manifest.tableCounts).not.toHaveProperty(
               "library_reference_pictures",
             );

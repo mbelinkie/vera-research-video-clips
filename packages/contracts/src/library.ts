@@ -376,6 +376,33 @@ const QuoteContentSchema = z.strictObject({
     .optional(),
   citationOverride: TextSchema.max(20_000).optional(),
 });
+export const MaxPdfBytes = 20 * 1024 * 1024;
+export const MaxPdfPages = 1000;
+export const PdfPageNumberSchema = z.number().int().min(1).max(MaxPdfPages);
+export const PdfFileImportSchema = z.strictObject({
+  title: TitleSchema,
+  idempotencyKey: IdempotencyKeySchema.unwrap(),
+});
+export const PdfUrlImportSchema = z.strictObject({
+  url: WebUrlSchema,
+  idempotencyKey: IdempotencyKeySchema.unwrap(),
+});
+export const PdfQuoteRequestSchema = z.strictObject({
+  idempotencyKey: IdempotencyKeySchema.unwrap(),
+  content: QuoteContentSchema.pick({
+    text: true,
+    speaker: true,
+    speakerTitle: true,
+    location: true,
+  }).extend({
+    highlight: QuoteContentSchema.shape.highlight.unwrap().extend({
+      page: PdfPageNumberSchema,
+    }),
+  }),
+  notes: NotesSchema.default(""),
+  topics: TopicsSchema.default([]),
+});
+export type PdfQuoteRequest = z.infer<typeof PdfQuoteRequestSchema>;
 const DisplayTextSchema = TextSchema.max(100_000);
 const StillContentSchema = z.strictObject({
   ...LicenceFields,

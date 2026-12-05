@@ -195,6 +195,7 @@ import {
 } from "./pilot-operations.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
+import { registerPdfRoutes } from "./pdf-import.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
 
 export interface CloudApiDependencies {
@@ -206,6 +207,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
+  publicPdfReader?: (url: string) => Promise<Uint8Array>;
   publicAudioReader?: PublicAudioReader;
   transcribePublicAudio?: LibraryAudioTranscriber;
   publicAudioPreparation?: PublicAudioPreparation;
@@ -2015,6 +2017,9 @@ export function createCloudApi(
   });
   app.register(async (localFiles) => {
     registerLocalFilePublication(localFiles, dependencies);
+  });
+  app.register(async (pdfRoutes) => {
+    registerPdfRoutes(pdfRoutes, dependencies);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);
