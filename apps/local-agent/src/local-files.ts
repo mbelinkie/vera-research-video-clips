@@ -28,6 +28,7 @@ import {
   probeReferenceVideo,
   renderReferenceImage,
   renderReferenceVideo,
+  streamReferencePlayback,
 } from "@research-video/media/local-file-video";
 import {
   prepareReferenceAudioFile,
@@ -92,6 +93,28 @@ function fileError(statusCode: number, message: string) {
     statusCode,
     code: "local_file_action_failed",
   });
+}
+
+const PlayableQuery = z.strictObject({ start: z.string().optional() });
+
+function playbackStartSeconds(query: unknown, durationMs: number | undefined) {
+  if (
+    typeof durationMs !== "number" ||
+    !Number.isSafeInteger(durationMs) ||
+    durationMs <= 0
+  )
+    throw fileError(422, "This video has no verified duration.");
+
+  const parsed = PlayableQuery.safeParse(query);
+  if (!parsed.success) throw fileError(400, "Invalid playback start time.");
+  if (parsed.data.start === undefined) return 0;
+  const raw = parsed.data.start.trim();
+  const seconds = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)
+    ? Number(raw)
+    : Number.NaN;
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > durationMs / 1000)
+    throw fileError(400, "Invalid playback start time.");
+  return seconds;
 }
 
 function verifiedAudioFile(
@@ -654,6 +677,77 @@ export function registerLocalFileRoutes(
           ? "audio/webm"
           : mimeTypes[identity.format],
       )
+      .send(stream);
+  });
+
+  app.get(base + "/:sourceId/playable", async (request, reply) => {
+    requireNativeAction(request);
+    const { projectId, sourceId } = Source.parse(request.params);
+    const signal = disconnectSignal(reply);
+    const { location, identity, source } = await sourceContext(
+      request,
+      projectId,
+      sourceId,
+      signal,
+    );
+    if (source.kind !== "local_video")
+      throw fileError(404, "This source is not a local video.");
+    const startSeconds = playbackStartSeconds(
+      request.query,
+      "durationMs" in source.details ? source.details.durationMs : undefined,
+    );
+    const original = await resolveOriginal(location, identity, signal);
+    let playback: ReturnType<typeof streamReferencePlayback>;
+    try {
+      playback = streamReferencePlayback(original.file.fd, tools, {
+        startSeconds,
+        signal,
+      });
+    } catch (error) {
+      await original.file.close();
+      throw error;
+    }
+
+    // Keep the verified descriptor alive through the last output chunk and
+    // child exit. All termination paths share one close operation, including
+    // disconnects before the async iterator has started.
+    let cleanup: Promise<void> | undefined;
+    function release() {
+      return (cleanup ??= (async () => {
+        if (!playback.stream.readableEnded) playback.stream.destroy();
+        // The response iterator propagates playback failures; cleanup must
+        // still close the descriptor after the child has actually exited.
+        await playback.done.catch(() => {});
+        await original.file.close();
+      })());
+    }
+    async function* verifiedPlayback() {
+      try {
+        yield* streamVerified(playback.stream, original);
+        await playback.done;
+        await original.checkContent();
+      } finally {
+        await release();
+      }
+    }
+    const stream = Readable.from(verifiedPlayback(), { objectMode: false });
+    stream.once("close", () => {
+      void release().catch((error: unknown) => {
+        request.log.error(
+          { err: error },
+          "Could not close playback descriptor",
+        );
+      });
+    });
+    reply.raw.once("close", () => {
+      if (!stream.readableEnded) stream.destroy();
+    });
+    // Fragmented MP4 has no fixed byte length or byte ranges. Seek by
+    // requesting a new stream with ?start=seconds.
+    return reply
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .type("video/mp4")
       .send(stream);
   });
 
