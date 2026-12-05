@@ -71,6 +71,7 @@ command line or log.
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                        |
 | `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, tunnel, restarts in 24h, Access/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
+| `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the four LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                             |
 | `connect`                              | Starts the tunnel (refuses unless the pilot API is running). Invited friends can reach Research while the Mac is awake.                                                                                             |
 | `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                         |
 | `stop` / `start`                       | Stops tunnel and API / starts the API (local only; friends still need `connect`).                                                                                                                                   |
@@ -80,6 +81,58 @@ command line or log.
 | `install [--load\|--dry-run]`          | Writes the four LaunchAgents; `--load` starts the API and schedules backup and drill, **not** the tunnel.                                                                                                           |
 | `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                             |
 | `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                       |
+
+## Update the durable Mac install
+
+Run the first cutover after the updater has merged into `main`. Use a regular
+checkout that contains the merged updater and a Node installation outside the
+repository. Keep the legacy worktree available until the first cutover passes.
+Check that the backup destination is connected and choose a time when Research
+can be briefly unavailable. Close Producer Controls and leave other pilot and
+database commands idle while the update is running.
+
+```bash
+npm run pilot -- update
+npm run pilot -- status
+```
+
+The updater fetches the current `origin/main` commit and builds its website in
+`$PILOT_HOME/releases/<commit-prefix>-<suffix>`. Once that succeeds, it stops
+the tunnel, backup and drill schedules, and API, then takes and verifies the
+usual encrypted backup with the catalog offline. The API applies migrations
+on startup. The public listener and background jobs stay paused until the
+loopback operator listener reports the expected release, origin and port and
+can query PostgreSQL. The updater resumes the tunnel if it was loaded before
+the update, and loads the backup and drill schedules from the new release.
+The existing `pilot.env`, database name and transcript folder stay in use.
+
+Afterward, confirm `status` reports the expected full SHA on `Research API
+release` and says `Nothing needs attention`. If the restore drill is overdue,
+run `npm run pilot -- drill` and check status again. Sign in and check the
+Producer's projects, memberships, and clips. Verify all four
+`com.vera-research.pilot.*.plist` files in `~/Library/LaunchAgents` name the new
+release in both `WorkingDirectory` and `ProgramArguments`. Previous release
+folders can be removed once they are no longer referenced by any LaunchAgent
+or an unfinished update. The encrypted backups follow the regular retention
+policy.
+
+### If an update fails or is interrupted
+
+A build failure leaves the running services alone. A startup or health
+failure stops the candidate, restores the offline backup's PostgreSQL
+catalog, restores the previous plist files and loaded jobs, and checks that
+the previous API answers again. The rollback requires the pilot role to own
+the dedicated database, with its standard `public` schema and no custom
+schemas or extensions. It recreates the application schema and restores its
+data in one PostgreSQL transaction. [PostgreSQL's `psql` transaction option](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-OPTION-SINGLE-TRANSACTION)
+
+If power loss or a rollback error interrupts the update, keep the same
+`pilot.env` and backup destination available. Confirm no updater is still
+running before removing an empty `$PILOT_HOME/state/update.lock` directory
+with `rmdir`. Then run `npm run pilot -- update --recover` from the checkout
+and verify `status`. Recovery uses the private `state/update.json` journal
+to finish an already committed release or restore the previous one. Preserve
+that journal, both releases and the named backup until recovery finishes.
 
 ## Supervision, restarts, sleep and disk
 

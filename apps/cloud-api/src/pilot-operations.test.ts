@@ -1,5 +1,5 @@
 import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,7 @@ import {
 import {
   createOperatorApi,
   DiskSpaceMonitor,
+  guardPilotRelease,
   OperatorCounters,
   PilotWriteGate,
 } from "./pilot-operations.ts";
@@ -178,6 +179,54 @@ describe("Cloudflare Access verification at the laptop", () => {
 });
 
 describe("loopback operator listener", () => {
+  it("keeps an uncommitted release closed to browser requests until promotion", async () => {
+    const marker = join(await newRoot(), ".pilot-pending");
+    await writeFile(marker, "");
+    const app = createCloudApi();
+    const pending = guardPilotRelease(app, marker);
+    try {
+      expect(await pending()).toBe(true);
+      const response = await app.inject({ url: "/health" });
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toEqual({ error: { code: "pilot_updating" } });
+      await rm(marker);
+      expect(await pending()).toBe(false);
+      expect((await app.inject({ url: "/health" })).statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("reports the running release and fails readiness when its catalog is unavailable", async () => {
+    const release = "a".repeat(40);
+    let reachable = false;
+    const app = createOperatorApi({
+      port: 43114,
+      counters: new OperatorCounters(),
+      release,
+      checkDatabase: async () => {
+        if (!reachable) throw new Error("private connection details");
+      },
+    });
+    const headers = { host: "127.0.0.1:43114" };
+    try {
+      const down = await app.inject({ url: "/health", headers });
+      expect(down.statusCode).toBe(503);
+      expect(down.body).not.toContain("private connection details");
+      reachable = true;
+      expect((await app.inject({ url: "/health", headers })).statusCode).toBe(
+        200,
+      );
+      const diagnostics = await app.inject({
+        url: "/__operator/diagnostics",
+        headers,
+      });
+      expect(diagnostics.json().release).toBe(release);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("serves status only to direct, un-proxied loopback GETs", async () => {
     const root = await newRoot();
     const gate = new PilotWriteGate(root);

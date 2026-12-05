@@ -1,7 +1,7 @@
 /**
  * VERA Research #50: explicit, local, operator-driven consistent backup/restore.
  * Requires a quiesced Mac pilot API (or an explicitly stopped API + worker).
- * Never creates a database, modifies the source, or restores over an existing root.
+ * Ordinary backup/restore never replaces an existing catalog or object root.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -105,18 +105,20 @@ function localPg(raw: string, restore: boolean) {
     raw,
     name,
     env: {
-      ...process.env,
+      // Ambient libpq settings such as PGHOSTADDR can override the URL.
+      PATH: process.env.PATH,
       PGHOST: url.hostname === "[::1]" ? "::1" : url.hostname,
       PGPORT: url.port || "5432",
       PGUSER: decodeURIComponent(url.username),
       PGPASSWORD: decodeURIComponent(url.password),
       PGDATABASE: name,
+      PGCONNECT_TIMEOUT: "5",
     },
   };
 }
 
 async function runPgTool(
-  name: "pg_dump" | "pg_restore",
+  name: "pg_dump" | "pg_restore" | "psql",
   env: NodeJS.ProcessEnv,
   args: string[],
 ) {
@@ -134,6 +136,79 @@ async function runPgTool(
         : reject(new Error(name + " failed (code " + code + ")")),
     );
   });
+}
+
+/** The pilot owner can replace its application schema without a cluster admin. */
+export async function assertPilotUpdateTarget(sourceUrl: string) {
+  const pg = localPg(sourceUrl, false);
+  if (new URL(sourceUrl).search)
+    throw new Error(
+      "Pilot update requires a PostgreSQL URL without connection overrides",
+    );
+  const pool = new Pool({
+    connectionString: sourceUrl,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+  });
+  try {
+    await drain("", true, pool);
+    const { rows } = await pool.query<{ dedicated: boolean }>(`
+      SELECT pg_get_userbyid(datdba) = current_user
+        AND EXISTS (
+          SELECT 1 FROM pg_namespace WHERE nspname = 'public'
+            AND nspowner = 'pg_database_owner'::regrole
+            AND nspacl::text = '{pg_database_owner=UC/pg_database_owner,=U/pg_database_owner}'
+            AND obj_description(oid, 'pg_namespace') = 'standard public schema'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%'
+            AND nspname NOT IN ('public', 'information_schema')
+        )
+        AND NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname <> 'plpgsql')
+        AS dedicated
+      FROM pg_database WHERE datname = current_database()
+    `);
+    if (!rows[0]?.dedicated)
+      throw new Error(
+        "Pilot update requires a dedicated catalog owned by the pilot role with the standard public schema",
+      );
+    return pg;
+  } finally {
+    await pool.end();
+  }
+}
+
+/** Restore the quiesced catalog from this update's authenticated backup. */
+export async function rollbackPilotCatalog(
+  sourceUrl: string,
+  backupRoot: string,
+) {
+  const pg = await assertPilotUpdateTarget(sourceUrl);
+  const manifest = await readBackupManifest(backupRoot);
+  if (manifest.databaseName !== pg.name)
+    throw new Error("Update backup belongs to a different PostgreSQL database");
+  const sql = join(backupRoot, "rollback.sql");
+  await runPgTool("pg_restore", pg.env, [
+    "--schema=public",
+    "--file",
+    sql,
+    join(backupRoot, "catalog.dump"),
+  ]);
+  // pg_dump omits a standard public schema from its archive. Recreate it
+  // before replaying the schema/data in the same transaction as the drop.
+  await runPgTool("psql", pg.env, [
+    "--no-psqlrc",
+    "--single-transaction",
+    "--set=ON_ERROR_STOP=1",
+    "--command",
+    `SET lock_timeout = '5s';
+      DROP SCHEMA public CASCADE;
+      CREATE SCHEMA public AUTHORIZATION pg_database_owner;
+      GRANT USAGE ON SCHEMA public TO PUBLIC;
+      COMMENT ON SCHEMA public IS 'standard public schema';`,
+    "--file",
+    sql,
+  ]);
 }
 
 async function writeSynced(file: string, data: Uint8Array) {
@@ -339,15 +414,21 @@ async function readDrainStatus(apiOrigin: string) {
 
 async function drain(apiOrigin: string, offline: boolean, pool: Pool) {
   if (offline) {
-    const connected = await pool.query<{
-      count: string;
-    }>(`SELECT count(*)::text AS count FROM pg_stat_activity
-      WHERE datname = current_database() AND pid <> pg_backend_pid()`);
-    if (Number(connected.rows[0]?.count) !== 0)
-      throw new Error(
-        "Other database connections remain; offline backup refused",
-      );
-    return;
+    // launchd and pg.Pool can finish shutdown just before PostgreSQL clears
+    // the disconnected backend. Give it a bounded grace period to drain.
+    const deadline = Date.now() + 2_000;
+    do {
+      const connected = await pool.query<{ count: string }>(`
+        SELECT count(*)::text AS count FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+          AND (backend_type = 'client backend' OR backend_type IS NULL)
+      `);
+      if (Number(connected.rows[0]?.count) === 0) return;
+      await sleep(100);
+    } while (Date.now() < deadline);
+    throw new Error(
+      "Other database connections remain; offline backup refused",
+    );
   }
   for (let attempt = 0; attempt < 120; attempt++) {
     const status = await readDrainStatus(apiOrigin);
@@ -483,17 +564,7 @@ export async function backupPilot(
   }
 }
 
-export async function restorePilot(
-  backupRoot: string,
-  targetUrl: string,
-  targetRoot: string,
-) {
-  if (![backupRoot, targetRoot].every(isAbsolute))
-    throw new Error("Absolute paths required");
-  backupRoot = resolve(backupRoot);
-  targetRoot = resolve(targetRoot);
-  await mustBeAbsent(targetRoot);
-  const pg = localPg(targetUrl, true);
+async function readBackupManifest(backupRoot: string): Promise<BackupManifest> {
   const bytes = await readFile(join(backupRoot, "manifest.json"));
   const knownDigest = (
     await readFile(join(backupRoot, "manifest.sha256"), "utf8")
@@ -516,6 +587,21 @@ export async function restorePilot(
     manifest.sqlDumpSha256
   )
     throw new Error("Corrupt PostgreSQL dump");
+  return manifest;
+}
+
+export async function restorePilot(
+  backupRoot: string,
+  targetUrl: string,
+  targetRoot: string,
+) {
+  if (![backupRoot, targetRoot].every(isAbsolute))
+    throw new Error("Absolute paths required");
+  backupRoot = resolve(backupRoot);
+  targetRoot = resolve(targetRoot);
+  await mustBeAbsent(targetRoot);
+  const pg = localPg(targetUrl, true);
+  const manifest = await readBackupManifest(backupRoot);
   const images = new Map<string, Uint8Array>();
   for (const obj of manifest.objects) {
     const hash = sha(Buffer.from(obj.key));

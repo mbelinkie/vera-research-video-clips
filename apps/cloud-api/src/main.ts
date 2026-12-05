@@ -66,6 +66,7 @@ import {
 import {
   createOperatorApi,
   DiskSpaceMonitor,
+  guardPilotRelease,
   OperatorCounters,
   PilotWriteGate,
 } from "./pilot-operations.ts";
@@ -430,12 +431,18 @@ const app = createCloudApi({
   })(),
 });
 
+const awaitingPilotUpdate = guardPilotRelease(
+  app,
+  pilot ? process.env.PILOT_RELEASE_PENDING_FILE : undefined,
+);
+
 const localModelWorkerId = randomUUID();
 let localModelPumpActive = false;
 const pumpLocalModelOperations = async () => {
   if (localModelPumpActive) return;
   localModelPumpActive = true;
   try {
+    if (await awaitingPilotUpdate()) return;
     const now = new Date();
     await localModelOperationStore.recoverExpiredLeases(now.toISOString(), 25);
     for (const source of await localModelRunner.discoverDueSources(10)) {
@@ -491,6 +498,7 @@ const pumpJobQueue = async () => {
   if (!jobQueue || queuePumpActive) return;
   queuePumpActive = true;
   try {
+    if (await awaitingPilotUpdate()) return;
     await pumpJobQueueOnce(jobQueue, catalog);
   } catch (error) {
     app.log.error(
@@ -537,6 +545,10 @@ const operator = pilot
       ...(disk ? { disk } : {}),
       counters,
       publicPort: config.cloudApiPort,
+      checkDatabase: () => database.query("SELECT 1"),
+      ...(process.env.PILOT_RELEASE_COMMIT
+        ? { release: process.env.PILOT_RELEASE_COMMIT }
+        : {}),
       ...(config.browserPublicOrigin
         ? { publicOrigin: config.browserPublicOrigin }
         : {}),
