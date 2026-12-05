@@ -1,7 +1,7 @@
 /**
  * VERA Research #50: explicit, local, operator-driven consistent backup/restore.
  * Requires a quiesced Mac pilot API (or an explicitly stopped API + worker).
- * Never creates a database, modifies the source, or restores over an existing root.
+ * Ordinary backup/restore never replaces an existing catalog or object root.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -105,12 +105,14 @@ function localPg(raw: string, restore: boolean) {
     raw,
     name,
     env: {
-      ...process.env,
+      // Ambient libpq settings such as PGHOSTADDR can override the URL.
+      PATH: process.env.PATH,
       PGHOST: url.hostname === "[::1]" ? "::1" : url.hostname,
       PGPORT: url.port || "5432",
       PGUSER: decodeURIComponent(url.username),
       PGPASSWORD: decodeURIComponent(url.password),
       PGDATABASE: name,
+      PGCONNECT_TIMEOUT: "5",
     },
   };
 }
@@ -182,22 +184,11 @@ export async function rollbackPilotCatalog(
   backupRoot: string,
 ) {
   const pg = await assertPilotUpdateTarget(sourceUrl);
-  const manifest = JSON.parse(
-    await readFile(join(backupRoot, "manifest.json"), "utf8"),
-  ) as BackupManifest;
+  const manifest = await readBackupManifest(backupRoot);
   if (manifest.databaseName !== pg.name)
     throw new Error("Update backup belongs to a different PostgreSQL database");
-  const env = {
-    PATH: process.env.PATH,
-    PGHOST: pg.env.PGHOST,
-    PGPORT: pg.env.PGPORT,
-    PGUSER: pg.env.PGUSER,
-    PGPASSWORD: pg.env.PGPASSWORD,
-    PGDATABASE: pg.env.PGDATABASE,
-    PGCONNECT_TIMEOUT: "5",
-  };
   const sql = join(backupRoot, "rollback.sql");
-  await runPgTool("pg_restore", env, [
+  await runPgTool("pg_restore", pg.env, [
     "--schema=public",
     "--file",
     sql,
@@ -205,7 +196,7 @@ export async function rollbackPilotCatalog(
   ]);
   // pg_dump omits a standard public schema from its archive. Recreate it
   // before replaying the schema/data in the same transaction as the drop.
-  await runPgTool("psql", env, [
+  await runPgTool("psql", pg.env, [
     "--no-psqlrc",
     "--single-transaction",
     "--set=ON_ERROR_STOP=1",
@@ -391,6 +382,36 @@ async function readSnapshot(pool: Pool) {
   }
 }
 
+async function readDrainStatus(apiOrigin: string) {
+  const origin = new URL(apiOrigin);
+  if (
+    origin.protocol !== "http:" ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname)
+  )
+    throw new Error("Backup probe must use loopback");
+  let detail = "invalid response";
+  try {
+    const response = await fetch(new URL("/__maintenance/status", origin), {
+      signal: AbortSignal.timeout(2_000),
+      redirect: "error",
+    });
+    if (response.ok)
+      return (await response.json()) as {
+        writesBlocked?: boolean;
+        inFlightWrites?: number;
+      };
+    detail = `HTTP ${response.status}`;
+  } catch (error) {
+    const code = (error as { cause?: NodeJS.ErrnoException }).cause?.code;
+    if (error instanceof Error && error.name === "TimeoutError")
+      detail = "timed out";
+    else if (typeof code === "string" && /^[A-Z_]+$/u.test(code)) detail = code;
+  }
+  throw new Error(
+    `Pilot API drain status unreachable (${detail}); check the pilot API and loopback operator port`,
+  );
+}
+
 async function drain(apiOrigin: string, offline: boolean, pool: Pool) {
   if (offline) {
     // launchd and pg.Pool can finish shutdown just before PostgreSQL clears
@@ -409,26 +430,8 @@ async function drain(apiOrigin: string, offline: boolean, pool: Pool) {
       "Other database connections remain; offline backup refused",
     );
   }
-  const origin = new URL(apiOrigin);
-  if (
-    origin.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname)
-  )
-    throw new Error("Backup probe must use loopback");
   for (let attempt = 0; attempt < 120; attempt++) {
-    let status: { writesBlocked?: boolean; inFlightWrites?: number };
-    try {
-      const response = await fetch(new URL("/__maintenance/status", origin), {
-        signal: AbortSignal.timeout(1_000),
-        redirect: "error",
-      });
-      if (!response.ok) throw new Error();
-      status = (await response.json()) as typeof status;
-    } catch {
-      throw new Error(
-        "Pilot API drain status unreachable; stop all services and use --offline only after verifying shutdown",
-      );
-    }
+    const status = await readDrainStatus(apiOrigin);
     if (status.writesBlocked && status.inFlightWrites === 0) return;
     await sleep(250);
   }
@@ -454,6 +457,10 @@ export async function backupPilot(
   await privateDir(objectRoot);
   await mustBeAbsent(destination);
   const pg = localPg(sourceUrl, false);
+  // API startup waits for an active gate to clear. Check that the operator
+  // endpoint is listening before taking the gate, then confirm quiescence
+  // again with the gate held.
+  if (!options.offline) await readDrainStatus(options.apiOrigin);
   const gate = pilotBackupGatePath(objectRoot);
   const stage = destination + ".incomplete-" + randomUUID();
   const pool = new Pool({
@@ -557,17 +564,7 @@ export async function backupPilot(
   }
 }
 
-export async function restorePilot(
-  backupRoot: string,
-  targetUrl: string,
-  targetRoot: string,
-) {
-  if (![backupRoot, targetRoot].every(isAbsolute))
-    throw new Error("Absolute paths required");
-  backupRoot = resolve(backupRoot);
-  targetRoot = resolve(targetRoot);
-  await mustBeAbsent(targetRoot);
-  const pg = localPg(targetUrl, true);
+async function readBackupManifest(backupRoot: string): Promise<BackupManifest> {
   const bytes = await readFile(join(backupRoot, "manifest.json"));
   const knownDigest = (
     await readFile(join(backupRoot, "manifest.sha256"), "utf8")
@@ -590,6 +587,21 @@ export async function restorePilot(
     manifest.sqlDumpSha256
   )
     throw new Error("Corrupt PostgreSQL dump");
+  return manifest;
+}
+
+export async function restorePilot(
+  backupRoot: string,
+  targetUrl: string,
+  targetRoot: string,
+) {
+  if (![backupRoot, targetRoot].every(isAbsolute))
+    throw new Error("Absolute paths required");
+  backupRoot = resolve(backupRoot);
+  targetRoot = resolve(targetRoot);
+  await mustBeAbsent(targetRoot);
+  const pg = localPg(targetUrl, true);
+  const manifest = await readBackupManifest(backupRoot);
   const images = new Map<string, Uint8Array>();
   for (const obj of manifest.objects) {
     const hash = sha(Buffer.from(obj.key));

@@ -1,4 +1,6 @@
-/** Opt-in rehearsal against a disposable loopback PostgreSQL cluster. */
+/** Opt-in rehearsal. Set VERA268_TEST_PG_ADMIN_URL to a disposable loopback
+ * cluster administrator and VERA53_TEST_PG_BIN to its client tool directory.
+ */
 import { randomUUID } from "node:crypto";
 import {
   copyFile,
@@ -45,7 +47,7 @@ import {
   waitForPilotRelease,
 } from "../../scripts/pilot-host/update.ts";
 
-const adminUrl = process.env.VERA53_TEST_PG_ADMIN_URL;
+const adminUrl = process.env.VERA268_TEST_PG_ADMIN_URL;
 const pgBin = process.env.VERA53_TEST_PG_BIN;
 
 async function freePort() {
@@ -164,9 +166,14 @@ it.skipIf(!adminUrl || !pgBin)(
     );
     const home = join(root, "pilot");
     const plistDir = join(root, "LaunchAgents");
-    const name = `vera50_test_update_${randomUUID().replaceAll("-", "")}`;
+    const id = randomUUID().replaceAll("-", "");
+    const name = `vera50_test_update_${id}`;
+    const owner = `vera268_owner_${id}`;
+    const fixturePassword = randomUUID();
     const admin = new Pool({ connectionString: adminUrl, max: 1 });
     url.pathname = `/${name}`;
+    url.username = owner;
+    url.password = fixturePassword;
     const previousRoot = join(root, "old-worktree");
     const settings: HostSettings = {
       home,
@@ -263,7 +270,10 @@ it.skipIf(!adminUrl || !pgBin)(
       }
     };
     try {
-      await admin.query(`CREATE DATABASE "${name}"`);
+      await admin.query(
+        `CREATE ROLE "${owner}" LOGIN PASSWORD '${fixturePassword}'`,
+      );
+      await admin.query(`CREATE DATABASE "${name}" OWNER "${owner}"`);
       for (const directory of [
         settings.objectRoot,
         settings.destination,
@@ -354,6 +364,7 @@ it.skipIf(!adminUrl || !pgBin)(
     } finally {
       await operator?.close();
       await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+      await admin.query(`DROP ROLE IF EXISTS "${owner}"`);
       await admin.end();
       await rm(root, { recursive: true, force: true });
       if (previousPath === undefined) delete process.env.PATH;

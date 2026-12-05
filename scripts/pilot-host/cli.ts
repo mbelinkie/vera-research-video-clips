@@ -586,15 +586,12 @@ export async function main(argv: string[]): Promise<number> {
       );
       return 0;
     }
-    case "disconnect": {
-      const { settings } = await loadEnv();
-      await assertNoPendingUpdate(settings.home);
+    case "disconnect":
       await unload("tunnel");
       process.stdout.write(
         "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
       );
       return 0;
-    }
     case "start": {
       const { settings } = await loadEnv();
       await assertNoPendingUpdate(settings.home);
@@ -604,16 +601,13 @@ export async function main(argv: string[]): Promise<number> {
       );
       return 0;
     }
-    case "stop": {
-      const { settings } = await loadEnv();
-      await assertNoPendingUpdate(settings.home);
+    case "stop":
       await unload("tunnel");
       await unload("api");
       process.stdout.write(
         "Tunnel and Research API stopped. Backups stay scheduled.\n",
       );
       return 0;
-    }
     default:
       process.stdout.write(
         "Usage: npm run pilot -- <check|status [--json]|update [--recover]|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run]|tunnel-config|backup-key create|show|fingerprint>\n",

@@ -20,6 +20,7 @@ import {
 import { connect } from "node:net";
 import { homedir, uptime } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import { Pool } from "pg";
@@ -346,74 +347,99 @@ export type BackupResult = {
 export async function runBackup(
   s: HostSettings,
   now = new Date(),
-  options: { offline?: boolean } = {},
+  options: {
+    offline?: boolean;
+    retry?: boolean;
+    waitForRetry?: (milliseconds: number) => Promise<void>;
+    sendNotification?: typeof notify;
+  } = {},
 ): Promise<BackupResult> {
   return withLock(s, "backup", async () => {
-    const staging = join(
-      s.home,
-      "staging",
-      `backup-${randomBytes(6).toString("hex")}`,
-    );
+    const attempt = () => runBackupAttempt(s, now, options.offline ?? false);
     try {
-      await assertDestination(s);
-      const key = await readKeyFile(s.keyFile);
-      await ensurePrivateDir(join(s.home, "staging"));
-      await ensurePrivateDir(staging);
-      // #50 protocol: write gate, drain via the loopback operator port,
-      // PostgreSQL dump + exact pinned transcript objects + checksummed manifest.
-      // Record who owns the write gate, so a backup killed mid-way (power
-      // loss, SIGKILL) leaves a gate that `run-api` can prove is stale.
-      // Durable before the gate exists (writeState fsyncs file and folder).
-      const owner: GateOwner = {
-        pid: process.pid,
-        startedAtMs: Date.now() - process.uptime() * 1000,
-        bootAtMs: bootTimeMs(),
-      };
-      await writeState(gateOwnerFile(s), owner);
-      try {
-        await backupPilot(s.pgUrl, s.objectRoot, join(staging, "backup"), {
-          offline: options.offline ?? false,
-          apiOrigin: `http://127.0.0.1:${s.operatorPort}`,
-        });
-      } finally {
-        await rm(gateOwnerFile(s), { force: true });
-      }
-      await tar(["-C", staging, "-cf", join(staging, "archive.tar"), "backup"]);
-      const name = backupName(now);
-      const encrypted = join(staging, name);
-      await encryptFile(join(staging, "archive.tar"), encrypted, key);
-      const sha256 = await sha256File(encrypted);
-      const target = join(s.destination, name);
-      const partial = `${target}.partial`;
-      await copyFile(encrypted, partial, constants.COPYFILE_EXCL);
-      const handle = await open(partial, "r+");
-      await handle.sync();
-      await handle.close();
-      // Never replaces an existing backup; the directory entry is synced
-      // before anything is pruned or success is recorded.
-      await publishNoReplace(partial, target);
-      // Re-read the off-device copy: hash and every authenticated record.
-      if ((await sha256File(target)) !== sha256)
-        throw new Error("Off-device copy does not match the encrypted backup");
-      await decryptFile(target, key);
-      const bytes = (await stat(target)).size;
-      const pruned = await pruneDestination(s, now);
+      const result = await attempt().catch(async (error) => {
+        if (options.retry === false) throw error;
+        await (options.waitForRetry ?? sleep)(3 * 60_000);
+        return attempt();
+      });
+      const { name, bytes, sha256, pruned } = result;
       await recordRun(
         s,
         "backup",
         { ok: true, detail: { name, bytes, sha256, pruned: pruned.length } },
         now,
       );
-      return { name, bytes, sha256, pruned };
+      return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await recordRun(s, "backup", { ok: false, message }, now);
-      await notify("VERA Research backup FAILED", message);
+      await (options.sendNotification ?? notify)(
+        "VERA Research backup FAILED",
+        message,
+      );
       throw error;
-    } finally {
-      await rm(staging, { recursive: true, force: true });
     }
   });
+}
+
+async function runBackupAttempt(
+  s: HostSettings,
+  now: Date,
+  offline: boolean,
+): Promise<BackupResult> {
+  const staging = join(
+    s.home,
+    "staging",
+    `backup-${randomBytes(6).toString("hex")}`,
+  );
+  try {
+    await assertDestination(s);
+    const key = await readKeyFile(s.keyFile);
+    await ensurePrivateDir(join(s.home, "staging"));
+    await ensurePrivateDir(staging);
+    // #50 protocol: write gate, drain via the loopback operator port,
+    // PostgreSQL dump + exact pinned transcript objects + checksummed manifest.
+    // Record who owns the write gate, so a backup killed mid-way (power
+    // loss, SIGKILL) leaves a gate that `run-api` can prove is stale.
+    // Durable before the gate exists (writeState fsyncs file and folder).
+    const owner: GateOwner = {
+      pid: process.pid,
+      startedAtMs: Date.now() - process.uptime() * 1000,
+      bootAtMs: bootTimeMs(),
+    };
+    await writeState(gateOwnerFile(s), owner);
+    try {
+      await backupPilot(s.pgUrl, s.objectRoot, join(staging, "backup"), {
+        offline,
+        apiOrigin: `http://127.0.0.1:${s.operatorPort}`,
+      });
+    } finally {
+      await rm(gateOwnerFile(s), { force: true });
+    }
+    await tar(["-C", staging, "-cf", join(staging, "archive.tar"), "backup"]);
+    const name = backupName(now);
+    const encrypted = join(staging, name);
+    await encryptFile(join(staging, "archive.tar"), encrypted, key);
+    const sha256 = await sha256File(encrypted);
+    const target = join(s.destination, name);
+    const partial = `${target}.partial`;
+    await copyFile(encrypted, partial, constants.COPYFILE_EXCL);
+    const handle = await open(partial, "r+");
+    await handle.sync();
+    await handle.close();
+    // Never replaces an existing backup; the directory entry is synced
+    // before anything is pruned or success is recorded.
+    await publishNoReplace(partial, target);
+    // Re-read the off-device copy: hash and every authenticated record.
+    if ((await sha256File(target)) !== sha256)
+      throw new Error("Off-device copy does not match the encrypted backup");
+    await decryptFile(target, key);
+    const bytes = (await stat(target)).size;
+    const pruned = await pruneDestination(s, now);
+    return { name, bytes, sha256, pruned };
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
 }
 
 async function pruneDestination(s: HostSettings, now: Date): Promise<string[]> {
@@ -621,6 +647,7 @@ export async function restoreUpdateBackup(s: HostSettings, name: string) {
       archive,
       "backup/catalog.dump",
       "backup/manifest.json",
+      "backup/manifest.sha256",
     ]);
     await rollbackPilotCatalog(s.pgUrl, join(staging, "backup"));
   } finally {
@@ -724,6 +751,13 @@ export async function collectStatus(
   const drillAge = hoursSince(drill.lastSuccess?.at);
   const problems: string[] = [];
   if (
+    backup.lastFailure &&
+    (!backup.lastSuccess || backup.lastFailure.at > backup.lastSuccess.at)
+  )
+    problems.push(
+      `Latest backup FAILED: ${backup.lastFailure.message ?? "unknown error"}`,
+    );
+  if (
     await lstat(stateFile(s, "update")).then(
       () => true,
       () => false,
@@ -741,13 +775,6 @@ export async function collectStatus(
       backupAge === undefined
         ? "No successful backup yet"
         : `Last good backup is ${Math.round(backupAge)} hours old`,
-    );
-  if (
-    backup.lastFailure &&
-    (!backup.lastSuccess || backup.lastFailure.at > backup.lastSuccess.at)
-  )
-    problems.push(
-      `Latest backup FAILED: ${backup.lastFailure.message ?? "unknown error"}`,
     );
   if (drillAge === undefined || drillAge > DRILL_STALE_DAYS * 24)
     problems.push(
@@ -816,6 +843,9 @@ export function formatStatus(status: PilotStatus): string {
   const counts = status.api.running ? status.api.counts : undefined;
   return [
     `VERA Research pilot — ${status.checkedAt}`,
+    status.problems.length
+      ? `\nNeeds attention:\n${status.problems.map((p) => `  • ${p}`).join("\n")}`
+      : "\nNothing needs attention.",
     `Friends can reach it right now: ${yes(status.reachableByFriends)}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
     "  (No uptime guarantee: while this Mac sleeps, restarts or is offline, friends see a Cloudflare error page.)",
     `Research API running: ${yes(status.api.running)}${status.api.running ? ` since ${status.api.since}` : ""}`,
@@ -831,8 +861,5 @@ export function formatStatus(status: PilotStatus): string {
     `Last good backup: ${hours(status.backup.ageHours)} → ${status.backup.destinationKind}`,
     `Last good restore drill: ${hours(status.drill.ageHours)}`,
     `Free disk: ${gb(status.disk.freeBytes)}`,
-    status.problems.length
-      ? `\nNeeds attention:\n${status.problems.map((p) => `  • ${p}`).join("\n")}`
-      : "\nNothing needs attention.",
   ].join("\n");
 }

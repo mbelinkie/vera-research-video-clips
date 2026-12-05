@@ -306,11 +306,13 @@ export async function updatePilot(
       throw new Error(
         "Recover the interrupted update with `npm run pilot -- update --recover` first",
       );
-    await run("psql", ["--version"]).catch(() => {
-      throw new Error(
-        "psql is required for rollback. Set PILOT_PG_BIN to your PostgreSQL client tools.",
-      );
-    });
+    for (const tool of ["pg_dump", "pg_restore", "psql"]) {
+      await run(tool, ["--version"]).catch(() => {
+        throw new Error(
+          `${tool} is required for update. Set PILOT_PG_BIN to your PostgreSQL client tools.`,
+        );
+      });
+    }
     options.log(
       "Building the fetched main revision before restarting the pilot.",
     );
@@ -339,7 +341,10 @@ export async function updatePilot(
         waitMs: 0,
       });
       await assertPilotUpdateTarget(settings.pgUrl);
-      const backup = await runBackup(settings, new Date(), { offline: true });
+      const backup = await runBackup(settings, new Date(), {
+        offline: true,
+        retry: false,
+      });
       journal.backup = backup.name;
       await writeState(journalPath, journal);
       options.log(
