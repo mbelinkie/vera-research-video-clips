@@ -725,14 +725,14 @@ export class ProjectLibrary {
   ) {
     return this.write(actor, projectId, async (tx, role) => {
       // Hiding takes a source out of everyone's Sources list, so it is the
-      // producers' call: the project owner and administrators.
+      // call of the project's Owner and Producers (stored as "administrator").
       if (
         input.hidden !== undefined &&
         role !== "owner" &&
         role !== "administrator"
       )
         throw new AuthorizationError(
-          "Only a project owner or administrator can hide or show a source.",
+          "Only the project's Owner or a Producer can hide or show a source.",
         );
       const newUrl = input.bibliography?.url;
       if (newUrl !== undefined) await lockSourceIdentity(tx, projectId);

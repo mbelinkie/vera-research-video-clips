@@ -616,7 +616,7 @@ describe("project Library API", () => {
         })
       ).statusCode,
     ).toBe(403);
-    // Researchers edit sources, but hiding one is the producers' call.
+    // Researchers edit sources, but hiding one is the Owner's or a Producer's call.
     expect(
       (
         await researcher.request("PATCH", `${base}/sources/${hidden.id}`, {
