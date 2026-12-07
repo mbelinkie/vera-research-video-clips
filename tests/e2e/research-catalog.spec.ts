@@ -1394,7 +1394,7 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   const { sources, sourceQueries } = await research(page);
   const catalog = page.getByRole("region", { name: "Research sources" });
   await expect(
-    catalog.getByRole("button", { name: "A fixture article" }),
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
   ).toBeVisible();
   await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
     sources.slice(0, 30).map((source) => source.bibliography.title!.value),
@@ -1420,11 +1420,11 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     catalog.getByRole("button", { name: "A fixture video" }),
   ).toBeVisible();
   await expect(
-    catalog.getByRole("button", { name: "A fixture article" }),
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
   ).toHaveCount(0);
   await catalog.getByLabel("Topic").selectOption("");
   await expect(
-    catalog.getByRole("button", { name: "A fixture article" }),
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
   ).toBeVisible();
   sources.unshift({
     ...sources.find((source) => source.id === articleId)!,
@@ -1587,15 +1587,18 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await expect(topics).toHaveCount(0);
 });
 
-test("shows the same read counts on sources and workspaces and retains the article reply draft", async ({
+test("shows read counts in the source workspace and retains the article reply draft", async ({
   page,
 }) => {
   const { replies } = await research(page);
   const article = page
     .getByRole("listitem")
     .filter({ hasText: "A fixture article" });
-  await expect(article.getByText("Comments · 2 · 1 new")).toBeVisible();
-  await article.getByRole("button").click();
+  // The r14 Sources row shows no comment count (Producer, 2026-12-07, #251).
+  await expect(article.getByText(/^Comments/)).toHaveCount(0);
+  await article
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
   const control = page.getByRole("button", {
     name: "Comments · 2 · 1 new",
     exact: true,
@@ -1688,7 +1691,9 @@ test("dismisses source comments on read failure and retries without losing unrea
   const article = page
     .getByRole("listitem")
     .filter({ hasText: "A fixture article" });
-  await article.getByRole("button").click();
+  await article
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
   const control = page.getByRole("button", {
     name: "Comments · 2 · 1 new",
     exact: true,
