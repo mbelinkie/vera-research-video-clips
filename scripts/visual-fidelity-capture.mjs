@@ -615,8 +615,8 @@ async function newAppContext(browser, app) {
 
 const APP_WAIT = { state: "visible", timeout: 30_000 };
 
-async function openSources(page, app) {
-  await page.goto(`${app.origin}/`, { waitUntil: "load" });
+async function openSources(page, app, search = "") {
+  await page.goto(`${app.origin}/${search}`, { waitUntil: "load" });
   await page
     .getByRole("region", { name: "Research sources" })
     .waitFor(APP_WAIT);
@@ -628,7 +628,9 @@ async function openSources(page, app) {
  * the state's content has loaded. The keys must equal APP_STATES.
  */
 export const APP_STATE_OPENERS = {
-  sources: openSources,
+  sources: (page, app) => openSources(page, app),
+  // The Sources row pilot's hand-measured arm (RS-DF-03, #251); temporary.
+  "sources-measure": (page, app) => openSources(page, app, "?rowArm=measure"),
   library: async (page, app) => {
     await openSources(page, app);
     await page

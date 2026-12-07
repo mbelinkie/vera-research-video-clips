@@ -3308,6 +3308,12 @@ h1 {
   background: #202329;
 }
 
+/* The Sources list (r14): rows are lifted from the design (RS-DF-03, #251). */
+.research-source-list {
+  min-height: 0;
+  overflow: auto;
+}
+
 .research-rows {
   list-style: none;
   padding: 0;

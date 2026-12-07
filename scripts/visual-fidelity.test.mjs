@@ -459,6 +459,16 @@ test("every app state has an opener, and every opener a state", async () => {
       "utf8",
     ),
   );
-  const used = new Set(book.states.map((state) => state.app).filter(Boolean));
+  const regions = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "regions.json"),
+      "utf8",
+    ),
+  );
+  // Every state is opened by the state book or by a region.
+  const used = new Set([
+    ...book.states.map((state) => state.app).filter(Boolean),
+    ...regions.regions.map((region) => region.app?.state).filter(Boolean),
+  ]);
   assert.deepEqual([...used].sort(), [...APP_STATES].sort());
 });

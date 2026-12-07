@@ -34,7 +34,7 @@ import {
   useResearchMutation,
   useResearchRead,
 } from "./research-catalog.tsx";
-import { getDiscussionCounts, SourceDiscussion } from "./source-discussion.tsx";
+import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
@@ -137,11 +137,6 @@ export function ResearchProject({
     updatedSource.version >= loadedSource.version
       ? updatedSource
       : loadedSource;
-  const countComments = useCallback(
-    (ids: string[], signal: AbortSignal) =>
-      getDiscussionCounts(request, projectId, ids, signal),
-    [projectId, request],
-  );
 
   useEffect(() => {
     if (tab !== "sources") return;
@@ -150,7 +145,7 @@ export function ResearchProject({
       sourceHeading.current?.focus();
     } else if (focusSource.current) {
       const title = document.querySelector<HTMLButtonElement>(
-        `[data-research-source="${focusSource.current}"]`,
+        `[data-srow="${focusSource.current}"] [data-f="stitle"]`,
       );
       (title ?? addButton.current)?.focus();
       focusSource.current = "";
@@ -310,7 +305,6 @@ export function ResearchProject({
           onOpenSource(id);
         }}
         toolbar={tools}
-        commentCounts={countComments}
       />
       {tab === "sources" && !sourceId && intake === "web" && (
         <WebPageIntake

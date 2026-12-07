@@ -54,6 +54,80 @@
         "setup": []
       },
       "app": null
+    },
+    {
+      "id": "research.sources.row-lift",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "design": {
+              "selector": "select[data-f=\"skind\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "sources",
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "o",
+            "app": {
+              "role": "combobox",
+              "name": "Source kind"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.sources.row-measure",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "design": {
+              "selector": "select[data-f=\"skind\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "sources-measure",
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "o",
+            "app": {
+              "role": "combobox",
+              "name": "Source kind"
+            }
+          }
+        ]
+      }
     }
   ]
 }

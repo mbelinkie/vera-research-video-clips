@@ -23,11 +23,17 @@ import {
 } from "@research-video/contracts";
 import { AudioPlayer, audioRoles } from "./audio-player.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
+import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
+import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
+import { sourceRowData } from "./source-row-data.ts";
+import { MeasuredSourceRow } from "./sources-row-measured.tsx";
 import {
   getResearchSource,
+  listAllItems,
   listItems,
   listSources,
   projectPath,
+  setSourceHidden,
   readResearch,
   researchPageSize,
   type ResearchRequest,
@@ -160,7 +166,6 @@ export function ResearchCatalog({
   refresh,
   onOpenSource,
   toolbar,
-  commentCounts,
   localAudio,
   canWrite = false,
 }: CatalogProps & {
@@ -171,10 +176,6 @@ export function ResearchCatalog({
   refresh: number;
   toolbar?: ReactNode;
   localAudio?: { sourceId: string; file: File } | undefined;
-  commentCounts?: (
-    ids: string[],
-    signal: AbortSignal,
-  ) => Promise<Record<string, { total: number; unread: number }>>;
 }) {
   const [filters, setFilters] = useState(emptyFilters);
   const [query, setQuery] = useState("");
@@ -189,6 +190,9 @@ export function ResearchCatalog({
     arrivals: Set<string>;
   }>(undefined);
   const sources = tab === "sources";
+  const [showHidden, setShowHidden] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const wide = useWide();
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -208,6 +212,7 @@ export function ResearchCatalog({
     offset: String(filters.page * researchPageSize),
   });
   if (sources) params.set("sort", "recent");
+  if (sources) params.set("hidden", showHidden ? "only" : "exclude");
   if (filters.kind) params.set("kind", filters.kind);
   if (filters.topic) params.set("topic", filters.topic);
   if (filters.query) params.set("q", filters.query);
@@ -251,18 +256,36 @@ export function ResearchCatalog({
   const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
   const members =
     useResearchRead(loadMembers, active && !sources, refresh).data ?? [];
-  const sourceIds = sources ? (data ?? []).map((row) => row.id).join(",") : "";
-  const loadCounts = useCallback(
-    (signal: AbortSignal) =>
-      commentCounts?.(sourceIds.split(","), signal) ?? Promise.resolve({}),
-    [commentCounts, sourceIds],
+  // What each source has logged ("1 quote"), and how many sources are hidden.
+  const loadLogged = useCallback(
+    (signal: AbortSignal) => listAllItems(request, projectId, signal),
+    [projectId, request],
   );
-  const counts = useResearchRead(
-    loadCounts,
-    active && Boolean(sourceIds),
-    refresh,
+  const logged = useResearchRead(
+    loadLogged,
+    active && sources,
+    refresh + retry,
     true,
-  ).data as Record<string, { total: number; unread: number }> | undefined;
+  ).data;
+  const loadHiddenCount = useCallback(
+    async (signal: AbortSignal) =>
+      (
+        await listSources(
+          request,
+          projectId,
+          new URLSearchParams({
+            sort: "recent",
+            hidden: "only",
+            limit: "100",
+          }),
+          signal,
+        )
+      ).length,
+    [projectId, request],
+  );
+  const hiddenCount =
+    useResearchRead(loadHiddenCount, active && sources, refresh + retry, true)
+      .data ?? 0;
 
   const [arrivalIds, setArrivalIds] = useState(new Set<string>());
   useEffect(() => {
@@ -301,6 +324,29 @@ export function ResearchCatalog({
   const sourceRows = sources
     ? (data as LibrarySource[] | undefined)
     : undefined;
+  const loggedBySource = new Map<string, LibraryItem[]>();
+  for (const item of logged ?? [])
+    loggedBySource.set(item.sourceId, [
+      ...(loggedBySource.get(item.sourceId) ?? []),
+      item,
+    ]);
+
+  async function toggleHidden(source: LibrarySource) {
+    setActionError("");
+    try {
+      await setSourceHidden(request, source, !source.hidden);
+      setRetry((value) => value + 1);
+    } catch (caught) {
+      setActionError(
+        researchError(
+          caught,
+          source.hidden
+            ? "Could not show the source."
+            : "Could not hide the source.",
+        ),
+      );
+    }
+  }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
   const selectedItem = itemRows?.find((item) => item.id === selectedItemId);
 
@@ -366,8 +412,21 @@ export function ResearchCatalog({
             </select>
           </label>
         )}
+        {sources && (hiddenCount > 0 || showHidden) && (
+          <button
+            type="button"
+            aria-pressed={showHidden}
+            onClick={() => {
+              setShowHidden((value) => !value);
+              setFilters((current) => ({ ...current, page: 0 }));
+            }}
+          >
+            {showHidden ? "Back to Sources" : `Show hidden (${hiddenCount})`}
+          </button>
+        )}
         {toolbar}
       </div>
+      {actionError && <p role="alert">{actionError}</p>}
       {error && (
         <p role="alert">
           {error}{" "}
@@ -381,42 +440,32 @@ export function ResearchCatalog({
         <p>No {sources ? "sources" : "logged items"} match this view.</p>
       )}
       {sourceRows && (
-        <ul className="research-rows">
+        <div role="list" aria-label="Sources" className="research-source-list">
           {sourceRows.map((source) => {
-            const count = counts?.[source.id];
-            return (
-              <li
+            const row = sourceRowData(
+              source,
+              sourceTitle(source),
+              loggedBySource.get(source.id) ?? [],
+            );
+            const options = {
+              wide,
+              fresh: arrivalIds.has(source.id),
+              hidden: source.hidden === true,
+              onOpen: () => onOpenSource(source.id),
+              onToggleHidden: () => void toggleHidden(source),
+            };
+            return rowArm() === "measure" ? (
+              <MeasuredSourceRow key={source.id} row={row} {...options} />
+            ) : (
+              <LiftedSourceRow
                 key={source.id}
-                className="research-row"
-                onClick={(event) => {
-                  if (!(event.target as HTMLElement).closest("button, a"))
-                    onOpenSource(source.id);
-                }}
-              >
-                <span className="research-kind">
-                  {sourceKinds[source.kind]}
-                </span>
-                <button
-                  type="button"
-                  className="research-title"
-                  data-research-source={source.id}
-                  onClick={() => onOpenSource(source.id)}
-                >
-                  {sourceTitle(source)}
-                </button>
-                {source.bibliography.publication && (
-                  <span className="muted">
-                    {source.bibliography.publication.value}
-                  </span>
-                )}
-                {!!count?.total && <span>{commentLabel(count)}</span>}
-                {arrivalIds.has(source.id) && (
-                  <span className="research-new">New</span>
-                )}
-              </li>
+                r={liftedSourceRowValues(row, options)}
+                sWide={wide}
+                sNarrow={!wide}
+              />
             );
           })}
-        </ul>
+        </div>
       )}
       {itemRows && (
         <div className={selectedItem ? "research-library-split" : undefined}>
@@ -498,6 +547,31 @@ export function ResearchCatalog({
       )}
     </section>
   );
+}
+
+/**
+ * The Sources row pilot (RS-DF-03, #251) builds the row two ways: lifted from
+ * the design ("lift", the default) or measured by hand ("measure", with
+ * ?rowArm=measure). Temporary: the losing arm and this switch are removed
+ * with the method decision.
+ */
+function rowArm() {
+  return new URLSearchParams(window.location.search).get("rowArm") === "measure"
+    ? "measure"
+    : "lift";
+}
+
+/** The design's wide row (its sWide: at least 900 CSS pixels across). */
+function useWide() {
+  const query = "(min-width: 900px)";
+  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const change = () => setWide(media.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
+  return wide;
 }
 
 export function commentLabel(count: { total: number; unread: number }) {

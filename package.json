@@ -44,14 +44,15 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "fixture:media": "node --import tsx scripts/generate-media-fixture.ts",
-    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test scripts/issue-policy.test.mjs scripts/visual-fidelity.test.mjs",
+    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test scripts/issue-policy.test.mjs scripts/visual-fidelity.test.mjs scripts/design-lift.test.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate",
     "test:aws:s3": "vitest run tests/integration/shared-transcript-store.aws.test.ts",
     "test:e2e": "playwright test",
     "test:fixture:foreign-30s": "vitest run apps/local-agent/src/export-run-once.test.ts -t \"30-second foreign-language fixture\"",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "design:lift": "node scripts/design-lift.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1101.0",

@@ -1,0 +1,98 @@
+/**
+ * Arm L glue (RS-DF-03, #251): the lifted Sources row's template values, made
+ * from real catalog data with the design's own code (sources-row-code.generated.ts).
+ * The design builds the same values in its `srows` (r14 line 562).
+ */
+import type { MouseEvent } from "react";
+
+import type { SourceRowData } from "../source-row-data.ts";
+import { liftedCode } from "./sources-row-code.generated.ts";
+
+export type LiftedThumb = {
+  label: string;
+  box: string;
+  labelStyle: string;
+  img: string;
+  isImg: boolean;
+  isFilm: boolean;
+  isImgIcon: boolean;
+  isQuote: boolean;
+  isWave: boolean;
+  isDoc: boolean;
+  isBook: boolean;
+};
+
+type DesignCode = {
+  thumb(
+    family: string,
+    label: string,
+    pictures: { img?: string; poster?: string },
+  ): LiftedThumb;
+  stStyle(tone: string): string;
+  rowStyle(row: { fresh: boolean }): string;
+};
+
+const code = {
+  wide: liftedCode(true) as unknown as DesignCode,
+  narrow: liftedCode(false) as unknown as DesignCode,
+};
+
+export type LiftedSourceRowValues = {
+  id: string;
+  rowClick: (event: MouseEvent<HTMLElement>) => void;
+  style: string;
+  t: LiftedThumb;
+  title: string;
+  open: () => void;
+  len: string;
+  hideAct: () => void;
+  hideAria: string;
+  hideLabel: string;
+  sub: string;
+  hasWhy: boolean;
+  why: string;
+  hasMoments: boolean;
+  momLabel: string;
+  statusStyle: string;
+  status: string;
+  date: string;
+  logged: string;
+};
+
+export function liftedSourceRowValues(
+  row: SourceRowData,
+  options: {
+    wide: boolean;
+    fresh: boolean;
+    hidden: boolean;
+    onOpen: () => void;
+    onToggleHidden: () => void;
+  },
+): LiftedSourceRowValues {
+  const design = options.wide ? code.wide : code.narrow;
+  return {
+    id: row.id,
+    // A click on the row opens it, unless it was on one of its buttons.
+    rowClick: (event) => {
+      if (!(event.target as HTMLElement).closest("button, a")) options.onOpen();
+    },
+    style: design.rowStyle({ fresh: options.fresh }),
+    t: design.thumb(row.family, row.kindLabel, {}),
+    title: row.title,
+    open: options.onOpen,
+    len: row.length,
+    hideAct: options.onToggleHidden,
+    hideAria: `${options.hidden ? "Show in Sources: " : "Hide source: "}${row.title}`,
+    hideLabel: options.hidden ? "Show in Sources" : "Hide",
+    sub: row.sub,
+    // Why-added notes and moments are not in the catalog yet.
+    hasWhy: false,
+    why: "",
+    hasMoments: false,
+    momLabel: "",
+    statusStyle: design.stStyle(row.status.tone),
+    status: row.status.text,
+    date: options.fresh ? "today" : row.date,
+    logged: row.logged,
+  };
+}

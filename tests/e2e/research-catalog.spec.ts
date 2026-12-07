@@ -1396,7 +1396,7 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   await expect(
     catalog.getByRole("button", { name: "A fixture article" }),
   ).toBeVisible();
-  await expect(catalog.locator("[data-research-source]")).toHaveText(
+  await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
     sources.slice(0, 30).map((source) => source.bibliography.title!.value),
   );
   expect(sourceQueries.length).toBeGreaterThan(0);
@@ -1406,7 +1406,7 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   for (let index = 0; index < 3; index += 1) {
     await catalog.getByRole("button", { name: "Next" }).click();
     // Wait for the requested page, rather than clicking through a pending read.
-    await expect(catalog.locator("[data-research-source]")).toHaveText(
+    await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
       sources
         .slice((index + 1) * 30, (index + 2) * 30)
         .map((source) => source.bibliography.title!.value),
@@ -1431,7 +1431,7 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     id: id(900),
     bibliography: { title: confirmed("Extension arrival") },
   });
-  await expect(catalog.locator("[data-research-source]").first()).toHaveText(
+  await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
     "Extension arrival",
     { timeout: 8_000 },
   );
@@ -1441,7 +1441,8 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   const arrival = catalog
     .getByRole("listitem")
     .filter({ hasText: "Extension arrival" });
-  await expect(arrival.getByText("New", { exact: true })).toBeVisible({
+  // A new arrival is dated "today" and tinted, as in the r14 design.
+  await expect(arrival.getByText("today", { exact: true })).toBeVisible({
     timeout: 8_000,
   });
 });
