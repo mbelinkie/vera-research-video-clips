@@ -578,10 +578,11 @@ describe("project Library API", () => {
     ).toEqual(ranks);
   }, 120_000);
 
-  it("hides a source from the Sources list for the whole project, and shows it again", async () => {
+  it("lets producers hide a source from the Sources list for the whole project, and show it again", async () => {
     const { register } = await createMigratedFixture();
     const owner = await register("hide-owner");
     const viewer = await register("hide-viewer");
+    const researcher = await register("hide-researcher");
     const project = await owner.read("POST", "/api/projects", {
       name: "Hide fixture",
     });
@@ -589,6 +590,10 @@ describe("project Library API", () => {
     await owner.request("POST", `${base}/members`, {
       userId: viewer.id,
       role: "viewer",
+    });
+    await owner.request("POST", `${base}/members`, {
+      userId: researcher.id,
+      role: "researcher",
     });
     type Shown = VersionedRecord & { hidden: boolean };
     const kept = await owner.read<Shown>("POST", `${base}/sources`, {
@@ -611,6 +616,18 @@ describe("project Library API", () => {
         })
       ).statusCode,
     ).toBe(403);
+    // Researchers edit sources, but hiding one is the producers' call.
+    expect(
+      (
+        await researcher.request("PATCH", `${base}/sources/${hidden.id}`, {
+          expectedVersion: hidden.version,
+          hidden: true,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect((await ids(researcher, "hidden=exclude")).includes(hidden.id)).toBe(
+      true,
+    );
     const saved = await owner.read<Shown>(
       "PATCH",
       `${base}/sources/${hidden.id}`,

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
-import { requirePermission } from "@research-video/auth";
+import { AuthorizationError, requirePermission } from "@research-video/auth";
 import {
   AudioAssetManifestSchema,
   AudioSpeechTranscriptSchema,
@@ -633,7 +633,7 @@ export class ProjectLibrary {
   private write<T>(
     actor: Actor,
     projectId: string,
-    work: (tx: Session) => Promise<T>,
+    work: (tx: Session, role: ProjectRole) => Promise<T>,
   ) {
     return catalogTransaction(this.db, async (tx) => {
       const member = await tx.query<{ role: ProjectRole }>(
@@ -642,8 +642,9 @@ export class ProjectLibrary {
         FOR SHARE OF m`,
         [projectId, actor.userId, actor.externalSubject],
       );
-      requirePermission(member.rows[0]?.role, "write");
-      return work(tx);
+      const role = member.rows[0]?.role;
+      requirePermission(role, "write");
+      return work(tx, role);
     });
   }
   async createSource(
@@ -722,7 +723,17 @@ export class ProjectLibrary {
     id: string,
     input: UpdateSourceRequest,
   ) {
-    return this.write(actor, projectId, async (tx) => {
+    return this.write(actor, projectId, async (tx, role) => {
+      // Hiding takes a source out of everyone's Sources list, so it is the
+      // producers' call: the project owner and administrators.
+      if (
+        input.hidden !== undefined &&
+        role !== "owner" &&
+        role !== "administrator"
+      )
+        throw new AuthorizationError(
+          "Only a project owner or administrator can hide or show a source.",
+        );
       const newUrl = input.bibliography?.url;
       if (newUrl !== undefined) await lockSourceIdentity(tx, projectId);
       const current = await readLibrarySource(tx, projectId, id);
