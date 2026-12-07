@@ -96,6 +96,22 @@ npm run pilot -- update
 npm run pilot -- status
 ```
 
+Once `status` passes, reinstall Producer Controls from the same durable
+checkout, before the Producer next opens it:
+
+```bash
+npm run controls -- install-app
+```
+
+The app otherwise keeps running its old worktree, whose **Install services**
+button would point all four LaunchAgents back at that old code. The reinstall
+also stops a Producer Controls panel still running from the old copy.
+
+After the move, the current Producer Controls offers **Start Research**, not
+**Install services**, while the services exist. Re-offering Install services
+after the move, and a test that `pilot install` keeps the release paths, were
+cut from #295 and wait on the Producer (#316).
+
 The updater fetches the current `origin/main` commit and builds its website in
 `$PILOT_HOME/releases/<commit-prefix>-<suffix>`. Once that succeeds, it stops
 the tunnel, backup and drill schedules, and API, then takes and verifies the
