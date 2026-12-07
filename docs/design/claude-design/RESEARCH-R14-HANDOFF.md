@@ -20,6 +20,17 @@ The Producer saved the original Claude Design project ZIP. The retained **VERA R
 | `assets/synthetic-frame-rc0152.png`           | `d6f9e9d91ffc36e7b57bc86fbcd446844451581b37833d95bb105f1ed7097431` |
 | `assets/research-thermal-fairmount-july.png`  | `1bf5edc27f986f9c58eb73347019dfe308c6871af1f4419fd1ca4d4aaa6a3021` |
 
+## Committed copies and Pages Spotlight r5
+
+The files above are committed byte for byte under `docs/design/claude-design/r14/`, together with the two Pages Spotlight r5 files below, which reuse the same `Capture Frame r13.dc.html`, `support.js` and assets. The r5 hashes come from the Research r5 manifest in the issue-61 final handoff (`exports/issue-61-final-handoff/exports/issue-61-research-r5/MANIFEST.md` in the design archive). The Producer accepted r5 on December 3, 2026. [Acceptance on #61](https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849)
+
+| File                                        | SHA-256                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| `Pages Spotlight Research App r5.dc.html`   | `654185a4bd8acc7d4f3710f6349fff06e33d7ac5ce3f3f2e7cac83c8c81d2ab7` |
+| `Pages Spotlight Page workspace r5.dc.html` | `eaf15546b73d32872741f744318de6b4c950146fc62be7f5ea352ae3add78d8c` |
+
+The design-fidelity gate (`design/fidelity/README.md`) checks every committed file against these tables: a changed byte, or a file missing from a table, fails `npm test`.
+
 ## Approved workflow and downstream scope
 
 - **Sources and Library** are the two top-level tabs. A source opens its capture view inside Sources. The whole row opens the source with a pointer, while its title is the keyboard target and row actions stay independent. Keep the shared text-size control, stable excerpt-first rows, wide docked Library detail, compact full-width detail, and focus restoration. Update the three-tab language in the #81 implementation brief when refining that issue. Carry Sources and Library Topic filters into #81. [Research UI #81](https://github.com/mbelinkie/vera-research-video-clips/issues/81)

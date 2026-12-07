@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<div ref="{{ rootRef }}" onMouseDown="{{ rootDown }}" onKeyDown="{{ rootKey }}" style="position:relative;width:100%;height:100%;display:flex;flex-direction:column;background:#0f1116;overflow:hidden;color:#e7e4dd;font-family:Inter,system-ui,sans-serif">
+<div style="position:relative;flex:0 0 auto;min-height:46px;box-sizing:border-box;display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:7px 18px;border-bottom:1px solid #1e2229;background:#131519;min-width:0">
+<button type="button" data-f="back" onClick="{{ onBack }}" style="flex:0 0 auto;height:28px;display:flex;align-items:center;padding:0 10px;border:0;border-radius:6px;background:transparent;color:#c3c8d0;font:600 12.5px/1 Inter,sans-serif;white-space:nowrap;cursor:pointer" style-hover="background:#1c2028;color:#f2efe8" style-focus="outline:2px solid #c49b50;outline-offset:2px">←&nbsp;{{ backLabel }}</button>
+<span style="flex:0 0 auto;color:#3f4753;font:400 14px/1 Inter,sans-serif">/</span>
+<span data-f="srctitle" title="{{ title }}" style="flex:0 1 auto;min-width:0;max-width:100%;font:600 15px/1.3 Inter,sans-serif;color:#f2efe8;text-wrap:pretty;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">{{ title }}</span>
+<span style="flex:0 0 auto;font:400 12px/1 Inter,sans-serif;color:#8b929e;white-space:nowrap">{{ kindLine }}</span>
+<div data-keep="1" style="{{ whyWrap }}"><button type="button" data-f="why" onClick="{{ toggleWhy }}" aria-expanded="{{ whyOpenAttr }}" aria-label="{{ whyAria }}" style="{{ whyChipStyle }}" style-hover="border-color:#4a525e" style-focus="outline:2px solid #c49b50;outline-offset:2px"><span style="flex:0 0 auto;display:flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:#262117;color:#e0c58e;font:700 10px/1 Inter,sans-serif;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap">{{ whyLabel }}</span><sc-if value="{{ hasWhy }}" hint-placeholder-val="{{ true }}"><span style="flex:0 0 auto;font:600 12px/1 Inter,sans-serif;color:#f2efe8;white-space:nowrap">{{ why.who }}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 12px/1 Inter,sans-serif;color:#c3c8d0">{{ why.full }}</span></sc-if></button><sc-if value="{{ whyOpen }}" hint-placeholder-val="{{ false }}"><div data-f="whypop" role="dialog" aria-label="Why this source is here" style="position:absolute;top:34px;left:0;z-index:30;width:360px;max-width:calc(100vw - 40px);box-sizing:border-box;display:grid;gap:9px;padding:12px 14px;border:1px solid #2f3540;border-radius:8px;background:#171a20;box-shadow:0 12px 28px rgb(0 0 0 / 40%)"><span style="font:700 10px/1.2 Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#e0c58e">Why this?</span><sc-if value="{{ whyReading }}" hint-placeholder-val="{{ true }}"><p style="margin:0;font:400 13px/1.55 Inter,sans-serif;color:#e7e4dd;text-wrap:pretty">{{ why.full }}</p><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="flex:1 1 auto;font:400 11.5px/1.3 Inter,sans-serif;color:#9aa1ab">{{ why.attr }}</span><button type="button" data-f="whyedit" onClick="{{ startWhyEdit }}" style="height:26px;padding:0 10px;border:1px solid #2f3540;border-radius:5px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer" style-focus="outline:2px solid #c49b50;outline-offset:2px">Edit</button></div></sc-if><sc-if value="{{ whyEditing }}" hint-placeholder-val="{{ false }}"><textarea data-f="whytext" rows="4" value="{{ whyDraft }}" onChange="{{ setWhyDraft }}" onKeyDown="{{ whyKey }}" aria-label="Why this source is here, optional, shared with the project" placeholder="What should teammates look for here?" aria-describedby="whycount" style="resize:vertical;padding:7px 9px;border:1px solid #2f3540;border-radius:5px;background:#0c0e12;color:#e7e4dd;font:400 13px/1.45 Inter,sans-serif;outline:none" style-focus="border-color:#c49b50"></textarea><span id="whycount" data-f="whycount" aria-live="polite" style="{{ whyCountStyle }}">{{ whyCount }}</span><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" data-f="whysave" onClick="{{ saveWhy }}" style="height:28px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif;cursor:pointer" style-focus="outline:2px solid #f2efe8;outline-offset:2px">Save</button><button type="button" onClick="{{ cancelWhy }}" style="height:28px;padding:0 10px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer" style-focus="outline:2px solid #c49b50;outline-offset:2px">Cancel</button><span style="font:400 11.5px/1.35 Inter,sans-serif;color:#9aa1ab">Shared with the project. Leave empty to remove.</span></div></sc-if></div></sc-if></div>
+</div>
+<div style="{{ bodyGrid }}">
+<div style="min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);border-right:1px solid #1e2229">
+<div data-keep="1" style="display:grid;gap:8px;padding:10px 16px 10px">
+<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+<div style="position:relative;flex:1 1 200px;min-width:150px;display:flex"><input type="text" data-f="search" value="{{ q }}" onChange="{{ setQ }}" onKeyDown="{{ searchKey }}" placeholder="{{ searchPh }}" aria-label="{{ searchPh }}" style="flex:1;min-width:0;height:28px;padding:0 64px 0 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif;outline:none" style-focus="border-color:#c49b50"><span role="status" style="position:absolute;right:9px;top:8px;font:500 11.5px/1 Inter,sans-serif;color:#c3c8d0">{{ matchLabel }}</span></div>
+<button type="button" data-f="prevmatch" onClick="{{ prevMatch }}" disabled="{{ noMatches }}" aria-label="Previous match" style="{{ navBtn }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">‹</button>
+<button type="button" data-f="nextmatch" onClick="{{ nextMatch }}" disabled="{{ noMatches }}" aria-label="Next match" style="{{ navBtn }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">›</button>
+<sc-if value="{{ isArticle }}" hint-placeholder-val="{{ true }}"><label style="display:flex;align-items:center;gap:6px;height:28px;margin-left:4px;font:600 12px/1 Inter,sans-serif;color:#e7e4dd;white-space:nowrap;cursor:pointer"><input type="checkbox" data-f="showimgs" checked="{{ showImgs }}" onChange="{{ toggleImgs }}" style="accent-color:#c49b50;width:14px;height:14px;margin:0">Show images (2)</label></sc-if>
+</div>
+<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+<span style="margin-right:4px;font:600 10.5px/1 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0">Keywords</span>
+<sc-for list="{{ kwChips }}" as="k" hint-placeholder-count="5"><button type="button" data-kw="{{ k.label }}" onClick="{{ k.jump }}" aria-label="{{ k.aria }}" style="{{ k.style }}" style-hover="border-color:#c49b50" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ k.label }}<span style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#c49b50">{{ k.count }}</span></button></sc-for>
+<span title="{{ kwRestNames }}" style="font:400 11.5px/1 Inter,sans-serif;color:#8b929e;white-space:nowrap">{{ kwRest }}</span>
+</div>
+</div>
+<div ref="{{ scRef }}" style="position:relative;min-height:0;overflow:auto;padding:0 16px 16px">
+<div ref="{{ textRef }}" data-text="1" tabindex="0" role="document" aria-label="{{ textAria }}" onMouseDown="{{ textDown }}" onKeyDown="{{ textKey }}" onFocus="{{ textFocus }}" onBlur="{{ textBlur }}" style="min-height:100%;box-sizing:border-box;background:#ffffff;border:1px solid #d8dbdf;border-radius:8px;box-shadow:0 16px 40px rgb(0 0 0 / 34%);padding:26px 30px 60px;user-select:none;-webkit-user-select:none;cursor:text;outline:none" style-focus="border-color:#9fb8da">
+<sc-if value="{{ isArticle }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:16px;max-width:62ch">
+<div style="display:grid;gap:6px;cursor:default"><h2 style="margin:0;font:600 22px/1.3 Georgia,'Times New Roman',serif;color:#16181c;text-wrap:pretty">The block where the shade came back</h2><span style="font:400 13px/1.4 Inter,sans-serif;color:#5b626c">Priya Natarajan · Heat Island Weekly · 12 Aug 2026</span></div>
+<sc-for list="{{ blocks }}" as="b" hint-placeholder-count="4">
+<sc-if value="{{ b.isFig }}" hint-placeholder-val="{{ false }}"><figure style="margin:0;display:grid;gap:6px;cursor:default"><div style="height:150px;display:grid;place-items:center;border:1px solid #d8dbdf;border-radius:6px;background:repeating-linear-gradient(135deg,#f1f2f4 0 8px,#e8eaed 8px 16px);font:500 11px/1.4 ui-monospace,Menlo,monospace;color:#5b626c">article picture</div><figcaption style="font:400 12.5px/1.45 Inter,sans-serif;color:#5b626c">{{ b.cap }}</figcaption></figure></sc-if>
+<sc-if value="{{ b.isP }}" hint-placeholder-val="{{ true }}"><p style="margin:0;font:400 16px/1.75 Georgia,'Times New Roman',serif;color:#2b2f36"><sc-for list="{{ b.runs }}" as="r" hint-placeholder-count="3"><span data-c="{{ r.c }}" style="{{ r.st }}">{{ r.t }}</span></sc-for></p></sc-if>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{ isVideo }}" hint-placeholder-val="{{ false }}">
+<div style="display:grid;gap:18px;max-width:68ch">
+<sc-for list="{{ chunks }}" as="c" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:48px minmax(0,1fr);gap:12px;align-items:start">
+<span style="font:500 11.5px/1.8 ui-monospace,Menlo,monospace;color:#5b626c;cursor:default">{{ c.time }}</span>
+<p style="margin:0;font:400 14.5px/1.8 Inter,sans-serif;color:#2b2f36"><sc-for list="{{ c.runs }}" as="r" hint-placeholder-count="3"><span data-c="{{ r.c }}" style="{{ r.st }}">{{ r.t }}</span></sc-for></p>
+</div></sc-for>
+</div>
+</sc-if>
+</div>
+</div>
+</div>
+<aside data-f="rail" style="min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;background:#0f1116">
+<sc-if value="{{ isVideo }}" hint-placeholder-val="{{ false }}">
+<div data-keep="1" data-f="playerblock" style="flex:0 0 auto;display:grid;padding:12px 16px 0;background:#131519">
+<div data-f="player" onClick="{{ togglePlay }}" style="{{ playerStyle }}">
+<span style="font:500 11px/1 ui-monospace,Menlo,monospace;color:#4a525e">video</span>
+<sc-if value="{{ hasPlayTag }}" hint-placeholder-val="{{ false }}"><span style="position:absolute;left:8px;top:8px;padding:3px 7px;border-radius:4px;background:rgb(38 33 23 / 92%);color:#e0c58e;font:600 11px/1.2 Inter,sans-serif">{{ playTag }}</span></sc-if>
+<sc-if value="{{ hasCaption }}" hint-placeholder-val="{{ false }}"><span style="position:absolute;left:10px;right:10px;bottom:8px;text-align:center;font:500 12px/1.35 Inter,sans-serif;color:#f2efe8;text-shadow:0 1px 2px #000;text-wrap:pretty">{{ caption }}</span></sc-if>
+</div>
+</div>
+<div data-keep="1" data-f="transport" style="position:sticky;top:0;z-index:4;flex:0 0 auto;display:grid;gap:8px;padding:8px 16px 10px;border-bottom:1px solid #262b33;background:#131519">
+<div ref="{{ scrubRef }}" data-f="scrub" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="862" aria-valuenow="{{ phNow }}" aria-valuetext="{{ phText }}" aria-keyshortcuts="J L K I O C" onPointerDown="{{ scrubDown }}" onPointerMove="{{ scrubMove }}" onPointerUp="{{ scrubUp }}" onKeyDown="{{ scrubKey }}" style="position:relative;height:18px;cursor:pointer;touch-action:none;outline:none" style-focus="box-shadow:0 0 0 2px #c49b50;border-radius:4px">
+<div style="position:absolute;left:0;right:0;top:7px;height:4px;border-radius:2px;background:#2a2f37"></div>
+<div style="{{ scrubPlayed }}"></div>
+<div style="{{ scrubRange }}"></div>
+<sc-if value="{{ hasIn }}" hint-placeholder-val="{{ false }}"><div style="{{ scrubIn }}"></div></sc-if>
+<sc-if value="{{ hasOut }}" hint-placeholder-val="{{ false }}"><div style="{{ scrubOut }}"></div></sc-if>
+<div style="{{ scrubKnob }}"></div>
+</div>
+<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0">
+<button type="button" data-f="play" onClick="{{ togglePlay }}" aria-label="{{ playAria }}" aria-keyshortcuts="K" style="flex:0 0 30px;height:28px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#f2efe8;font:700 11px/1 Inter,sans-serif;cursor:pointer" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ playGlyph }}</button>
+<span data-f="elapsed" style="flex:0 0 auto;font:500 12px/1 ui-monospace,Menlo,monospace;color:#e7e4dd;white-space:nowrap">{{ elapsed }}<span style="color:#8b929e"> / 14:22</span></span>
+<sc-if value="{{ hasMomLink }}" hint-placeholder-val="{{ false }}"><button type="button" data-f="momjump" onClick="{{ goMoments }}" style="flex:0 0 auto;height:24px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:#e0c58e;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap;text-decoration:underline;text-underline-offset:3px" style-hover="background:#1c2028" style-focus="outline:2px solid #c49b50">{{ momLink }}</button></sc-if>
+<div style="flex:1"></div>
+<button type="button" data-f="markin" onClick="{{ markIn }}" aria-label="Mark In at playhead" aria-keyshortcuts="I" title="Mark In (I)" style="{{ markInStyle }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">In</button>
+<button type="button" data-f="markout" onClick="{{ markOut }}" aria-label="Mark Out at playhead" aria-keyshortcuts="O" title="Mark Out (O)" style="{{ markOutStyle }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">Out</button>
+<label style="flex:0 0 auto;display:flex;align-items:center;gap:5px;margin-left:2px"><button type="button" data-f="mute" onClick="{{ toggleMute }}" aria-label="{{ muteAria }}" style="height:28px;padding:0 4px;border:0;background:transparent;color:#c3c8d0;font:600 11px/1 Inter,sans-serif;cursor:pointer" style-focus="outline:2px solid #c49b50">{{ volLabel }}</button><input type="range" data-f="volume" min="0" max="100" value="{{ volNum }}" onChange="{{ setVol }}" aria-label="Volume" style="{{ volStyle }}"></label>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ showForm }}" hint-placeholder-val="{{ false }}">
+<div data-keep="1" data-f="tools" style="flex:0 0 auto;display:grid;gap:10px;padding:12px 16px 0;border-bottom:1px solid #262b33;background:#131519">
+<div style="display:flex;align-items:center;gap:8px"><h3 style="margin:0;flex:1;font:600 10.5px/1.3 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0">{{ toolHead }}</h3><button type="button" data-f="clear" onClick="{{ clearDraft }}" style="height:22px;padding:0 7px;border:0;border-radius:5px;background:transparent;color:#c3c8d0;font:600 11.5px/1 Inter,sans-serif;cursor:pointer" style-hover="background:#1c2028;color:#f2efe8" style-focus="outline:2px solid #c49b50">Clear</button></div>
+<sc-if value="{{ hasExcerpt }}" hint-placeholder-val="{{ true }}"><div data-f="excerpt" tabindex="0" aria-label="Selected text" style="{{ excerptBox }}" style-focus="outline:1px solid #4a525e"><p style="{{ selTextStyle }}">{{ selText }}</p></div></sc-if>
+<sc-if value="{{ isArticle }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:6px">
+<span style="font:600 11.5px/1.2 Inter,sans-serif;color:#c3c8d0">Who is quoted <span style="font-weight:400;color:#8b929e">· optional</span></span>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input type="text" data-f="qp" value="{{ qp }}" onChange="{{ setQp }}" placeholder="Name" aria-label="Quoted person" style="min-width:0;height:30px;padding:0 9px;border:1px solid #2f3540;border-radius:5px;background:#0c0e12;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif;outline:none" style-focus="border-color:#c49b50"><input type="text" data-f="qr" value="{{ qr }}" onChange="{{ setQr }}" placeholder="Role or title" aria-label="Role or title" style="min-width:0;height:30px;padding:0 9px;border:1px solid #2f3540;border-radius:5px;background:#0c0e12;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif;outline:none" style-focus="border-color:#c49b50"></div>
+</div>
+</sc-if>
+<sc-if value="{{ isVideo }}" hint-placeholder-val="{{ false }}">
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+<sc-for list="{{ fields }}" as="f" hint-placeholder-count="2"><div style="display:grid;gap:4px;min-width:0"><span style="font:600 11.5px/1.2 Inter,sans-serif;color:#c3c8d0">{{ f.label }}</span><div style="display:flex;align-items:center;gap:4px"><button type="button" data-f="{{ f.minusKey }}" onClick="{{ f.minus }}" disabled="{{ f.off }}" aria-label="{{ f.minusAria }}" style="{{ f.nudgeStyle }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">‹</button><input type="text" data-f="{{ f.key }}" inputmode="decimal" value="{{ f.text }}" onChange="{{ f.change }}" onKeyDown="{{ f.keyd }}" onBlur="{{ f.commit }}" placeholder="–" aria-label="{{ f.aria }}" style="{{ f.inputStyle }}" style-focus="border-color:#c49b50"><button type="button" data-f="{{ f.plusKey }}" onClick="{{ f.plus }}" disabled="{{ f.off }}" aria-label="{{ f.plusAria }}" style="{{ f.nudgeStyle }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">›</button></div><span style="font:400 11px/1.3 Inter,sans-serif;color:#8b929e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ f.word }}</span></div></sc-for>
+</div>
+<sc-if value="{{ fieldErr }}" hint-placeholder-val="{{ false }}"><span role="alert" style="font:500 11.5px/1.4 Inter,sans-serif;color:#efb0ad">{{ fieldErrText }}</span></sc-if>
+<sc-if value="{{ needsDesc }}" hint-placeholder-val="{{ false }}"><textarea data-f="desc" rows="2" value="{{ desc }}" onChange="{{ setDesc }}" placeholder="No speech. Describe what’s on screen (required)" aria-required="true" aria-label="Description, required for a range with no speech" style="resize:none;padding:6px 8px;border:1px solid #2f3540;border-radius:5px;background:#0c0e12;color:#e7e4dd;font:400 12.5px/1.4 Inter,sans-serif;outline:none" style-focus="border-color:#c49b50"></textarea></sc-if>
+</sc-if>
+<div data-f="logrow" style="position:sticky;bottom:0;z-index:3;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 -16px;padding:10px 16px 12px;background:#131519">
+<sc-if value="{{ isVideo }}" hint-placeholder-val="{{ false }}"><button type="button" data-f="preview" onClick="{{ previewDraft }}" disabled="{{ notValid }}" style="{{ secBtn }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ previewLabel }}</button></sc-if>
+<button type="button" data-f="log" onClick="{{ log }}" disabled="{{ cantLog }}" aria-keyshortcuts="{{ logKeys }}" style="{{ logStyle }}" style-focus="outline:2px solid #f2efe8;outline-offset:2px">{{ logLabel }}</button>
+<button type="button" data-f="copy" onClick="{{ copy }}" disabled="{{ notValid }}" style="{{ secBtn }}" style-focus="outline:2px solid #c49b50;outline-offset:2px" title="Copy with citation" aria-label="Copy with citation">{{ copyLabel }}</button>
+</div>
+</div>
+</sc-if>
+<div ref="{{ listRef }}" data-f="list" style="position:relative;flex:1 1 0;min-height:160px;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:10px;padding:14px 16px 24px">
+<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px"><h3 style="margin:0;flex:1 0 auto;font:600 10.5px/1.3 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0;white-space:nowrap">{{ listHead }}</h3><span role="status" data-f="status" style="font:500 11.5px/1.3 Inter,sans-serif;color:#9ed6b4;white-space:nowrap">{{ status }}</span><sc-if value="{{ hasLast }}" hint-placeholder-val="{{ false }}"><button type="button" data-f="viewlib" onClick="{{ viewInLib }}" style="height:22px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:#e0c58e;font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap;text-decoration:underline;text-underline-offset:3px" style-hover="background:#1c2028" style-focus="outline:2px solid #c49b50">{{ viewLibLabel }}</button></sc-if><span style="font:400 11.5px/1.3 Inter,sans-serif;color:#8b929e;white-space:nowrap">{{ orderNote }}</span></div>
+<sc-for list="{{ logged }}" as="l" hint-placeholder-count="3"><div data-item="{{ l.id }}" style="{{ l.cardStyle }}">
+<div role="button" tabindex="0" data-open="{{ l.id }}" onClick="{{ l.open }}" onKeyDown="{{ l.key }}" aria-label="{{ l.aria }}" style="display:grid;gap:7px;padding:10px 12px;border-radius:7px;cursor:pointer;outline:none" style-hover="background:#181b21" style-focus="box-shadow:inset 0 0 0 2px #c49b50">
+<p style="{{ l.textStyle }}">{{ l.text }}</p>
+<div style="display:flex;align-items:center;gap:8px;min-width:0">
+<span style="{{ l.swatch }}"></span>
+<span style="flex:1;min-width:0;font:400 11.5px/1.3 Inter,sans-serif;color:#c3c8d0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ l.meta }}</span>
+<sc-if value="{{ l.hasRange }}" hint-placeholder-val="{{ false }}"><span style="font:500 11.5px/1 ui-monospace,Menlo,monospace;color:#e7e4dd;white-space:nowrap">{{ l.range }}</span><span aria-hidden="true" style="height:22px;min-width:24px;display:grid;place-items:center;border:1px solid #2f3540;border-radius:5px;background:#1c2028;color:#e7e4dd;font:600 10px/1 Inter,sans-serif">{{ l.playGlyph }}</span></sc-if>
+</div>
+</div>
+<sc-if value="{{ l.long }}" hint-placeholder-val="{{ false }}"><button type="button" data-f="showall" onClick="{{ l.toggle }}" aria-expanded="{{ l.expanded }}" style="justify-self:start;margin:-4px 0 8px 12px;height:22px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:#e0c58e;font:600 11.5px/1 Inter,sans-serif;cursor:pointer" style-hover="background:#1c2028" style-focus="outline:2px solid #c49b50">{{ l.toggleLabel }}</button></sc-if>
+</div></sc-for>
+<sc-if value="{{ hasMoments }}" hint-placeholder-val="{{ false }}"><div data-f="moments" style="display:grid;gap:6px;margin-top:6px;padding-top:12px;border-top:1px solid #1e2229">
+<h3 data-f="momhead" tabindex="-1" style="margin:0;font:600 10.5px/1.3 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0;outline:none" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ momHead }}</h3>
+<span style="font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">{{ momSub }}</span>
+<sc-for list="{{ moments }}" as="m" hint-placeholder-count="2"><div data-mom="{{ m.id }}" style="{{ m.rowStyle }}">
+<button type="button" data-f="momcue" onClick="{{ m.cue }}" aria-label="{{ m.cueAria }}" style="display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:start;width:100%;padding:6px;border:0;border-radius:6px;background:transparent;text-align:left;cursor:pointer" style-hover="background:#181b21" style-focus="outline:2px solid #c49b50;outline-offset:-2px"><span style="height:22px;display:inline-flex;align-items:center;padding:0 7px;border:1px solid #2f3540;border-radius:5px;background:#1c2028;color:#f2efe8;font:600 12px/1 ui-monospace,Menlo,monospace;white-space:nowrap">{{ m.time }}</span><span style="display:grid;gap:2px;min-width:0"><span style="{{ m.noteStyle }}">{{ m.note }}</span><span style="font:400 11px/1.3 Inter,sans-serif;color:#8b929e">{{ m.meta }}</span></span></button>
+<div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 6px 4px 58px"><button type="button" data-f="startclip" onClick="{{ m.start }}" aria-label="{{ m.startAria }}" style="height:22px;padding:0 8px;border:1px solid #2f3540;border-radius:5px;background:transparent;color:#e0c58e;font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="background:#1c2028" style-focus="outline:2px solid #c49b50;outline-offset:2px">Start clip here</button><sc-if value="{{ m.hasClip }}" hint-placeholder-val="{{ false }}"><button type="button" data-f="momclip" onClick="{{ m.openClip }}" style="height:22px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:#9ed6b4;font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap;text-decoration:underline;text-underline-offset:3px" style-focus="outline:2px solid #c49b50">{{ m.clipLabel }}</button></sc-if></div>
+</div></sc-for>
+<sc-if value="{{ noMoments }}" hint-placeholder-val="{{ false }}"><span style="font:400 12px/1.4 Inter,sans-serif;color:#c3c8d0">No moments saved for this video.</span></sc-if>
+</div></sc-if>
+<sc-if value="{{ isArticle }}" hint-placeholder-val="{{ true }}"><details style="margin-top:6px;padding-top:12px;border-top:1px solid #1e2229"><summary style="cursor:pointer;font:600 10.5px/1.3 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0">Pictures (2)</summary><div style="display:grid;gap:10px;padding-top:10px"><sc-for list="{{ pics }}" as="p" hint-placeholder-count="2"><div style="display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;align-items:start"><div style="height:38px;border:1px solid #2f3540;border-radius:5px;background:repeating-linear-gradient(135deg,#1c2028 0 6px,#171a20 6px 12px)"></div><div style="display:grid;gap:5px;min-width:0"><span style="font:400 12px/1.4 Inter,sans-serif;color:#d9dce2;text-wrap:pretty">{{ p.cap }}</span><button type="button" onClick="{{ p.save }}" style="justify-self:start;height:24px;padding:0 9px;border:1px solid #2f3540;border-radius:5px;background:#1c2028;color:#e7e4dd;font:600 11.5px/1 Inter,sans-serif;cursor:pointer">{{ p.label }}</button></div></div></sc-for></div></details></sc-if>
+</div>
+</aside>
+</div>
+<div aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">{{ live }}</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:1024,&quot;height&quot;:768},&quot;kind&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;article&quot;,&quot;video&quot;],&quot;default&quot;:&quot;video&quot;,&quot;tsType&quot;:&quot;\&quot;article\&quot; | \&quot;video\&quot;&quot;},&quot;compact&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;},&quot;chunkMin&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;min&quot;:5,&quot;max&quot;:20,&quot;step&quot;:1,&quot;unit&quot;:&quot;s&quot;,&quot;default&quot;:10,&quot;tsType&quot;:&quot;number&quot;}}">
+const norm = (t) => t.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[^a-z0-9'\-]/g, "").replace(/^'+|'+$/g, "");
+const toks = (s) => s.split(/\s+/).filter(Boolean);
+const fmt = (t) => { if (t == null) return ""; const m = Math.floor(t / 60), s = t - m * 60; return m + ":" + (s < 10 ? "0" : "") + s.toFixed(1); };
+const fmtShort = (t) => { const m = Math.floor(t / 60), s = Math.floor(t - m * 60); return m + ":" + (s < 10 ? "0" : "") + s; };
+const parse = (str) => { const m = String(str).trim().match(/^(\d+):(\d{1,2}(?:\.\d+)?)$|^(\d+(?:\.\d+)?)$/); if (!m) return null; return m[3] != null ? parseFloat(m[3]) : parseInt(m[1], 10) * 60 + parseFloat(m[2]); };
+const occ = (W, phrase) => { const n = toks(phrase).map(norm), out = []; for (let i = 0; i + n.length <= W.length; i++) { let ok = true; for (let k = 0; k < n.length; k++) if (W[i + k].n !== n[k]) { ok = false; break; } if (ok) out.push([i, i + n.length - 1]); } return out; };
+const seq = (W, s) => occ(W, s)[0];
+const DUR = 862;
+const PROJECT_KW = ["Heat island", "Canopy", "Pavement", "Bus shelter", "Cooling centers", "Public health", "Council", "Street trees", "Adaptation"];
+
+const ART_P = [
+  "On Fairmount Street, the afternoon used to start at noon. By one o'clock the pavement was too hot to cross barefoot, and by three the bus shelter was empty. Residents timed their errands around the heat the way other neighborhoods time them around traffic.",
+  "In 2021 the block association planted forty-two street trees in a single weekend. Nobody expected the change to be measurable within three summers. \u201CWe measured it anyway, because the city kept asking us to prove it,\u201D said Marisol Vega, who organized the planting.",
+  "Surface temperatures under the new canopy now run eleven degrees cooler on the hottest afternoons. The bus shelter has a bench again, and people use it. The city's heat plan cites the block as a model, though it has not funded a second one.",
+  "Vega is blunt about what comes next. \u201CShade is infrastructure,\u201D she said. \u201CIf it only happens where people have a free weekend, it isn't policy.\u201D The association has asked the council for a maintenance budget before the next heat season.",
+  "Other blocks have tried to copy the model with less success. On Harmon Avenue, the trees went in during a dry spring, and a third of them died before anyone was assigned to water them. \u201CPlanting is the easy part,\u201D said Theo Grant, who chairs the neighborhood\u2019s public works committee. \u201CThe second and third summers decide whether you get shade or a row of stakes.\u201D The council has since asked the parks department to report on survival rates for every planting it funds."
+];
+const ART_FIGS = { 0: "Fairmount Street in July 2019, before the planting. Photo: Dana Ruiz for Heat Island Weekly.", 2: "The same corner in August 2026. Photo: Dana Ruiz for Heat Island Weekly." };
+const AW = []; ART_P.forEach((p, pi) => toks(p).forEach((t, j, a) => AW.push({ t, n: norm(t), p: pi, last: j === a.length - 1 })));
+const ART_LOG = [
+  { s: "Residents timed their errands around the heat the way other neighborhoods time them around traffic.", mine: false, by: "Jun Park", date: "16 Nov", at: 1 },
+  { s: "\u201CWe measured it anyway, because the city kept asking us to prove it,\u201D said Marisol Vega, who organized the planting.", mine: false, by: "Maya Chen", date: "18 Nov", qp: "Marisol Vega", qr: "block association organizer", at: 3 },
+  { s: "The association has asked the council for a maintenance budget before the next heat season.", mine: false, by: "Maya Chen", date: "17 Nov", at: 2 },
+  { s: "\u201CShade is infrastructure,\u201D she said. \u201CIf it only happens where people have a free weekend, it isn't policy.\u201D", mine: true, by: "You", date: "19 Nov", qp: "Marisol Vega", qr: "", at: 4 }
+];
+const CITE = "Priya Natarajan, \u201CThe block where the shade came back,\u201D Heat Island Weekly, 12 Aug 2026. heatislandweekly.org/2026/08/shade-came-back. Accessed 19 Nov 2026.";
+
+const VS = [
+  ["We started this on the hottest week of the year, which in hindsight was the only honest way to do it.", 0.4],
+  ["The instruments were cheap and the method was boring: walk the same four blocks at the same three times of day, every day, and write the number down.", 1.1],
+  ["The first thing anyone notices is that the heat island effect is not evenly distributed inside a neighborhood.", 0.3],
+  ["It is a block-by-block phenomenon, and two streets over you get a different summer.", 2.4],
+  ["The adaptation money went to the roofs first because the math was simple to explain to a council.", 0.3],
+  ["Reflective coatings are cheap per square metre, and the shade argument only lands when you can show the same block twice, once at noon and once after dark.", 0.9],
+  ["We measured it twice in the same afternoon.", 0.8],
+  ["The block with the tree canopy ran eleven degrees cooler than the block without it, and that gap held until well after sunset.", 0.9],
+  ["Public health data made the same point from the other direction.", 0.4],
+  ["Emergency calls cluster in the evening, after the pavement has been storing energy all day.", 0.3],
+  ["The canopy gap shows up in those calls before it shows up in a plan.", 0.6],
+  [null, 0.6, 20],
+  ["So the recommendation ends up being unglamorous.", 0.5],
+  ["Plant early, plant on the west side of the street, and keep the cooling centers open past midnight during an advisory.", 1.6],
+  ["Nobody on the council argued with the temperatures.", 0.4],
+  ["The argument was about who pays for the trees and who waters them for the first three summers.", 0.6],
+  ["Two of the blocks on the survey had already lost trees to the last drought.", 0.3],
+  ["The replacements were smaller and the canopy will take a decade to close again.", 0.4],
+  ["In the meantime the cooling centers carry the load, and they close at nine.", 0.3],
+  ["That is the gap the recommendation is trying to close.", 0]
+];
+const VW = [], VSENT = []; (() => { let t = 14;
+  VS.forEach(([txt, pause, gap]) => {
+    if (!txt) { VW.push({ t: "No speech · street ambience, survey crew walking the block · " + gap + " s", gap: true, n: "", s: t, e: t + gap }); VSENT.push({ first: VW.length - 1, last: VW.length - 1, s: t, e: t + gap, pause, gap: true, txt: "[street ambience]" }); t += gap + pause; return; }
+    const first = VW.length, s0 = t; toks(txt).forEach((w) => { const d = 0.16 + 0.045 * w.length; VW.push({ t: w, n: norm(w), s: Math.round(t * 10) / 10, e: Math.round((t + d) * 10) / 10 }); t += d + 0.04; });
+    VSENT.push({ first, last: VW.length - 1, s: s0, e: VW[VW.length - 1].e, pause, txt }); t += pause; }); })();
+const EDGES = Array.from(new Set(VW.flatMap((w) => [w.s, w.e]))).sort((a, b) => a - b);
+function chunkify(min) { const out = []; let cur = null;
+  VSENT.forEach((S, i) => { if (S.gap) { if (cur) { out.push(cur); cur = null; } out.push({ first: S.first, last: S.last, s: S.s }); return; }
+    if (!cur) cur = { first: S.first, s: S.s }; cur.last = S.last; const nx = VSENT[i + 1], dur = S.e - cur.s;
+    if (!nx || nx.gap || S.pause >= 2 || (S.pause >= 0.7 && dur >= min) || (nx.e - cur.s) > 40) { out.push(cur); cur = null; } });
+  return out; }
+const vRange = (s) => { const r = seq(VW, s); return [VW[r[0]].s, VW[r[1]].e]; };
+const GAP = VW.find((w) => w.gap);
+const VID_LOG = [
+  { r: vRange("The instruments were cheap and the method was boring: walk the same four blocks at the same three times of day, every day, and write the number down."), mine: false, by: "Maya Chen", date: "16 Nov", at: 1 },
+  { r: vRange("It is a block-by-block phenomenon, and two streets over you get a different summer."), mine: false, by: "Maya Chen", date: "16 Nov", at: 2 },
+  { r: [GAP.s + 4, GAP.s + 12], mine: false, by: "Jun Park", date: "17 Nov", at: 3, desc: "Survey crew crossing at the bus shelter, wide shot, no speech" },
+  { r: vRange("Plant early, plant on the west side of the street, and keep the cooling centers open past midnight during an advisory."), mine: false, by: "Jun Park", date: "17 Nov", at: 4 },
+  { r: vRange("In the meantime the cooling centers carry the load, and they close at nine."), mine: false, by: "Jun Park", date: "18 Nov", at: 5 },
+  { r: vRange("The block with the tree canopy ran eleven degrees cooler than the block without it,"), mine: true, by: "You", date: "19 Nov", at: 6 }
+];
+const COMMENTS = {
+  article: { ini: "MC", who: "Maya Chen", when: "18 Nov", short: "Vega cleared her quotes with us. Use her name and…", full: "Vega cleared her quotes with us. Use her name and \u201Cblock association organizer\u201D as the role. Priya\u2019s numbers are from the association\u2019s own sensors, so cite them as theirs." },
+  video: { ini: "JP", who: "Jun Park", when: "17 Nov", short: "The 11\u00B0 figure matches the city\u2019s 2025 survey…", full: "The 11\u00B0 figure matches the city\u2019s 2025 survey. Use this one for the canopy segment rather than the Fairmount article, and keep the street ambience at 1:43 for the transition." }
+};
+const MINE = "border-bottom:2px solid #c49b50", OTHERS = "border-bottom:2px dotted #8b929e";
+const BTN2 = "height:30px;padding:0 11px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap";
+const BTN2_OFF = "height:30px;padding:0 11px;border:1px solid #262b33;border-radius:6px;background:transparent;color:#6f7682;font:600 12px/1 Inter,sans-serif;white-space:nowrap";
+const LOG_ON = "height:30px;padding:0 14px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap";
+const LOG_OFF = "height:30px;padding:0 14px;border:1px solid #262b33;border-radius:6px;background:transparent;color:#6f7682;font:700 12.5px/1 Inter,sans-serif;white-space:nowrap";
+const NAV_ON = "flex:0 0 28px;height:28px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#e7e4dd;font:700 14px/1 Inter,sans-serif;cursor:pointer";
+const NAV_OFF = "flex:0 0 28px;height:28px;border:1px solid #262b33;border-radius:6px;background:transparent;color:#5b626c;font:700 14px/1 Inter,sans-serif";
+const offs = (W) => { let c = 0; return W.map((w) => { const o = c; c += w.t.length + 1; return o; }); };
+const AWC = offs(AW), VWC = offs(VW);
+const snapMark = (t) => { const inWord = VW.some((w) => !w.gap && t > w.s && t < w.e); let best = EDGES[0]; EDGES.forEach((e) => { if (Math.abs(e - t) < Math.abs(best - t)) best = e; }); return inWord || Math.abs(best - t) <= 0.3 ? best : Math.round(t * 10) / 10; };
+const wordsIn = (a, b) => { const out = []; VW.forEach((w, i) => { if (w.gap ? (w.s < b - 0.05 && w.e > a + 0.05) : (Math.min(b, w.e) - Math.max(a, w.s) >= 0.5 * (w.e - w.s) - 0.01)) out.push(i); }); return out; };
+const ME = "Alex Rivera";
+
+class Component extends DCLogic {
+  constructor(p) { super(p);
+    const video = p.kind === "video";
+    const logs = video ? VID_LOG.map((l, k) => ({ id: "s" + k, tin: l.r[0], tout: l.r[1], mine: l.mine, by: l.by, date: l.date, at: l.at, desc: l.desc || "" }))
+      : ART_LOG.map((l, k) => { const r = seq(AW, l.s); return { id: "s" + k, a: r[0], b: r[1], mine: l.mine, by: l.by, date: l.date, at: l.at, qp: l.qp || "", qr: l.qr || "" }; });
+    this.state = { sel: null, caret: 0, kAnchor: null, tf: false, q: "", mi: 0, kwAt: {}, kwOn: "", logged: logs, n: 0, qp: "", qr: "", status: "", saving: false, flash: null, listFlash: "", showImgs: false, pics: {}, commentOpen: false,
+      rin: null, rout: null, src: "", lastLogged: null, whyEdit: false, whyDraft: "", whyOver: false, momOpen: true, fromMoment: null, fin: "", fout: "", ferr: "", desc: "", ph: 62, playing: false, stopAt: null, playId: null, playTag: "", vol: 70, muted: false, live: "", lib: 11, open: {} };
+  }
+  rootRef = React.createRef(); scRef = React.createRef(); textRef = React.createRef(); listRef = React.createRef(); scrubRef = React.createRef();
+  get video() { return this.props.kind === "video"; }
+  logs() { const P = this.props.items; if (!P) return this.state.logged; return P.map((it) => { const mine = it.by === ME; const d = new Date(it.t + ":00"); const date = d.getDate() + " " + d.toLocaleString("en-GB", { month: "short" }); const base = { id: it.id, mine, by: mine ? "You" : it.by, date, at: it.t }; return this.video ? { ...base, tin: it.ref.tin, tout: it.ref.tout, desc: it.desc || "" } : { ...base, a: it.ref.a, b: it.ref.b, qp: it.who || "", qr: it.role || "" }; }); }
+  ready() { const s = this.state; if (!this.valid() || s.saving || s.ferr) return false; if (this.video && !wordsIn(s.rin, s.rout).some((i) => !VW[i].gap) && !s.desc.trim()) return false; return true; }
+  reopen() { const l = this.logs().find((x) => x.id === this.props.reopenId); if (!l) return; let a, b; if (this.video) { const ids = wordsIn(l.tin, l.tout); a = ids[0]; b = ids[ids.length - 1]; } else { a = l.a; b = l.b; }
+    this.jump(a, b); if (this.video) this.playFrom(l.tin, l.tout, l.id, l.mine ? "Your clip" : l.by + "\u2019s clip");
+    this.setState({ listFlash: l.id }, () => { const L = this.listRef.current, el = L && L.querySelector('[data-item="' + l.id + '"]'); if (el) L.scrollTop = Math.max(0, el.offsetTop - 50); });
+    this.say("Reopened " + (this.video ? "clip " + fmt(l.tin) + " to " + fmt(l.tout) + ", playing" : "the saved passage")); }
+  componentDidUpdate(pp, ps) { const _cur = this.state; ps = this._prevS || _cur; this._prevS = _cur; if (this.props.reopenN !== pp.reopenN && this.props.reopenId) setTimeout(() => this.reopen(), 60);
+    const open = (st) => (this.video ? st.rin != null || st.rout != null : !!st.sel);
+    const key = (st) => [st.rin, st.rout, st.sel && st.sel.join("-")].join("|");
+    if (open(this.state) && key(this.state) !== key(ps)) setTimeout(() => { const r = this.rootRef.current, rail = r && r.querySelector('[data-f="rail"]'), tools = r && r.querySelector('[data-f="tools"]'); if (!rail || !tools) return; const over = tools.offsetTop + tools.offsetHeight - rail.clientHeight; if (over > rail.scrollTop) rail.scrollTop = Math.min(tools.offsetTop - 4, over + 8); }, 40); }
+  get W() { return this.video ? VW : AW; }
+  get WC() { return this.video ? VWC : AWC; }
+  charAt(x, y) { let node, off; if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); if (!r) return null; node = r.startContainer; off = r.startOffset; } else if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); if (!p) return null; node = p.offsetNode; off = p.offset; } else return null;
+    const el = node && (node.nodeType === 3 ? node.parentElement : node); const run = el && el.closest && el.closest("[data-c]"); if (!run || !this.textRef.current || !this.textRef.current.contains(run)) return null; if (node.nodeType !== 3) off = 0; return +run.dataset.c + off; }
+  wordAt(c) { const WC = this.WC, W = this.W; let lo = 0, hi = WC.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (WC[m] <= c) lo = m; else hi = m - 1; } return { i: lo, inSp: c >= WC[lo] + W[lo].t.length }; }
+  runEl(i) { const sc = this.scRef.current; if (!sc) return null; const c = this.WC[i]; let best = null; sc.querySelectorAll("[data-c]").forEach((e) => { if (+e.dataset.c <= c) best = e; }); return best; }
+  componentDidMount() { this._mm = (e) => this.dragMove(e); this._mu = () => this.dragEnd(); window.addEventListener("mousemove", this._mm); window.addEventListener("mouseup", this._mu); if (this.props.reopenId) setTimeout(() => this.reopen(), 120); }
+  componentWillUnmount() { window.removeEventListener("mousemove", this._mm); window.removeEventListener("mouseup", this._mu); clearInterval(this._pt); clearTimeout(this._f1); clearTimeout(this._f2); clearTimeout(this._st); }
+  say(m) { this.setState({ live: "" }, () => setTimeout(() => this.setState({ live: m }), 20)); }
+  status(m) { clearTimeout(this._st); this.setState({ status: m }); this._st = setTimeout(() => this.setState({ status: "" }), 3500); }
+  setSel(a, b, extra) { const W = this.W; const x = { sel: [a, b], ferr: "", ...(extra || {}) }; if (this.video) { x.rin = W[a].s; x.rout = W[b].e; x.fin = fmt(x.rin); x.fout = fmt(x.rout); x.src = "text"; } this.setState(x); }
+  clearDraft() { this.setState({ fromMoment: null, sel: null, kAnchor: null, rin: null, rout: null, src: "", fin: "", fout: "", ferr: "", desc: "", qp: "", qr: "" }); }
+  clearTextSel() { const s = this.state; if (this.video) { if (s.src === "text") this.clearDraft(); } else if (s.sel) this.setState({ sel: null, kAnchor: null }); }
+  setMarks(rin, rout, extra) { this.setState({ rin, rout, fin: fmt(rin), fout: fmt(rout), sel: null, src: "marks", ferr: rin != null && rout != null && rout <= rin ? "Out must be after In." : "", ...(extra || {}) }); }
+  textDown(e) { if (e.button !== 0) return; e.preventDefault(); this.textRef.current.focus({ preventScroll: true }); if (this.state.commentOpen) this.setState({ commentOpen: false });
+    const c = this.charAt(e.clientX, e.clientY); if (c == null) { this.clearTextSel(); return; }
+    this.drag = { anchor: this.wordAt(c).i, x: e.clientX, y: e.clientY, moved: false }; }
+  dragMove(e) { const d = this.drag; if (!d) return; if (!d.moved) { if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 4) return; d.moved = true; }
+    const c = this.charAt(e.clientX, e.clientY); if (c == null) return; const hw = this.wordAt(c);
+    const i = hw.inSp && hw.i < d.anchor ? hw.i + 1 : hw.i; const a = Math.min(d.anchor, i), b = Math.max(d.anchor, i); const s = this.state.sel;
+    if (!s || s[0] !== a || s[1] !== b) this.setSel(a, b, { caret: i, kAnchor: d.anchor }); }
+  dragEnd() { const d = this.drag; if (!d) return; this.drag = null;
+    if (!d.moved) { if (this.W[d.anchor].gap) this.setSel(d.anchor, d.anchor, { caret: d.anchor, kAnchor: d.anchor }); else { this.clearTextSel(); this.setState({ caret: d.anchor }); } return; }
+    setTimeout(() => this.say("Selected: " + this.selText()), 0); }
+  textKey(e) { const s = this.state, N = this.W.length, k = e.key;
+    if (k === "Escape") { if (s.sel || s.rin != null || s.rout != null) { e.preventDefault(); e.stopPropagation(); this.clearDraft(); this.say("Selection cleared."); } return; }
+    if ((k === "Enter" || k === " ") && this.W[s.caret] && this.W[s.caret].gap) { e.preventDefault(); this.setSel(s.caret, s.caret, { kAnchor: s.caret }); this.say("Selected the stretch with no speech."); return; }
+    if (k !== "ArrowLeft" && k !== "ArrowRight") return; e.preventDefault(); e.stopPropagation(); const d = k === "ArrowRight" ? 1 : -1;
+    if (!e.shiftKey) { const c = Math.max(0, Math.min(N - 1, s.caret + d)); if (this.video && s.src === "text") this.clearDraft(); else if (!this.video) this.setState({ sel: null }); this.setState({ caret: c, kAnchor: null }); this.scrollTo(c, true); this.say(this.W[c].gap ? "No speech, " + Math.round(this.W[c].e - this.W[c].s) + " seconds. Enter selects it." : this.W[c].t); return; }
+    const anchor = s.kAnchor != null ? s.kAnchor : s.caret; const c = s.sel || s.kAnchor != null ? Math.max(0, Math.min(N - 1, s.caret + d)) : s.caret;
+    this.setSel(Math.min(anchor, c), Math.max(anchor, c), { caret: c, kAnchor: anchor }); this.scrollTo(c, true); }
+  selText(sel = this.state.sel) { if (!sel) return ""; return this.W.slice(sel[0], sel[1] + 1).map((w) => (w.gap ? "[no speech]" : w.t)).join(" "); }
+  rangeText(a, b) { return wordsIn(a, b).map((i) => (VW[i].gap ? "[no speech]" : VW[i].t)).join(" "); }
+  scrollTo(i, ifNeeded) { const sc = this.scRef.current; if (!sc) return; const el = this.runEl(i); if (!el) return;
+    let top = 0, n = el; while (n && n !== sc) { top += n.offsetTop; n = n.offsetParent; }
+    if (ifNeeded && top > sc.scrollTop + 40 && top < sc.scrollTop + sc.clientHeight - 60) return; sc.scrollTop = Math.max(0, top - 110); }
+  flash(a, b) { clearTimeout(this._f1); clearTimeout(this._f2); this.setState({ flash: { a, b, ph: 1 } }); this._f1 = setTimeout(() => this.setState({ flash: { a, b, ph: 2 } }), 650); this._f2 = setTimeout(() => this.setState({ flash: null }), 1900); }
+  jump(a, b) { this.scrollTo(a); this.flash(a, b); }
+  wordAtTime(t) { for (let i = 0; i < VW.length; i++) if (t >= VW[i].s && t < VW[i].e + 0.05) return i; return -1; }
+  tick() { const s = this.state; let ph = Math.min(DUR, s.ph + 0.1); const stop = (s.stopAt != null && ph >= s.stopAt) || ph >= DUR;
+    if (stop) { clearInterval(this._pt); this.setState({ ph: s.stopAt != null ? s.stopAt : ph, playing: false, stopAt: null, playId: null, playTag: "" }); return; }
+    const w0 = this.wordAtTime(s.ph), w1 = this.wordAtTime(ph); this.setState({ ph }); if (w1 >= 0 && w1 !== w0 && !this.drag) this.scrollTo(w1, true); }
+  playFrom(t, stopAt, playId, playTag) { clearInterval(this._pt); this.setState({ ph: t, playing: true, stopAt: stopAt == null ? null : stopAt, playId: playId || null, playTag: playTag || "" }); this._pt = setInterval(() => this.tick(), 100); }
+  pause() { clearInterval(this._pt); this.setState({ playing: false, stopAt: null, playId: null, playTag: "" }); }
+  togglePlay() { if (this.state.playing) this.pause(); else this.playFrom(this.state.ph >= DUR ? 0 : this.state.ph); }
+  seek(t) { t = Math.max(0, Math.min(DUR, t)); const was = this.state.playing; this.setState({ ph: t, stopAt: null, playId: null, playTag: "" }); if (was) { clearInterval(this._pt); this._pt = setInterval(() => this.tick(), 100); } const i = this.wordAtTime(t); if (i >= 0) this.scrollTo(i, true); }
+  mark(which) { const s = this.state, t = Math.round(s.ph * 10) / 10; const rin = which === "in" ? t : s.rin, rout = which === "out" ? t : s.rout; this.setMarks(rin, rout); this.say((which === "in" ? "In " : "Out ") + fmt(t)); }
+  nudge(which, d) { const s = this.state, cur = which === "in" ? s.rin : s.rout; if (cur == null) return;
+    let t; if (d > 0) { const nx = EDGES.find((e) => e > cur + 0.05); t = nx == null ? cur + 1 : Math.min(nx, cur + 1); } else { const pv = [...EDGES].reverse().find((e) => e < cur - 0.05); t = pv == null ? cur - 1 : Math.max(pv, cur - 1); }
+    t = Math.round(Math.max(0, Math.min(DUR, t)) * 10) / 10; this.setMarks(which === "in" ? t : s.rin, which === "out" ? t : s.rout, { src: s.src || "marks" }); this.say((which === "in" ? "In " : "Out ") + fmt(t)); }
+  commit(which) { const s = this.state, txt = which === "in" ? s.fin : s.fout; if (!String(txt).trim()) return; const t = parse(txt);
+    if (t == null) { this.setState({ ferr: (which === "in" ? "In" : "Out") + " needs a time like 2:02.4" }); return; }
+    const v = Math.round(Math.max(0, Math.min(DUR, t)) * 10) / 10; this.setMarks(which === "in" ? v : s.rin, which === "out" ? v : s.rout, { src: s.src || "marks" }); }
+  valid() { const s = this.state; if (!this.video) return !!s.sel; return s.rin != null && s.rout != null && s.rout > s.rin + 0.05; }
+  log() { const s = this.state; if (!this.valid() || s.saving || s.ferr) return; const video = this.video;
+    const needsDesc = video && !wordsIn(s.rin, s.rout).some((i) => !VW[i].gap);
+    if (needsDesc && !s.desc.trim()) { this.setState({ ferr: "Describe what\u2019s on screen to log a range with no speech." }); return; }
+    this.setState({ saving: true });
+    setTimeout(() => { const st = this.state; let id, extra = {};
+      const rec = video ? { k: "clip", ref: { tin: st.rin, tout: st.rout }, text: needsDesc ? "" : this.rangeText(st.rin, st.rout).replace(/\[no speech\]/g, "").replace(/\s+/g, " ").trim(), desc: needsDesc ? st.desc.trim() : "", loc: fmt(st.rin) + " – " + fmt(st.rout), len: (st.rout - st.rin).toFixed(1) + " s" }
+        : { k: "quote", ref: { a: st.sel[0], b: st.sel[1] }, text: this.selText(), loc: "¶" + (AW[st.sel[0]].p + 1), who: st.qp.trim(), role: st.qr.trim() };
+      rec.fromMoment = st.fromMoment || null; if (this.props.onLog) id = this.props.onLog(rec);
+      else { id = "n" + st.n; const at = 100 + st.n; const it = video ? { id, tin: st.rin, tout: st.rout, mine: true, by: "You", date: "19 Nov", at, desc: rec.desc } : { id, a: st.sel[0], b: st.sel[1], mine: true, by: "You", date: "19 Nov", at, qp: rec.who, qr: rec.role }; extra = { logged: st.logged.concat(it), n: st.n + 1 }; }
+      this.setState({ saving: false, ...extra, sel: null, kAnchor: null, rin: null, rout: null, src: "", fin: "", fout: "", qp: "", qr: "", desc: "", lib: st.lib + 1, listFlash: id, lastLogged: id, fromMoment: null }, () => {
+        this.status(video ? "Clip logged" : "Quote logged"); this.say((video ? "Clip " : "Quote ") + id + " logged. It is first in the list.");
+        const L = this.listRef.current; if (L) L.scrollTop = 0; this.textRef.current && this.textRef.current.focus({ preventScroll: true });
+        setTimeout(() => this.setState({ listFlash: "" }), 1600); });
+    }, 300); }
+  copy() { const s = this.state; if (!this.valid()) return; let txt;
+    if (this.video) { const ex = this.rangeText(s.rin, s.rout); txt = (ex.replace(/\[no speech\]/g, "").trim() ? "\u201C" + ex + "\u201D" : "[No speech] " + s.desc.trim()) + "\n" + fmt(s.rin) + " \u2013 " + fmt(s.rout) + "\nCooling cities with reflective roofs. YouTube, https://youtu.be/FIXTURE?t=" + Math.floor(s.rin); }
+    else { const who = [s.qp.trim(), s.qr.trim()].filter(Boolean).join(", "); txt = this.selText() + (who ? "\n\u2014 " + who : "") + "\n" + CITE; }
+    const done = (ok) => this.status(ok ? "Copied" : "Copy blocked in this preview"); try { navigator.clipboard ? navigator.clipboard.writeText(txt).then(() => done(true), () => done(false)) : done(false); } catch (e) { done(false); } }
+  scrubTime(x) { const r = this.scrubRef.current.getBoundingClientRect(); return Math.max(0, Math.min(1, (x - r.left) / r.width)) * DUR; }
+  renderVals() {
+    const s = this.state, video = this.video, cmp = !!this.props.compact, W = this.W, fl = s.flash, LOGS = this.logs(), big = (this.props.scale || 100) >= 125;
+    const valid = this.valid();
+    let hl = null; if (video) { if (s.rin != null && s.rout != null && s.rout > s.rin) { const ids = wordsIn(s.rin, s.rout); if (ids.length) hl = [ids[0], ids[ids.length - 1]]; } } else hl = s.sel;
+    const kwOcc = PROJECT_KW.map((l) => occ(W, l)); const isKw = new Array(W.length).fill(false); kwOcc.forEach((os) => os.forEach(([a, b]) => { for (let i = a; i <= b; i++) isKw[i] = true; }));
+    const qn = s.q.trim() ? toks(s.q).map(norm).filter(Boolean) : []; const M = []; if (qn.length) for (let i = 0; i + qn.length <= W.length; i++) { let ok = true; for (let k = 0; k < qn.length; k++) { const n = W[i + k].n; if (k === qn.length - 1 ? !n.startsWith(qn[k]) : n !== qn[k]) { ok = false; break; } } if (ok) M.push([i, i + qn.length - 1]); }
+    const mIdx = new Array(W.length).fill(0); M.forEach(([a, b], k) => { for (let i = a; i <= b; i++) mIdx[i] = k === s.mi ? 2 : 1; });
+    const lgOf = new Array(W.length).fill(null); LOGS.forEach((l) => { const ids = video ? wordsIn(l.tin, l.tout).filter((i) => !VW[i].gap) : (() => { const o = []; for (let i = l.a; i <= l.b; i++) o.push(i); return o; })(); ids.forEach((i) => { if (!lgOf[i] || l.mine) lgOf[i] = l; }); });
+    const playW = video && (s.playing || s.ph > 0) ? this.wordAtTime(s.ph) : -1;
+    const inS = (i) => hl && i >= hl[0] && i <= hl[1], inF = (i) => fl && i >= fl.a && i <= fl.b;
+    const bgFor = (i, sp) => { if (inS(i) && (!sp || inS(i + 1))) return "#b9d3f5"; if (inF(i) && (!sp || inF(i + 1)) && fl.ph === 1) return "#f4e1b9"; if (!sp && playW === i && s.playing) return "#dfe3e8"; const m = sp ? (mIdx[i] && mIdx[i + 1] ? Math.min(mIdx[i], mIdx[i + 1]) : 0) : mIdx[i]; if (m === 2) return "#c9ced6"; if (m === 1) return "#e6e8eb"; return ""; };
+    const wst = (i) => { const w = W[i], p = ["border-radius:2px"]; if (w.gap) p.push("display:inline-block;margin:1px 0;padding:2px 10px;border:1px dashed #a9afb8;border-radius:5px;font-style:italic;font-size:13.5px;color:#5b626c;cursor:pointer");
+      const bg = bgFor(i, false); if (bg) p.push("background:" + bg); if (inF(i) && fl.ph === 2) p.push("transition:background-color 1.2s");
+      if (isKw[i]) p.push("font-weight:700;color:#16181c"); if (lgOf[i] && !w.gap) p.push(lgOf[i].mine ? MINE : OTHERS);
+      if (s.tf && !hl && s.caret === i) p.push("box-shadow:0 0 0 1.5px #2f6fd0"); return p.join(";"); };
+    const spst = (i) => { if (i + 1 < W.length && !W[i].gap && !W[i + 1].gap) { const a = wst(i); if (a === wst(i + 1)) return a; } const p = ["border-radius:2px"]; const bg = bgFor(i, true); if (bg) p.push("background:" + bg); if (inF(i) && inF(i + 1) && fl.ph === 2) p.push("transition:background-color 1.2s"); const l = lgOf[i]; if (l && lgOf[i + 1] === l) p.push(l.mine ? MINE : OTHERS); return p.join(";"); };
+    const WC = this.WC;
+    const runsFor = (idx) => { const out = []; idx.forEach((i, k) => { const segs = [[W[i].t, wst(i)]]; if (k < idx.length - 1) segs.push([" ", spst(i)]); let c = WC[i];
+      segs.forEach(([t, st]) => { const L = out[out.length - 1]; if (L && L.st === st && !W[i].gap && !L.gap) L.t += t; else out.push({ c, t, st, gap: !!W[i].gap }); c += t.length; }); }); return out.map(({ c, t, st }) => ({ c, t, st })); };
+    const blocks = []; if (!video) ART_P.forEach((_, pi) => { const idx = AW.map((w, i) => (w.p === pi ? i : -1)).filter((i) => i >= 0); blocks.push({ isP: true, isFig: false, cap: "", runs: runsFor(idx) }); if (s.showImgs && ART_FIGS[pi]) blocks.push({ isP: false, isFig: true, cap: ART_FIGS[pi], runs: [] }); });
+    const chunks = video ? chunkify(this.props.chunkMin ?? 10).map((c) => { const idx = []; for (let i = c.first; i <= c.last; i++) idx.push(i); return { time: fmtShort(c.s), runs: runsFor(idx) }; }) : [];
+    const hits = PROJECT_KW.map((label, k) => ({ label, os: kwOcc[k] })).filter((x) => x.os.length);
+    const none = PROJECT_KW.filter((_, k) => !kwOcc[k].length);
+    const kwChips = hits.map(({ label, os }) => { const on = s.kwOn === label, at = s.kwAt[label];
+      return { label, count: on && at != null ? (at + 1) + "/" + os.length : String(os.length), aria: label + ", " + os.length + (os.length === 1 ? " mention" : " mentions") + ". Jump to next",
+        style: "display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid " + (on ? "#c49b50" : "#3a3424") + ";border-radius:999px;background:" + (on ? "#262117" : "#1c1a13") + ";font:500 12px/1 Inter,sans-serif;color:#efe3c6;white-space:nowrap;cursor:pointer",
+        jump: () => { const nx = at == null || s.kwOn !== label ? 0 : (at + 1) % os.length; this.setState({ kwOn: label, kwAt: { ...s.kwAt, [label]: nx } }); this.jump(os[nx][0], os[nx][1]); this.say(label + ", " + (nx + 1) + " of " + os.length); } }; });
+    const goMatch = (d) => { if (!M.length) return; const mi = (s.mi + d + M.length) % M.length; this.setState({ mi }); this.scrollTo(M[mi][0]); this.say("Match " + (mi + 1) + " of " + M.length); };
+    const sorted = LOGS.slice().sort((x, y) => (y.at > x.at ? 1 : y.at < x.at ? -1 : 0));
+    const cm = this.props.comment || { ini: "", who: "", when: "", short: "", full: "", label: "", more: [] };
+    const rail = video ? (cmp ? (big ? 300 : 380) : (big ? 340 : 420)) : (cmp ? (big ? 280 : 340) : (big ? 320 : 380));
+    const exIds = video && valid ? wordsIn(s.rin, s.rout) : [];
+    const hasSpeech = exIds.some((i) => !VW[i].gap);
+    const needsDesc = video && valid && !hasSpeech;
+    const showForm = video ? (s.rin != null || s.rout != null) : !!s.sel;
+    const wordHint = (t, isIn) => { if (t == null) return "\u00A0"; const on = VW.findIndex((w) => !w.gap && (isIn ? Math.abs(w.s - t) < 0.06 : Math.abs(w.e - t) < 0.06)); if (on >= 0) return isIn ? "starts at \u201C" + VW[on].t + "\u201D" : "ends after \u201C" + VW[on].t + "\u201D"; const ins = VW.findIndex((w) => !w.gap && t > w.s && t < w.e); if (ins >= 0) return "inside \u201C" + VW[ins].t + "\u201D"; return VW.some((w) => w.gap && t >= w.s - 0.05 && t <= w.e + 0.05) ? "in the no-speech stretch" : "between words"; };
+    const field = (key, label) => { const isIn = key === "in", v = isIn ? s.rin : s.rout, bad = !!s.ferr && (isIn ? /^In/.test(s.ferr) : /^Out/.test(s.ferr));
+      return { key: "f-" + key, label, text: isIn ? s.fin : s.fout, minusKey: key + "-minus", plusKey: key + "-plus", off: v == null, word: wordHint(v, isIn),
+        nudgeStyle: "flex:0 0 26px;height:30px;border:1px solid #2f3540;border-radius:5px;background:#1c2028;color:#e7e4dd;font:700 13px/1 Inter,sans-serif;cursor:pointer;opacity:" + (v == null ? 0.4 : 1),
+        aria: label + " time. Up and down arrows nudge", minusAria: label + " earlier", plusAria: label + " later",
+        inputStyle: "flex:1;width:100%;min-width:0;height:30px;padding:0 6px;border:1px solid " + (bad ? "#c2584f" : v == null ? "#262b33" : "#2f3540") + ";border-radius:5px;background:#0c0e12;color:#f2efe8;font:500 13px/1 ui-monospace,Menlo,monospace;text-align:center;outline:none",
+        change: (e) => { const val = e.target.value; this.setState(isIn ? { fin: val, ferr: "" } : { fout: val, ferr: "" }); },
+        commit: () => this.commit(key), keyd: (e) => { if (e.key === "Enter") { e.preventDefault(); this.commit(key); } else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); this.nudge(key, e.key === "ArrowUp" ? 1 : -1); } },
+        minus: () => this.nudge(key, -1), plus: () => this.nudge(key, 1) }; };
+    const cantLog = !valid || s.saving || !!s.ferr || (needsDesc && !s.desc.trim());
+    const pct = (t) => (Math.max(0, Math.min(DUR, t)) / DUR) * 100;
+    const sentNow = video ? VSENT.find((S) => s.ph >= S.s - 0.05 && s.ph <= S.e + 0.3) : null;
+    const draftPlaying = s.playing && s.playId === "draft";
+    const markStyle = (on) => "flex:0 0 auto;height:28px;padding:0 9px;border:1px solid " + (on ? "#c49b50" : "#2f3540") + ";border-radius:6px;background:" + (on ? "#262117" : "#1c2028") + ";color:" + (on ? "#f4e1b9" : "#e7e4dd") + ";font:700 11.5px/1 Inter,sans-serif;cursor:pointer";
+    const exText = video ? (hasSpeech ? "\u201C" + exIds.map((i) => (VW[i].gap ? "[no speech]" : VW[i].t)).join(" ") + "\u201D" : "No speech · " + (s.rout - s.rin).toFixed(1) + " s") : this.selText();
+    return {
+      rootRef: this.rootRef, scRef: this.scRef, textRef: this.textRef, listRef: this.listRef, scrubRef: this.scrubRef, live: s.live, libCount: s.lib,
+      isArticle: !video, isVideo: video, title: this.props.title || (video ? "Cooling cities with reflective roofs" : "The block where the shade came back"), kindLine: video ? "YouTube · 14:22" : "Web page",
+      cm, hasComment: !!this.props.comment, onBack: () => this.props.onBack && this.props.onBack(), backLabel: this.props.backLabel || "Sources",
+      hasLast: !!s.lastLogged && !!this.props.onViewInLibrary, viewLibLabel: "View in Library", viewInLib: () => this.props.onViewInLibrary && this.props.onViewInLibrary(s.lastLogged),
+      ...(() => { const W0 = this.props.why, has = !!(W0 && W0.full); return { hasWhy: has, why: W0 || { who: "", full: "", attr: "" }, whyLabel: has ? "Why added" : "+ Why this?",
+        whyAria: has ? "Why added, by " + W0.who + ": " + W0.full + ". " + W0.attr : "Add a Why this? note for this source",
+        whyWrap: "position:relative;flex:0 1 " + (cmp ? 320 : 400) + "px;min-width:120px;max-width:100%;display:flex",
+        whyChipStyle: "flex:1;min-width:0;display:flex;align-items:center;gap:7px;height:28px;padding:0 10px 0 4px;border:1px solid " + (s.commentOpen ? "#c49b50" : "#2f3540") + ";border-radius:999px;background:#1a1d23;cursor:pointer;overflow:hidden",
+        whyOpen: s.commentOpen, whyOpenAttr: s.commentOpen ? "true" : "false", whyReading: s.commentOpen && has && !s.whyEdit, whyEditing: s.commentOpen && (!has || s.whyEdit),
+        toggleWhy: () => this.setState((st) => ({ commentOpen: !st.commentOpen, whyEdit: false, whyDraft: has ? W0.full : "" }), () => { if (this.state.commentOpen && !has) setTimeout(() => { const t = this.rootRef.current && this.rootRef.current.querySelector('[data-f="whytext"]'); t && t.focus(); }, 30); }),
+        startWhyEdit: () => this.setState({ whyEdit: true, whyDraft: W0.full }, () => setTimeout(() => { const t = this.rootRef.current && this.rootRef.current.querySelector('[data-f="whytext"]'); t && t.focus(); }, 30)),
+        whyDraft: s.whyDraft, setWhyDraft: (e) => { const v = e.target.value; this.setState({ whyDraft: v.slice(0, 200), whyOver: v.length > 200 }); }, whyCount: s.whyOver ? "200-character limit. The extra text wasn’t added." : s.whyDraft.length + " / 200", whyCountStyle: "font:500 11.5px/1.3 Inter,sans-serif;color:" + (s.whyOver ? "#efb0ad" : s.whyDraft.length >= 180 ? "#e8cf95" : "#9aa1ab"),
+        whyKey: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.setState({ whyEdit: false, commentOpen: has }); } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); this.props.onWhySave && this.props.onWhySave(this.state.whyDraft.trim()); this.setState({ whyEdit: false }); } },
+        saveWhy: () => { const t = this.state.whyDraft.trim(); this.props.onWhySave && this.props.onWhySave(t); this.setState({ whyEdit: false, commentOpen: !!t }); this.say(t ? "Why this? note saved." : "Why this? note removed."); },
+        cancelWhy: () => this.setState({ whyEdit: false, commentOpen: has }) }; })(),
+      ...(() => { const MS = (this.props.moments || []).slice().sort((a, b) => a.ms - b.ms), n = MS.length;
+        const cueAt = (t, label) => { this.pause(); this.seek(t); const i = this.wordAtTime(t); if (i >= 0) this.flash(i, i); this.say("Cued to " + fmt(t) + ", paused" + (label ? ", " + label : "") + "."); };
+        return { hasMoments: video && n > 0, noMoments: n === 0, hasMomLink: video && n > 0, momLink: (n === 1 ? "1 moment" : n + " moments") + " \u2193",
+          goMoments: () => { const r = this.rootRef.current, L = this.listRef.current, el = r && r.querySelector('[data-f="moments"]'); if (!L || !el) return; L.scrollTop = Math.max(0, el.offsetTop - 8); const rail = r.querySelector('[data-f="rail"]'), tr = r.querySelector('[data-f="transport"]'); if (rail && rail.scrollHeight > rail.clientHeight + 4) rail.scrollTop = Math.max(0, L.offsetTop - (tr ? tr.offsetHeight : 0)); const hd = r.querySelector('[data-f="momhead"]'); hd && hd.focus({ preventScroll: true }); this.say("Moments, " + n + ". Below the logged clips."); },
+          momHead: "Moments (" + n + ")", momSub: "Saved from the Chrome extension. Not in Library. Choosing one cues the player there, paused.",
+          moments: MS.map((m) => { const t = m.ms / 1000, act = s.fromMoment === m.id; return { id: m.id, time: fmtShort(t), note: m.note || "No note", meta: (m.by === "Alex Rivera" ? "You" : m.by) + " · " + m.when,
+            noteStyle: "font:400 12.5px/1.4 Inter,sans-serif;text-wrap:pretty;color:" + (m.note ? "#e7e4dd" : "#c3c8d0") + (m.note ? "" : ";font-style:italic"),
+            rowStyle: "display:grid;border-radius:6px;" + (act ? "background:#1b1e17;box-shadow:inset 0 0 0 1px #806a3f" : ""),
+            cueAria: "Cue the player to " + fmtShort(t) + (m.note ? ", " + m.note : ", no note") + ". Stays paused", cue: () => cueAt(t, m.note),
+            startAria: "Start a clip at " + fmtShort(t) + ". Sets In; then set Out and press C", start: () => { cueAt(t); this.setMarks(Math.round(t * 10) / 10, null, { fromMoment: m.id }); this.say("In set at " + fmt(t) + " from the moment. Play, press O for Out, then C to log."); },
+            hasClip: !!m.clipId, clipLabel: m.clipId ? "Clip " + m.clipId + " ›" : "", openClip: () => this.props.onViewInLibrary && this.props.onViewInLibrary(m.clipId) }; }) }; })(),
+      commentOpen: s.commentOpen, commentAria: "Comment from " + cm.who + ": " + cm.full, toggleComment: () => this.setState((st) => ({ commentOpen: !st.commentOpen })),
+      commentWrap: "position:relative;flex:0 1 " + (cmp ? 300 : 380) + "px;min-width:140px;margin-left:6px;display:flex", commentChipStyle: "flex:1;min-width:0;display:flex;align-items:center;gap:7px;height:28px;padding:0 10px 0 4px;border:1px solid " + (s.commentOpen ? "#c49b50" : "#2f3540") + ";border-radius:999px;background:#1a1d23;cursor:pointer;overflow:hidden",
+      bodyGrid: "min-height:0;display:grid;grid-template-columns:minmax(0,1fr) " + rail + "px",
+      rootDown: (e) => { const t = e.target; if (t.closest("[data-text]") || t.closest("[data-keep]")) return; if (s.commentOpen) this.setState({ commentOpen: false }); this.clearTextSel(); },
+      rootKey: (e) => { const t = e.target, tg = t.tagName; if (tg === "TEXTAREA" || (tg === "INPUT" && t.type !== "range" && t.type !== "checkbox") || t.isContentEditable) return; if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key === "Escape" && s.commentOpen) { this.setState({ commentOpen: false }); return; }
+        const k = e.key.toLowerCase();
+        if (video) { if (k === "j") this.seek(s.ph - 10); else if (k === "l") this.seek(s.ph + 10); else if (k === "k") this.togglePlay(); else if (k === "i") this.mark("in"); else if (k === "o") this.mark("out"); else if (k === "c") { if (this.ready()) this.log(); else this.say("Nothing ready to log yet."); } else return; e.preventDefault(); }
+        else if (k === "q") { e.preventDefault(); this.log(); } },
+      searchPh: video ? "Search transcript" : "Search this page", q: s.q, setQ: (e) => this.setState({ q: e.target.value, mi: 0 }),
+      searchKey: (e) => { if (e.key === "Enter") { e.preventDefault(); goMatch(e.shiftKey ? -1 : 1); } else if (e.key === "Escape") this.setState({ q: "", mi: 0 }); },
+      matchLabel: qn.length ? (M.length ? (s.mi + 1) + " of " + M.length : "None") : "", noMatches: !M.length, navBtn: M.length ? NAV_ON : NAV_OFF, prevMatch: () => goMatch(-1), nextMatch: () => goMatch(1),
+      showImgs: s.showImgs, toggleImgs: () => this.setState((st) => ({ showImgs: !st.showImgs })),
+      kwChips, kwRest: none.length ? "+" + none.length + " no hits" : "", kwRestNames: "No hits here: " + none.join(", "),
+      textAria: (video ? "Transcript" : "Article text") + ". Drag to select whole words. Arrow keys move by word, Shift with arrows selects. Escape clears.",
+      textDown: (e) => this.textDown(e), textKey: (e) => this.textKey(e), textFocus: () => this.setState({ tf: true }), textBlur: () => this.setState({ tf: false }),
+      blocks, chunks,
+      playerStyle: "position:relative;aspect-ratio:16/9;max-height:" + (big ? (cmp ? 104 : 140) : (cmp ? 150 : 200)) + "px;width:100%;justify-self:center;display:grid;place-items:center;border:1px solid #262b33;border-radius:6px;background:#07080a;overflow:hidden;cursor:pointer",
+      hasPlayTag: !!s.playTag, playTag: s.playTag, hasCaption: !!sentNow && (s.playing || s.ph > 14), caption: sentNow ? sentNow.txt : "",
+      togglePlay: () => this.togglePlay(), playGlyph: s.playing ? "❚❚" : "▶", playAria: s.playing ? "Pause" : "Play",
+      elapsed: fmt(s.ph), phNow: Math.round(s.ph), phText: fmt(s.ph) + " of 14:22",
+      scrubDown: (e) => { e.preventDefault(); this._scr = true; e.currentTarget.setPointerCapture && e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.focus(); this.seek(this.scrubTime(e.clientX)); },
+      scrubMove: (e) => { if (this._scr) this.seek(this.scrubTime(e.clientX)); }, scrubUp: () => { this._scr = false; },
+      scrubKey: (e) => { const k = e.key; if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); e.stopPropagation(); this.seek(s.ph + (k === "ArrowRight" ? 5 : -5)); } else if (k === "Home") { e.preventDefault(); this.seek(0); } else if (k === "End") { e.preventDefault(); this.seek(DUR); } },
+      scrubPlayed: "position:absolute;left:0;top:7px;height:4px;border-radius:2px;background:#5b626c;width:" + pct(s.ph) + "%",
+      scrubRange: s.rin != null && s.rout != null && s.rout > s.rin ? "position:absolute;top:5px;height:8px;border-radius:2px;background:rgb(196 155 80 / 55%);left:" + pct(s.rin) + "%;width:" + Math.max(0.4, pct(s.rout) - pct(s.rin)) + "%" : "display:none",
+      hasIn: s.rin != null, hasOut: s.rout != null,
+      scrubIn: "position:absolute;top:2px;width:2px;height:14px;background:#c49b50;left:calc(" + pct(s.rin || 0) + "% - 1px)", scrubOut: "position:absolute;top:2px;width:2px;height:14px;background:#c49b50;left:calc(" + pct(s.rout || 0) + "% - 1px)",
+      scrubKnob: "position:absolute;top:3px;width:12px;height:12px;border-radius:999px;background:#f2efe8;box-shadow:0 0 0 2px #0f1116;left:calc(" + pct(s.ph) + "% - 6px)",
+      markIn: () => this.mark("in"), markOut: () => this.mark("out"), markInStyle: markStyle(s.rin != null), markOutStyle: markStyle(s.rout != null),
+      toggleMute: () => this.setState((st) => ({ muted: !st.muted })), muteAria: s.muted ? "Unmute" : "Mute", volLabel: s.muted || s.vol === 0 ? "Muted" : "Vol", volNum: s.muted ? 0 : s.vol,
+      setVol: (e) => this.setState({ vol: +e.target.value, muted: false }), volStyle: "width:" + (cmp ? 48 : 64) + "px;accent-color:#c49b50;margin:0",
+      showForm, toolHead: video ? "New clip" : "Selected quote", clearDraft: () => { this.clearDraft(); this.say("Draft cleared."); this.textRef.current && this.textRef.current.focus({ preventScroll: true }); },
+      hasExcerpt: video ? valid : !!s.sel,
+      excerptBox: "max-height:" + (video ? (big ? (cmp ? 84 : 150) : (cmp ? 132 : 210)) : (big ? (cmp ? 150 : 220) : (cmp ? 230 : 300))) + "px;overflow:auto;border-radius:3px",
+      selText: exText,
+      selTextStyle: "margin:0;padding-left:10px;border-left:2px solid #c49b50;color:#f2efe8;text-wrap:pretty;font:" + (video ? "400 13.5px/1.55 Inter,sans-serif" : "400 15px/1.55 Georgia,'Times New Roman',serif"),
+      qp: s.qp, qr: s.qr, setQp: (e) => this.setState({ qp: e.target.value }), setQr: (e) => this.setState({ qr: e.target.value }),
+      fields: [field("in", "In"), field("out", "Out")], fieldErr: !!s.ferr, fieldErrText: s.ferr, needsDesc, desc: s.desc, setDesc: (e) => this.setState({ desc: e.target.value, ferr: "" }),
+      previewDraft: () => { if (draftPlaying) { this.pause(); return; } if (valid) this.playFrom(s.rin, s.rout, "draft", "Previewing new clip"); }, previewLabel: draftPlaying ? (big ? "■" : "■ Stop") : (big ? "▶" : "▶ Preview"),
+      notValid: !valid, secBtn: valid ? BTN2 : BTN2_OFF, log: () => this.log(), cantLog, logStyle: cantLog ? LOG_OFF : LOG_ON, logLabel: s.saving ? "Saving…" : video ? "Log clip · C" : "Log quote · Q", logKeys: video ? "C" : "Q",
+      copy: () => this.copy(), copyLabel: big ? "Copy" : "Copy with citation", status: s.status,
+      listHead: (video ? "Logged clips (" : "Logged on this page (") + LOGS.length + ")", orderNote: s.status || s.lastLogged ? "" : "Newest first",
+      logged: sorted.map((l) => { const ids = video ? wordsIn(l.tin, l.tout) : null; const txt = video ? ids.map((i) => (VW[i].gap ? "[no speech]" : VW[i].t)).join(" ") : W.slice(l.a, l.b + 1).map((w) => w.t).join(" ");
+        const speech = video ? ids.some((i) => !VW[i].gap) : true; const shown = video ? (speech ? "\u201C" + txt + "\u201D" : "No speech · " + l.desc) : txt;
+        const who = [l.qp, l.qr].filter(Boolean).join(", "); const isPl = video && s.playing && s.playId === l.id;
+        const a = video ? ids[0] : l.a, b = video ? ids[ids.length - 1] : l.b;
+        const open = () => { this.jump(a, b); if (video) { if (isPl) this.pause(); else this.playFrom(l.tin, l.tout, l.id, l.mine ? "Your clip" : l.by + "\u2019s clip"); } };
+        const longT = shown.length > 200, ex = !!s.open[l.id];
+        return { id: l.id, text: shown, meta: (who ? who + " · " : "") + l.by + " · " + l.date, hasRange: video, range: video ? fmt(l.tin) + " – " + fmt(l.tout) : "", playGlyph: isPl ? "■" : "▶",
+          aria: (video ? "Clip " + fmt(l.tin) + " to " + fmt(l.tout) + ", " : "Quote, ") + "logged by " + l.by + ", " + l.date + ": " + shown.slice(0, 90) + (video ? ". Enter plays it." : ". Enter shows it in the text."),
+          open, key: (e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } },
+          cardStyle: "display:grid;border:1px solid " + (s.listFlash === l.id || isPl ? "#c49b50" : "#262b33") + ";border-radius:8px;background:" + (s.listFlash === l.id ? "#262117" : "#14171c") + ";transition:background-color .8s,border-color .8s",
+          long: longT, expanded: ex ? "true" : "false", toggleLabel: ex ? "Show less" : "Show all", toggle: () => this.setState((st) => ({ open: { ...st.open, [l.id]: !st.open[l.id] } })),
+          textStyle: "margin:0;color:#e7e4dd;text-wrap:pretty;font:" + (video ? "400 13px/1.5 Inter,sans-serif" : "400 13.5px/1.5 Georgia,'Times New Roman',serif") + (longT && !ex ? ";max-height:" + (video ? 78 : 81) + "px;overflow:hidden;-webkit-mask-image:linear-gradient(180deg,#000 70%,transparent)" : ""),
+          swatch: "flex:0 0 14px;height:0;" + (l.mine ? MINE : OTHERS) }; }),
+      pics: Object.keys(ART_FIGS).map((k) => ({ cap: ART_FIGS[k], label: s.pics[k] ? "Saved" : "Save still", save: () => this.setState((st) => ({ pics: { ...st.pics, [k]: true } })) })),
+    };
+  }
+}
+</script>
+</body>
+</html>

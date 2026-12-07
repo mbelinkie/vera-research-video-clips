@@ -1,0 +1,1203 @@
+/* global document, getComputedStyle, Node, window */
+
+// Browser half of the Research design-fidelity gate (RS-DF-01, #249), ported
+// from the Timeline repository's DF-01 gate. Renders each locked design and the
+// real app in the locked Chromium, compares them at three levels (structure and
+// values, pixels, interaction routes) and writes the evidence: images, contact
+// sheets, report.json and summary.md.
+
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { createInterface } from "node:readline";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { arch, platform, release } from "node:os";
+import path from "node:path";
+import { setTimeout, clearTimeout } from "node:timers";
+import { pathToFileURL, URL } from "node:url";
+
+import { chromium } from "@playwright/test";
+
+import {
+  REPOSITORY_ROOT,
+  VIEWPORTS,
+  blockingFailures,
+  captureAppSide,
+  compareRgba,
+  compareStructure,
+  exceptionsFor,
+  loadFidelityInputs,
+  maskRectangles,
+  verifyReferences,
+} from "./visual-fidelity.mjs";
+
+// The PNG codec Playwright itself ships, so the gate adds no dependency.
+const { PNG } = createRequire(import.meta.url)(
+  "playwright-core/lib/utilsBundle",
+);
+
+// A fixed clock, en-US, sRGB, no LCD text, reduced motion, scale 1.
+const FIXED_TIME = new Date("2026-12-04T15:00:00.000Z");
+const SETTLE_CLOCK_MS = 20_000;
+const STEP_CLOCK_MS = 2_000;
+// The design is rendered this many times per viewport, each in a fresh
+// browser context. Every repeat must match the first to the pixel: no retry,
+// no tie-breaker, no tolerance (see Timeline #1245 for why a retry hides a flake).
+export const DESIGN_RENDERS = 3;
+const CONTEXT_OPTIONS = {
+  deviceScaleFactor: 1,
+  colorScheme: "light",
+  locale: "en-US",
+  timezoneId: "America/New_York",
+  reducedMotion: "reduce",
+};
+// Software rendering with whole-tile redraws: with GPU or partial raster the
+// corners of rounded boxes came out a colour level different between renders
+// (Timeline DF-02, #1110).
+export const LAUNCH_ARGS = [
+  "--disable-gpu",
+  "--disable-partial-raster",
+  "--disable-lcd-text",
+  "--force-color-profile=srgb",
+  "--font-render-hinting=none",
+];
+const APP_HOST = "tests/fidelity/fidelity-app-host.ts";
+
+// Computed values compared at level 1. Layout boxes are compared separately.
+const STYLE_PROPERTIES = [
+  "display",
+  "position",
+  "visibility",
+  "opacity",
+  "overflow-x",
+  "overflow-y",
+  "z-index",
+  "color",
+  "background-color",
+  "background-image",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "font-style",
+  "line-height",
+  "letter-spacing",
+  "text-align",
+  "text-decoration-line",
+  "text-transform",
+  "white-space",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
+  "margin-top",
+  "margin-right",
+  "margin-bottom",
+  "margin-left",
+  "border-top-width",
+  "border-right-width",
+  "border-bottom-width",
+  "border-left-width",
+  "border-top-style",
+  "border-right-style",
+  "border-bottom-style",
+  "border-left-style",
+  "border-top-color",
+  "border-right-color",
+  "border-bottom-color",
+  "border-left-color",
+  "border-top-left-radius",
+  "border-top-right-radius",
+  "border-bottom-right-radius",
+  "border-bottom-left-radius",
+  "box-shadow",
+  "outline-style",
+  "outline-width",
+  "outline-color",
+  "cursor",
+  "flex-direction",
+  "flex-wrap",
+  "align-items",
+  "justify-content",
+  "gap",
+  "transform",
+];
+
+function invariant(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function errorLine(error) {
+  return (error instanceof Error ? error.message : String(error)).split(
+    "\n",
+  )[0];
+}
+
+function mimeType(file) {
+  return (
+    {
+      ".css": "text/css; charset=utf-8",
+      ".html": "text/html; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".svg": "image/svg+xml",
+      ".webp": "image/webp",
+    }[path.extname(file).toLowerCase()] || "application/octet-stream"
+  );
+}
+
+/** Serves only the locked design folders, read-only, on loopback. */
+export async function startStaticServer(roots) {
+  const resolvedRoots = roots.map((root) => path.resolve(root));
+  const server = createServer(async (request, response) => {
+    try {
+      const pathname = decodeURIComponent(
+        new URL(request.url, "http://127.0.0.1").pathname,
+      );
+      const requested = path.resolve(REPOSITORY_ROOT, `.${pathname}`);
+      invariant(
+        resolvedRoots.some((root) =>
+          requested.startsWith(`${root}${path.sep}`),
+        ),
+        "path is outside the locked designs",
+      );
+      const info = await stat(requested);
+      invariant(info.isFile(), "requested path is not a file");
+      const body = await readFile(requested);
+      response.writeHead(200, {
+        "Cache-Control": "no-store",
+        "Content-Type": mimeType(requested),
+      });
+      response.end(body);
+    } catch {
+      response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      response.end("Not found\n");
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function repositoryUrl(baseUrl, file) {
+  const relative = path.relative(REPOSITORY_ROOT, path.resolve(file));
+  invariant(
+    relative && !relative.startsWith("..") && !path.isAbsolute(relative),
+    `file is outside the repository: ${file}`,
+  );
+  return `${baseUrl}/${relative.split(path.sep).map(encodeURIComponent).join("/")}`;
+}
+
+/** Start the app host; resolves once it prints its origin and sign-in code. */
+async function startAppHost() {
+  const child = spawn(process.execPath, ["--import", "tsx", APP_HOST], {
+    cwd: REPOSITORY_ROOT,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const stderr = [];
+  child.stderr.on("data", (chunk) => stderr.push(chunk.toString()));
+  const lines = createInterface({ input: child.stdout });
+  const ready = await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(`the app did not start in 120 s:\n${stderr.join("")}`),
+        ),
+      120_000,
+    );
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(
+        new Error(
+          `the app exited (${code}) before it was ready:\n${stderr.join("")}`,
+        ),
+      );
+    });
+    lines.on("line", (line) => {
+      if (!line.startsWith("FIDELITY_APP_READY ")) return;
+      clearTimeout(timer);
+      resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length)));
+    });
+  });
+  child.removeAllListeners("exit");
+  return {
+    ...ready,
+    stop: () =>
+      new Promise((resolve) => {
+        if (child.exitCode !== null) return resolve();
+        child.once("exit", () => resolve());
+        child.stdin.end();
+        setTimeout(() => child.kill("SIGKILL"), 10_000).unref();
+      }),
+  };
+}
+
+/** Designs are served unmodified. React comes from the locked copies; nothing else leaves the machine. */
+async function routeDesignNetwork(context, references, log) {
+  const runtime = new Map();
+  for (const [url, entry] of Object.entries(references.runtime ?? {})) {
+    runtime.set(url, await readFile(path.join(REPOSITORY_ROOT, entry.path)));
+  }
+  await context.route(/^https?:\/\//, async (route) => {
+    const url = route.request().url();
+    const { hostname } = new URL(url);
+    if (hostname === "127.0.0.1") return route.continue();
+    if (runtime.has(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: "text/javascript; charset=utf-8",
+        body: runtime.get(url),
+      });
+    }
+    log.unmapped.add(url);
+    return route.abort("blockedbyclient");
+  });
+}
+
+function watchPage(page, log) {
+  page.on("pageerror", (error) =>
+    log.errors.push(`pageerror: ${error.message}`),
+  );
+  page.on("console", (message) => {
+    if (message.type() === "error")
+      log.errors.push(`console: ${message.text()}`.slice(0, 400));
+  });
+  // A locked design that asks for a file it does not have cannot be trusted
+  // to render the same; list every failed local request.
+  // The one exception: a design template's raw placeholder (src="{{ d.img }}")
+  // is fetched once before the design fills it in. It is the locked file's own
+  // markup, not a missing resource, so it is listed apart and does not fail.
+  page.on("response", (response) => {
+    if (response.status() < 400) return;
+    const url = decodeURIComponent(response.url());
+    if (/\{\{[^{}]*\}\}/.test(url.replace(/[?#].*$/, "")))
+      log.placeholders.add(url.replace(/^https?:\/\/[^/]+/, ""));
+    else log.failed.add(`${response.status()} ${url}`);
+  });
+}
+
+function targetLocator(page, target) {
+  const locator = target.selector
+    ? page.locator(target.selector)
+    : page.getByRole(target.role, { name: target.name, exact: true });
+  return locator.nth(target.nth ?? 0);
+}
+
+async function runStep(page, step, side, viewport) {
+  if (step.viewport && step.viewport !== viewport) return "skipped";
+  const target =
+    side === "design"
+      ? (step.design ?? step.target)
+      : step.app === undefined
+        ? step.target
+        : step.app;
+  if (step.action === "press") {
+    if (target) await targetLocator(page, target).press(step.key);
+    else await page.keyboard.press(step.key);
+    return "done";
+  }
+  if (!target) return "unmapped";
+  const locator = targetLocator(page, target);
+  if (step.action === "click") await locator.click();
+  else if (step.action === "hover") await locator.hover();
+  else if (step.action === "focus") await locator.focus();
+  return "done";
+}
+
+export async function screenshotRegion(page, selector) {
+  const options = { animations: "disabled", caret: "hide", scale: "css" };
+  if (!selector) return page.screenshot(options);
+  // Whole-pixel clip, in page coordinates, so a frame at a half pixel never gains a row.
+  const box = await page
+    .locator(selector)
+    .first()
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + window.scrollX,
+        y: rect.y + window.scrollY,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+  invariant(
+    box.width > 0 && box.height > 0,
+    `region ${selector} has no visible box`,
+  );
+  const clip = {
+    x: Math.round(box.x),
+    y: Math.round(box.y),
+    width: Math.round(box.width),
+    height: Math.round(box.height),
+  };
+  return page.screenshot({ ...options, clip, fullPage: true });
+}
+
+/** Every image on the page has loaded and decoded (a late poster is a flake). */
+async function imagesReady(page) {
+  await page.evaluate(async () => {
+    await Promise.all(
+      [...document.images].map((image) =>
+        image.complete
+          ? image.decode().catch(() => undefined)
+          : new Promise((resolve) => {
+              image.addEventListener("load", resolve, { once: true });
+              image.addEventListener("error", resolve, { once: true });
+            }),
+      ),
+    );
+  });
+}
+
+/**
+ * The page clock is paused. Run it forward so timed toasts and transitions
+ * finish the same way every time, then wait until the region paints the same
+ * twice running.
+ */
+export async function settle(page, selector) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.clock.runFor(SETTLE_CLOCK_MS);
+  await imagesReady(page);
+  let previous = await screenshotRegion(page, selector);
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    await page.waitForTimeout(250);
+    const current = await screenshotRegion(page, selector);
+    if (current.equals(previous))
+      return { stable: true, bytes: current, attempts: attempt + 1 };
+    previous = current;
+  }
+  return { stable: false, bytes: previous, attempts: 40 };
+}
+
+export async function collectStructure(page, selector) {
+  return page.evaluate(
+    ({ selector: rootSelector, properties }) => {
+      const root = rootSelector
+        ? document.querySelector(rootSelector)
+        : document.body;
+      if (!root) return null;
+      const origin = root.getBoundingClientRect();
+      const round = (value) => Math.round(value * 100) / 100;
+      const skipped = new Set([
+        "SCRIPT",
+        "STYLE",
+        "TEMPLATE",
+        "NOSCRIPT",
+        "LINK",
+        "META",
+      ]);
+      const elements = [];
+      const walk = (element, trail) => {
+        if (skipped.has(element.tagName)) return;
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        const aria = {};
+        for (const attribute of element.attributes) {
+          if (attribute.name.startsWith("aria-"))
+            aria[attribute.name] = attribute.value;
+        }
+        const text = [...element.childNodes]
+          .filter((node) => node.nodeType === Node.TEXT_NODE)
+          .map((node) => node.textContent)
+          .join("")
+          .replace(/\s+/g, " ")
+          .trim();
+        elements.push({
+          path: trail,
+          tag: element.tagName.toLowerCase(),
+          role: element.getAttribute("role") ?? "",
+          text,
+          aria,
+          box: {
+            x: round(rect.x - origin.x),
+            y: round(rect.y - origin.y),
+            width: round(rect.width),
+            height: round(rect.height),
+          },
+          // Embedded pictures become fresh blob: URLs on every load; their pixels are compared at level 2.
+          style: Object.fromEntries(
+            properties.map((property) => [
+              property,
+              style.getPropertyValue(property).replace(/blob:[^")]+/g, "blob:"),
+            ]),
+          ),
+        });
+        let index = 0;
+        for (const child of element.children) {
+          walk(child, `${trail}>${child.tagName.toLowerCase()}:${index}`);
+          index += 1;
+        }
+      };
+      walk(root, root.tagName.toLowerCase());
+      return elements;
+    },
+    { selector, properties: STYLE_PROPERTIES },
+  );
+}
+
+async function focusDescriptor(page) {
+  return page.evaluate(() => {
+    const element = document.activeElement;
+    if (!element || element === document.body) return "body";
+    const name =
+      element.getAttribute("aria-label") ??
+      element.textContent?.replace(/\s+/g, " ").trim().slice(0, 60) ??
+      "";
+    return `${element.tagName.toLowerCase()}[role=${element.getAttribute("role") ?? ""}] ${name}`;
+  });
+}
+
+async function ariaSnapshot(page, selector) {
+  const locator = selector
+    ? page.locator(selector).first()
+    : page.locator("body");
+  return locator.ariaSnapshot();
+}
+
+/** Every page starts at the same fixed time. */
+async function installClock(page) {
+  await page.clock.install({ time: FIXED_TIME });
+}
+
+export async function pauseClock(page) {
+  // The page clock keeps running between reading it and pausing it; on a busy
+  // machine more than a second can pass, and pauseAt refuses a time in the past.
+  for (let attempt = 1; ; attempt += 1) {
+    const now = await page.evaluate(() => Date.now());
+    try {
+      await page.clock.pauseAt(now + 1_000);
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !/to the past/.test(String(error?.message)))
+        throw error;
+    }
+  }
+}
+
+/** One side (design or app) in its state: base capture, then each interaction route. */
+async function captureSide(page, region, side, viewport) {
+  const selector =
+    side === "design"
+      ? (region.design.selector ?? null)
+      : (region.app.selector ?? null);
+  await pauseClock(page);
+  const settled = await settle(page, selector);
+  const base = {
+    stable: settled.stable,
+    bytes: settled.bytes,
+    png: PNG.sync.read(settled.bytes),
+    structure: await collectStructure(page, selector),
+  };
+  const routes = [];
+  for (const route of region.routes ?? []) {
+    const steps = [];
+    for (const step of route.steps) {
+      const outcome = await runStep(page, step, side, viewport);
+      if (outcome !== "done") {
+        steps.push({ outcome });
+        if (outcome === "unmapped") break;
+        continue;
+      }
+      const after = await settle(page, selector);
+      steps.push({
+        outcome,
+        stable: after.stable,
+        png: PNG.sync.read(after.bytes),
+        bytes: after.bytes,
+        focus: await focusDescriptor(page),
+        aria: await ariaSnapshot(page, selector),
+      });
+    }
+    routes.push({ name: route.name, steps });
+  }
+  return { base, routes };
+}
+
+/**
+ * Open a design in a fresh context. The clock is paused before the design
+ * loads, so none of its start-up timers fire on the real clock; its own
+ * start-up then gets a fixed 20 s, and every setup step a fixed 2 s.
+ */
+export async function openDesign(
+  browser,
+  server,
+  references,
+  region,
+  viewportName,
+) {
+  const viewport = VIEWPORTS[viewportName];
+  const window = region.design.window ?? {
+    width: viewport.width,
+    height: viewport.height,
+  };
+  const context = await browser.newContext({
+    ...CONTEXT_OPTIONS,
+    viewport: window,
+  });
+  const log = {
+    errors: [],
+    unmapped: new Set(),
+    failed: new Set(),
+    placeholders: new Set(),
+  };
+  await routeDesignNetwork(context, references, log);
+  const page = await context.newPage();
+  watchPage(page, log);
+  await installClock(page);
+  await page.clock.pauseAt(new Date(FIXED_TIME.getTime() + 1_000));
+  const design = references.designs.find(
+    (candidate) => candidate.id === region.reference.design,
+  );
+  const entry = design.entries[region.reference.entry];
+  await page.goto(
+    `${repositoryUrl(server.baseUrl, path.join(REPOSITORY_ROOT, design.source.root, entry))}${region.design.query ?? ""}`,
+    { waitUntil: "load" },
+  );
+  if (region.design.waitFor)
+    await page
+      .locator(region.design.waitFor)
+      .first()
+      .waitFor({ state: "visible", timeout: 30_000 });
+  const steps = region.design.setup ?? [];
+  await pauseClock(page);
+  await page.clock.runFor(SETTLE_CLOCK_MS);
+  for (const step of steps) {
+    await runStep(page, step, "design", viewportName);
+    await page.clock.runFor(STEP_CLOCK_MS);
+  }
+  return { context, page, log };
+}
+
+async function newAppContext(browser, app) {
+  const context = await browser.newContext({
+    ...CONTEXT_OPTIONS,
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+  });
+  const allowed = new URL(app.origin).host;
+  await context.route(/^https?:\/\//, (route) =>
+    new URL(route.request().url()).host === allowed
+      ? route.continue()
+      : route.abort("blockedbyclient"),
+  );
+  // The host's fake identity provider: start a real login transaction, then
+  // complete its callback with the host's sign-in code.
+  const login = await context.request.get(
+    `${app.origin}/cloud-api/auth/login`,
+    { maxRedirects: 0 },
+  );
+  invariant(
+    login.status() === 303,
+    `sign-in did not start (${login.status()})`,
+  );
+  const state = new URL(login.headers().location).searchParams.get("state");
+  const callback = await context.request.get(
+    `${app.origin}/cloud-api/auth/callback?state=${encodeURIComponent(state)}&code=${encodeURIComponent(app.code)}`,
+    { maxRedirects: 0 },
+  );
+  invariant(
+    callback.status() === 303,
+    `sign-in did not complete (${callback.status()})`,
+  );
+  return context;
+}
+
+async function openApp(appContext, app, region, viewportName) {
+  const viewport = VIEWPORTS[viewportName];
+  const page = await appContext.newPage();
+  const log = {
+    errors: [],
+    unmapped: new Set(),
+    failed: new Set(),
+    placeholders: new Set(),
+  };
+  watchPage(page, log);
+  try {
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    await installClock(page);
+    if (region.app.state === "sources") {
+      await page.goto(`${app.origin}/`, { waitUntil: "load" });
+      await page
+        .getByRole("region", { name: "Research sources" })
+        .waitFor({ state: "visible", timeout: 30_000 });
+    } else {
+      throw new Error(
+        `region ${region.id}: unknown app state ${region.app.state}`,
+      );
+    }
+    for (const step of region.app.setup ?? [])
+      await runStep(page, step, "app", viewportName);
+  } catch (error) {
+    await page.close().catch(() => undefined);
+    throw error;
+  }
+  return { page, log };
+}
+
+function blankPng(width, height, color) {
+  const png = new PNG({ width, height });
+  for (let index = 0; index < png.data.length; index += 4)
+    png.data.set([...color, 255], index);
+  return png;
+}
+
+/** Evidence images: a 50/50 overlay and a magenta difference mask. */
+export function evidenceImages(source, candidate) {
+  const width = Math.max(source.width, candidate.width);
+  const height = Math.max(source.height, candidate.height);
+  const overlay = blankPng(width, height, [242, 243, 245]);
+  const diff = blankPng(width, height, [246, 247, 248]);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const outputOffset = (y * width + x) * 4;
+      const inSource = x < source.width && y < source.height;
+      const inCandidate = x < candidate.width && y < candidate.height;
+      if (!inSource || !inCandidate) {
+        const color = inSource ? [222, 57, 57] : [55, 114, 220];
+        overlay.data.set([...color, 255], outputOffset);
+        diff.data.set([...color, 255], outputOffset);
+        continue;
+      }
+      const sourceOffset = (y * source.width + x) * 4;
+      const candidateOffset = (y * candidate.width + x) * 4;
+      let maximumDelta = 0;
+      for (let channel = 0; channel < 3; channel += 1) {
+        const sourceChannel = source.data[sourceOffset + channel];
+        const candidateChannel = candidate.data[candidateOffset + channel];
+        maximumDelta = Math.max(
+          maximumDelta,
+          Math.abs(sourceChannel - candidateChannel),
+        );
+        overlay.data[outputOffset + channel] = Math.round(
+          (sourceChannel + candidateChannel) / 2,
+        );
+      }
+      if (maximumDelta > 0) {
+        const strength = Math.max(72, maximumDelta);
+        diff.data[outputOffset] = 255;
+        diff.data[outputOffset + 1] = 255 - strength;
+        diff.data[outputOffset + 2] = 255 - Math.round(strength / 2);
+      }
+    }
+  }
+  return { overlay, diff };
+}
+
+/** Compare two captures of the same region at all three levels. */
+function compareCaptures(
+  left,
+  right,
+  { rectangles = [], ignoreProperties = [] } = {},
+) {
+  const leftPng = rectangles.length
+    ? maskRectangles(left.base.png, rectangles)
+    : left.base.png;
+  const rightPng = rectangles.length
+    ? maskRectangles(right.base.png, rectangles)
+    : right.base.png;
+  const pixels = compareRgba(leftPng, rightPng);
+  const structure =
+    left.base.structure && right.base.structure
+      ? compareStructure(left.base.structure, right.base.structure, {
+          ignoreProperties,
+        })
+      : {
+          match: false,
+          differenceCount: 1,
+          differences: [
+            {
+              property: "region root",
+              design: Boolean(left.base.structure),
+              app: Boolean(right.base.structure),
+            },
+          ],
+        };
+  const routes = (left.routes ?? []).map((route, index) => {
+    const other = right.routes?.[index];
+    const steps = route.steps.map((step, stepIndex) => {
+      const otherStep = other?.steps[stepIndex];
+      if (step.outcome !== "done" || otherStep?.outcome !== "done") {
+        return {
+          pass: step.outcome === "skipped" && otherStep?.outcome === "skipped",
+          outcome: `${step.outcome} / ${otherStep?.outcome ?? "missing"}`,
+        };
+      }
+      const stepPixels = compareRgba(step.png, otherStep.png);
+      return {
+        pass:
+          stepPixels.pixelIdentical &&
+          step.focus === otherStep.focus &&
+          step.aria === otherStep.aria,
+        changedPixels: stepPixels.changedPixels ?? null,
+        geometryMatch: stepPixels.geometryMatch,
+        focus:
+          step.focus === otherStep.focus
+            ? "same"
+            : { design: step.focus, other: otherStep.focus },
+        aria: step.aria === otherStep.aria ? "same" : "differs",
+      };
+    });
+    return { name: route.name, pass: steps.every((step) => step.pass), steps };
+  });
+  const stable = left.base.stable && right.base.stable;
+  const pass =
+    stable &&
+    pixels.pixelIdentical &&
+    structure.match &&
+    routes.every((route) => route.pass);
+  return {
+    pass,
+    stable,
+    pixels,
+    structure,
+    routes,
+    images: evidenceImages(leftPng, rightPng),
+  };
+}
+
+function summarize(comparison) {
+  if (!comparison.pixels.geometryMatch) {
+    const { source, candidate } = comparison.pixels;
+    return `size ${source.width}×${source.height} vs ${candidate.width}×${candidate.height}`;
+  }
+  const parts = [
+    `${comparison.pixels.changedPixels} px changed (${comparison.pixels.changedPercent}%)`,
+    `${comparison.structure.differenceCount} structure differences`,
+  ];
+  const routeFailures = comparison.routes.filter((route) => !route.pass).length;
+  if (comparison.routes.length)
+    parts.push(`${routeFailures}/${comparison.routes.length} routes differ`);
+  if (!comparison.stable) parts.push("never settled");
+  return parts.join(", ");
+}
+
+async function writePng(file, png) {
+  await writeFile(file, PNG.sync.write(png));
+}
+
+export function htmlEscape(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function contactSheet(viewportName, results) {
+  const sections = results
+    .map((result) => {
+      const folder = encodeURIComponent(result.region);
+      const app = result.app;
+      const appCaption = app?.measured
+        ? htmlEscape(app.summary)
+        : htmlEscape(app?.reason ?? "no app side");
+      const figures = [
+        `<figure><figcaption>Design (${htmlEscape(result.reference)})</figcaption><img src="${folder}/design.png"></figure>`,
+        app?.measured
+          ? `<figure><figcaption>App</figcaption><img src="${folder}/app.png"></figure><figure><figcaption>50/50 overlay</figcaption><img src="${folder}/app-overlay.png"></figure><figure><figcaption>Difference</figcaption><img src="${folder}/app-diff.png"></figure>`
+          : `<figure class="empty"><figcaption>App</figcaption><p>${appCaption}</p></figure>`,
+      ].join("");
+      return `<section><h2>${htmlEscape(result.region)} <small>${htmlEscape(result.kind)} · ${htmlEscape(result.status)} · authority ${htmlEscape(result.authority)}</small></h2><p>Design vs itself: <b class="${result.selfCheck.pass ? "ok" : "bad"}">${htmlEscape(result.selfCheck.summary)}</b>${app?.measured ? ` · Design vs app: <b>${appCaption}</b>` : app?.captureFailed ? ` · Design vs app: <b class="bad">${appCaption}</b>` : ""}</p><div class="grid">${figures}</div></section>`;
+    })
+    .join("\n");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${viewportName} fidelity contact sheet</title><style>body{margin:24px;background:#11151b;color:#eef1f5;font:14px/1.45 Inter,system-ui,sans-serif}h1{font-size:22px}h2{margin:28px 0 2px;font-size:16px}small{font-weight:400;color:#9aa3b0}p{margin:0 0 8px;color:#b7bec9}.ok{color:#7fd69a}.bad{color:#ff8a8a}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}figure{margin:0;padding:10px;background:#202631;border:1px solid #394252;border-radius:6px}figure.empty{grid-column:span 3}figcaption{margin-bottom:7px;font-weight:700}img{display:block;width:100%;height:auto;background:#fff}</style></head><body><h1>Research design fidelity · ${viewportName}</h1><p>Each row: the locked design, the app in the same state, a 50/50 overlay and the difference (magenta marks any changed pixel; red or blue marks a size mismatch). Pending regions report only; locked regions block.</p>${sections}</body></html>`;
+}
+
+async function writeContactSheet(browser, viewportPath, viewportName, results) {
+  const htmlPath = path.join(viewportPath, "contact-sheet.html");
+  await writeFile(htmlPath, contactSheet(viewportName, results));
+  const page = await browser.newPage({
+    viewport: { width: 1800, height: 1200 },
+    deviceScaleFactor: 1,
+  });
+  await page.goto(pathToFileURL(htmlPath).href, { waitUntil: "load" });
+  // A long sheet is past what one screenshot can hold; the HTML sheet is the record then.
+  const height = await page.evaluate(
+    () => document.documentElement.scrollHeight,
+  );
+  if (height <= 16_000) {
+    await page.screenshot({
+      path: path.join(viewportPath, "contact-sheet.png"),
+      fullPage: true,
+      animations: "disabled",
+      caret: "hide",
+      scale: "css",
+    });
+  }
+  await page.close();
+}
+
+function summaryMarkdown(report) {
+  const lines = [
+    `## Research design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
+    "",
+    `References: ${report.references.pass ? `${report.references.checked.length} designs hash-checked against the handoff note` : "**hash drift**"}. ` +
+      `Inter: ${report.font.interAvailable ? "yes" : "**missing**"}. Chromium ${report.environment.chromium} (revision ${report.environment.chromiumRevision}). ` +
+      `Each design rendered ${DESIGN_RENDERS} times per viewport; every repeat must match the first with 0 px.`,
+    "",
+    "| Region | Viewport | Status | Design vs itself | Design vs app |",
+    "| --- | --- | --- | --- | --- |",
+    ...report.results.map(
+      (result) =>
+        `| ${result.region} | ${result.viewport} | ${result.status} | ${result.selfCheck.pass ? result.selfCheck.summary : `**${result.selfCheck.summary}**`} | ${result.app?.measured ? result.app.summary : result.app?.captureFailed ? `**${result.app.reason}**` : (result.app?.reason ?? "n/a")} |`,
+    ),
+    "",
+  ];
+  if (report.failures.length)
+    lines.push(
+      "### Blocking failures",
+      "",
+      ...report.failures.map((failure) => `- ${failure}`),
+      "",
+    );
+  return `${lines.join("\n")}\n`;
+}
+
+export async function environment(browser) {
+  const packageMetadata = JSON.parse(
+    await readFile(
+      createRequire(import.meta.url).resolve("playwright-core/package.json"),
+      "utf8",
+    ),
+  );
+  const revision = /(?:chromium|headless_shell)-(\d+)/.exec(
+    chromium.executablePath(),
+  );
+  return {
+    node: process.versions.node,
+    playwright: packageMetadata.version,
+    chromium: browser.version(),
+    chromiumRevision: revision?.[1] ?? "unavailable",
+    platform: platform(),
+    release: release(),
+    arch: arch(),
+    deviceScaleFactor: 1,
+    colorProfile: "sRGB",
+    lcdText: false,
+    locale: CONTEXT_OPTIONS.locale,
+    timezone: CONTEXT_OPTIONS.timezoneId,
+    reducedMotion: CONTEXT_OPTIONS.reducedMotion,
+    fixedTime: FIXED_TIME.toISOString(),
+  };
+}
+
+export async function fontCheck(browser) {
+  const page = await browser.newPage();
+  await page.setContent('<p style="font-family: Inter">Inter</p>');
+  const result = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return {
+      interAvailable:
+        document.fonts.check("16px Inter") &&
+        document.fonts.check("bold 16px Inter"),
+    };
+  });
+  // fonts.check() is true for any family the browser can fall back from; confirm the width really is Inter's.
+  const widths = await page.evaluate(() => {
+    const measure = (family) => {
+      const span = document.createElement("span");
+      span.style.cssText = `font: 40px ${family}; position: absolute; white-space: nowrap`;
+      span.textContent = "Urban Heat Research 0123456789 Wwmm";
+      document.body.append(span);
+      const width = span.getBoundingClientRect().width;
+      span.remove();
+      return width;
+    };
+    return {
+      inter: measure("Inter, monospace"),
+      fallback: measure("monospace"),
+    };
+  });
+  await page.close();
+  return {
+    interAvailable: result.interAvailable && widths.inter !== widths.fallback,
+    widths,
+  };
+}
+
+export async function runGate({
+  evidencePath,
+  onlyRegions,
+  onlyViewports,
+  skipApp = false,
+}) {
+  const { references, regions, exceptions } = await loadFidelityInputs();
+  const verification = await verifyReferences(references);
+  await rm(evidencePath, { recursive: true, force: true });
+  await mkdir(evidencePath, { recursive: true });
+  const failures = verification.pass
+    ? []
+    : verification.problems.map(
+        (problem) => `reference hash check: ${problem}`,
+      );
+  const selectedRegions = regions.regions.filter(
+    (region) => !onlyRegions || onlyRegions.includes(region.id),
+  );
+  invariant(selectedRegions.length > 0, "no region selected");
+
+  const designRoots = references.designs.map((design) =>
+    path.join(REPOSITORY_ROOT, design.source.root),
+  );
+  const server = await startStaticServer(designRoots);
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  let app;
+  let appContext;
+  const results = [];
+  try {
+    const font = await fontCheck(browser);
+    if (!font.interAvailable)
+      failures.push(
+        "the bundled Inter font is not installed for this browser (see design/fidelity/README.md)",
+      );
+    if (
+      verification.pass &&
+      !skipApp &&
+      selectedRegions.some((region) => region.app !== null)
+    ) {
+      app = await startAppHost();
+      appContext = await newAppContext(browser, app);
+    }
+    const viewportNames = Object.keys(VIEWPORTS).filter(
+      (name) => !onlyViewports || onlyViewports.includes(name),
+    );
+    for (const viewportName of viewportNames) {
+      if (!verification.pass) break;
+      const viewportPath = path.join(evidencePath, viewportName);
+      const viewportResults = [];
+      for (const region of selectedRegions.filter((candidate) =>
+        candidate.viewports.includes(viewportName),
+      )) {
+        viewportResults.push(
+          await runRegion(region, viewportName, viewportPath),
+        );
+      }
+      results.push(...viewportResults);
+      if (viewportResults.length) {
+        await mkdir(viewportPath, { recursive: true });
+        await writeContactSheet(
+          browser,
+          viewportPath,
+          viewportName,
+          viewportResults,
+        );
+      }
+    }
+    failures.push(...blockingFailures(results));
+    const report = {
+      schemaVersion: 1,
+      issue: 249,
+      pass: failures.length === 0,
+      command: "npm run fidelity:gate",
+      environment: await environment(browser),
+      font,
+      designRenders: DESIGN_RENDERS,
+      references: verification,
+      failures,
+      results,
+    };
+    await writeFile(
+      path.join(evidencePath, "report.json"),
+      `${JSON.stringify(report, null, 2)}\n`,
+    );
+    await writeFile(
+      path.join(evidencePath, "summary.md"),
+      summaryMarkdown(report),
+    );
+    process.stdout.write(summaryMarkdown(report));
+    return report.pass ? 0 : 1;
+  } finally {
+    await appContext?.close();
+    await browser.close();
+    await app?.stop();
+    await server.close();
+  }
+
+  /** Render the design DESIGN_RENDERS times, compare each repeat with the first, then measure the app. */
+  async function runRegion(region, viewportName, viewportPath) {
+    const regionPath = path.join(viewportPath, region.id);
+    await mkdir(regionPath, { recursive: true });
+    const renders = [];
+    const designLog = {
+      errors: [],
+      unmapped: new Set(),
+      failed: new Set(),
+      placeholders: new Set(),
+    };
+    let reachError = null;
+    for (let pass = 0; pass < DESIGN_RENDERS && !reachError; pass += 1) {
+      let opened;
+      try {
+        opened = await openDesign(
+          browser,
+          server,
+          references,
+          region,
+          viewportName,
+        );
+        renders.push(
+          await captureSide(opened.page, region, "design", viewportName),
+        );
+      } catch (error) {
+        reachError = `the design could not be rendered: ${errorLine(error)}`;
+      } finally {
+        if (opened) {
+          designLog.errors.push(...opened.log.errors);
+          for (const url of opened.log.unmapped) designLog.unmapped.add(url);
+          for (const failure of opened.log.failed)
+            designLog.failed.add(failure);
+          for (const placeholder of opened.log.placeholders)
+            designLog.placeholders.add(placeholder);
+        }
+        await opened?.context.close().catch(() => undefined);
+      }
+    }
+
+    let selfCheck;
+    if (reachError) selfCheck = { pass: false, summary: reachError };
+    else {
+      const [first, ...repeats] = renders;
+      await writeFile(path.join(regionPath, "design.png"), first.base.bytes);
+      const comparisons = [];
+      for (const [index, repeat] of repeats.entries()) {
+        const self = compareCaptures(first, repeat);
+        await writeFile(
+          path.join(regionPath, `design-repeat-${index + 1}.png`),
+          repeat.base.bytes,
+        );
+        if (!self.pixels.pixelIdentical)
+          await writePng(
+            path.join(regionPath, `self-diff-${index + 1}.png`),
+            self.images.diff,
+          );
+        comparisons.push(self);
+      }
+      const differing = comparisons.filter((self) => !self.pass);
+      const unmapped = [...designLog.unmapped];
+      const failedRequests = [...designLog.failed];
+      const pass =
+        differing.length === 0 &&
+        unmapped.length === 0 &&
+        failedRequests.length === 0;
+      selfCheck = {
+        pass,
+        renders: renders.length,
+        summary: unmapped.length
+          ? `requested unlocked resources: ${unmapped.join(", ")}`
+          : failedRequests.length
+            ? `failed requests: ${failedRequests.join(", ")}`
+            : pass
+              ? `0 px, 0 structure differences in ${renders.length} renders${region.routes?.length ? `, ${region.routes.length} routes identical` : ""}`
+              : `repeat ${comparisons.indexOf(differing[0]) + 1} of ${repeats.length}: ${summarize(differing[0])}`,
+        repeats: comparisons.map((self) => ({
+          pass: self.pass,
+          pixels: self.pixels,
+          structure: {
+            match: self.structure.match,
+            differenceCount: self.structure.differenceCount,
+            differences: self.structure.differences,
+          },
+          routes: self.routes,
+          stable: self.stable,
+        })),
+      };
+    }
+
+    const allowed = exceptionsFor(exceptions, region.id, viewportName);
+    let appResult;
+    if (region.app === null)
+      appResult = { measured: false, reason: "not reachable in the app yet" };
+    else if (!appContext)
+      appResult = {
+        measured: false,
+        reason: skipApp ? "app skipped (--no-app)" : "app not started",
+      };
+    else if (!renders[0]?.base)
+      appResult = {
+        measured: false,
+        reason: "the design side failed, so the app was not measured",
+      };
+    else
+      appResult = await captureAppSide(async () => {
+        let opened;
+        let appCapture;
+        try {
+          opened = await openApp(appContext, app, region, viewportName);
+          appCapture = await captureSide(
+            opened.page,
+            region,
+            "app",
+            viewportName,
+          );
+        } finally {
+          await opened?.page.close().catch(() => undefined);
+        }
+        const comparison = compareCaptures(renders[0], appCapture, allowed);
+        await writeFile(
+          path.join(regionPath, "app.png"),
+          appCapture.base.bytes,
+        );
+        await writePng(
+          path.join(regionPath, "app-overlay.png"),
+          comparison.images.overlay,
+        );
+        await writePng(
+          path.join(regionPath, "app-diff.png"),
+          comparison.images.diff,
+        );
+        return {
+          measured: true,
+          pass: comparison.pass,
+          summary: comparison.pass ? "identical" : summarize(comparison),
+          pixels: comparison.pixels,
+          structure: {
+            match: comparison.structure.match,
+            elements: comparison.structure.elements,
+            differenceCount: comparison.structure.differenceCount,
+            differences: comparison.structure.differences,
+          },
+          routes: comparison.routes,
+          stable: comparison.stable,
+          exceptionsApplied: allowed.ids,
+          log: { errors: opened.log.errors, failed: [...opened.log.failed] },
+        };
+      });
+    const result = {
+      region: region.id,
+      kind: region.kind,
+      status: region.status,
+      authority: region.authority,
+      reference: `${region.reference.design}/${region.reference.entry}`,
+      viewport: viewportName,
+      selfCheck,
+      designLog: {
+        errors: designLog.errors,
+        unmapped: [...designLog.unmapped],
+        failed: [...designLog.failed],
+        templatePlaceholders: [...designLog.placeholders],
+      },
+      app: appResult,
+    };
+    await writeFile(
+      path.join(regionPath, "metrics.json"),
+      `${JSON.stringify(result, null, 2)}\n`,
+    );
+    process.stdout.write(
+      `${viewportName} ${region.id}: self ${selfCheck.summary}; app ${appResult.measured ? appResult.summary : appResult.reason}\n`,
+    );
+    return result;
+  }
+}

@@ -1,0 +1,196 @@
+# Research design fidelity gate (RS-DF-01, #249)
+
+The approved designs are the specification. The rule is **design beats code**.
+This folder holds the hash locks for the accepted Research designs and the
+gate that compares the running Research app against them. It is a port of the
+Timeline gate (`mbelinkie/vera-script-to-timeline`, DF-01) with the same
+formats, the same zero-tolerance comparison and the same evidence.
+
+| File                               | What it is                                                                                                |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `references.json`                  | Every accepted design: who accepted it, the link, its role, and the size and SHA-256 of every file.       |
+| `regions.json`                     | The region map: each region of the app, the one design that owns it, and how to find it on both sides.    |
+| `exceptions.json`                  | Differences the Producer has accepted. Every entry links to the Producer's comment. Empty today.          |
+| `fonts/Inter.ttc`, `fonts/OFL.txt` | Inter 4.001 (the same file the Timeline gate bundles) and its licence. Nothing loads Google Fonts.        |
+| `runtime/react.js`, `react-dom.js` | The React builds the designs load from unpkg, locked by hash and served to the design instead of the CDN. |
+
+The gate is `scripts/visual-fidelity.mjs` (checks, formats, command line) and
+`scripts/visual-fidelity-capture.mjs` (browser capture). The app side is the
+real cloud API and the built web app (`dist/web`) on in-memory PGlite, behind a
+loopback TLS front door, signed in through a fake identity provider, seeded
+with fixed synthetic data: `tests/fidelity/fidelity-app-host.ts` and
+`tests/fidelity/sample-data.ts`. No live AWS, YouTube or user data.
+
+## Locked designs
+
+The designs are committed byte for byte in `docs/design/claude-design/r14/`:
+
+- **`research-r14`**: Research r14 (accepted in
+  https://github.com/mbelinkie/vera-research-video-clips/issues/75#issuecomment-7051072032).
+  Entries: `app` (`Research App r14.dc.html`) and `review`
+  (`VERA Research r14 - Final review.dc.html`).
+- **`research-pages-r5`**: Pages Spotlight r5 (accepted in
+  https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849).
+  Entries: `default` (`Pages Spotlight Research App r5.dc.html`) and
+  `page-workspace` (`Pages Spotlight Page workspace r5.dc.html`). It shares
+  `support.js` and the three assets with r14.
+
+The source of record for every file is the design archive _VERA design
+feedback.zip_ (576,814,228 bytes, SHA-256
+`8c297e7f678397734c225233f8a2e542499356e79a29ebe0c018da04bd20c668`). The
+hashes are listed in `docs/design/claude-design/RESEARCH-R14-HANDOFF.md`.
+
+A locked file is never edited (`.prettierignore` keeps the formatter off it).
+A revision is a new entry with a new id. The check:
+
+- every design file in `references.json` must have a row in the handoff note
+  with the same SHA-256;
+- the bytes on disk must match that size and SHA-256;
+- the locked React runtime and Inter must match theirs.
+
+`npm run fidelity:verify` runs it; add `-- --archive <zip>` to also check the
+archive. It also runs inside `npm test` (`scripts/visual-fidelity.test.mjs`),
+so the required **Check** job fails on one changed byte, a missing file or a
+missing or disagreeing handoff row.
+
+## Scope of authority
+
+**Each region is measured only against the design that owns it.** Every region
+names an `authority` (the accepted design that owns it) and a `reference` (the
+design file the gate renders), which must be the authority itself or a core
+design that carries it unchanged. Both Research designs are feature designs
+and carry nothing. An `overview` region shows a whole window for the contact
+sheet; it spans several parts of the screen, so it can never be locked.
+`validateRegionMap` enforces this and the tests prove it.
+
+Today there are three overview regions, all `pending`:
+
+| Region                            | Design                               | App                         |
+| --------------------------------- | ------------------------------------ | --------------------------- |
+| `research.sources.overview`       | `research-r14` `app`                 | Sources, signed in          |
+| `research.pages.sources-overview` | `research-pages-r5` `default`        | Sources, signed in          |
+| `research.pages.page-workspace`   | `research-pages-r5` `page-workspace` | not in the app yet (`null`) |
+
+## Formats
+
+A region (`regions.json`):
+
+```json
+{
+  "id": "research.sources.overview",
+  "kind": "region | overview",
+  "status": "pending | locked",
+  "authority": "research-r14",
+  "reference": { "design": "research-r14", "entry": "app" },
+  "viewports": ["1280x800", "1024x768"],
+  "design": { "selector": null, "setup": [] },
+  "app": { "state": "sources", "selector": null, "setup": [] },
+  "routes": [
+    {
+      "name": "focus Add source",
+      "steps": [
+        {
+          "action": "focus",
+          "design": { "role": "button", "name": "Add source" },
+          "app": { "role": "button", "name": "Add source" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+`selector: null` means the whole window. `app: null` means the screen is not in
+the app yet; the gate still checks the design against itself. App states are
+named in `scripts/visual-fidelity.mjs` (`APP_STATES`); today only `sources`.
+Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
+are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
+yet; RS-DF-02 adds it.
+
+An exception (`exceptions.json`):
+
+```json
+{
+  "id": "council-hearing-poster",
+  "region": "research.sources.overview",
+  "viewport": "1280x800",
+  "difference": "The YouTube poster picture",
+  "reason": "Real media differs from the design's placeholder",
+  "approval": {
+    "by": "Producer",
+    "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/249#issuecomment-…"
+  },
+  "pixels": { "rectangles": [{ "x": 12, "y": 40, "width": 96, "height": 54 }] },
+  "structure": { "ignoreProperties": ["box.width"] }
+}
+```
+
+There are no tolerances. An exception's rectangles are the only masks.
+
+## The three levels
+
+1. **Structure.** For each element: tag, role, text, `aria-*`, box and a fixed
+   list of computed styles. Any difference is reported with the element path
+   and property.
+2. **Pixels.** An exact RGBA comparison at device scale 1. Zero tolerance.
+3. **Routes.** Each route step runs on both sides; after each step the gate
+   compares pixels, the focused element and the accessibility snapshot.
+
+## Design versus itself
+
+Every capture is deterministic: Playwright and Chromium from this repository's
+lockfile, software rendering with whole-tile redraws (`--disable-gpu
+--disable-partial-raster`), sRGB, no LCD text or hinting, reduced motion, a
+fixed clock paused at 2026-12-04 3:00 pm UTC before the page loads (advanced
+20 s for start-up, then 2 s after every step), images decoded before each
+screenshot, React from the locked copies, and no network beyond 127.0.0.1.
+
+Each design region is rendered **three times**, each in a fresh browser
+context, and every repeat must equal the first: 0 differing pixels, 0
+structure differences, and every route identical. There is no retry and no
+tie-breaker. A Timeline flake (TL #1245, a design that did not render the same
+twice) was answered there with a third render that picks a winner; this gate
+does not do that, so a render that is not exact fails the run.
+
+The r14 design asks for a few image URLs that are still raw template text
+(`{{ d.img }}`, `{{ r.t.img }}`, …) and get 404 from the local server. They are
+the design's own bug, the same on every render, and do not change a pixel; the
+report lists them as `templatePlaceholders`. Any other failed or unmapped
+request fails the self-check.
+
+## What blocks
+
+- A locked design file, the runtime or Inter drifted (also fails `npm test`).
+- Inter is not installed.
+- The design does not render the same three times, or asked for an unlocked
+  resource.
+- A `locked` region does not match its design.
+
+A `pending` region only reports. Today every region is pending, so the gate
+reports the app's differences and blocks nothing in the app. RS-DF-02 and later
+tickets lock regions one by one.
+
+## Running it
+
+CI runs the **Design fidelity** job in the Test workflow on every pull request
+and push to `main`. It is not a required check. Its summary is in the run, and
+the `design-fidelity` artifact holds the contact sheets (`contact-sheet.html`
+and `.png` per viewport), every image, `metrics.json` and `report.json`.
+
+Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
+`~/.local/share/fonts` and run `fc-cache -f`), build the web app, then:
+
+```bash
+npm run build:web
+npm run fidelity:gate -- --region research.sources.overview --viewport 1280x800
+```
+
+`--no-app` checks only the designs. The evidence goes to `out/fidelity`
+(`--evidence <dir>` to change it).
+
+## Known gaps
+
+- Linux system fonts differ from the Mac. Only Inter is fixed, so text in
+  another family can differ between a Mac run and CI.
+- The app has not been rebuilt to the designs yet, so the app-versus-design
+  numbers today are close to 100% different. That is expected.

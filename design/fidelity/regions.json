@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "research.sources.overview",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": null,
+        "setup": []
+      },
+      "app": {
+        "state": "sources",
+        "selector": null
+      }
+    },
+    {
+      "id": "research.pages.sources-overview",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": null,
+        "setup": []
+      },
+      "app": {
+        "state": "sources",
+        "selector": null
+      }
+    },
+    {
+      "id": "research.pages.page-workspace",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": null,
+        "setup": []
+      },
+      "app": null
+    }
+  ]
+}
