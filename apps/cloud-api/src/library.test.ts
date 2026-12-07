@@ -622,9 +622,7 @@ describe("project Library API", () => {
     // Everyone in the project sees it hidden.
     expect(await ids(viewer, "hidden=exclude")).toEqual([kept.id]);
     expect(await ids(viewer, "hidden=only")).toEqual([hidden.id]);
-    expect((await ids(viewer, "")).sort()).toEqual(
-      [kept.id, hidden.id].sort(),
-    );
+    expect((await ids(viewer, "")).sort()).toEqual([kept.id, hidden.id].sort());
     expect(
       (await viewer.read("GET", `${base}/sources/${hidden.id}`)).hidden,
     ).toBe(true);
