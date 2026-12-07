@@ -3308,6 +3308,24 @@ h1 {
   background: #202329;
 }
 
+/* r14 runs Research content edge to edge: the page keeps the design's 8px
+   margin and drops the old card at the sides (Producer, 2026-12-07, RS-DF-03
+   #251). RS-DF-10 (#253) rebuilds the rest of the frame. */
+.shell:has(> .research-project) {
+  padding-inline: 8px;
+}
+
+.research-project {
+  padding-inline: 0;
+  border-inline: 0;
+  border-radius: 0;
+}
+
+.research-project > :not(.research-catalog),
+.research-catalog > :not(.research-source-list) {
+  margin-inline: 20px;
+}
+
 /* The Sources list (r14): rows are lifted from the design (RS-DF-03, #251). */
 .research-source-list {
   min-height: 0;
