@@ -348,6 +348,8 @@ export function ResearchCatalog({
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
+    // A pending focus move (after Undo) never outlives a new view.
+    setFocusTarget("");
     setSelectedItemId("");
   }
 
@@ -505,6 +507,7 @@ export function ResearchCatalog({
               onToggleHidden: () => {
                 setShowHidden(!listingHidden);
                 setFilters((current) => ({ ...current, page: 0 }));
+                setFocusTarget("");
                 setNote("");
                 setUndoSource(undefined);
               },
