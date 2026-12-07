@@ -25,6 +25,13 @@ import { AudioPlayer, audioRoles } from "./audio-player.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
+import { LiftedSourcesList } from "./lifted/sources-list.generated.tsx";
+import {
+  hideNote,
+  kindQuery,
+  liftedSourcesListValues,
+  matchesKind,
+} from "./lifted/sources-list-values.ts";
 import { sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
@@ -164,7 +171,7 @@ export function ResearchCatalog({
   visible = true,
   refresh,
   onOpenSource,
-  toolbar,
+  addMenu,
   localAudio,
   canWrite = false,
   canHide = false,
@@ -176,7 +183,8 @@ export function ResearchCatalog({
   active: boolean;
   visible?: boolean;
   refresh: number;
-  toolbar?: ReactNode;
+  /** The Add menu "+ Add source" opens (Sources). */
+  addMenu?: ReactNode;
   localAudio?: { sourceId: string; file: File } | undefined;
 }) {
   const [filters, setFilters] = useState(emptyFilters);
@@ -193,7 +201,14 @@ export function ResearchCatalog({
   }>(undefined);
   const sources = tab === "sources";
   const [showHidden, setShowHidden] = useState(false);
-  const [actionError, setActionError] = useState("");
+  // The design's note under the list (after Hide, Show in Sources or a
+  // failure) and the source its Undo shows again.
+  const [note, setNote] = useState("");
+  const [undoSource, setUndoSource] = useState<LibrarySource>();
+  const [addOpen, setAddOpen] = useState(false);
+  const [focusTarget, setFocusTarget] = useState("");
+  const viewRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const wide = useWide();
 
   useEffect(() => {
@@ -209,13 +224,45 @@ export function ResearchCatalog({
     return () => window.clearTimeout(timeout);
   }, [query]);
 
+  // How many sources are in Sources and how many are hidden (up to 100 each).
+  const loadCounts = useCallback(
+    async (signal: AbortSignal) => {
+      const count = async (hidden: "only" | "exclude") =>
+        (
+          await listSources(
+            request,
+            projectId,
+            new URLSearchParams({ sort: "recent", hidden, limit: "100" }),
+            signal,
+          )
+        ).length;
+      const [visible, hidden] = await Promise.all([
+        count("exclude"),
+        count("only"),
+      ]);
+      return { visible, hidden };
+    },
+    [projectId, request],
+  );
+  const counts = useResearchRead(
+    loadCounts,
+    active && sources,
+    refresh + retry,
+    true,
+  ).data ?? { visible: 0, hidden: 0 };
+  const hiddenCount = counts.hidden;
+  // Show hidden lists hidden sources only while there are some (the design's showH).
+  const listingHidden = sources && showHidden && hiddenCount > 0;
+  const sk = sources ? filters.kind || "any" : "";
+
   const params = new URLSearchParams({
     limit: String(researchPageSize),
     offset: String(filters.page * researchPageSize),
   });
   if (sources) params.set("sort", "recent");
-  if (sources) params.set("hidden", showHidden ? "only" : "exclude");
-  if (filters.kind) params.set("kind", filters.kind);
+  if (sources) params.set("hidden", listingHidden ? "only" : "exclude");
+  const kind = sources ? kindQuery(sk).kind : filters.kind;
+  if (kind) params.set("kind", kind);
   if (filters.topic) params.set("topic", filters.topic);
   if (filters.query) params.set("q", filters.query);
   if (filters.logger) params.set("logger", filters.logger);
@@ -269,25 +316,6 @@ export function ResearchCatalog({
     refresh + retry,
     true,
   ).data;
-  const loadHiddenCount = useCallback(
-    async (signal: AbortSignal) =>
-      (
-        await listSources(
-          request,
-          projectId,
-          new URLSearchParams({
-            sort: "recent",
-            hidden: "only",
-            limit: "100",
-          }),
-          signal,
-        )
-      ).length,
-    [projectId, request],
-  );
-  const hiddenCount =
-    useResearchRead(loadHiddenCount, active && sources, refresh + retry, true)
-      .data ?? 0;
 
   const [arrivalIds, setArrivalIds] = useState(new Set<string>());
   useEffect(() => {
@@ -324,7 +352,9 @@ export function ResearchCatalog({
   }
 
   const sourceRows = sources
-    ? (data as LibrarySource[] | undefined)
+    ? (data as LibrarySource[] | undefined)?.filter((source) =>
+        matchesKind(source, sk),
+      )
     : undefined;
   const loggedBySource = new Map<string, LibraryItem[]>();
   for (const item of logged ?? [])
@@ -333,18 +363,40 @@ export function ResearchCatalog({
       item,
     ]);
 
-  async function toggleHidden(source: LibrarySource) {
-    setActionError("");
+  // After Hide, Undo takes focus; after Show in Sources, Show hidden does
+  // while sources stay hidden, otherwise "+ Add source" (as the design does).
+  useEffect(() => {
+    if (!focusTarget) return;
+    const target = viewRef.current?.querySelector<HTMLElement>(focusTarget);
+    if (!target) return;
+    target.focus();
+    setFocusTarget("");
+  }, [focusTarget, note, data]);
+
+  async function toggleHidden(source: LibrarySource, undo = false) {
+    const hide = !source.hidden;
     try {
-      await setSourceHidden(request, source, !source.hidden);
+      const saved = await setSourceHidden(request, source, hide);
+      const title = sourceTitle(source);
+      setNote(undo ? "" : hideNote(title, hide));
+      setUndoSource(hide ? saved : undefined);
+      if (undo) setShowHidden(false);
+      setFocusTarget(
+        undo
+          ? `[data-srow="${source.id}"] [data-f="stitle"]`
+          : hide
+            ? '[data-f="undohide"]'
+            : hiddenCount > 1
+              ? '[data-f="showhidden"]'
+              : '[data-f="addsrc"]',
+      );
       setRetry((value) => value + 1);
     } catch (caught) {
-      setActionError(
+      setUndoSource(undefined);
+      setNote(
         researchError(
           caught,
-          source.hidden
-            ? "Could not show the source."
-            : "Could not hide the source.",
+          hide ? "Could not hide the source." : "Could not show the source.",
         ),
       );
     }
@@ -369,23 +421,23 @@ export function ResearchCatalog({
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
-        <label>
-          Kind
-          <select
-            aria-label={sources ? "Source kind" : "Item kind"}
-            value={filters.kind}
-            onChange={(event) => update("kind", event.target.value)}
-          >
-            <option value="">All kinds</option>
-            {Object.entries(sources ? sourceKinds : itemKinds).map(
-              ([kind, label]) => (
+        {!sources && (
+          <label>
+            Kind
+            <select
+              aria-label="Item kind"
+              value={filters.kind}
+              onChange={(event) => update("kind", event.target.value)}
+            >
+              <option value="">All kinds</option>
+              {Object.entries(itemKinds).map(([kind, label]) => (
                 <option key={kind} value={kind}>
                   {label}
                 </option>
-              ),
-            )}
-          </select>
-        </label>
+              ))}
+            </select>
+          </label>
+        )}
         <label>
           Topic
           <select
@@ -414,22 +466,8 @@ export function ResearchCatalog({
             </select>
           </label>
         )}
-        {sources && (hiddenCount > 0 || showHidden) && (
-          <button
-            type="button"
-            aria-pressed={showHidden}
-            onClick={() => {
-              setShowHidden((value) => !value);
-              setFilters((current) => ({ ...current, page: 0 }));
-            }}
-          >
-            {showHidden ? "Back to Sources" : `Show hidden (${hiddenCount})`}
-          </button>
-        )}
-        {toolbar}
       </div>
-      {actionError && <p role="alert">{actionError}</p>}
-      {error && (
+      {!sources && error && (
         <p role="alert">
           {error}{" "}
           <button type="button" onClick={() => setRetry((value) => value + 1)}>
@@ -437,38 +475,104 @@ export function ResearchCatalog({
           </button>
         </p>
       )}
-      {!data && !error && <p role="status">Loading {tab}…</p>}
-      {data?.length === 0 && (
-        <p>No {sources ? "sources" : "logged items"} match this view.</p>
+      {!sources && !data && !error && <p role="status">Loading {tab}…</p>}
+      {!sources && data?.length === 0 && (
+        <p>No logged items match this view.</p>
       )}
-      {sourceRows && (
+      {sources && (
         <div
-          role="list"
-          aria-label="Sources"
-          className={`research-source-list${canHide ? "" : " research-source-list--no-hide"}`}
+          ref={viewRef}
+          className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !addOpen) return;
+            event.preventDefault();
+            setAddOpen(false);
+            setFocusTarget('[data-f="addsrc"]');
+          }}
         >
-          {sourceRows.map((source) => {
-            const row = sourceRowData(
-              source,
-              sourceTitle(source),
-              loggedBySource.get(source.id) ?? [],
-            );
-            const options = {
+          <LiftedSourcesList
+            {...liftedSourcesListValues({
+              sk,
+              shown: sourceRows?.length ?? 0,
+              visible: counts.visible,
+              hidden: hiddenCount,
+              filtered: sk !== "any" || !!filters.query || !!filters.topic,
+              showHidden: listingHidden,
+              note,
+              canUndo: !!undoSource,
               wide,
-              fresh: arrivalIds.has(source.id),
-              hidden: source.hidden === true,
-              onOpen: () => onOpenSource(source.id),
-              onToggleHidden: () => void toggleHidden(source),
-            };
-            return (
-              <LiftedSourceRow
-                key={source.id}
-                r={liftedSourceRowValues(row, options)}
-                sWide={wide}
-                sNarrow={!wide}
-              />
-            );
-          })}
+              onKind: (value) => update("kind", value === "any" ? "" : value),
+              onToggleHidden: () => {
+                setShowHidden(!listingHidden);
+                setFilters((current) => ({ ...current, page: 0 }));
+                setNote("");
+                setUndoSource(undefined);
+              },
+              onAdd: () => setAddOpen((open) => !open),
+              onUndo: () => {
+                if (undoSource) void toggleHidden(undoSource, true);
+              },
+            })}
+            sListRef={listRef}
+            sourceRows={
+              error ? (
+                <div role="listitem" className="research-sources-message">
+                  <p role="alert">
+                    {error}{" "}
+                    <button
+                      type="button"
+                      onClick={() => setRetry((value) => value + 1)}
+                    >
+                      Try again
+                    </button>
+                  </p>
+                </div>
+              ) : !sourceRows ? (
+                <div role="listitem" className="research-sources-message">
+                  <p role="status">Loading sources…</p>
+                </div>
+              ) : sourceRows.length === 0 ? (
+                <div role="listitem" className="research-sources-message">
+                  <p>No sources match this view.</p>
+                </div>
+              ) : (
+                sourceRows.map((source) => {
+                  const row = sourceRowData(
+                    source,
+                    sourceTitle(source),
+                    loggedBySource.get(source.id) ?? [],
+                  );
+                  const options = {
+                    wide,
+                    fresh: arrivalIds.has(source.id),
+                    hidden: source.hidden === true,
+                    onOpen: () => onOpenSource(source.id),
+                    onToggleHidden: () => void toggleHidden(source),
+                  };
+                  return (
+                    <LiftedSourceRow
+                      key={source.id}
+                      r={liftedSourceRowValues(row, options)}
+                      sWide={wide}
+                      sNarrow={!wide}
+                    />
+                  );
+                })
+              )
+            }
+          />
+          <div
+            className="research-add-menu"
+            role="group"
+            aria-label="Add a source"
+            hidden={!addOpen}
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest("button"))
+                setAddOpen(false);
+            }}
+          >
+            {addMenu}
+          </div>
         </div>
       )}
       {itemRows && (

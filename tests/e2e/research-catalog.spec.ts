@@ -865,7 +865,7 @@ test("registers and relinks a local original through the desktop picker bridge",
   );
   await page
     .getByRole("region", { name: "Research sources" })
-    .getByText("+ Add", { exact: true })
+    .getByRole("button", { name: "+ Add source" })
     .click();
   await page.getByRole("button", { name: "File from this Mac" }).click();
   await expect(page.getByText("Relink required on this Mac")).toBeVisible();
