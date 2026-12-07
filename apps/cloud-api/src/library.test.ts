@@ -25,11 +25,12 @@ afterEach(async () => {
   }
 });
 
-function createFixture(database: PGlite) {
+function createFixture(database: PGlite, now?: () => Date) {
   const app = createCloudApi({
     catalog: new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
+      now,
     ),
     authenticate: authenticateDevBearer,
   });
@@ -70,8 +71,8 @@ function createFixture(database: PGlite) {
   };
 }
 
-async function createMigratedFixture() {
-  return createFixture(await createMigratedCloudTestDatabase());
+async function createMigratedFixture(now?: () => Date) {
+  return createFixture(await createMigratedCloudTestDatabase(), now);
 }
 
 type VersionedRecord = { id: string; version: number };
@@ -338,11 +339,10 @@ describe("project Library API", () => {
         )
       ).rows,
     ).toEqual([{ n: historical.length + 2 }]);
-    const newer = await owner.read("POST", `${base}/sources`, {
-      kind: "offline",
-      bibliography: { title: confirmed("Newer source") },
-      details: { subtype: "book" },
-    });
+    // Written as the app wrote them before 0065: today's code reads columns
+    // this older schema does not have yet.
+    const newer = { id: randomUUID() };
+    await addSource(newer.id, "offline", "Newer source");
     await database.query(
       `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
        SELECT $1,$2,$3,'quote',$4,$5,applied_at,applied_at FROM schema_migrations WHERE version='0063_research_source_workspace'`,
@@ -354,11 +354,17 @@ describe("project Library API", () => {
         owner.id,
       ],
     );
-    await owner.read("POST", `${base}/items`, {
-      sourceId: late,
-      kind: "quote",
-      content: { text: "After marker only" },
-    });
+    await database.query(
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
+       VALUES($1,$2,$3,'quote',$4,$5,now(),now())`,
+      [
+        randomUUID(),
+        project.id,
+        late,
+        JSON.stringify({ text: "After marker only" }),
+        owner.id,
+      ],
+    );
     expect(
       (
         await database.query(
@@ -372,7 +378,9 @@ describe("project Library API", () => {
     const snapshot = async () => ({
       sources: (
         await database.query(
-          "SELECT (to_jsonb(s)-'recent_sort_at')::text AS row FROM library_sources s ORDER BY project_id,id",
+          // Columns later migrations add: recent_sort_at (0065) and the hide
+          // pair (0067), which starts empty.
+          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by')::text AS row FROM library_sources s ORDER BY project_id,id",
         )
       ).rows,
       items: (
@@ -413,6 +421,13 @@ describe("project Library API", () => {
     ]);
     await runCloudMigrations(database);
     expect(await snapshot()).toEqual(before);
+    expect(
+      (
+        await database.query(
+          "SELECT count(*)::int AS n FROM library_sources WHERE hidden_at IS NOT NULL OR hidden_by IS NOT NULL",
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
     expect(await owner.read("GET", `${base}/items`)).toEqual(itemsBefore);
     const listIds = async (query: string) =>
       (
@@ -476,6 +491,35 @@ describe("project Library API", () => {
         ).rows,
       ).toEqual([{ correct: true }]);
     }
+    // The API reports the same added date, and null when it is unknown.
+    const listed = new Map(
+      (
+        await owner.read<(VersionedRecord & { addedAt: string | null })[]>(
+          "GET",
+          `${base}/sources?sort=recent`,
+        )
+      ).map((source) => [source.id, source.addedAt]),
+    );
+    for (const [sourceId, date] of dates)
+      expect(listed.get(sourceId)).toBe(
+        date === null ? null : new Date(date).toISOString(),
+      );
+    expect(
+      (
+        await owner.read<{ addedAt: string | null }>(
+          "GET",
+          `${base}/sources/${unknown}`,
+        )
+      ).addedAt,
+    ).toBeNull();
+    expect(
+      (
+        await owner.read<{ addedAt: string | null }>(
+          "GET",
+          `${base}/sources/${old}`,
+        )
+      ).addedAt,
+    ).toBe(new Date("2020-01-01").toISOString());
     expect(
       (
         await database.query(
@@ -555,6 +599,153 @@ describe("project Library API", () => {
         )
       ).rows,
     ).toEqual(ranks);
+  }, 120_000);
+
+  it("dates a video added through project ingest by the catalog clock", async () => {
+    let clock = new Date("2011-03-04T05:06:07.000Z");
+    const { register } = await createMigratedFixture(() => clock);
+    const owner = await register("ingest-clock-owner");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Ingest clock fixture",
+    });
+    const base = `/api/projects/${project.id}`;
+    await owner.read("POST", `${base}/videos`, {
+      youtubeVideoId: "clockVid001",
+      canonicalUrl: "https://www.youtube.com/watch?v=clockVid001",
+      title: "Clock fixture video",
+    });
+    clock = new Date("2011-03-05T05:06:07.000Z");
+    const later = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+    });
+    const listed = await owner.read<
+      { id: string; kind: string; addedAt: string | null }[]
+    >("GET", `${base}/sources?sort=recent`);
+    expect(
+      listed.map(({ id, kind, addedAt }) => [id === later.id, kind, addedAt]),
+    ).toEqual([
+      [true, "offline", "2011-03-05T05:06:07.000Z"],
+      [false, "youtube", "2011-03-04T05:06:07.000Z"],
+    ]);
+  }, 120_000);
+
+  it("lets producers hide a source from the Sources list for the whole project, and show it again", async () => {
+    const { register } = await createMigratedFixture();
+    const owner = await register("hide-owner");
+    const viewer = await register("hide-viewer");
+    const researcher = await register("hide-researcher");
+    const producer = await register("hide-producer");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Hide fixture",
+    });
+    const base = `/api/projects/${project.id}`;
+    await owner.request("POST", `${base}/members`, {
+      userId: viewer.id,
+      role: "viewer",
+    });
+    await owner.request("POST", `${base}/members`, {
+      userId: researcher.id,
+      role: "researcher",
+    });
+    // The product's Producer role is stored as "administrator".
+    await owner.request("POST", `${base}/members`, {
+      userId: producer.id,
+      role: "administrator",
+    });
+    type Shown = VersionedRecord & { hidden: boolean };
+    const kept = await owner.read<Shown>("POST", `${base}/sources`, {
+      kind: "web_page",
+    });
+    const hidden = await owner.read<Shown>("POST", `${base}/sources`, {
+      kind: "offline",
+    });
+    const ids = async (reader: typeof owner, query: string) =>
+      (
+        await reader.read<{ id: string }[]>("GET", `${base}/sources?${query}`)
+      ).map(({ id }) => id);
+    expect(kept.hidden).toBe(false);
+
+    expect(
+      (
+        await viewer.request("PATCH", `${base}/sources/${hidden.id}`, {
+          expectedVersion: hidden.version,
+          hidden: true,
+        })
+      ).statusCode,
+    ).toBe(403);
+    // Researchers edit sources, but hiding one is the Owner's or a Producer's call.
+    expect(
+      (
+        await researcher.request("PATCH", `${base}/sources/${hidden.id}`, {
+          expectedVersion: hidden.version,
+          hidden: true,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect((await ids(researcher, "hidden=exclude")).includes(hidden.id)).toBe(
+      true,
+    );
+    const saved = await owner.read<Shown>(
+      "PATCH",
+      `${base}/sources/${hidden.id}`,
+      {
+        expectedVersion: hidden.version,
+        hidden: true,
+      },
+    );
+    expect(saved).toMatchObject({
+      id: hidden.id,
+      hidden: true,
+      version: hidden.version + 1,
+    });
+    // Everyone in the project sees it hidden.
+    expect(await ids(viewer, "hidden=exclude")).toEqual([kept.id]);
+    expect(await ids(viewer, "hidden=only")).toEqual([hidden.id]);
+    expect((await ids(viewer, "")).sort()).toEqual([kept.id, hidden.id].sort());
+    expect(
+      (await viewer.read<Shown>("GET", `${base}/sources/${hidden.id}`)).hidden,
+    ).toBe(true);
+    // A stale version is refused, as for any source edit.
+    expect(
+      (
+        await owner.request("PATCH", `${base}/sources/${hidden.id}`, {
+          expectedVersion: hidden.version,
+          hidden: false,
+        })
+      ).statusCode,
+    ).toBe(409);
+    // A Producer can show it again, and hide and show sources themself.
+    // The Owner's own successful restore is not asserted here: cut from #298
+    // (review rule 5) and tracked in #303.
+    const shown = await producer.read<Shown>(
+      "PATCH",
+      `${base}/sources/${hidden.id}`,
+      {
+        expectedVersion: saved.version,
+        hidden: false,
+      },
+    );
+    expect(shown.hidden).toBe(false);
+    expect((await ids(owner, "hidden=exclude")).sort()).toEqual(
+      [kept.id, hidden.id].sort(),
+    );
+    expect(await ids(owner, "hidden=only")).toEqual([]);
+    const producerHid = await producer.read<Shown>(
+      "PATCH",
+      `${base}/sources/${kept.id}`,
+      { expectedVersion: kept.version, hidden: true },
+    );
+    expect(producerHid.hidden).toBe(true);
+    expect(await ids(researcher, "hidden=only")).toEqual([kept.id]);
+    expect(
+      (
+        await producer.read<Shown>("PATCH", `${base}/sources/${kept.id}`, {
+          expectedVersion: producerHid.version,
+          hidden: false,
+        })
+      ).hidden,
+    ).toBe(false);
+    expect(await ids(owner, "hidden=only")).toEqual([]);
   }, 120_000);
 
   it("keeps source discussion counts, read receipts and reply rights scoped by actor and source", async () => {

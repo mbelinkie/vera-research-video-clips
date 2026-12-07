@@ -270,11 +270,15 @@ export const UpdateSourceRequestSchema = z
     expectedVersion: VersionSchema,
     bibliography: BibliographyPatchSchema.optional(),
     details: SourceDetailsSchema.optional(),
+    /** Hide the source from the Sources list for the whole team, or show it. */
+    hidden: z.boolean().optional(),
   })
   .refine(
-    ({ bibliography, details }) =>
-      bibliography !== undefined || details !== undefined,
-    "Provide bibliography or details to update.",
+    ({ bibliography, details, hidden }) =>
+      bibliography !== undefined ||
+      details !== undefined ||
+      hidden !== undefined,
+    "Provide bibliography, details or hidden to update.",
   );
 
 export const LibrarySourceSchema = z
@@ -286,6 +290,14 @@ export const LibrarySourceSchema = z
     bibliography: BibliographyReadSchema,
     details: SourceDetailsSchema,
     version: VersionSchema,
+    /**
+     * When the source was added to the project. Null when that is unknown
+     * (an older source with no record of it); never guessed.
+     * Optional so payloads from older servers still parse.
+     */
+    addedAt: TimestampSchema.nullable().optional(),
+    /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
+    hidden: z.boolean().optional(),
   })
   .refine(
     ({ kind, sourceIdentity, providerMediaId }) =>
@@ -619,6 +631,8 @@ export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
   kind: SourceKindSchema.optional(),
   sort: z.literal("recent").optional(),
+  /** Leave hidden sources out, or list only them. Omitted: list both. */
+  hidden: z.enum(["exclude", "only"]).optional(),
 });
 
 export const ItemListQuerySchema = z.strictObject({

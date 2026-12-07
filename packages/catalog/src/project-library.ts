@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
-import { requirePermission } from "@research-video/auth";
+import { AuthorizationError, requirePermission } from "@research-video/auth";
 import {
   AudioAssetManifestSchema,
   AudioSpeechTranscriptSchema,
@@ -313,14 +313,17 @@ async function insertLibrarySource(
   projectId: string,
   id: string,
   actorId: string,
+  now: string,
   input: CreateSourceRequest,
   retry?: ReturnType<typeof createRetry>,
 ) {
+  // The catalog clock, not the database's, dates a new source (as for items).
   const { rows } = await tx.query(
     `INSERT INTO library_sources(
       project_id,id,kind,source_identity,bibliography,details,
-      create_actor_id,create_idempotency_key,create_fingerprint
-    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id`,
+      create_actor_id,create_idempotency_key,create_fingerprint,
+      created_at,recent_sort_at
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) ON CONFLICT DO NOTHING RETURNING id`,
     [
       projectId,
       id,
@@ -331,6 +334,7 @@ async function insertLibrarySource(
       retry ? actorId : null,
       retry?.key ?? null,
       retry?.fingerprint ?? null,
+      now,
     ],
   );
   return rows.length > 0;
@@ -629,7 +633,7 @@ export class ProjectLibrary {
   private write<T>(
     actor: Actor,
     projectId: string,
-    work: (tx: Session) => Promise<T>,
+    work: (tx: Session, role: ProjectRole) => Promise<T>,
   ) {
     return catalogTransaction(this.db, async (tx) => {
       const member = await tx.query<{ role: ProjectRole }>(
@@ -638,8 +642,9 @@ export class ProjectLibrary {
         FOR SHARE OF m`,
         [projectId, actor.userId, actor.externalSubject],
       );
-      requirePermission(member.rows[0]?.role, "write");
-      return work(tx);
+      const role = member.rows[0]?.role;
+      requirePermission(role, "write");
+      return work(tx, role);
     });
   }
   async createSource(
@@ -698,6 +703,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
+          this.now().toISOString(),
           input,
           retry,
         ))
@@ -717,7 +723,17 @@ export class ProjectLibrary {
     id: string,
     input: UpdateSourceRequest,
   ) {
-    return this.write(actor, projectId, async (tx) => {
+    return this.write(actor, projectId, async (tx, role) => {
+      // Hiding takes a source out of everyone's Sources list, so it is the
+      // call of the project's Owner and Producers (stored as "administrator").
+      if (
+        input.hidden !== undefined &&
+        role !== "owner" &&
+        role !== "administrator"
+      )
+        throw new AuthorizationError(
+          "Only the project's Owner or a Producer can hide or show a source.",
+        );
       const newUrl = input.bibliography?.url;
       if (newUrl !== undefined) await lockSourceIdentity(tx, projectId);
       const current = await readLibrarySource(tx, projectId, id);
@@ -771,7 +787,12 @@ export class ProjectLibrary {
       const saved = await tx.query(
         `UPDATE library_sources SET
         bibliography=CASE WHEN $4::jsonb IS NULL THEN bibliography ELSE COALESCE(bibliography,'{}'::jsonb) || $4 END,
-        details=COALESCE($5::jsonb,details),version=version+1
+        details=COALESCE($5::jsonb,details),
+        hidden_at=CASE WHEN $6::boolean IS NULL THEN hidden_at
+          WHEN $6 THEN COALESCE(hidden_at,$7::timestamptz) END,
+        hidden_by=CASE WHEN $6::boolean IS NULL THEN hidden_by
+          WHEN $6 THEN COALESCE(hidden_by,$8::uuid) END,
+        version=version+1
         WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
         [
           projectId,
@@ -779,6 +800,9 @@ export class ProjectLibrary {
           input.expectedVersion,
           input.bibliography ? JSON.stringify(input.bibliography) : null,
           details ? JSON.stringify(details) : null,
+          input.hidden ?? null,
+          this.now().toISOString(),
+          actor.userId,
         ],
       );
       if (!saved.rows.length)
@@ -934,6 +958,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
+          this.now().toISOString(),
           input,
           retry,
         ))
@@ -994,6 +1019,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
+          this.now().toISOString(),
           input,
           retry,
         ))
@@ -1242,6 +1268,7 @@ export class ProjectLibrary {
             projectId,
             sourceId,
             actor.userId,
+            this.now().toISOString(),
             input.source.create,
           ))
         ) {
@@ -1409,6 +1436,7 @@ export class ProjectLibrary {
             projectId,
             sourceId,
             actor.userId,
+            this.now().toISOString(),
             sourceRequest,
             retry,
           ))
