@@ -17,6 +17,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   parseHandoffHashes,
+  stateBookRegions,
   validateExceptions,
   validateRegionMap,
   validateReferences,
@@ -334,4 +335,65 @@ test("paths stay inside the repository", () => {
   for (const bad of ["", "/abs", "../up", "a/../b", "a\\b", "a//b"])
     assert.equal(isSafeRelativePath(bad), false, bad);
   assert.equal(FIDELITY_DIRECTORY, "design/fidelity");
+});
+
+test("the state book expands every design state into one region per viewport", async () => {
+  const { references, regions } = inputs;
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const expanded = stateBookRegions(book, references);
+  const expected = book.states.reduce(
+    (sum, state) => sum + state.viewports.length,
+    0,
+  );
+  assert.equal(expanded.length, expected);
+  // Every r14 jump key in the review page is in the book, at both platforms.
+  const review = await readFile(
+    path.join(
+      REPOSITORY_ROOT,
+      "docs/design/claude-design/r14/VERA Research r14 - Final review.dc.html",
+    ),
+    "utf8",
+  );
+  const jumps = JSON.parse(/JUMPS = (\[.*?\]\]);/s.exec(review)[1]);
+  for (const [key] of jumps)
+    for (const platform of ["desktop", "web"])
+      assert.ok(
+        book.states.some((s) => s.id === `research-r14.${platform}.${key}`),
+        `missing r14 state ${platform}.${key}`,
+      );
+  // The loaded map carries the states, all pending overviews.
+  for (const region of expanded) {
+    assert.equal(region.kind, "overview");
+    assert.equal(region.status, "pending");
+    assert.ok(regions.regions.some((r) => r.id === region.id));
+  }
+  const frame = expanded.find(
+    (r) => r.id === "state.research-r14.web.video.1024x768",
+  );
+  assert.equal(frame.design.selector, "#F1024 > :last-child");
+  assert.equal(frame.design.setup.length, 2);
+
+  const duplicate = clone(book);
+  duplicate.states.push(clone(duplicate.states[0]));
+  assert.throws(() => stateBookRegions(duplicate, references), /duplicate/);
+  const wrongGoverning = clone(book);
+  wrongGoverning.states[0].governing = "research-pages-r5";
+  assert.throws(
+    () => stateBookRegions(wrongGoverning, references),
+    /scope of authority/,
+  );
+  const badApp = clone(book);
+  badApp.states[0].app = "nowhere";
+  assert.throws(() => stateBookRegions(badApp, references), /app must be/);
+  const missingSetup = clone(book);
+  delete missingSetup.states[0].setup["1280x800"];
+  assert.throws(
+    () => stateBookRegions(missingSetup, references),
+    /needs a setup list/,
+  );
 });

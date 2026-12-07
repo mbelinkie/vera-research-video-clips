@@ -10,6 +10,10 @@
       "name": "Paywalled article, Type a quote (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -43,6 +47,10 @@
       "name": "Add, Typed (article) (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -76,6 +84,10 @@
       "name": "Video, Moments (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -109,6 +121,10 @@
       "name": "Council clip, frame vs poster (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -142,6 +158,10 @@
       "name": "Clip, comments, Export (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -175,6 +195,10 @@
       "name": "Still detail (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -208,6 +232,10 @@
       "name": "Playback unavailable (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -241,6 +269,10 @@
       "name": "Sources, Hide (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -274,6 +306,10 @@
       "name": "Library, Hide, Delete (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -307,6 +343,10 @@
       "name": "Library, Stills (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -340,6 +380,10 @@
       "name": "Article capture (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -373,6 +417,10 @@
       "name": "Text pending (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -406,6 +454,10 @@
       "name": "Add, link (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -439,6 +491,10 @@
       "name": "Add, file (Desktop)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -472,6 +528,10 @@
       "name": "Paywalled article, Type a quote (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -517,6 +577,10 @@
       "name": "Add, Typed (article) (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -562,6 +626,10 @@
       "name": "Video, Moments (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -607,6 +675,10 @@
       "name": "Council clip, frame vs poster (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -652,6 +724,10 @@
       "name": "Clip, comments, Export (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -697,6 +773,10 @@
       "name": "Still detail (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -742,6 +822,10 @@
       "name": "Playback unavailable (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -787,6 +871,10 @@
       "name": "Sources, Hide (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -832,6 +920,10 @@
       "name": "Library, Hide, Delete (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -877,6 +969,10 @@
       "name": "Library, Stills (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -922,6 +1018,10 @@
       "name": "Article capture (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -967,6 +1067,10 @@
       "name": "Text pending (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -1012,6 +1116,10 @@
       "name": "Add, link (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
@@ -1057,6 +1165,10 @@
       "name": "Add, file (Web, limited)",
       "governing": "research-r14",
       "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
       "frame": {
         "1280x800": "#F1280 > :last-child",
         "1024x768": "#F1024 > :last-child"
