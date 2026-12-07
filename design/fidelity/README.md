@@ -102,7 +102,9 @@ A region (`regions.json`):
 
 `selector: null` means the whole window. `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
-named in `scripts/visual-fidelity.mjs` (`APP_STATES`); today only `sources`.
+named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
+`source-video` (the sample video source) and `add` (the Add menu, open).
+`APP_STATE_OPENERS` in `scripts/visual-fidelity-capture.mjs` reaches each one.
 Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
 yet; RS-DF-02 adds it.

@@ -613,6 +613,53 @@ async function newAppContext(browser, app) {
   return context;
 }
 
+const APP_WAIT = { state: "visible", timeout: 30_000 };
+
+async function openSources(page, app) {
+  await page.goto(`${app.origin}/`, { waitUntil: "load" });
+  await page
+    .getByRole("region", { name: "Research sources" })
+    .waitFor(APP_WAIT);
+}
+
+/**
+ * How the gate reaches each app state, using the app's own controls on the
+ * host's sample project (tests/fidelity/sample-data.ts). Each opener ends when
+ * the state's content has loaded. The keys must equal APP_STATES.
+ */
+export const APP_STATE_OPENERS = {
+  sources: openSources,
+  library: async (page, app) => {
+    await openSources(page, app);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .getByRole("button", { name: "Library", exact: true })
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library.waitFor(APP_WAIT);
+    await library.locator(".research-rows li").first().waitFor(APP_WAIT);
+  },
+  // The sample project's one video source, "council-hearing".
+  "source-video": async (page, app) => {
+    await openSources(page, app);
+    await page
+      .getByRole("button", { name: /^City council budget hearing/ })
+      .click();
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .getByRole("heading", { level: 2, name: /^City council budget hearing/ })
+      .waitFor(APP_WAIT);
+  },
+  // The Sources toolbar's Add menu, open.
+  add: async (page, app) => {
+    await openSources(page, app);
+    await page.locator("details.research-add > summary").click();
+    await page
+      .getByRole("button", { name: "Web page URL", exact: true })
+      .waitFor(APP_WAIT);
+  },
+};
+
 async function openApp(appContext, app, region, viewportName) {
   const viewport = VIEWPORTS[viewportName];
   const page = await appContext.newPage();
@@ -629,16 +676,12 @@ async function openApp(appContext, app, region, viewportName) {
       height: viewport.height,
     });
     await installClock(page);
-    if (region.app.state === "sources") {
-      await page.goto(`${app.origin}/`, { waitUntil: "load" });
-      await page
-        .getByRole("region", { name: "Research sources" })
-        .waitFor({ state: "visible", timeout: 30_000 });
-    } else {
+    const open = APP_STATE_OPENERS[region.app.state];
+    if (!open)
       throw new Error(
         `region ${region.id}: unknown app state ${region.app.state}`,
       );
-    }
+    await open(page, app);
     for (const step of region.app.setup ?? [])
       await runStep(page, step, "app", viewportName);
   } catch (error) {

@@ -398,7 +398,13 @@ export async function verifyReferences(
 // Region map and exception list
 
 const STEP_ACTIONS = new Set(["click", "hover", "press", "focus"]);
-const APP_STATES = new Set(["sources"]);
+/** App states the gate can open; scripts/visual-fidelity-capture.mjs opens each. */
+export const APP_STATES = new Set([
+  "sources",
+  "library",
+  "source-video",
+  "add",
+]);
 
 function validateTarget(label, target) {
   invariant(
@@ -666,6 +672,107 @@ export function blockingFailures(results) {
   return failures;
 }
 
+/** A value given once for every viewport, or as an object keyed by viewport. */
+function perViewport(value, viewport) {
+  if (value && typeof value === "object" && !Array.isArray(value))
+    return value[viewport];
+  return value;
+}
+
+/**
+ * The reference state book (RS-DF-02, #250): every named design state, reached
+ * with the design's own controls. Each state becomes one pending overview
+ * region per viewport, `state.<id>.<viewport>`, so the gate renders it like
+ * any other region (every render must equal the first) and measures the app
+ * state that reproduces it, if there is one.
+ */
+export function stateBookRegions(book, references) {
+  invariant(book?.schemaVersion === 1, "states.json must have schemaVersion 1");
+  invariant(Array.isArray(book.states), "states.json needs a states list");
+  const designs = new Map(
+    references.designs.map((design) => [design.id, design]),
+  );
+  const ids = new Set();
+  const regions = [];
+  for (const state of book.states) {
+    const label = `state ${state.id}`;
+    invariant(
+      typeof state.id === "string" && /^[a-z0-9][a-z0-9.-]*$/.test(state.id),
+      `bad state id: ${state.id}`,
+    );
+    invariant(!ids.has(state.id), `duplicate state id: ${state.id}`);
+    ids.add(state.id);
+    for (const field of ["screen", "name"])
+      invariant(
+        typeof state[field] === "string" && state[field].length > 0,
+        `${label}: needs a ${field}`,
+      );
+    const design = designs.get(state.design);
+    invariant(design, `${label}: ${state.design} is not an accepted design`);
+    invariant(
+      Object.hasOwn(design.entries, state.entry),
+      `${label}: ${design.id} has no renderable entry ${state.entry}`,
+    );
+    invariant(
+      state.governing === design.id || design.carries.includes(state.governing),
+      `${label}: scope of authority: ${design.id} does not own or carry ${state.governing}`,
+    );
+    invariant(
+      Array.isArray(state.region) &&
+        state.region.length > 0 &&
+        state.region.every((ticket) => /^RS-DF-\d+$/.test(ticket)),
+      `${label}: region must list the RS-DF tickets whose regions it shows`,
+    );
+    invariant(
+      state.app === null || APP_STATES.has(state.app),
+      `${label}: app must be a known state (${[...APP_STATES].join(", ")}) or null`,
+    );
+    invariant(
+      Array.isArray(state.viewports) && state.viewports.length > 0,
+      `${label}: needs viewports`,
+    );
+    for (const viewport of state.viewports) {
+      invariant(
+        Object.hasOwn(VIEWPORTS, viewport),
+        `${label}: unknown viewport ${viewport}`,
+      );
+      const frame = perViewport(state.frame, viewport);
+      invariant(
+        frame === null || typeof frame === "string",
+        `${label} ${viewport}: frame must be a selector, or null for the window`,
+      );
+      const setup = perViewport(state.setup, viewport);
+      invariant(
+        Array.isArray(setup),
+        `${label} ${viewport}: needs a setup list`,
+      );
+      for (const step of setup) validateStep(`${label} ${viewport}`, step);
+      regions.push({
+        id: `state.${state.id}.${viewport}`,
+        kind: "overview",
+        status: "pending",
+        authority: state.governing,
+        reference: { design: design.id, entry: state.entry },
+        viewports: [viewport],
+        design: {
+          selector: frame,
+          setup,
+          ...(state.window ? { window: state.window } : {}),
+        },
+        app: state.app ? { state: state.app, selector: null, setup: [] } : null,
+        routes: [],
+        state: {
+          id: state.id,
+          screen: state.screen,
+          name: state.name,
+          region: state.region,
+        },
+      });
+    }
+  }
+  return regions;
+}
+
 export async function loadJson(file) {
   return JSON.parse(await readFile(file, "utf8"));
 }
@@ -679,6 +786,16 @@ export async function loadFidelityInputs(root = REPOSITORY_ROOT) {
     await loadJson(path.join(directory, "regions.json")),
     references,
   );
+  const stateRegions = stateBookRegions(
+    await loadJson(path.join(directory, "states.json")),
+    references,
+  );
+  // The expanded states go through the same region checks, ids included.
+  validateRegionMap(
+    { schemaVersion: 1, regions: [...regions.regions, ...stateRegions] },
+    references,
+  );
+  regions.regions.push(...stateRegions);
   const exceptions = validateExceptions(
     await loadJson(path.join(directory, "exceptions.json")),
     regions,

@@ -60,7 +60,8 @@ jobs:
     # that no longer matches. Nothing is locked yet.
     name: Design fidelity
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The state book (RS-DF-02, #250) adds 31 states at both sizes.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +85,10 @@ jobs:
         run: npm run build:web
       - name: Compare the app with the designs
         run: npm run fidelity:gate
+      - name: C14-0 state sheet
+        if: ${{ always() }}
+        run: |
+          if [ -f out/fidelity/report.json ]; then node scripts/state-book-sheet.mjs out/fidelity; fi
       - name: Summary
         if: ${{ always() }}
         run: |

@@ -1,0 +1,1257 @@
+{
+  "schemaVersion": 1,
+  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's top bar is governed by shell r1, which supersedes r14 and r5 for the top bar only (Producer, 2026-12-07) and is not locked yet; `app` is the app state that reproduces it, or null while the app has none.",
+  "states": [
+    {
+      "id": "research-r14.desktop.failed",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Paywalled article, Type a quote (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: failed\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: failed\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
+    },
+    {
+      "id": "research-r14.desktop.add-typed",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Add, Typed (article) (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: add-typed\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: add-typed\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-16"]
+    },
+    {
+      "id": "research-r14.desktop.video",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Video, Moments (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: video\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: video\"]"
+            }
+          }
+        ]
+      },
+      "app": "source-video",
+      "region": ["RS-DF-10", "RS-DF-13", "RS-DF-14"]
+    },
+    {
+      "id": "research-r14.desktop.detail-council",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Council clip, frame vs poster (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-council\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-council\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.desktop.detail-clip",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Clip, comments, Export (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-clip\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-clip\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
+    },
+    {
+      "id": "research-r14.desktop.detail-still",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Still detail (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-still\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-still\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.desktop.detail-unavail",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Playback unavailable (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-unavail\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-unavail\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.desktop.sources",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Sources, Hide (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: sources\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: sources\"]"
+            }
+          }
+        ]
+      },
+      "app": "sources",
+      "region": ["RS-DF-10", "RS-DF-11", "RS-DF-20"]
+    },
+    {
+      "id": "research-r14.desktop.library",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Library, Hide, Delete (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: library\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: library\"]"
+            }
+          }
+        ]
+      },
+      "app": "library",
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
+    },
+    {
+      "id": "research-r14.desktop.library-stills",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Library, Stills (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: library-stills\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: library-stills\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.desktop.article",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Article capture (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: article\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: article\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-15"]
+    },
+    {
+      "id": "research-r14.desktop.pending",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Text pending (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: pending\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: pending\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-15"]
+    },
+    {
+      "id": "research-r14.desktop.add",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Add, link (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: add\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: add\"]"
+            }
+          }
+        ]
+      },
+      "app": "add",
+      "region": ["RS-DF-10", "RS-DF-12"]
+    },
+    {
+      "id": "research-r14.desktop.add-file",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Add, file (Desktop)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: add-file\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: add-file\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-21"]
+    },
+    {
+      "id": "research-r14.web.failed",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Paywalled article, Type a quote (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: failed\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: failed\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
+    },
+    {
+      "id": "research-r14.web.add-typed",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Add, Typed (article) (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: add-typed\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: add-typed\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-16"]
+    },
+    {
+      "id": "research-r14.web.video",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Video, Moments (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: video\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: video\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-13", "RS-DF-14"]
+    },
+    {
+      "id": "research-r14.web.detail-council",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Council clip, frame vs poster (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-council\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-council\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.web.detail-clip",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Clip, comments, Export (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-clip\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-clip\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
+    },
+    {
+      "id": "research-r14.web.detail-still",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Still detail (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-still\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-still\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.web.detail-unavail",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Playback unavailable (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: detail-unavail\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: detail-unavail\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.web.sources",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Sources, Hide (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: sources\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: sources\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-11", "RS-DF-20"]
+    },
+    {
+      "id": "research-r14.web.library",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Library, Hide, Delete (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: library\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: library\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
+    },
+    {
+      "id": "research-r14.web.library-stills",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Library, Stills (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: library-stills\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: library-stills\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
+    },
+    {
+      "id": "research-r14.web.article",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Article capture (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: article\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: article\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-15"]
+    },
+    {
+      "id": "research-r14.web.pending",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Text pending (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: pending\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: pending\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-15"]
+    },
+    {
+      "id": "research-r14.web.add",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Add, link (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: add\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: add\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-12"]
+    },
+    {
+      "id": "research-r14.web.add-file",
+      "design": "research-r14",
+      "entry": "review",
+      "screen": "Research App r14 (Capture Frame r13 inside Sources)",
+      "name": "Add, file (Web, limited)",
+      "governing": "research-r14",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": {
+        "1280x800": "#F1280 > :last-child",
+        "1024x768": "#F1024 > :last-child"
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1280 button[title=\"jump: add-file\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 [role=\"radiogroup\"] button:nth-child(2)"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#F1024 button[title=\"jump: add-file\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-21"]
+    },
+    {
+      "id": "research-r5.sources",
+      "design": "research-pages-r5",
+      "entry": "default",
+      "screen": "Research Pages and Spotlight r5",
+      "name": "Research: Sources",
+      "governing": "research-pages-r5",
+      "viewports": ["1280x800", "1024x768"],
+      "frame": null,
+      "setup": [],
+      "app": "sources",
+      "region": ["RS-DF-10", "RS-DF-23"]
+    },
+    {
+      "id": "research-r5.library",
+      "design": "research-pages-r5",
+      "entry": "default",
+      "screen": "Research Pages and Spotlight r5",
+      "name": "Research: Library",
+      "governing": "research-pages-r5",
+      "viewports": ["1280x800", "1024x768"],
+      "frame": null,
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Library 18"
+          }
+        }
+      ],
+      "app": "library",
+      "region": ["RS-DF-10", "RS-DF-23"]
+    },
+    {
+      "id": "research-r5-workspace.default",
+      "design": "research-pages-r5",
+      "entry": "page-workspace",
+      "screen": "Research Pages and Spotlight r5",
+      "name": "Page workspace",
+      "governing": "research-pages-r5",
+      "viewports": ["1280x800", "1024x768"],
+      "frame": null,
+      "setup": [],
+      "app": null,
+      "region": ["RS-DF-23"]
+    }
+  ]
+}

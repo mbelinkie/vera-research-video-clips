@@ -17,6 +17,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   parseHandoffHashes,
+  stateBookRegions,
   validateExceptions,
   validateRegionMap,
   validateReferences,
@@ -225,7 +226,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
   );
 
   const unknownState = clone(regions);
-  unknownState.regions[0].app = { state: "library" };
+  unknownState.regions[0].app = { state: "spotlight" };
   assert.throws(
     () => validateRegionMap(unknownState, references),
     /known state/,
@@ -334,4 +335,130 @@ test("paths stay inside the repository", () => {
   for (const bad of ["", "/abs", "../up", "a/../b", "a\\b", "a//b"])
     assert.equal(isSafeRelativePath(bad), false, bad);
   assert.equal(FIDELITY_DIRECTORY, "design/fidelity");
+});
+
+test("the state book expands every design state into one region per viewport", async () => {
+  const { references, regions } = inputs;
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const expanded = stateBookRegions(book, references);
+  const expected = book.states.reduce(
+    (sum, state) => sum + state.viewports.length,
+    0,
+  );
+  assert.equal(expanded.length, expected);
+  // Every r14 jump key in the review page is in the book, at both platforms.
+  const review = await readFile(
+    path.join(
+      REPOSITORY_ROOT,
+      "docs/design/claude-design/r14/VERA Research r14 - Final review.dc.html",
+    ),
+    "utf8",
+  );
+  const jumps = JSON.parse(/JUMPS = (\[.*?\]\]);/s.exec(review)[1]);
+  for (const [key] of jumps)
+    for (const platform of ["desktop", "web"])
+      assert.ok(
+        book.states.some((s) => s.id === `research-r14.${platform}.${key}`),
+        `missing r14 state ${platform}.${key}`,
+      );
+  // The loaded map carries the states, all pending overviews.
+  for (const region of expanded) {
+    assert.equal(region.kind, "overview");
+    assert.equal(region.status, "pending");
+    assert.ok(regions.regions.some((r) => r.id === region.id));
+  }
+  const frame = expanded.find(
+    (r) => r.id === "state.research-r14.web.video.1024x768",
+  );
+  assert.equal(frame.design.selector, "#F1024 > :last-child");
+  assert.equal(frame.design.setup.length, 2);
+
+  const duplicate = clone(book);
+  duplicate.states.push(clone(duplicate.states[0]));
+  assert.throws(() => stateBookRegions(duplicate, references), /duplicate/);
+  const wrongGoverning = clone(book);
+  wrongGoverning.states[0].governing = "research-pages-r5";
+  assert.throws(
+    () => stateBookRegions(wrongGoverning, references),
+    /scope of authority/,
+  );
+  const badApp = clone(book);
+  badApp.states[0].app = "nowhere";
+  assert.throws(() => stateBookRegions(badApp, references), /app must be/);
+  const noRegion = clone(book);
+  noRegion.states[0].region = [];
+  assert.throws(() => stateBookRegions(noRegion, references), /RS-DF tickets/);
+  // Every RS-DF region ticket with a designed state is covered (RS-DF-18
+  // audio has only a fixture card in r14, so no state reaches it).
+  const covered = new Set(book.states.flatMap((s) => s.region));
+  for (let n = 10; n <= 21; n += 1)
+    if (n !== 18) assert.ok(covered.has(`RS-DF-${n}`), `RS-DF-${n}`);
+  const missingSetup = clone(book);
+  delete missingSetup.states[0].setup["1280x800"];
+  assert.throws(
+    () => stateBookRegions(missingSetup, references),
+    /needs a setup list/,
+  );
+});
+
+test("the C14-0 sheet lists every state with its governing design and difference", async () => {
+  const { stateSheetHtml } = await import("./state-book-sheet.mjs");
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const self = {
+    pass: true,
+    summary: "0 px, 0 structure differences in 3 renders",
+  };
+  const results = book.states.flatMap((state) =>
+    state.viewports.map((viewport) => ({
+      region: `state.${state.id}.${viewport}`,
+      viewport,
+      selfCheck: self,
+      app:
+        state.app === null
+          ? { measured: false, reason: "not reachable in the app yet" }
+          : {
+              measured: true,
+              summary: "12 px changed",
+              pixels: { changedPercent: 1.5 },
+            },
+    })),
+  );
+  const html = stateSheetHtml(book, { results });
+  for (const state of book.states) {
+    assert.ok(html.includes(`id="${state.id}"`), state.id);
+    assert.ok(html.includes(`state.${state.id}.1024x768/design.png`));
+  }
+  assert.ok(html.includes("all stable"));
+  assert.ok(html.includes("1280x800: 1.50%"));
+  assert.ok(html.includes("app-diff.png"));
+  assert.ok(html.includes("shell r1"));
+  results[0].selfCheck = { pass: false, summary: "4 px changed" };
+  assert.ok(stateSheetHtml(book, { results }).includes("1 not stable"));
+});
+
+test("every app state has an opener, and every opener a state", async () => {
+  const { APP_STATES } = await import("./visual-fidelity.mjs");
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  assert.deepEqual(
+    Object.keys(APP_STATE_OPENERS).sort(),
+    [...APP_STATES].sort(),
+  );
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const used = new Set(book.states.map((state) => state.app).filter(Boolean));
+  assert.deepEqual([...used].sort(), [...APP_STATES].sort());
 });
