@@ -405,3 +405,43 @@ test("the state book expands every design state into one region per viewport", a
     /needs a setup list/,
   );
 });
+
+test("the C14-0 sheet lists every state with its governing design and difference", async () => {
+  const { stateSheetHtml } = await import("./state-book-sheet.mjs");
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const self = {
+    pass: true,
+    summary: "0 px, 0 structure differences in 3 renders",
+  };
+  const results = book.states.flatMap((state) =>
+    state.viewports.map((viewport) => ({
+      region: `state.${state.id}.${viewport}`,
+      viewport,
+      selfCheck: self,
+      app:
+        state.app === null
+          ? { measured: false, reason: "not reachable in the app yet" }
+          : {
+              measured: true,
+              summary: "12 px changed",
+              pixels: { changedPercent: 1.5 },
+            },
+    })),
+  );
+  const html = stateSheetHtml(book, { results });
+  for (const state of book.states) {
+    assert.ok(html.includes(`id="${state.id}"`), state.id);
+    assert.ok(html.includes(`state.${state.id}.1024x768/design.png`));
+  }
+  assert.ok(html.includes("all stable"));
+  assert.ok(html.includes("1280x800: 1.50%"));
+  assert.ok(html.includes("app-diff.png"));
+  assert.ok(html.includes("shell r1"));
+  results[0].selfCheck = { pass: false, summary: "4 px changed" };
+  assert.ok(stateSheetHtml(book, { results }).includes("1 not stable"));
+});

@@ -85,6 +85,10 @@ jobs:
         run: npm run build:web
       - name: Compare the app with the designs
         run: npm run fidelity:gate
+      - name: C14-0 state sheet
+        if: ${{ always() }}
+        run: |
+          if [ -f out/fidelity/report.json ]; then node scripts/state-book-sheet.mjs out/fidelity; fi
       - name: Summary
         if: ${{ always() }}
         run: |
