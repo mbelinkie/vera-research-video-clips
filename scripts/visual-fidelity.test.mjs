@@ -226,7 +226,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
   );
 
   const unknownState = clone(regions);
-  unknownState.regions[0].app = { state: "library" };
+  unknownState.regions[0].app = { state: "spotlight" };
   assert.throws(
     () => validateRegionMap(unknownState, references),
     /known state/,
@@ -444,4 +444,21 @@ test("the C14-0 sheet lists every state with its governing design and difference
   assert.ok(html.includes("shell r1"));
   results[0].selfCheck = { pass: false, summary: "4 px changed" };
   assert.ok(stateSheetHtml(book, { results }).includes("1 not stable"));
+});
+
+test("every app state has an opener, and every opener a state", async () => {
+  const { APP_STATES } = await import("./visual-fidelity.mjs");
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  assert.deepEqual(
+    Object.keys(APP_STATE_OPENERS).sort(),
+    [...APP_STATES].sort(),
+  );
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const used = new Set(book.states.map((state) => state.app).filter(Boolean));
+  assert.deepEqual([...used].sort(), [...APP_STATES].sort());
 });

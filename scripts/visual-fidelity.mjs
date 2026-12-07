@@ -398,7 +398,13 @@ export async function verifyReferences(
 // Region map and exception list
 
 const STEP_ACTIONS = new Set(["click", "hover", "press", "focus"]);
-const APP_STATES = new Set(["sources"]);
+/** App states the gate can open; scripts/visual-fidelity-capture.mjs opens each. */
+export const APP_STATES = new Set([
+  "sources",
+  "library",
+  "source-video",
+  "add",
+]);
 
 function validateTarget(label, target) {
   invariant(
