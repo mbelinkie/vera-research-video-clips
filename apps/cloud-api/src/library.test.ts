@@ -377,7 +377,9 @@ describe("project Library API", () => {
     const snapshot = async () => ({
       sources: (
         await database.query(
-          "SELECT (to_jsonb(s)-'recent_sort_at')::text AS row FROM library_sources s ORDER BY project_id,id",
+          // Columns later migrations add: recent_sort_at (0065) and the hide
+          // pair (0067), which starts empty.
+          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by')::text AS row FROM library_sources s ORDER BY project_id,id",
         )
       ).rows,
       items: (
@@ -418,6 +420,13 @@ describe("project Library API", () => {
     ]);
     await runCloudMigrations(database);
     expect(await snapshot()).toEqual(before);
+    expect(
+      (
+        await database.query(
+          "SELECT count(*)::int AS n FROM library_sources WHERE hidden_at IS NOT NULL OR hidden_by IS NOT NULL",
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
     expect(await owner.read("GET", `${base}/items`)).toEqual(itemsBefore);
     const listIds = async (query: string) =>
       (
