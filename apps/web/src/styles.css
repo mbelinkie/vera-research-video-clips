@@ -3312,7 +3312,9 @@ h1 {
 .research-source-list {
   min-height: 0;
   overflow: auto;
-  /* The r14 page's text colour and font, which its rows inherit. */
+  /* The r14 app frame's background, text colour and font, which the rows
+     show through and inherit. */
+  background: #0f1116;
   color: #e7e4dd;
   font-family: Inter, system-ui, sans-serif;
 }
