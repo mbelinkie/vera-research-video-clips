@@ -42,7 +42,10 @@ import {
   setupSteps,
   type Snapshot,
 } from "../../scripts/producer-controls/model.ts";
-import { launcherRepoPath } from "../../scripts/producer-controls/launcher.ts";
+import {
+  launcherRepoPath,
+  stopRunningControls,
+} from "../../scripts/producer-controls/launcher.ts";
 import {
   launcherScript,
   startControls,
@@ -589,6 +592,42 @@ describe("local-only server", () => {
     expect(launcherRepoPath('open location "http://127.0.0.1:1/"')).toBe(
       undefined,
     );
+  });
+
+  it("reinstalling stops a Producer Controls server left running from an old copy", async () => {
+    const calls: string[][] = [];
+    const killed: number[] = [];
+    const stopped = await stopRunningControls(43115, {
+      exec: async (file, args) => {
+        calls.push([file, ...args]);
+        if (file === "/usr/sbin/lsof") return "4242\n777\n";
+        return args.includes("4242")
+          ? "/usr/local/bin/node --import tsx scripts/producer-controls/server.ts --no-open\n"
+          : "/usr/bin/some-other-app\n";
+      },
+      kill: (pid) => killed.push(pid),
+    });
+    expect(calls[0]).toEqual([
+      "/usr/sbin/lsof",
+      "-nP",
+      "-iTCP:43115",
+      "-sTCP:LISTEN",
+      "-t",
+    ]);
+    expect(killed).toEqual([4242]);
+    expect(stopped).toEqual([4242]);
+  });
+
+  it("reinstalling leaves the port alone when nothing is listening", async () => {
+    const killed: number[] = [];
+    const stopped = await stopRunningControls(43115, {
+      exec: async () => {
+        throw new Error("lsof exits 1 when nothing listens");
+      },
+      kill: (pid) => killed.push(pid),
+    });
+    expect(stopped).toEqual([]);
+    expect(killed).toEqual([]);
   });
 });
 

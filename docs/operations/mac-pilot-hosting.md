@@ -104,7 +104,8 @@ npm run controls -- install-app
 ```
 
 The app otherwise keeps running its old worktree, whose **Install services**
-button would point all four LaunchAgents back at that old code.
+button would point all four LaunchAgents back at that old code. The reinstall
+also stops a Producer Controls panel still running from the old copy.
 
 The updater fetches the current `origin/main` commit and builds its website in
 `$PILOT_HOME/releases/<commit-prefix>-<suffix>`. Once that succeeds, it stops

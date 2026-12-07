@@ -32,7 +32,11 @@ import {
   STAGES,
 } from "./acceptance.ts";
 import { DemoProvider, SCENARIOS, type ScenarioId } from "./demo.ts";
-import { launcherAppPath, launcherScript } from "./launcher.ts";
+import {
+  launcherAppPath,
+  launcherScript,
+  stopRunningControls,
+} from "./launcher.ts";
 import {
   LiveProvider,
   repoRoot,
@@ -348,6 +352,11 @@ async function installApp(port: number) {
   });
   await rm(target, { recursive: true, force: true });
   await run("/usr/bin/osacompile", ["-o", target, "-e", script]);
+  const stopped = await stopRunningControls(port);
+  if (stopped.length)
+    process.stdout.write(
+      "Stopped the Producer Controls that was already running, so the next launch uses this copy.\n",
+    );
   process.stdout.write(
     `Installed ${target}.\nOpen it from Applications (or drag it to the Dock). Producer Controls runs on this Mac only.\n`,
   );

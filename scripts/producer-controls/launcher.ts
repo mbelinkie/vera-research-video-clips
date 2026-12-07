@@ -82,3 +82,32 @@ export async function readLauncherRepoPath(
     return undefined;
   }
 }
+
+// A launcher detaches its server, so reinstalling the app alone leaves an
+// older copy's server answering on the port, and the new launcher would
+// just open it (#295). Stop only a listener that is Producer Controls.
+export async function stopRunningControls(
+  port: number,
+  deps: {
+    exec: (file: string, args: string[]) => Promise<string>;
+    kill: (pid: number) => void;
+  } = {
+    exec: async (file, args) =>
+      (await run(file, args, { timeout: 5_000, maxBuffer: 64 * 1024 })).stdout,
+    kill: (pid) => process.kill(pid, "SIGTERM"),
+  },
+): Promise<number[]> {
+  const listeners = await deps
+    .exec("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"])
+    .catch(() => "");
+  const stopped: number[] = [];
+  for (const pid of listeners.split(/\s+/u).filter((p) => /^\d+$/u.test(p))) {
+    const command = await deps
+      .exec("/bin/ps", ["-o", "command=", "-p", pid])
+      .catch(() => "");
+    if (!command.includes("scripts/producer-controls/server.ts")) continue;
+    deps.kill(Number(pid));
+    stopped.push(Number(pid));
+  }
+  return stopped;
+}
