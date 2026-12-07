@@ -69,6 +69,12 @@ source). It is lifted from the design by `scripts/design-lift.mjs`; the
 method decision is RS-DF-03 (#251). A locked region fails the gate on any
 different pixel or structure difference.
 
+`research.library.row` (r14 `app`, the book quote Q-0011 "A street tree is
+the cheapest air conditioner…"; in the app, the same quote in Library) is
+lifted too (RS-DF-19, #262) and stays `pending`: the catalog has no short item
+codes ("Q-0011") yet, and the row's sub-pixel page offset differs until the
+frame above it matches the design. Both are listed for the Producer in #262.
+
 There are also three overview regions, all `pending`:
 
 | Region                            | Design                               | App                         |
@@ -83,8 +89,8 @@ Regions are lifted, not retyped. `npm run design:lift` turns each region in
 `design/lift.json` into `apps/web/src/lifted/<id>.generated.{tsx,css}` (and
 `<id>-code.generated.ts` for copied value code); `npm test` fails when one is
 stale or hand edited. Lifted today: the Sources row (`sources-row`), the
-whole r14 app frame (`research-app`, with the Sources rows as a slot) and
-Capture Frame r13 (`capture-frame`).
+whole r14 app frame (`research-app`, with the Sources rows as a slot),
+Capture Frame r13 (`capture-frame`) and the Library row (`library-row`).
 
 A region names its `design` and locked `file`, the unique `start` text of its
 first tag (`<x-dc>` for a whole file) and its `component`. Optional:

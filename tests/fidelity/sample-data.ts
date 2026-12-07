@@ -111,6 +111,8 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
 
 export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
   source: string;
+  /** The design's logged time, when a region shows it. */
+  loggedAt?: string;
 })[] = [
   {
     source: "shade-came-back",
@@ -123,11 +125,14 @@ export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
     topics: ["Canopy"],
     notes: "",
   },
+  // r14's Q-0011, the Library row region (RS-DF-19, #262).
   {
     source: "civic-history",
+    loggedAt: "2026-11-13T19:00:00.000Z",
     kind: "quote",
     content: {
-      text: "Shade was once treated as a public utility, planned like water.",
+      text: "A street tree is the cheapest air conditioner a city will ever buy, and the slowest to install.",
+      location: "p. 88",
     },
     topics: ["Canopy"],
     notes: "",
@@ -157,14 +162,16 @@ export async function seedSampleProject(
     ids.set(key, created.id);
   }
   pinClock(null);
-  for (const { source, ...item } of SAMPLE_ITEMS) {
+  for (const { source, loggedAt, ...item } of SAMPLE_ITEMS) {
     const sourceId = ids.get(source);
     if (!sourceId)
       throw new Error(`sample item names unknown source ${source}`);
+    pinClock(loggedAt ?? null);
     await catalog.library.createItem(actor, project.id, {
       ...item,
       sourceId,
     } as CreateItemRequest);
   }
+  pinClock(null);
   return project;
 }

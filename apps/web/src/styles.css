@@ -3688,3 +3688,17 @@ h1 {
 .transcript-list-wrap .cue-time {
   white-space: nowrap;
 }
+
+/* The Library list (r14): rows are lifted from the design (RS-DF-19, #262).
+   Like the Sources list it runs edge to edge in the r14 frame's colours. */
+.research-catalog > .research-library-body {
+  margin-inline: 0;
+}
+
+.research-library-list {
+  min-height: 0;
+  overflow: auto;
+  background: #0f1116;
+  color: #e7e4dd;
+  font-family: Inter, system-ui, sans-serif;
+}
