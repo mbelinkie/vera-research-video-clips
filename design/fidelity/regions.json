@@ -54,6 +54,40 @@
         "setup": []
       },
       "app": null
+    },
+    {
+      "id": "research.sources.row",
+      "kind": "region",
+      "status": "locked",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+      },
+      "app": {
+        "state": "sources",
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "o",
+            "app": {
+              "role": "combobox",
+              "name": "Source kind"
+            }
+          },
+          {
+            "action": "focus",
+            "app": {
+              "selector": "nav[aria-label=\"Research\"] button"
+            }
+          }
+        ]
+      }
     }
   ]
 }

@@ -1394,9 +1394,9 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   const { sources, sourceQueries } = await research(page);
   const catalog = page.getByRole("region", { name: "Research sources" });
   await expect(
-    catalog.getByRole("button", { name: "A fixture article" }),
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
   ).toBeVisible();
-  await expect(catalog.locator("[data-research-source]")).toHaveText(
+  await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
     sources.slice(0, 30).map((source) => source.bibliography.title!.value),
   );
   expect(sourceQueries.length).toBeGreaterThan(0);
@@ -1406,32 +1406,32 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   for (let index = 0; index < 3; index += 1) {
     await catalog.getByRole("button", { name: "Next" }).click();
     // Wait for the requested page, rather than clicking through a pending read.
-    await expect(catalog.locator("[data-research-source]")).toHaveText(
+    await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
       sources
         .slice((index + 1) * 30, (index + 2) * 30)
         .map((source) => source.bibliography.title!.value),
     );
   }
   await expect(
-    catalog.getByRole("button", { name: "More source 100" }),
+    catalog.getByRole("button", { name: "More source 100", exact: true }),
   ).toBeVisible();
   await catalog.getByLabel("Topic").selectOption("Evidence");
   await expect(
-    catalog.getByRole("button", { name: "A fixture video" }),
+    catalog.getByRole("button", { name: "A fixture video", exact: true }),
   ).toBeVisible();
   await expect(
-    catalog.getByRole("button", { name: "A fixture article" }),
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
   ).toHaveCount(0);
   await catalog.getByLabel("Topic").selectOption("");
   await expect(
-    catalog.getByRole("button", { name: "A fixture article" }),
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
   ).toBeVisible();
   sources.unshift({
     ...sources.find((source) => source.id === articleId)!,
     id: id(900),
     bibliography: { title: confirmed("Extension arrival") },
   });
-  await expect(catalog.locator("[data-research-source]").first()).toHaveText(
+  await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
     "Extension arrival",
     { timeout: 8_000 },
   );
@@ -1441,7 +1441,8 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   const arrival = catalog
     .getByRole("listitem")
     .filter({ hasText: "Extension arrival" });
-  await expect(arrival.getByText("New", { exact: true })).toBeVisible({
+  // A new arrival is dated "today" and tinted, as in the r14 design.
+  await expect(arrival.getByText("today", { exact: true })).toBeVisible({
     timeout: 8_000,
   });
 });
@@ -1586,15 +1587,18 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await expect(topics).toHaveCount(0);
 });
 
-test("shows the same read counts on sources and workspaces and retains the article reply draft", async ({
+test("shows read counts in the source workspace and retains the article reply draft", async ({
   page,
 }) => {
   const { replies } = await research(page);
   const article = page
     .getByRole("listitem")
     .filter({ hasText: "A fixture article" });
-  await expect(article.getByText("Comments · 2 · 1 new")).toBeVisible();
-  await article.getByRole("button").click();
+  // The r14 Sources row shows no comment count (Producer, 2026-12-07, #251).
+  await expect(article.getByText(/^Comments/)).toHaveCount(0);
+  await article
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
   const control = page.getByRole("button", {
     name: "Comments · 2 · 1 new",
     exact: true,
@@ -1657,9 +1661,9 @@ test("shows the same read counts on sources and workspaces and retains the artic
     .fill("Another unsent article reply");
   await dialog.getByRole("button", { name: "Close comments" }).click();
   await page.getByRole("button", { name: "Back to Sources" }).click();
-  await expect(
-    article.getByText("Comments · 3", { exact: true }),
-  ).toBeVisible();
+  // The r14 Sources row shows no comment count (Producer, 2026-12-07, #251).
+  await expect(article).toBeVisible();
+  await expect(article.getByText(/^Comments/)).toHaveCount(0);
   await page
     .getByRole("button", { name: "A fixture video", exact: true })
     .click();
@@ -1687,7 +1691,9 @@ test("dismisses source comments on read failure and retries without losing unrea
   const article = page
     .getByRole("listitem")
     .filter({ hasText: "A fixture article" });
-  await article.getByRole("button").click();
+  await article
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
   const control = page.getByRole("button", {
     name: "Comments · 2 · 1 new",
     exact: true,
@@ -1719,14 +1725,14 @@ test("dismisses source comments on read failure and retries without losing unrea
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(markReadRequests).toEqual([articleId, articleId, articleId]);
   await page.getByRole("button", { name: "Back to Sources" }).click();
+  // The r14 Sources row shows no comment count (Producer, 2026-12-07, #251),
+  // so check the other source kept its unread count in its own workspace.
+  await expect(article.getByText(/^Comments/)).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "A fixture video", exact: true })
+    .click();
   await expect(
-    article.getByText("Comments · 2", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page
-      .getByRole("listitem")
-      .filter({ hasText: "A fixture video" })
-      .getByText("Comments · 2 · 1 new"),
+    page.getByRole("button", { name: "Comments · 2 · 1 new", exact: true }),
   ).toBeVisible();
 });
 

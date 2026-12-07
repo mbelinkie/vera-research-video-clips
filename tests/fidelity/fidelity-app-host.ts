@@ -35,10 +35,15 @@ if (!existsSync(join(webRoot, "index.html")))
   throw new Error("dist/web is missing: run `npm run build:web` first.");
 
 // Records get times from a clock that starts at the gate's fixed time and moves
-// one minute per read, so seeded rows always sort the same way.
+// one minute per read, so seeded rows always sort the same way. The seed pins
+// it to each sample source's design time while it adds that source.
 const FIXED_TIME = Date.parse("2026-12-04T15:00:00.000Z");
 let tick = 0;
-const catalogNow = () => new Date(FIXED_TIME + 60_000 * tick++);
+let pinned: number | null = null;
+const catalogNow = () => new Date(pinned ?? FIXED_TIME + 60_000 * tick++);
+const pinClock = (time: string | null) => {
+  pinned = time === null ? null : Date.parse(time);
+};
 
 const temp = mkdtempSync(join(tmpdir(), "vera-fidelity-host-"));
 execFileSync(
@@ -118,10 +123,11 @@ const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
   email,
   observedAt: new Date(FIXED_TIME),
 });
-await seedSampleProject(catalog, {
-  userId: user.id,
-  externalSubject: user.externalSubject,
-});
+await seedSampleProject(
+  catalog,
+  { userId: user.id, externalSubject: user.externalSubject },
+  pinClock,
+);
 
 const auth = createBrowserAuth({
   publicOrigin,

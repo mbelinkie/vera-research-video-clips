@@ -323,6 +323,14 @@ export async function screenshotRegion(page, selector) {
     .locator(selector)
     .first()
     .evaluate((element) => {
+      // Paint the region on its own compositing layer, on both sides. Without
+      // it, Chromium can anti-alias a rounded corner differently depending on
+      // where on the page the region sits (RS-DF-03, #251: the Sources row's
+      // Hide corners differed by one level wherever the app row was not at
+      // the design's exact page offset). Opacity, not transform, so fixed
+      // descendants keep the viewport as their containing block. Structure
+      // compares neither inline styles nor will-change.
+      element.style.willChange = "opacity";
       const rect = element.getBoundingClientRect();
       return {
         x: rect.x + window.scrollX,
@@ -615,8 +623,8 @@ async function newAppContext(browser, app) {
 
 const APP_WAIT = { state: "visible", timeout: 30_000 };
 
-async function openSources(page, app) {
-  await page.goto(`${app.origin}/`, { waitUntil: "load" });
+async function openSources(page, app, search = "") {
+  await page.goto(`${app.origin}/${search}`, { waitUntil: "load" });
   await page
     .getByRole("region", { name: "Research sources" })
     .waitFor(APP_WAIT);
@@ -628,7 +636,7 @@ async function openSources(page, app) {
  * the state's content has loaded. The keys must equal APP_STATES.
  */
 export const APP_STATE_OPENERS = {
-  sources: openSources,
+  sources: (page, app) => openSources(page, app),
   library: async (page, app) => {
     await openSources(page, app);
     await page

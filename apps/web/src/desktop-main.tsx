@@ -2809,6 +2809,10 @@ function App() {
             browserSession={false}
             localImport
             canWrite={activeProject.currentUserRole !== "viewer"}
+            canHide={
+              activeProject.currentUserRole === "owner" ||
+              activeProject.currentUserRole === "administrator"
+            }
             tab={destination === "clips" ? "library" : "sources"}
             sourceId={activeResearchSource}
             onOpenSource={(sourceId) => {

@@ -20,11 +20,17 @@ export const SAMPLE_PROJECT = {
   description: "Research project",
 } as const;
 
+/**
+ * Each source is added at its design time (the design's fixture times are
+ * America/New_York; these are the same instants in UTC).
+ */
 export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   key: string;
+  addedAt: string;
 })[] = [
   {
     key: "cooling-centers",
+    addedAt: "2026-11-19T22:10:00.000Z",
     kind: "web_page",
     bibliography: {
       title: confirmed(
@@ -37,6 +43,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "watering-contract",
+    addedAt: "2026-11-18T13:40:00.000Z",
     kind: "web_page",
     bibliography: {
       title: confirmed(
@@ -50,6 +57,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "council-hearing",
+    addedAt: "2026-11-17T21:00:00.000Z",
     kind: "youtube",
     sourceIdentity: {
       schemaVersion: 1,
@@ -66,6 +74,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "photo-essay",
+    addedAt: "2026-11-17T14:50:00.000Z",
     kind: "web_page",
     bibliography: {
       title: confirmed("Photo essay: Fairmount after the planting"),
@@ -76,6 +85,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "shade-came-back",
+    addedAt: "2026-11-15T16:00:00.000Z",
     kind: "web_page",
     bibliography: {
       title: confirmed("The block where the shade came back"),
@@ -87,6 +97,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "civic-history",
+    addedAt: "2026-11-13T18:40:00.000Z",
     kind: "offline",
     bibliography: {
       title: confirmed("Shade: A Civic History"),
@@ -94,7 +105,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
       publisher: confirmed("Northfield Press"),
       date: confirmed("2023"),
     },
-    details: {},
+    details: { subtype: "book" },
   },
 ];
 
@@ -127,6 +138,8 @@ export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
 export async function seedSampleProject(
   catalog: SharedProjectCatalog,
   actor: Actor,
+  /** Pins the catalog clock to a time, or releases it with null. */
+  pinClock: (time: string | null) => void,
 ) {
   const project = await catalog.createProject(actor, {
     ...SAMPLE_PROJECT,
@@ -134,7 +147,8 @@ export async function seedSampleProject(
   });
   const ids = new Map<string, string>();
   // Listed as the design shows them, newest first; created oldest first.
-  for (const { key, ...source } of [...SAMPLE_SOURCES].reverse()) {
+  for (const { key, addedAt, ...source } of [...SAMPLE_SOURCES].reverse()) {
+    pinClock(addedAt);
     const created = await catalog.library.createSource(
       actor,
       project.id,
@@ -142,6 +156,7 @@ export async function seedSampleProject(
     );
     ids.set(key, created.id);
   }
+  pinClock(null);
   for (const { source, ...item } of SAMPLE_ITEMS) {
     const sourceId = ids.get(source);
     if (!sourceId)

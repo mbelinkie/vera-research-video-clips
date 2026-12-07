@@ -1163,6 +1163,11 @@ function App() {
             !("currentUserRole" in activeProject) ||
             activeProject.currentUserRole !== "viewer"
           }
+          canHide={
+            !("currentUserRole" in activeProject) ||
+            activeProject.currentUserRole === "owner" ||
+            activeProject.currentUserRole === "administrator"
+          }
           tab={researchTab}
           sourceId={activeReceipt?.sourceId}
           onOpenSource={(id) => openSourceReceipt(projectId, id)}

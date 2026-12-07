@@ -134,6 +134,40 @@ export async function listItems(
   );
 }
 
+/** Every logged item in the project, read a page at a time. */
+export async function listAllItems(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  const items: LibraryItem[] = [];
+  for (let offset = 0; ; offset += 100) {
+    const page = await listItems(
+      request,
+      projectId,
+      new URLSearchParams({ limit: "100", offset: String(offset) }),
+      signal,
+    );
+    items.push(...page);
+    if (page.length < 100) return items;
+  }
+}
+
+/** Hide a source from the Sources list for the whole project, or show it. */
+export async function setSourceHidden(
+  request: ResearchRequest,
+  source: { id: string; projectId: string; version: number },
+  hidden: boolean,
+) {
+  const saved = await readResearch(
+    request,
+    `${projectPath(source.projectId)}/sources/${source.id}`,
+    LibrarySourceSchema,
+    jsonWrite("PATCH", { expectedVersion: source.version, hidden }),
+  );
+  return verifySource(saved, source.projectId, source.id);
+}
+
 export async function getResearchSource(
   request: ResearchRequest,
   projectId: string,

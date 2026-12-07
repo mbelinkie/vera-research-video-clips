@@ -63,7 +63,13 @@ and carry nothing. An `overview` region shows a whole window for the contact
 sheet; it spans several parts of the screen, so it can never be locked.
 `validateRegionMap` enforces this and the tests prove it.
 
-Today there are three overview regions, all `pending`:
+One region is `locked`: `research.sources.row`, the Sources row (r14 `app`,
+the book source "Shade: A Civic History"; in the app, Sources filtered to that
+source). It is lifted from the design by `scripts/design-lift.mjs`; the
+method decision is RS-DF-03 (#251). A locked region fails the gate on any
+different pixel or structure difference.
+
+There are also three overview regions, all `pending`:
 
 | Region                            | Design                               | App                         |
 | --------------------------------- | ------------------------------------ | --------------------------- |
@@ -146,6 +152,10 @@ lockfile, software rendering with whole-tile redraws (`--disable-gpu
 fixed clock paused at 2026-12-04 3:00 pm UTC before the page loads (advanced
 20 s for start-up, then 2 s after every step), images decoded before each
 screenshot, React from the locked copies, and no network beyond 127.0.0.1.
+A region with a selector is painted on its own compositing layer
+(`will-change: opacity`, on both sides) before its screenshot, so where the
+page puts it cannot change its pixels: without it, a rounded corner could
+anti-alias one level differently at another page offset (RS-DF-03, #251).
 
 Each design region is rendered **three times**, each in a fresh browser
 context, and every repeat must equal the first: 0 differing pixels, 0
