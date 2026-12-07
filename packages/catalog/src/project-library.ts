@@ -313,14 +313,17 @@ async function insertLibrarySource(
   projectId: string,
   id: string,
   actorId: string,
+  now: string,
   input: CreateSourceRequest,
   retry?: ReturnType<typeof createRetry>,
 ) {
+  // The catalog clock, not the database's, dates a new source (as for items).
   const { rows } = await tx.query(
     `INSERT INTO library_sources(
       project_id,id,kind,source_identity,bibliography,details,
-      create_actor_id,create_idempotency_key,create_fingerprint
-    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id`,
+      create_actor_id,create_idempotency_key,create_fingerprint,
+      created_at,recent_sort_at
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) ON CONFLICT DO NOTHING RETURNING id`,
     [
       projectId,
       id,
@@ -331,6 +334,7 @@ async function insertLibrarySource(
       retry ? actorId : null,
       retry?.key ?? null,
       retry?.fingerprint ?? null,
+      now,
     ],
   );
   return rows.length > 0;
@@ -698,6 +702,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
+          this.now().toISOString(),
           input,
           retry,
         ))
@@ -934,6 +939,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
+          this.now().toISOString(),
           input,
           retry,
         ))
@@ -994,6 +1000,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
+          this.now().toISOString(),
           input,
           retry,
         ))
@@ -1242,6 +1249,7 @@ export class ProjectLibrary {
             projectId,
             sourceId,
             actor.userId,
+            this.now().toISOString(),
             input.source.create,
           ))
         ) {
@@ -1409,6 +1417,7 @@ export class ProjectLibrary {
             projectId,
             sourceId,
             actor.userId,
+            this.now().toISOString(),
             sourceRequest,
             retry,
           ))

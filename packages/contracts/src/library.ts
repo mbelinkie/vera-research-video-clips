@@ -286,6 +286,12 @@ export const LibrarySourceSchema = z
     bibliography: BibliographyReadSchema,
     details: SourceDetailsSchema,
     version: VersionSchema,
+    /**
+     * When the source was added to the project. Null when that is unknown
+     * (an older source with no record of it); never guessed.
+     * Optional so payloads from older servers still parse.
+     */
+    addedAt: TimestampSchema.nullable().optional(),
   })
   .refine(
     ({ kind, sourceIdentity, providerMediaId }) =>

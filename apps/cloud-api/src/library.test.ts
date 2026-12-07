@@ -476,6 +476,27 @@ describe("project Library API", () => {
         ).rows,
       ).toEqual([{ correct: true }]);
     }
+    // The API reports the same added date, and null when it is unknown.
+    const listed = new Map(
+      (
+        await owner.read<(VersionedRecord & { addedAt: string | null })[]>(
+          "GET",
+          `${base}/sources?sort=recent`,
+        )
+      ).map((source) => [source.id, source.addedAt]),
+    );
+    for (const [sourceId, date] of dates)
+      expect(listed.get(sourceId)).toBe(
+        date === null ? null : new Date(date).toISOString(),
+      );
+    expect(
+      (
+        await owner.read<{ addedAt: string | null }>(
+          "GET",
+          `${base}/sources/${unknown}`,
+        )
+      ).addedAt,
+    ).toBeNull();
     expect(
       (
         await database.query(
