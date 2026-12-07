@@ -32,6 +32,7 @@ import {
   STAGES,
 } from "./acceptance.ts";
 import { DemoProvider, SCENARIOS, type ScenarioId } from "./demo.ts";
+import { launcherAppPath, launcherScript } from "./launcher.ts";
 import {
   LiveProvider,
   repoRoot,
@@ -48,6 +49,8 @@ import {
 } from "./model.ts";
 
 const run = promisify(execFile);
+
+export { launcherScript } from "./launcher.ts";
 const here = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_PORT = 43_115;
 
@@ -331,43 +334,9 @@ export async function startControls(options: {
   };
 }
 
-// ---------------------------------------------------------------------------
-// One-time launcher: an app in ~/Applications, so the Producer never needs
-// Terminal again. It starts the panel if it isn't running, then opens it.
-
-export function launcherScript(options: {
-  repoRoot: string;
-  nodePath: string;
-  port: number;
-  logFile: string;
-}): string {
-  const q = (value: string) => JSON.stringify(value);
-  const url = `http://127.0.0.1:${options.port}/`;
-  return [
-    `set repoPath to ${q(options.repoRoot)}`,
-    `set nodePath to ${q(options.nodePath)}`,
-    `set logPath to ${q(options.logFile)}`,
-    "try",
-    `  do shell script "/usr/bin/curl -fsS --max-time 1 ${url}healthz"`,
-    "on error",
-    // Only the server is backgrounded, with every stream detached, so
-    // `do shell script` returns at once instead of waiting on the server.
-    `  do shell script "cd " & quoted form of repoPath & " || exit 1; /usr/bin/nohup " & quoted form of nodePath & " --import tsx scripts/producer-controls/server.ts --no-open < /dev/null >> " & quoted form of logPath & " 2>&1 &"`,
-    "  repeat 20 times",
-    "    delay 0.5",
-    "    try",
-    `      do shell script "/usr/bin/curl -fsS --max-time 1 ${url}healthz"`,
-    "      exit repeat",
-    "    end try",
-    "  end repeat",
-    "end try",
-    `open location ${q(url)}`,
-  ].join("\n");
-}
-
 async function installApp(port: number) {
-  const apps = join(homedir(), "Applications");
-  const target = join(apps, "VERA Producer Controls.app");
+  const target = launcherAppPath();
+  const apps = dirname(target);
   const logDir = join(homedir(), "Library/Logs");
   await mkdir(apps, { recursive: true });
   await mkdir(logDir, { recursive: true });

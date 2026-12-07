@@ -42,6 +42,7 @@ import {
   setupSteps,
   type Snapshot,
 } from "../../scripts/producer-controls/model.ts";
+import { launcherRepoPath } from "../../scripts/producer-controls/launcher.ts";
 import {
   launcherScript,
   startControls,
@@ -570,6 +571,23 @@ describe("local-only server", () => {
     );
     expect(script).toContain(
       '--no-open < /dev/null >> " & quoted form of logPath & " 2>&1 &"',
+    );
+  });
+
+  it("reads back the repoPath the launcher was written with", () => {
+    for (const repoRoot of ["/repo with space", '/odd "quoted" \\ path'])
+      expect(
+        launcherRepoPath(
+          launcherScript({
+            repoRoot,
+            nodePath: "/usr/local/bin/node",
+            port: 43115,
+            logFile: "/tmp/l.log",
+          }),
+        ),
+      ).toBe(repoRoot);
+    expect(launcherRepoPath('open location "http://127.0.0.1:1/"')).toBe(
+      undefined,
     );
   });
 });

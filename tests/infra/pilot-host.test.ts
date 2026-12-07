@@ -591,6 +591,57 @@ describe("status report", () => {
       text.indexOf("Research API running"),
     );
   });
+
+  describe("Producer Controls launcher", () => {
+    const statusWith = async (repoPath: string | undefined) => {
+      const root = await newRoot();
+      await mkdir(join(root, "objects"));
+      const settings = hostSettings({
+        PILOT_HOME: root,
+        PILOT_PG_URL: "postgresql://a:b@127.0.0.1:1/vera",
+        PILOT_OBJECT_ROOT: join(root, "objects"),
+        PILOT_BACKUP_DESTINATION: "/Volumes/VERA-test-backups",
+        PILOT_BACKUP_KEY_FILE: join(root, "backup.key"),
+        OPERATOR_PORT: "1",
+        PILOT_TUNNEL_METRICS_PORT: "2",
+      });
+      return collectStatus(
+        settings,
+        new Date("2026-11-20T12:00:00Z"),
+        async () => ({ loaded: false, running: false }),
+        async () => repoPath,
+      );
+    };
+
+    it("warns in plain words when the app still runs an old worktree", async () => {
+      const status = await statusWith(
+        "/Users/p/vera-research-video-clips/.worktrees/107-producer-controls",
+      );
+      expect(status.warnings).toEqual([
+        expect.stringContaining(
+          "/Users/p/vera-research-video-clips/.worktrees/107-producer-controls",
+        ),
+      ]);
+      expect(status.warnings[0]).toContain("npm run controls -- install-app");
+      // A warning, not a failure: the runbook reinstalls the app only after
+      // `status` passes.
+      expect(status.problems.join("\n")).not.toContain("Producer Controls");
+      const text = formatStatus(status);
+      expect(text).toContain("Producer Controls");
+      expect(text).toContain("npm run controls -- install-app");
+    });
+
+    it("stays quiet on the durable checkout or when the app is not installed", async () => {
+      for (const repoPath of [
+        "/Users/p/vera-research-video-clips",
+        undefined,
+      ]) {
+        const status = await statusWith(repoPath);
+        expect(status.warnings).toEqual([]);
+        expect(formatStatus(status)).not.toContain("Producer Controls");
+      }
+    });
+  });
 });
 
 describe("stale backup write gate", () => {

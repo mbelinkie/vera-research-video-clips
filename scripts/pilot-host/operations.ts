@@ -37,6 +37,7 @@ import {
   readKeyFile,
 } from "./backup-crypto.ts";
 import { pilotBackupGatePath } from "../../packages/db-cloud/src/maintenance.ts";
+import { readLauncherRepoPath } from "../producer-controls/launcher.ts";
 import { ensurePrivateDir, readState, writeState } from "./files.ts";
 import { labelFor, PILOT_JOBS, type PilotJob } from "./launchd.ts";
 import { backupName, backupsToPrune, parseBackupName } from "./retention.ts";
@@ -721,10 +722,22 @@ export async function launchdJob(job: PilotJob): Promise<JobState> {
 
 export type PilotStatus = Awaited<ReturnType<typeof collectStatus>>;
 
+// After the install move, a Producer Controls app still launched from an
+// old `.worktrees/` checkout would have Install services point the
+// LaunchAgents back at that code (#295).
+export function controlsLauncherWarning(
+  repoPath: string | undefined,
+): string | undefined {
+  if (!repoPath || !resolve(repoPath).split(sep).includes(".worktrees"))
+    return undefined;
+  return `Producer Controls still runs an old copy of VERA (${repoPath}); its Install services button would move Research back to that copy. From the durable checkout, run: npm run controls -- install-app`;
+}
+
 export async function collectStatus(
   s: HostSettings,
   now = new Date(),
   jobState: (job: PilotJob) => Promise<JobState> = launchdJob,
+  controlsRepoPath: () => Promise<string | undefined> = readLauncherRepoPath,
 ) {
   const jobs = Object.fromEntries(
     await Promise.all(
@@ -810,6 +823,11 @@ export async function collectStatus(
     problems.push("Saving is paused: disk nearly full");
   if (destinationKind(s.destination).startsWith("WARNING"))
     problems.push(destinationKind(s.destination));
+  // Warnings show in the report but do not fail `status`.
+  const controlsWarning = controlsLauncherWarning(
+    await controlsRepoPath().catch(() => undefined),
+  );
+  const warnings = controlsWarning ? [controlsWarning] : [];
   return {
     checkedAt: now.toISOString(),
     publicOrigin: s.publicOrigin ?? null,
@@ -837,6 +855,7 @@ export async function collectStatus(
     drill: { ...drill, ageHours: drillAge },
     disk: { freeBytes: free ?? null },
     problems,
+    warnings,
   };
 }
 
@@ -864,6 +883,7 @@ export function formatStatus(status: PilotStatus): string {
     status.problems.length
       ? `\nNeeds attention:\n${status.problems.map((p) => `  • ${p}`).join("\n")}`
       : "\nNothing needs attention.",
+    ...status.warnings.map((w) => `Warning: ${w}`),
     `Friends can reach it right now: ${yes(status.reachableByFriends)}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
     "  (No uptime guarantee: while this Mac sleeps, restarts or is offline, friends see a Cloudflare error page.)",
     `Research API running: ${yes(status.api.running)}${status.api.running ? ` since ${status.api.since}` : ""}`,
