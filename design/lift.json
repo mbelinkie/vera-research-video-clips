@@ -1,5 +1,5 @@
 {
-  "$comment": "Design lift regions (RS-DF-04, #252). Run `npm run design:lift`; scripts/design-lift/README.md describes every field.",
+  "$comment": "Design lift regions (RS-DF-04, #252). Run `npm run design:lift`; design/fidelity/README.md (The lift tool) describes every field.",
   "references": "design/fidelity/references.json",
   "outDir": "apps/web/src/lifted",
   "command": "npm run design:lift",

@@ -77,6 +77,35 @@ There are also three overview regions, all `pending`:
 | `research.pages.sources-overview` | `research-pages-r5` `default`        | Sources, signed in          |
 | `research.pages.page-workspace`   | `research-pages-r5` `page-workspace` | not in the app yet (`null`) |
 
+## The lift tool (RS-DF-04, #252)
+
+Regions are lifted, not retyped. `npm run design:lift` turns each region in
+`design/lift.json` into `apps/web/src/lifted/<id>.generated.{tsx,css}` (and
+`<id>-code.generated.ts` for copied value code); `npm test` fails when one is
+stale or hand edited. Lifted today: the Sources row (`sources-row`), the
+whole r14 app frame (`research-app`, with the Sources rows as a slot) and
+Capture Frame r13 (`capture-frame`).
+
+A region names its `design` and locked `file`, the unique `start` text of its
+first tag (`<x-dc>` for a whole file) and its `component`. Optional:
+`props` / `types` (hand-written types for some values), `slots` (a subtree
+replaced by a ReactNode prop, by its start text), `imports` (prop name for a
+`<dc-import>`, default the PascalCase name) and `code` / `codeParameters`
+(design code copied verbatim). Every other value is a prop typed from how the
+template reads it. A text fill renders the design's `sc-interp` span, or the
+React node the app passes in. An imported component renders the design's
+host `<div>` and the component the app passes in, usually one that fills
+another lifted region. Hover and focus rules are a generated CSS file, so
+nothing is injected at runtime.
+`apps/web/src/lifted/lift-structure.test.ts` renders each whole-frame region
+and compares its tags, attributes and text with the design
+(`scripts/design-lift/structure.mjs`).
+
+**Reuse (Timeline, milestone 3).** `scripts/design-lift/core.mjs` and
+`structure.mjs` hold no Research paths. Copy them, write a `lift.json` for
+the Timeline designs (same `references.json` format) and a ten-line entry
+like `scripts/design-lift.mjs`. DF-05 becomes "adopt the Research lift tool".
+
 ## Formats
 
 A region (`regions.json`):
