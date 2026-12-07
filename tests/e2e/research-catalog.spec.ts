@@ -1413,11 +1413,11 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     );
   }
   await expect(
-    catalog.getByRole("button", { name: "More source 100" }),
+    catalog.getByRole("button", { name: "More source 100", exact: true }),
   ).toBeVisible();
   await catalog.getByLabel("Topic").selectOption("Evidence");
   await expect(
-    catalog.getByRole("button", { name: "A fixture video" }),
+    catalog.getByRole("button", { name: "A fixture video", exact: true }),
   ).toBeVisible();
   await expect(
     catalog.getByRole("button", { name: "A fixture article", exact: true }),
@@ -1661,9 +1661,9 @@ test("shows read counts in the source workspace and retains the article reply dr
     .fill("Another unsent article reply");
   await dialog.getByRole("button", { name: "Close comments" }).click();
   await page.getByRole("button", { name: "Back to Sources" }).click();
-  await expect(
-    article.getByText("Comments · 3", { exact: true }),
-  ).toBeVisible();
+  // The r14 Sources row shows no comment count (Producer, 2026-12-07, #251).
+  await expect(article).toBeVisible();
+  await expect(article.getByText(/^Comments/)).toHaveCount(0);
   await page
     .getByRole("button", { name: "A fixture video", exact: true })
     .click();
@@ -1725,14 +1725,14 @@ test("dismisses source comments on read failure and retries without losing unrea
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(markReadRequests).toEqual([articleId, articleId, articleId]);
   await page.getByRole("button", { name: "Back to Sources" }).click();
+  // The r14 Sources row shows no comment count (Producer, 2026-12-07, #251),
+  // so check the other source kept its unread count in its own workspace.
+  await expect(article.getByText(/^Comments/)).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "A fixture video", exact: true })
+    .click();
   await expect(
-    article.getByText("Comments · 2", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page
-      .getByRole("listitem")
-      .filter({ hasText: "A fixture video" })
-      .getByText("Comments · 2 · 1 new"),
+    page.getByRole("button", { name: "Comments · 2 · 1 new", exact: true }),
   ).toBeVisible();
 });
 
