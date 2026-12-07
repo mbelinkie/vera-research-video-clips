@@ -71,7 +71,7 @@ export function ResearchProject({
   browserSession: boolean;
   localImport: boolean;
   canWrite: boolean;
-  /** Producers (owner, administrators) hide sources for everyone. */
+  /** The Owner and Producers hide sources for everyone. */
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
