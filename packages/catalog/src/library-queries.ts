@@ -27,6 +27,7 @@ function mapSource(row: DbRow) {
       row.added_at === null || row.added_at === undefined
         ? null
         : new Date(row.added_at as string | Date).toISOString(),
+    hidden: row.hidden === true,
   });
 }
 
@@ -54,7 +55,8 @@ export async function readLibrarySource(
   const {
     rows: [row],
   } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at FROM project_library_sources s
+    `SELECT s.*, record.recent_sort_at AS added_at,
+       record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1 AND s.id = $2`,
     [projectId, id],
@@ -84,7 +86,8 @@ export async function listLibrarySources(
   query: SourceListQuery,
 ) {
   const { rows } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at FROM project_library_sources s
+    `SELECT s.*, record.recent_sort_at AS added_at,
+       record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1
        AND ($2::text IS NULL OR s.kind = $2)
@@ -97,6 +100,9 @@ export async function listLibrarySources(
            AND t.normalized_name = $3
        ))
        AND ($4::text IS NULL OR ${sourceTextMatches})
+       AND ($8::text IS NULL
+         OR ($8 = 'exclude' AND record.hidden_at IS NULL)
+         OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`,
     [
@@ -107,6 +113,7 @@ export async function listLibrarySources(
       query.limit,
       query.offset,
       query.sort === "recent",
+      query.hidden ?? null,
     ],
   );
   return rows.map(mapSource);

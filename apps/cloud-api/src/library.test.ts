@@ -578,6 +578,76 @@ describe("project Library API", () => {
     ).toEqual(ranks);
   }, 120_000);
 
+  it("hides a source from the Sources list for the whole project, and shows it again", async () => {
+    const { register } = await createMigratedFixture();
+    const owner = await register("hide-owner");
+    const viewer = await register("hide-viewer");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Hide fixture",
+    });
+    const base = `/api/projects/${project.id}`;
+    await owner.request("POST", `${base}/members`, {
+      userId: viewer.id,
+      role: "viewer",
+    });
+    const kept = await owner.read("POST", `${base}/sources`, {
+      kind: "web_page",
+    });
+    const hidden = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+    });
+    const ids = async (reader: typeof owner, query: string) =>
+      (
+        await reader.read<{ id: string }[]>("GET", `${base}/sources?${query}`)
+      ).map(({ id }) => id);
+    expect(kept.hidden).toBe(false);
+
+    expect(
+      (
+        await viewer.request("PATCH", `${base}/sources/${hidden.id}`, {
+          expectedVersion: hidden.version,
+          hidden: true,
+        })
+      ).statusCode,
+    ).toBe(403);
+    const saved = await owner.read("PATCH", `${base}/sources/${hidden.id}`, {
+      expectedVersion: hidden.version,
+      hidden: true,
+    });
+    expect(saved).toMatchObject({
+      id: hidden.id,
+      hidden: true,
+      version: hidden.version + 1,
+    });
+    // Everyone in the project sees it hidden.
+    expect(await ids(viewer, "hidden=exclude")).toEqual([kept.id]);
+    expect(await ids(viewer, "hidden=only")).toEqual([hidden.id]);
+    expect((await ids(viewer, "")).sort()).toEqual(
+      [kept.id, hidden.id].sort(),
+    );
+    expect(
+      (await viewer.read("GET", `${base}/sources/${hidden.id}`)).hidden,
+    ).toBe(true);
+    // A stale version is refused, as for any source edit.
+    expect(
+      (
+        await owner.request("PATCH", `${base}/sources/${hidden.id}`, {
+          expectedVersion: hidden.version,
+          hidden: false,
+        })
+      ).statusCode,
+    ).toBe(409);
+    const shown = await owner.read("PATCH", `${base}/sources/${hidden.id}`, {
+      expectedVersion: saved.version,
+      hidden: false,
+    });
+    expect(shown.hidden).toBe(false);
+    expect((await ids(owner, "hidden=exclude")).sort()).toEqual(
+      [kept.id, hidden.id].sort(),
+    );
+    expect(await ids(owner, "hidden=only")).toEqual([]);
+  }, 120_000);
+
   it("keeps source discussion counts, read receipts and reply rights scoped by actor and source", async () => {
     const { register } = await createMigratedFixture();
     const owner = await register("discussion-owner");

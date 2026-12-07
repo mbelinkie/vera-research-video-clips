@@ -776,7 +776,12 @@ export class ProjectLibrary {
       const saved = await tx.query(
         `UPDATE library_sources SET
         bibliography=CASE WHEN $4::jsonb IS NULL THEN bibliography ELSE COALESCE(bibliography,'{}'::jsonb) || $4 END,
-        details=COALESCE($5::jsonb,details),version=version+1
+        details=COALESCE($5::jsonb,details),
+        hidden_at=CASE WHEN $6::boolean IS NULL THEN hidden_at
+          WHEN $6 THEN COALESCE(hidden_at,$7::timestamptz) END,
+        hidden_by=CASE WHEN $6::boolean IS NULL THEN hidden_by
+          WHEN $6 THEN COALESCE(hidden_by,$8::uuid) END,
+        version=version+1
         WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
         [
           projectId,
@@ -784,6 +789,9 @@ export class ProjectLibrary {
           input.expectedVersion,
           input.bibliography ? JSON.stringify(input.bibliography) : null,
           details ? JSON.stringify(details) : null,
+          input.hidden ?? null,
+          this.now().toISOString(),
+          actor.userId,
         ],
       );
       if (!saved.rows.length)
