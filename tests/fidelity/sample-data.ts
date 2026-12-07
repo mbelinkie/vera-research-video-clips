@@ -107,7 +107,50 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
     },
     details: { subtype: "book" },
   },
+  // The r14 design's video source (s1), opened by the `source-video` state.
+  {
+    key: "cooling-cities",
+    addedAt: "2026-08-21T14:00:00.000Z",
+    kind: "youtube",
+    sourceIdentity: {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: "rfl3ctR00fs",
+      canonicalUrl: "https://www.youtube.com/watch?v=rfl3ctR00fs",
+    },
+    bibliography: {
+      title: confirmed(
+        "Cooling cities with reflective roofs: what four blocks of street measurements taught us about canopy, pavement and cooling-center hours",
+      ),
+    },
+    details: { durationMs: 862_000 },
+  },
 ];
+
+/** A second project member, who wrote the video's Why added note (r14 s1). */
+export const SAMPLE_MEMBER = {
+  subject:
+    "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#fidelity-jun-park",
+  name: "Jun Park",
+  email: "jun.park@example.test",
+} as const;
+
+/**
+ * Why added notes, as the design shows them. The web app has no write path
+ * for them yet (they come from the Chrome extension), so the seed stores them
+ * directly.
+ */
+export const SAMPLE_REASONS = [
+  {
+    source: "cooling-cities",
+    text: "Main explainer for the cooling segment. The 11\u00B0 canopy figure matches the city\u2019s 2025 survey. Keep the street ambience at 1:43 for the transition.",
+    updatedAt: "2026-11-17T15:00:00.000Z",
+  },
+] as const;
+
+type SeedQuery = {
+  query(sql: string, parameters: unknown[]): Promise<unknown>;
+};
 
 export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
   source: string;
@@ -140,6 +183,8 @@ export async function seedSampleProject(
   actor: Actor,
   /** Pins the catalog clock to a time, or releases it with null. */
   pinClock: (time: string | null) => void,
+  /** The catalog's database, for records the catalog cannot write yet. */
+  database: SeedQuery,
 ) {
   const project = await catalog.createProject(actor, {
     ...SAMPLE_PROJECT,
@@ -157,6 +202,29 @@ export async function seedSampleProject(
     ids.set(key, created.id);
   }
   pinClock(null);
+  const member = await catalog.registerVerifiedSubject(
+    SAMPLE_MEMBER.subject,
+    SAMPLE_MEMBER.name,
+    {
+      email: SAMPLE_MEMBER.email,
+      observedAt: new Date(SAMPLE_REASONS[0].updatedAt),
+    },
+  );
+  await catalog.addMember(actor, project.id, member.id, "researcher");
+  for (const reason of SAMPLE_REASONS)
+    await database.query(
+      `UPDATE library_sources
+       SET youtube_reason=$3, youtube_reason_updated_by=$4,
+         youtube_reason_updated_at=$5, version=version+1
+       WHERE project_id=$1 AND id=$2`,
+      [
+        project.id,
+        ids.get(reason.source),
+        reason.text,
+        member.id,
+        reason.updatedAt,
+      ],
+    );
   for (const { source, ...item } of SAMPLE_ITEMS) {
     const sourceId = ids.get(source);
     if (!sourceId)

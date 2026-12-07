@@ -127,6 +127,7 @@ await seedSampleProject(
   catalog,
   { userId: user.id, externalSubject: user.externalSubject },
   pinClock,
+  database,
 );
 
 const auth = createBrowserAuth({

@@ -66,7 +66,11 @@ sheet; it spans several parts of the screen, so it can never be locked.
 One region is `locked`: `research.sources.row`, the Sources row (r14 `app`,
 the book source "Shade: A Civic History"; in the app, Sources filtered to that
 source). It is lifted from the design by `scripts/design-lift.mjs`; the
-method decision is RS-DF-03 (#251). A locked region fails the gate on any
+method decision is RS-DF-03 (#251). The second is
+`research.source.video.head` (RS-DF-13, #256): the video source view's head
+(Back, title, length, Why added) from Capture Frame r13, measured in the r14
+review page's own Desktop frames (`#F1280`, and the compact `#F1024`), with a
+route that opens the Why added note. A locked region fails the gate on any
 different pixel or structure difference.
 
 There are also three overview regions, all `pending`:
@@ -135,10 +139,12 @@ A region (`regions.json`):
 }
 ```
 
-`selector: null` means the whole window. `app: null` means the screen is not in
+`selector: null` means the whole window. The design side's `selector` and
+`setup` may instead be objects keyed by viewport, as in the state book, for a
+design that shows each width in its own frame; route steps take `viewport`. `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
 named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
-`source-video` (the sample video source) and `add` (the Add menu, open).
+`source-video` (the design's video source, "Cooling cities") and `add` (the Add menu, open).
 `APP_STATE_OPENERS` in `scripts/visual-fidelity-capture.mjs` reaches each one.
 Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
