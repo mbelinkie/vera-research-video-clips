@@ -401,7 +401,6 @@ const STEP_ACTIONS = new Set(["click", "hover", "press", "focus"]);
 /** App states the gate can open; scripts/visual-fidelity-capture.mjs opens each. */
 export const APP_STATES = new Set([
   "sources",
-  "sources-measure",
   "library",
   "source-video",
   "add",

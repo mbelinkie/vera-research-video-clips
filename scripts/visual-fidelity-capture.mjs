@@ -323,6 +323,14 @@ export async function screenshotRegion(page, selector) {
     .locator(selector)
     .first()
     .evaluate((element) => {
+      // Paint the region on its own compositing layer, on both sides. Without
+      // it, Chromium can anti-alias a rounded corner differently depending on
+      // where on the page the region sits (RS-DF-03, #251: the Sources row's
+      // Hide corners differed by one level wherever the app row was not at
+      // the design's exact page offset). Opacity, not transform, so fixed
+      // descendants keep the viewport as their containing block. Structure
+      // compares neither inline styles nor will-change.
+      element.style.willChange = "opacity";
       const rect = element.getBoundingClientRect();
       return {
         x: rect.x + window.scrollX,
@@ -629,8 +637,6 @@ async function openSources(page, app, search = "") {
  */
 export const APP_STATE_OPENERS = {
   sources: (page, app) => openSources(page, app),
-  // The Sources row pilot's hand-measured arm (RS-DF-03, #251); temporary.
-  "sources-measure": (page, app) => openSources(page, app, "?rowArm=measure"),
   library: async (page, app) => {
     await openSources(page, app);
     await page

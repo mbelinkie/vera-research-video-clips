@@ -208,7 +208,16 @@ test("references must name the handoff, the Producer's acceptance and locked ent
 test("region map enforces scope of authority and never locks an overview", () => {
   const { references, regions } = inputs;
   assert.ok(regions.regions.length >= 3);
-  for (const region of regions.regions) assert.equal(region.status, "pending");
+  // The Sources row is the first locked region (RS-DF-03, #251); every
+  // overview stays pending.
+  assert.deepEqual(
+    regions.regions
+      .filter((region) => region.status === "locked")
+      .map((region) => region.id),
+    ["research.sources.row"],
+  );
+  for (const region of regions.regions)
+    if (region.kind === "overview") assert.equal(region.status, "pending");
 
   const wrongAuthority = clone(regions);
   wrongAuthority.regions[0].reference.design = "research-pages-r5";

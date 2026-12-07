@@ -26,7 +26,6 @@ import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { sourceRowData } from "./source-row-data.ts";
-import { MeasuredSourceRow } from "./sources-row-measured.tsx";
 import {
   getResearchSource,
   listAllItems,
@@ -461,9 +460,7 @@ export function ResearchCatalog({
               onOpen: () => onOpenSource(source.id),
               onToggleHidden: () => void toggleHidden(source),
             };
-            return rowArm() === "measure" ? (
-              <MeasuredSourceRow key={source.id} row={row} {...options} />
-            ) : (
+            return (
               <LiftedSourceRow
                 key={source.id}
                 r={liftedSourceRowValues(row, options)}
@@ -556,19 +553,6 @@ export function ResearchCatalog({
   );
 }
 
-/**
- * The Sources row pilot (RS-DF-03, #251) builds the row two ways: lifted from
- * the design ("lift", the default) or measured by hand ("measure", with
- * ?rowArm=measure). Temporary: the losing arm and this switch are removed
- * with the method decision.
- */
-function rowArm() {
-  return new URLSearchParams(window.location.search).get("rowArm") === "measure"
-    ? "measure"
-    : "lift";
-}
-
-/** The design's wide row (its sWide: at least 900 CSS pixels across). */
 /** The design's sWide: the window is at least 900 CSS pixels wide. */
 function useWide() {
   const query = "(min-width: 900px)";
