@@ -22,7 +22,7 @@ function css(text: string): CSSProperties {
             .replace(
               /^-(webkit|moz|ms)-/,
               (_, vendor: string) =>
-                `${vendor[0].toUpperCase()}${vendor.slice(1)}-`,
+                `${vendor.charAt(0).toUpperCase()}${vendor.slice(1)}-`,
             )
             .replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
       (style as Record<string, string>)[key] = declaration

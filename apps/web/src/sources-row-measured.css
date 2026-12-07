@@ -1,4 +1,6 @@
-/* Arm R (RS-DF-03, #251): Sources row values measured from the r14 design. */
+/* Arm R (RS-DF-03, #251): Sources row values measured from the r14 design.
+   Scoped under .measured-row so the app's `.research-project button` rules
+   do not override them. */
 .measured-row {
   display: grid;
   grid-template-columns: 76px minmax(0, 1fr);
@@ -19,14 +21,14 @@
   background: #171a20;
 }
 
-.measured-row__thumb {
+.measured-row .measured-row__thumb {
   display: grid;
   gap: 4px;
   justify-items: start;
   width: 76px;
   padding-top: 2px;
 }
-.measured-row__box {
+.measured-row .measured-row__box {
   position: relative;
   width: 76px;
   height: 46px;
@@ -38,15 +40,15 @@
   border: 1px solid #2f3540;
   background: #131519;
 }
-.measured-row__box--foot {
+.measured-row .measured-row__box--foot {
   border-color: #6b98b5;
   background: #0d1418;
 }
-.measured-row__box--img {
+.measured-row .measured-row__box--img {
   border: 1px dashed #4f9aa3;
   background: #0c1314;
 }
-.measured-row__film {
+.measured-row .measured-row__film {
   position: absolute;
   left: 0;
   right: 0;
@@ -58,53 +60,53 @@
   );
   opacity: 0.6;
 }
-.measured-row__film--top {
+.measured-row .measured-row__film--top {
   top: 3px;
 }
-.measured-row__film--bottom {
+.measured-row .measured-row__film--bottom {
   bottom: 3px;
 }
-.measured-row__play {
+.measured-row .measured-row__play {
   fill: #8fb8d6;
 }
-.measured-row__icon {
+.measured-row .measured-row__icon {
   fill: none;
   stroke: #c3c8d0;
   stroke-width: 1.5;
 }
-.measured-row__icon--img {
+.measured-row .measured-row__icon--img {
   stroke: #7cc3ca;
 }
-.measured-row__icon--wave {
+.measured-row .measured-row__icon--wave {
   stroke-width: 2;
   stroke-linecap: round;
 }
-.measured-row__kind {
+.measured-row .measured-row__kind {
   font:
     600 11px/1.2 Inter,
     sans-serif;
   white-space: nowrap;
   color: #c3c8d0;
 }
-.measured-row__kind--foot {
+.measured-row .measured-row__kind--foot {
   color: #8fb8d6;
 }
-.measured-row__kind--img {
+.measured-row .measured-row__kind--img {
   color: #7cc3ca;
 }
 
-.measured-row__main {
+.measured-row .measured-row__main {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
-.measured-row__head {
+.measured-row .measured-row__head {
   display: flex;
   align-items: baseline;
   gap: 9px;
   min-width: 0;
 }
-.measured-row__title {
+.measured-row .measured-row__title {
   min-width: 0;
   padding: 0;
   border: 0;
@@ -121,11 +123,11 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.measured-row__title:hover {
+.measured-row .measured-row__title:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.measured-row__length {
+.measured-row .measured-row__length {
   flex: 0 0 auto;
   font:
     400 12px/1 ui-monospace,
@@ -133,7 +135,7 @@
     monospace;
   color: #c3c8d0;
 }
-.measured-row__hide {
+.measured-row .measured-row__hide {
   margin-left: auto;
   flex: 0 0 auto;
   align-self: start;
@@ -149,23 +151,23 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.measured-row__hide:hover {
+.measured-row .measured-row__hide:hover {
   background: #1c2028;
   color: #f2efe8;
 }
-.measured-row__title:focus,
-.measured-row__hide:focus {
+.measured-row .measured-row__title:focus,
+.measured-row .measured-row__hide:focus {
   outline: 2px solid #c49b50;
   outline-offset: 2px;
 }
-.measured-row__sub {
+.measured-row .measured-row__sub {
   font:
     400 12px/1.35 Inter,
     sans-serif;
   color: #c3c8d0;
   text-wrap: pretty;
 }
-.measured-row__facts {
+.measured-row .measured-row__facts {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -175,14 +177,14 @@
     sans-serif;
   color: #d9dce2;
 }
-.measured-row__nowrap {
+.measured-row .measured-row__nowrap {
   white-space: nowrap;
 }
-.measured-row__dot {
+.measured-row .measured-row__dot {
   color: #8b929e;
 }
 
-.measured-row__status:not(.measured-row__status--none) {
+.measured-row .measured-row__status:not(.measured-row__status--none) {
   justify-self: start;
   padding: 2px 8px;
   border-radius: 999px;
@@ -194,26 +196,26 @@
   color: #9ed6b4;
   background: #1a2a21;
 }
-.measured-row__status--err {
+.measured-row .measured-row__status--err {
   border-color: #724342 !important;
   color: #f0c9c5 !important;
   background: #1a1213 !important;
 }
-.measured-row__status--warn,
-.measured-row__status--pend {
+.measured-row .measured-row__status--warn,
+.measured-row .measured-row__status--pend {
   border-color: #6b5a2c !important;
   color: #e8cf95 !important;
   background: #211c10 !important;
 }
 /* No status: the wide row keeps the empty cell, the narrow one drops it. */
-.measured-row__status--none {
+.measured-row .measured-row__status--none {
   display: none;
 }
-.measured-row--wide .measured-row__status--none {
+.measured-row.measured-row--wide .measured-row__status--none {
   display: inline;
   visibility: hidden;
 }
-.measured-row__cell {
+.measured-row .measured-row__cell {
   font:
     400 12px/1.35 Inter,
     sans-serif;

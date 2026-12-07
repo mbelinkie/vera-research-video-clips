@@ -269,7 +269,7 @@ function css(text: string): CSSProperties {
       const key = name.startsWith("--")
         ? name
         : name
-            .replace(/^-(webkit|moz|ms)-/, (_, vendor: string) => \`\${vendor[0].toUpperCase()}\${vendor.slice(1)}-\`)
+            .replace(/^-(webkit|moz|ms)-/, (_, vendor: string) => \`\${vendor.charAt(0).toUpperCase()}\${vendor.slice(1)}-\`)
             .replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
       (style as Record<string, string>)[key] = declaration.slice(colon + 1).trim();
     }

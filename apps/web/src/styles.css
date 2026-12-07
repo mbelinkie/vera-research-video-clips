@@ -3312,6 +3312,9 @@ h1 {
 .research-source-list {
   min-height: 0;
   overflow: auto;
+  /* The r14 page's text colour and font, which its rows inherit. */
+  color: #e7e4dd;
+  font-family: Inter, system-ui, sans-serif;
 }
 
 /* Only the Owner and Producers hide sources; any member may Show hidden. */

@@ -88,6 +88,12 @@
               "role": "combobox",
               "name": "Source kind"
             }
+          },
+          {
+            "action": "focus",
+            "app": {
+              "selector": "nav[aria-label=\"Research\"] button"
+            }
           }
         ]
       }
@@ -124,6 +130,12 @@
             "app": {
               "role": "combobox",
               "name": "Source kind"
+            }
+          },
+          {
+            "action": "focus",
+            "app": {
+              "selector": "nav[aria-label=\"Research\"] button"
             }
           }
         ]
