@@ -50,3 +50,49 @@ jobs:
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"
+
+  design-fidelity:
+    # RS-DF-01 (#249): renders every region of the locked Research designs
+    # three times and compares the built app with them at 1280x800 and
+    # 1024x768 (design/fidelity/README.md). Not a required check. Pending
+    # regions only report; it fails on a drifted design file, a design that
+    # does not render the same every time, missing Inter, or a locked region
+    # that no longer matches. Nothing is locked yet.
+    name: Design fidelity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Install locked Playwright Chromium
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Locked designs match their hashes
+        run: npm run fidelity:verify
+      - name: Build the web app
+        run: npm run build:web
+      - name: Compare the app with the designs
+        run: npm run fidelity:gate
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          if [ -f out/fidelity/summary.md ]; then cat out/fidelity/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload the contact sheets and evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: design-fidelity
+          path: out/fidelity
+          if-no-files-found: warn
+          retention-days: 30

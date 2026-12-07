@@ -1,0 +1,337 @@
+// Tests for the design-fidelity gate's pure half (RS-DF-01, #249). They run in
+// `npm test`, so the required Check fails when a committed design file, the
+// handoff note's hash table, the bundled Inter or the locked runtime drifts by
+// a single byte. The browser half runs in the separate "Design fidelity" job.
+import assert from "node:assert/strict";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import {
+  FIDELITY_DIRECTORY,
+  REPOSITORY_ROOT,
+  blockingFailures,
+  compareRgba,
+  exceptionsFor,
+  isSafeRelativePath,
+  loadFidelityInputs,
+  maskRectangles,
+  parseHandoffHashes,
+  validateExceptions,
+  validateRegionMap,
+  validateReferences,
+  verifyReferences,
+} from "./visual-fidelity.mjs";
+
+const clone = (value) => structuredClone(value);
+const inputs = await loadFidelityInputs();
+const APPROVAL =
+  "https://github.com/mbelinkie/vera-research-video-clips/issues/75#issuecomment-7051072032";
+
+/** A throwaway copy of exactly the files the hash check reads. */
+async function copyLockedTree() {
+  const root = await mkdtemp(path.join(tmpdir(), "vera-fidelity-test-"));
+  const { references } = inputs;
+  const paths = new Set([
+    references.handoff,
+    references.font.path,
+    ...Object.values(references.runtime).map((entry) => entry.path),
+    ...references.designs.map((design) => design.source.root),
+  ]);
+  for (const relative of paths)
+    await cp(path.join(REPOSITORY_ROOT, relative), path.join(root, relative), {
+      recursive: true,
+    });
+  return root;
+}
+
+test("the committed designs match the handoff note and their locked hashes", async () => {
+  const result = await verifyReferences(inputs.references);
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.pass, true);
+  assert.deepEqual(result.checked, ["research-r14", "research-pages-r5"]);
+});
+
+test("every locked design file is listed in the handoff note", async () => {
+  const handoff = parseHandoffHashes(
+    await readFile(
+      path.join(REPOSITORY_ROOT, inputs.references.handoff),
+      "utf8",
+    ),
+  );
+  for (const design of inputs.references.designs)
+    for (const [name, entry] of Object.entries(design.source.files))
+      assert.equal(handoff.get(name), entry.sha256, `${design.id} ${name}`);
+});
+
+test("one changed byte in a committed design fails the check", async () => {
+  const root = await copyLockedTree();
+  try {
+    const design = inputs.references.designs[0];
+    const file = path.join(root, design.source.root, design.entries.app);
+    const bytes = await readFile(file);
+    bytes[bytes.length - 2] ^= 0x01;
+    await writeFile(file, bytes);
+    const result = await verifyReferences(inputs.references, { root });
+    assert.equal(result.pass, false);
+    assert.equal(result.problems.length, 1);
+    assert.match(result.problems[0], /SHA-256 drift/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a changed byte in a design asset, the font or the runtime fails", async () => {
+  const root = await copyLockedTree();
+  try {
+    const { references } = inputs;
+    const targets = [
+      path.join(
+        references.designs[0].source.root,
+        "assets/synthetic-frame-rc0152.png",
+      ),
+      references.font.path,
+      Object.values(references.runtime)[0].path,
+    ];
+    for (const relative of targets) {
+      const file = path.join(root, relative);
+      const bytes = await readFile(file);
+      bytes[100] ^= 0x01;
+      await writeFile(file, bytes);
+    }
+    const result = await verifyReferences(references, { root });
+    assert.equal(result.pass, false);
+    const report = result.problems.join("\n");
+    // The asset is shared, so both designs that lock it report it.
+    assert.match(report, /research-r14 assets\/synthetic-frame-rc0152\.png/);
+    assert.match(
+      report,
+      /research-pages-r5 assets\/synthetic-frame-rc0152\.png/,
+    );
+    assert.match(report, /^font: /m);
+    assert.match(report, /^runtime https:/m);
+    assert.equal(result.problems.length, 4);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a missing design file fails the check", async () => {
+  const root = await copyLockedTree();
+  try {
+    const design = inputs.references.designs[1];
+    await rm(path.join(root, design.source.root, design.entries.default));
+    const result = await verifyReferences(inputs.references, { root });
+    assert.equal(result.pass, false);
+    assert.match(result.problems.join("\n"), /missing/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a handoff row that is missing or disagrees fails the check", async () => {
+  const root = await copyLockedTree();
+  try {
+    const note = path.join(root, inputs.references.handoff);
+    const original = await readFile(note, "utf8");
+    const r5 = "Pages Spotlight Page workspace r5.dc.html";
+    const removed = original
+      .split("\n")
+      .filter((line) => !(line.startsWith("|") && line.includes(r5)))
+      .join("\n");
+    await writeFile(note, removed);
+    let result = await verifyReferences(inputs.references, { root });
+    assert.equal(result.pass, false);
+    assert.match(result.problems.join("\n"), /not listed in/);
+
+    const app = inputs.references.designs[0].source.files["support.js"];
+    await writeFile(
+      note,
+      original.replace(app.sha256, app.sha256.replace(/^./, "0")),
+    );
+    result = await verifyReferences(inputs.references, { root });
+    assert.equal(result.pass, false);
+    assert.match(result.problems.join("\n"), /handoff|RESEARCH-R14-HANDOFF/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parseHandoffHashes reads table rows and refuses conflicting rows", () => {
+  const a = "a".repeat(64);
+  const b = "b".repeat(64);
+  const table = [
+    "| File | SHA-256 |",
+    "| --- | --- |",
+    `| \`one.html\` | \`${a}\` |`,
+    `| Asset \`assets/two.png\` (poster) | \`${b}\` |`,
+    `| \`one.html\` | \`${a}\` |`,
+    "Some prose mentioning `three.js` and " + a,
+  ].join("\n");
+  const parsed = parseHandoffHashes(table);
+  assert.deepEqual(
+    [...parsed],
+    [
+      ["one.html", a],
+      ["assets/two.png", b],
+    ],
+  );
+  assert.throws(
+    () => parseHandoffHashes(`${table}\n| \`one.html\` | \`${b}\` |`),
+    /twice with different hashes/,
+  );
+});
+
+test("references must name the handoff, the Producer's acceptance and locked entries", () => {
+  const base = inputs.references;
+  const noHandoff = clone(base);
+  delete noHandoff.handoff;
+  assert.throws(() => validateReferences(noHandoff), /handoff note/);
+
+  const noLink = clone(base);
+  noLink.designs[0].accepted.link = "https://example.test/approval";
+  assert.throws(() => validateReferences(noLink), /acceptance/);
+
+  const looseEntry = clone(base);
+  looseEntry.designs[0].entries.app = "not-locked.html";
+  assert.throws(() => validateReferences(looseEntry), /not a locked file/);
+
+  const escaping = clone(base);
+  escaping.designs[0].source.files["../outside.html"] = {
+    size: 1,
+    sha256: "a".repeat(64),
+  };
+  assert.throws(() => validateReferences(escaping), /unsafe file/);
+});
+
+test("region map enforces scope of authority and never locks an overview", () => {
+  const { references, regions } = inputs;
+  assert.ok(regions.regions.length >= 3);
+  for (const region of regions.regions) assert.equal(region.status, "pending");
+
+  const wrongAuthority = clone(regions);
+  wrongAuthority.regions[0].reference.design = "research-pages-r5";
+  wrongAuthority.regions[0].reference.entry = "default";
+  assert.throws(
+    () => validateRegionMap(wrongAuthority, references),
+    /scope of authority/,
+  );
+
+  const lockedOverview = clone(regions);
+  lockedOverview.regions[0].status = "locked";
+  assert.throws(
+    () => validateRegionMap(lockedOverview, references),
+    /can never be locked/,
+  );
+
+  const unknownState = clone(regions);
+  unknownState.regions[0].app = { state: "library" };
+  assert.throws(
+    () => validateRegionMap(unknownState, references),
+    /known state/,
+  );
+
+  const lockedNoApp = clone(regions);
+  lockedNoApp.regions[2].kind = "region";
+  lockedNoApp.regions[2].status = "locked";
+  assert.throws(
+    () => validateRegionMap(lockedNoApp, references),
+    /must have an app side/,
+  );
+});
+
+test("exceptions need the Producer's linked approval", () => {
+  const { regions } = inputs;
+  const exception = {
+    id: "example",
+    region: regions.regions[0].id,
+    viewport: "1280x800",
+    difference: "caret blink",
+    reason: "browser-drawn",
+    approval: { by: "Producer", link: APPROVAL },
+    pixels: { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }] },
+  };
+  const list = { schemaVersion: 1, exceptions: [exception] };
+  assert.doesNotThrow(() => validateExceptions(list, regions));
+  assert.deepEqual(exceptionsFor(list, regions.regions[0].id, "1280x800"), {
+    rectangles: [{ x: 1, y: 2, width: 3, height: 4 }],
+    ignoreProperties: [],
+    ids: ["example"],
+  });
+  assert.equal(
+    exceptionsFor(list, regions.regions[0].id, "1024x768").ids.length,
+    0,
+  );
+
+  const unapproved = clone(list);
+  unapproved.exceptions[0].approval = { by: "Producer" };
+  assert.throws(() => validateExceptions(unapproved, regions), /link/);
+  const wrongRegion = clone(list);
+  wrongRegion.exceptions[0].region = "nowhere";
+  assert.throws(() => validateExceptions(wrongRegion, regions), /unknown/);
+});
+
+test("pixel comparison is exact, masks only approved rectangles", () => {
+  const image = (width, height, fill) => ({
+    width,
+    height,
+    data: Buffer.alloc(width * height * 4, fill),
+  });
+  const a = image(4, 4, 10);
+  const b = image(4, 4, 10);
+  assert.equal(compareRgba(a, b).changedPixels, 0);
+  b.data[4 * 5 + 3] = 11; // alpha only, one pixel
+  assert.equal(compareRgba(a, b).changedPixels, 1);
+  const masked = compareRgba(
+    maskRectangles(a, [{ x: 1, y: 1, width: 1, height: 1 }]),
+    maskRectangles(b, [{ x: 1, y: 1, width: 1, height: 1 }]),
+  );
+  assert.equal(masked.changedPixels, 0);
+  assert.equal(compareRgba(a, image(4, 5, 10)).geometryMatch, false);
+});
+
+test("only self-check failures and locked regions block", () => {
+  const ok = { pass: true, summary: "0 px" };
+  assert.deepEqual(
+    blockingFailures([
+      {
+        region: "r",
+        viewport: "1280x800",
+        status: "pending",
+        selfCheck: ok,
+        app: { pass: false },
+      },
+    ]),
+    [],
+  );
+  assert.equal(
+    blockingFailures([
+      {
+        region: "r",
+        viewport: "1280x800",
+        status: "pending",
+        selfCheck: { pass: false, summary: "12 px" },
+      },
+    ]).length,
+    1,
+  );
+  assert.equal(
+    blockingFailures([
+      {
+        region: "r",
+        viewport: "1280x800",
+        status: "locked",
+        selfCheck: ok,
+        app: { pass: false },
+      },
+    ]).length,
+    1,
+  );
+});
+
+test("paths stay inside the repository", () => {
+  assert.equal(isSafeRelativePath("docs/design/a b.html"), true);
+  for (const bad of ["", "/abs", "../up", "a/../b", "a\\b", "a//b"])
+    assert.equal(isSafeRelativePath(bad), false, bad);
+  assert.equal(FIDELITY_DIRECTORY, "design/fidelity");
+});

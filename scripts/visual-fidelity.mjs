@@ -1,0 +1,760 @@
+#!/usr/bin/env node
+
+// Design-fidelity gate for Research (RS-DF-01, #249), ported from the Timeline
+// repository's DF-01 gate (mbelinkie/vera-script-to-timeline#1109). The
+// protocol is design/fidelity/README.md. This file holds the pure checks
+// (reference hashes, the handoff note, region map, exceptions, comparisons)
+// and the command line. Browser work lives in visual-fidelity-capture.mjs.
+
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SHA256 = /^[0-9a-f]{64}$/;
+export const REPOSITORY_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
+export const FIDELITY_DIRECTORY = "design/fidelity";
+export const VIEWPORTS = {
+  "1280x800": { width: 1280, height: 800, label: "1280 × 800" },
+  "1024x768": { width: 1024, height: 768, label: "1024 × 768" },
+};
+
+function invariant(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+export function isSafeRelativePath(name) {
+  if (
+    typeof name !== "string" ||
+    !name ||
+    name.includes("\\") ||
+    name.includes("\0") ||
+    path.posix.isAbsolute(name)
+  )
+    return false;
+  const parts = name.replace(/\/$/, "").split("/");
+  return parts.every((part) => part && part !== "." && part !== "..");
+}
+
+function validateHashEntry(label, entry) {
+  invariant(
+    entry && typeof entry === "object",
+    `${label} needs a size and SHA-256`,
+  );
+  invariant(
+    Number.isSafeInteger(entry.size) && entry.size > 0,
+    `${label} must have a positive size`,
+  );
+  invariant(
+    SHA256.test(entry.sha256),
+    `${label} SHA-256 must be 64 lowercase hex characters`,
+  );
+}
+
+/** Exact RGBA comparison at device scale 1. Zero tolerance. */
+export function compareRgba(source, candidate) {
+  if (source.width !== candidate.width || source.height !== candidate.height) {
+    return {
+      geometryMatch: false,
+      source: { width: source.width, height: source.height },
+      candidate: { width: candidate.width, height: candidate.height },
+      pixelIdentical: false,
+    };
+  }
+
+  const pixels = source.width * source.height;
+  let changedPixels = 0;
+  let channelDelta = 0;
+  let maxChannelDelta = 0;
+  for (let pixel = 0; pixel < pixels; pixel += 1) {
+    let changed = false;
+    for (let channel = 0; channel < 4; channel += 1) {
+      const offset = pixel * 4 + channel;
+      const delta = Math.abs(source.data[offset] - candidate.data[offset]);
+      if (channel < 3) {
+        channelDelta += delta;
+        maxChannelDelta = Math.max(maxChannelDelta, delta);
+      }
+      changed ||= delta !== 0;
+    }
+    if (changed) changedPixels += 1;
+  }
+
+  const round = (value) => Number(value.toFixed(6));
+  return {
+    geometryMatch: true,
+    width: source.width,
+    height: source.height,
+    pixels,
+    changedPixels,
+    changedPercent: round((changedPixels / pixels) * 100),
+    meanAbsoluteChannelDelta: round(channelDelta / (pixels * 3)),
+    maxChannelDelta,
+    pixelIdentical: changedPixels === 0,
+  };
+}
+
+/** Paint declared rectangles one flat colour in both images: the only masks allowed. */
+export function maskRectangles(image, rectangles) {
+  const masked = {
+    width: image.width,
+    height: image.height,
+    data: Uint8Array.from(image.data),
+  };
+  for (const { x, y, width, height } of rectangles) {
+    for (
+      let row = Math.max(0, y);
+      row < Math.min(image.height, y + height);
+      row += 1
+    ) {
+      for (
+        let column = Math.max(0, x);
+        column < Math.min(image.width, x + width);
+        column += 1
+      ) {
+        masked.data.set([255, 0, 255, 255], (row * image.width + column) * 4);
+      }
+    }
+  }
+  return masked;
+}
+
+/**
+ * Level 1: structure and values. Each side is the ordered list of elements in
+ * the region (tag, role, aria attributes, own text, box and computed styles).
+ */
+export function compareStructure(
+  design,
+  app,
+  { ignoreProperties = [], limit = 40 } = {},
+) {
+  const ignored = new Set(ignoreProperties);
+  const differences = [];
+  let count = 0;
+  const note = (difference) => {
+    count += 1;
+    if (differences.length < limit) differences.push(difference);
+  };
+  if (design.length !== app.length) {
+    note({
+      index: -1,
+      property: "element count",
+      design: design.length,
+      app: app.length,
+    });
+  }
+  const length = Math.min(design.length, app.length);
+  for (let index = 0; index < length; index += 1) {
+    const left = design[index];
+    const right = app[index];
+    for (const key of ["tag", "role", "text"]) {
+      if (!ignored.has(key) && left[key] !== right[key]) {
+        note({
+          index,
+          path: left.path,
+          property: key,
+          design: left[key],
+          app: right[key],
+        });
+      }
+    }
+    for (const group of ["aria", "box", "style"]) {
+      const keys = new Set([
+        ...Object.keys(left[group] ?? {}),
+        ...Object.keys(right[group] ?? {}),
+      ]);
+      for (const key of [...keys].sort()) {
+        const property = `${group}.${key}`;
+        if (ignored.has(property)) continue;
+        const designValue = left[group]?.[key];
+        const appValue = right[group]?.[key];
+        if (designValue !== appValue)
+          note({
+            index,
+            path: left.path,
+            property,
+            design: designValue,
+            app: appValue,
+          });
+      }
+    }
+  }
+  return {
+    match: count === 0,
+    elements: { design: design.length, app: app.length },
+    differenceCount: count,
+    differences,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Locked references
+
+const APPROVAL_LINK =
+  /^https:\/\/github\.com\/mbelinkie\/[\w.-]+\/(issues|pull)\/\d+#(issuecomment|discussion_r|pullrequestreview)-?\d+$/;
+
+export function validateReferences(references) {
+  invariant(
+    references?.schemaVersion === 1,
+    "references.json must have schemaVersion 1",
+  );
+  validateHashEntry("archive", references.archive);
+  invariant(
+    Array.isArray(references.archive.locations) &&
+      references.archive.locations.length > 0,
+    "the archive must name where it is kept",
+  );
+  invariant(
+    isSafeRelativePath(references.handoff),
+    "references.json must name the handoff note",
+  );
+  for (const [url, entry] of Object.entries(references.runtime ?? {})) {
+    invariant(
+      /^https:\/\//.test(url),
+      `runtime mapping must be an https URL: ${url}`,
+    );
+    invariant(isSafeRelativePath(entry.path), `runtime path is unsafe: ${url}`);
+    validateHashEntry(`runtime ${url}`, entry);
+  }
+  validateHashEntry("font", references.font);
+  invariant(isSafeRelativePath(references.font.path), "font path is unsafe");
+  const ids = new Set();
+  invariant(
+    Array.isArray(references.designs) && references.designs.length > 0,
+    "references.json needs designs",
+  );
+  for (const design of references.designs) {
+    invariant(
+      typeof design.id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(design.id),
+      `bad design id: ${design.id}`,
+    );
+    invariant(!ids.has(design.id), `duplicate design id: ${design.id}`);
+    ids.add(design.id);
+    invariant(
+      ["core", "feature"].includes(design.role),
+      `${design.id}: role must be core or feature`,
+    );
+    invariant(
+      design.accepted?.by === "Producer" &&
+        APPROVAL_LINK.test(design.accepted?.link ?? ""),
+      `${design.id}: acceptance needs the Producer and a link to the comment`,
+    );
+    invariant(
+      Array.isArray(design.carries),
+      `${design.id}: carries must be a list`,
+    );
+    if (design.role !== "core")
+      invariant(
+        design.carries.length === 0,
+        `${design.id}: only a core design can carry another design`,
+      );
+    const { source } = design;
+    invariant(
+      source?.kind === "repo-files",
+      `${design.id}: unknown source kind ${source?.kind}`,
+    );
+    invariant(isSafeRelativePath(source.root), `${design.id}: unsafe root`);
+    invariant(
+      Object.keys(source.files ?? {}).length > 0,
+      `${design.id}: no files`,
+    );
+    for (const [name, entry] of Object.entries(source.files)) {
+      invariant(isSafeRelativePath(name), `${design.id}: unsafe file ${name}`);
+      validateHashEntry(`${design.id} ${name}`, entry);
+    }
+    invariant(
+      Object.keys(design.entries ?? {}).length > 0,
+      `${design.id}: needs at least one renderable entry`,
+    );
+    for (const [name, entry] of Object.entries(design.entries)) {
+      invariant(
+        Object.hasOwn(source.files, entry),
+        `${design.id}: entry ${name} is not a locked file`,
+      );
+    }
+  }
+  for (const design of references.designs) {
+    for (const carried of design.carries)
+      invariant(
+        ids.has(carried),
+        `${design.id} carries unknown design ${carried}`,
+      );
+  }
+  return references;
+}
+
+async function sha256File(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function checkFile(problems, label, file, expected) {
+  let info;
+  try {
+    info = await stat(file);
+  } catch {
+    problems.push(`${label}: missing (${file})`);
+    return;
+  }
+  if (!info.isFile()) problems.push(`${label}: not a regular file`);
+  else if (info.size !== expected.size)
+    problems.push(
+      `${label}: size drift, expected ${expected.size}, found ${info.size}`,
+    );
+  else {
+    const sha256 = await sha256File(file);
+    if (sha256 !== expected.sha256)
+      problems.push(
+        `${label}: SHA-256 drift, expected ${expected.sha256}, found ${sha256}`,
+      );
+  }
+}
+
+/**
+ * The handoff note's hash table: every row that names a file in backticks and
+ * a SHA-256 in backticks. Rows for the same file must agree.
+ */
+export function parseHandoffHashes(markdown) {
+  const hashes = new Map();
+  const row = /^\|\s*(?:[^|`]*?)`([^`]+)`[^|]*\|\s*`([0-9a-f]{64})`\s*\|/;
+  for (const line of markdown.split(/\r?\n/)) {
+    const match = row.exec(line);
+    if (!match) continue;
+    const [, name, sha256] = match;
+    const previous = hashes.get(name);
+    invariant(
+      previous === undefined || previous === sha256,
+      `handoff note lists ${name} twice with different hashes`,
+    );
+    hashes.set(name, sha256);
+  }
+  return hashes;
+}
+
+/**
+ * Every committed design file must be listed in the handoff note with the
+ * same SHA-256 as references.json, and the bytes on disk must match it.
+ */
+export async function verifyReferences(
+  references,
+  { root = REPOSITORY_ROOT, archivePath } = {},
+) {
+  validateReferences(references);
+  const problems = [];
+  const checked = [];
+  const handoff = parseHandoffHashes(
+    await readFile(path.join(root, references.handoff), "utf8"),
+  );
+  for (const [url, entry] of Object.entries(references.runtime ?? {})) {
+    await checkFile(
+      problems,
+      `runtime ${url}`,
+      path.join(root, entry.path),
+      entry,
+    );
+  }
+  await checkFile(
+    problems,
+    "font",
+    path.join(root, references.font.path),
+    references.font,
+  );
+  if (archivePath)
+    await checkFile(problems, "archive", archivePath, references.archive);
+  for (const design of references.designs) {
+    for (const [name, entry] of Object.entries(design.source.files)) {
+      const noted = handoff.get(name);
+      if (noted === undefined)
+        problems.push(
+          `${design.id} ${name}: not listed in ${references.handoff}`,
+        );
+      else if (noted !== entry.sha256)
+        problems.push(
+          `${design.id} ${name}: references.json says ${entry.sha256}, ${references.handoff} says ${noted}`,
+        );
+      await checkFile(
+        problems,
+        `${design.id} ${name}`,
+        path.join(root, design.source.root, name),
+        entry,
+      );
+    }
+    checked.push(design.id);
+  }
+  return {
+    pass: problems.length === 0,
+    checked,
+    archiveChecked: Boolean(archivePath),
+    problems,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Region map and exception list
+
+const STEP_ACTIONS = new Set(["click", "hover", "press", "focus"]);
+const APP_STATES = new Set(["sources"]);
+
+function validateTarget(label, target) {
+  invariant(
+    target && typeof target === "object",
+    `${label}: target must be an object`,
+  );
+  invariant(
+    typeof target.selector === "string" ||
+      (typeof target.role === "string" && typeof target.name === "string"),
+    `${label}: target needs a selector, or a role and a name`,
+  );
+}
+
+function validateStep(label, step) {
+  invariant(
+    STEP_ACTIONS.has(step?.action),
+    `${label}: unknown action ${step?.action}`,
+  );
+  if (step.viewport)
+    invariant(
+      Object.hasOwn(VIEWPORTS, step.viewport),
+      `${label}: unknown viewport ${step.viewport}`,
+    );
+  if (step.action === "press")
+    invariant(typeof step.key === "string", `${label}: press needs a key`);
+  if (step.design !== undefined) validateTarget(`${label} design`, step.design);
+  if (step.app !== undefined && step.app !== null)
+    validateTarget(`${label} app`, step.app);
+  if (step.target !== undefined) validateTarget(label, step.target);
+}
+
+/**
+ * The scope-of-authority rule: a region is measured only against the design
+ * that owns it. The rendering reference is that design, or a core design that
+ * carries it unchanged. A feature design carries nothing.
+ */
+export function validateRegionMap(map, references) {
+  invariant(map?.schemaVersion === 1, "regions.json must have schemaVersion 1");
+  invariant(Array.isArray(map.regions), "regions.json needs a regions list");
+  const designs = new Map(
+    references.designs.map((design) => [design.id, design]),
+  );
+  const ids = new Set();
+  for (const region of map.regions) {
+    const label = `region ${region.id}`;
+    invariant(
+      typeof region.id === "string" && /^[a-z0-9][a-z0-9.-]*$/.test(region.id),
+      `bad region id: ${region.id}`,
+    );
+    invariant(!ids.has(region.id), `duplicate region id: ${region.id}`);
+    ids.add(region.id);
+    invariant(
+      ["region", "overview"].includes(region.kind),
+      `${label}: kind must be region or overview`,
+    );
+    invariant(
+      ["pending", "locked"].includes(region.status),
+      `${label}: status must be pending or locked`,
+    );
+    const authority = designs.get(region.authority);
+    invariant(
+      authority,
+      `${label}: authority ${region.authority} is not an accepted design`,
+    );
+    const reference = designs.get(region.reference?.design);
+    invariant(
+      reference,
+      `${label}: unknown reference design ${region.reference?.design}`,
+    );
+    invariant(
+      reference.id === authority.id || reference.carries.includes(authority.id),
+      `${label}: scope of authority: ${reference.id} does not own or carry ${authority.id}`,
+    );
+    invariant(
+      Object.hasOwn(reference.entries, region.reference.entry),
+      `${label}: ${reference.id} has no renderable entry ${region.reference.entry}`,
+    );
+    if (region.kind === "overview") {
+      invariant(
+        region.status === "pending",
+        `${label}: an overview spans several regions and can never be locked`,
+      );
+    }
+    invariant(
+      Array.isArray(region.viewports) && region.viewports.length > 0,
+      `${label}: needs viewports`,
+    );
+    const allowed = reference.viewports ?? Object.keys(VIEWPORTS);
+    for (const viewport of region.viewports) {
+      invariant(
+        Object.hasOwn(VIEWPORTS, viewport),
+        `${label}: unknown viewport ${viewport}`,
+      );
+      invariant(
+        allowed.includes(viewport),
+        `${label}: ${reference.id} was not designed at ${viewport}`,
+      );
+    }
+    invariant(
+      region.design && typeof region.design === "object",
+      `${label}: needs a design side`,
+    );
+    invariant(
+      region.design.selector === null ||
+        typeof region.design.selector === "string",
+      `${label}: design selector must be a string, or null for the window`,
+    );
+    for (const step of region.design.setup ?? [])
+      validateStep(`${label} design setup`, step);
+    if (region.app !== null) {
+      invariant(
+        region.app && APP_STATES.has(region.app.state),
+        `${label}: app side needs a known state (${[...APP_STATES].join(", ")}) or null`,
+      );
+      for (const step of region.app.setup ?? [])
+        validateStep(`${label} app setup`, step);
+    }
+    if (region.status === "locked") {
+      invariant(
+        region.app !== null,
+        `${label}: a locked region must have an app side`,
+      );
+      invariant(
+        allowed.every((viewport) => region.viewports.includes(viewport)),
+        `${label}: a locked region must cover every viewport its design has`,
+      );
+    }
+    for (const route of region.routes ?? []) {
+      invariant(
+        typeof route.name === "string" &&
+          Array.isArray(route.steps) &&
+          route.steps.length > 0,
+        `${label}: a route needs a name and steps`,
+      );
+      for (const step of route.steps)
+        validateStep(`${label} route ${route.name}`, step);
+    }
+  }
+  return map;
+}
+
+/** Every accepted difference needs the Producer's recorded approval, linked. */
+export function validateExceptions(list, map) {
+  invariant(
+    list?.schemaVersion === 1,
+    "exceptions.json must have schemaVersion 1",
+  );
+  invariant(
+    Array.isArray(list.exceptions),
+    "exceptions.json needs an exceptions list",
+  );
+  const regions = new Set(map.regions.map((region) => region.id));
+  const ids = new Set();
+  for (const exception of list.exceptions) {
+    const label = `exception ${exception.id}`;
+    invariant(
+      typeof exception.id === "string" && !ids.has(exception.id),
+      `${label}: needs a unique id`,
+    );
+    ids.add(exception.id);
+    invariant(
+      regions.has(exception.region),
+      `${label}: unknown region ${exception.region}`,
+    );
+    if (exception.viewport !== undefined)
+      invariant(
+        Object.hasOwn(VIEWPORTS, exception.viewport),
+        `${label}: unknown viewport ${exception.viewport}`,
+      );
+    invariant(
+      typeof exception.difference === "string" &&
+        exception.difference.length > 0,
+      `${label}: say exactly what differs`,
+    );
+    invariant(
+      typeof exception.reason === "string" && exception.reason.length > 0,
+      `${label}: needs a reason`,
+    );
+    invariant(
+      exception.approval?.by === "Producer",
+      `${label}: needs the Producer's approval`,
+    );
+    invariant(
+      APPROVAL_LINK.test(exception.approval?.link ?? ""),
+      `${label}: the approval needs a link to the Producer's comment`,
+    );
+    for (const rectangle of exception.pixels?.rectangles ?? []) {
+      invariant(
+        ["x", "y", "width", "height"].every(
+          (key) => Number.isSafeInteger(rectangle[key]) && rectangle[key] >= 0,
+        ),
+        `${label}: rectangles need whole-pixel x, y, width and height`,
+      );
+    }
+    for (const property of exception.structure?.ignoreProperties ?? []) {
+      invariant(
+        typeof property === "string",
+        `${label}: ignoreProperties must be strings`,
+      );
+    }
+  }
+  return list;
+}
+
+export function exceptionsFor(list, regionId, viewport) {
+  const matching = list.exceptions.filter(
+    (exception) =>
+      exception.region === regionId &&
+      (!exception.viewport || exception.viewport === viewport),
+  );
+  return {
+    rectangles: matching.flatMap(
+      (exception) => exception.pixels?.rectangles ?? [],
+    ),
+    ignoreProperties: matching.flatMap(
+      (exception) => exception.structure?.ignoreProperties ?? [],
+    ),
+    ids: matching.map((exception) => exception.id),
+  };
+}
+
+/**
+ * Runs the app side of one region. A failure to reach or capture it (a
+ * renamed selector, a crashed page) is reported in the result rather than
+ * thrown, so a pending region stays report-only; blockingFailures still fails
+ * a locked one.
+ */
+export async function captureAppSide(measure) {
+  try {
+    return await measure();
+  } catch (error) {
+    const message = (
+      error instanceof Error ? error.message : String(error)
+    ).split("\n")[0];
+    return {
+      measured: false,
+      pass: false,
+      captureFailed: true,
+      reason: `app side could not be captured: ${message}`,
+    };
+  }
+}
+
+/**
+ * Which failures block. Pending regions only report; a locked region must
+ * match at every level; design-versus-itself must be exact everywhere, or
+ * the measurement itself cannot be trusted.
+ */
+export function blockingFailures(results) {
+  const failures = [];
+  for (const result of results) {
+    const where = `${result.region} at ${result.viewport}`;
+    if (!result.selfCheck.pass)
+      failures.push(
+        `${where}: the design does not render the same every time (${result.selfCheck.summary})`,
+      );
+    if (result.status === "locked" && !result.app?.pass) {
+      failures.push(
+        result.app?.captureFailed
+          ? `${where}: locked region: ${result.app.reason}`
+          : `${where}: locked region no longer matches its design`,
+      );
+    }
+  }
+  return failures;
+}
+
+export async function loadJson(file) {
+  return JSON.parse(await readFile(file, "utf8"));
+}
+
+export async function loadFidelityInputs(root = REPOSITORY_ROOT) {
+  const directory = path.join(root, FIDELITY_DIRECTORY);
+  const references = validateReferences(
+    await loadJson(path.join(directory, "references.json")),
+  );
+  const regions = validateRegionMap(
+    await loadJson(path.join(directory, "regions.json")),
+    references,
+  );
+  const exceptions = validateExceptions(
+    await loadJson(path.join(directory, "exceptions.json")),
+    regions,
+  );
+  return { references, regions, exceptions };
+}
+
+// ---------------------------------------------------------------------------
+// Command line
+
+function parseArgs(argv) {
+  const command = argv[0];
+  const values = {};
+  for (let index = 1; index < argv.length; index += 1) {
+    const key = argv[index];
+    invariant(
+      key?.startsWith("--"),
+      `invalid argument near ${key || "end of command"}`,
+    );
+    const next = argv[index + 1];
+    if (next === undefined || next.startsWith("--"))
+      values[key.slice(2)] = true;
+    else {
+      values[key.slice(2)] = next;
+      index += 1;
+    }
+  }
+  return { command, values };
+}
+
+async function main() {
+  const { command, values } = parseArgs(process.argv.slice(2));
+  if (command === "verify") {
+    const references = await loadJson(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "references.json"),
+    );
+    const result = await verifyReferences(references, {
+      archivePath:
+        typeof values.archive === "string"
+          ? path.resolve(values.archive)
+          : undefined,
+    });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    invariant(
+      result.pass,
+      `locked design references failed their hash check:\n${result.problems.join("\n")}`,
+    );
+    return;
+  }
+  if (command === "gate") {
+    const { runGate } = await import("./visual-fidelity-capture.mjs");
+    process.exitCode = await runGate({
+      evidencePath: path.resolve(
+        typeof values.evidence === "string" ? values.evidence : "out/fidelity",
+      ),
+      onlyRegions:
+        typeof values.region === "string"
+          ? values.region.split(",")
+          : undefined,
+      onlyViewports:
+        typeof values.viewport === "string"
+          ? values.viewport.split(",")
+          : undefined,
+      skipApp: values["no-app"] === true,
+    });
+    return;
+  }
+  throw new Error(
+    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--no-app]>",
+  );
+}
+
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  });
+}

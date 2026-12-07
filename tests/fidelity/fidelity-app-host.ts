@@ -1,0 +1,181 @@
+/**
+ * Design-fidelity app host (RS-DF-01, #249). Serves the built Research web app
+ * (dist/web) through the real cloud API on an in-memory PGlite catalog, with a
+ * fake identity provider and fixed sample data, so every capture starts from
+ * the same records. Loopback only; no live AWS, YouTube or user data.
+ *
+ * Prints one line, `FIDELITY_APP_READY {"origin": "...", "code": "..."}`, once
+ * it is ready. Closing stdin (or SIGTERM) stops it and removes its temp files.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { createServer as createTlsServer } from "node:https";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import fastifyStatic from "@fastify/static";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import { runCloudMigrations } from "@research-video/db-cloud";
+import {
+  LocalStagedUploadUrlIssuer,
+  LocalTranscriptObjectStore,
+} from "@research-video/storage";
+import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import type {
+  IdentityProvider,
+  VerifiedTokens,
+} from "../../apps/cloud-api/src/browser-auth/provider.ts";
+import { seedSampleProject } from "./sample-data.ts";
+
+const webRoot = resolve("dist/web");
+if (!existsSync(join(webRoot, "index.html")))
+  throw new Error("dist/web is missing: run `npm run build:web` first.");
+
+// Records get times from a clock that starts at the gate's fixed time and moves
+// one minute per read, so seeded rows always sort the same way.
+const FIXED_TIME = Date.parse("2026-12-04T15:00:00.000Z");
+let tick = 0;
+const catalogNow = () => new Date(FIXED_TIME + 60_000 * tick++);
+
+const temp = mkdtempSync(join(tmpdir(), "vera-fidelity-host-"));
+execFileSync(
+  "openssl",
+  [
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-keyout",
+    join(temp, "key.pem"),
+    "-out",
+    join(temp, "cert.pem"),
+    "-subj",
+    "/CN=127.0.0.1",
+    "-days",
+    "1",
+  ],
+  { stdio: "ignore" },
+);
+
+// The TLS front door is bound first: browser auth must know its public origin.
+const proxy = createTlsServer({
+  key: readFileSync(join(temp, "key.pem")),
+  cert: readFileSync(join(temp, "cert.pem")),
+});
+await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
+const publicOrigin = `https://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+
+const database = new PGlite();
+await runCloudMigrations(database);
+const objectRoot = join(temp, "objects");
+const store = new LocalTranscriptObjectStore(objectRoot);
+const issuer = new LocalStagedUploadUrlIssuer(
+  `${publicOrigin}/cloud-api/`,
+  "synthetic-fixture-signing-key-32-bytes-minimum",
+);
+const catalog = new SharedProjectCatalog(database, store, catalogNow, issuer);
+
+const code = "researcher";
+const subject =
+  "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#fidelity-researcher";
+const email = "alex.rivera@example.test";
+const tokens = (): VerifiedTokens => ({
+  subject,
+  accessToken: "synthetic-fidelity-access",
+  refreshToken: "synthetic-fidelity-refresh",
+  expiresAtMs: Date.now() + 3600_000,
+  verifiedEmail: email,
+});
+const provider: IdentityProvider = {
+  authorizeUrl({ state, nonce, challenge }) {
+    const url = new URL("https://idp.example/oauth2/authorize");
+    url.search = new URLSearchParams({
+      state,
+      nonce,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      response_type: "code",
+      redirect_uri: `${publicOrigin}/cloud-api/auth/callback`,
+    }).toString();
+    return url.toString();
+  },
+  logoutUrl: () => `${publicOrigin}/`,
+  async exchange(received) {
+    if (received !== code) throw Error("Unknown fake code");
+    return tokens();
+  },
+  async refresh() {
+    return tokens();
+  },
+  async revoke() {},
+};
+
+const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
+  email,
+  observedAt: new Date(FIXED_TIME),
+});
+await seedSampleProject(catalog, {
+  userId: user.id,
+  externalSubject: user.externalSubject,
+});
+
+const auth = createBrowserAuth({
+  publicOrigin,
+  trustedProxyPeers: ["127.0.0.1"],
+  catalog,
+  provider,
+});
+const app = createCloudApi({
+  catalog,
+  authenticate: (request) => auth.authenticate(request),
+  browserAuth: auth,
+  localArtifacts: { store, issuer, objectRoot },
+});
+await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
+const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
+
+proxy.on("request", (request, response) => {
+  const forward = httpRequest(
+    {
+      host: "127.0.0.1",
+      port: Number(upstream.port),
+      path: request.url,
+      method: request.method,
+      headers: request.headers,
+    },
+    (result) => {
+      response.writeHead(result.statusCode ?? 502, result.headers);
+      result.pipe(response);
+    },
+  );
+  forward.on("error", () => {
+    response.writeHead(502);
+    response.end("Unavailable");
+  });
+  request.pipe(forward);
+});
+
+let stopping = false;
+const shutdown = () => {
+  if (stopping) return;
+  stopping = true;
+  proxy.close();
+  void app
+    .close()
+    .then(() => database.close())
+    .finally(() => {
+      rmSync(temp, { recursive: true, force: true });
+      process.exit(0);
+    });
+};
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);
+process.stdin.on("end", shutdown);
+process.stdin.resume();
+process.stdout.write(
+  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code })}\n`,
+);

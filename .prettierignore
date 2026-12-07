@@ -10,3 +10,5 @@ tests/fixtures/media/*.mp4
 PROJECT_GUIDE.md
 outline.md
 .agents/
+docs/design/claude-design/r14/
+design/fidelity/runtime/

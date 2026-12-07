@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "lockedOn": "2026-12-06",
+  "rule": "Design beats code. A locked file is never edited; a revision is a new reference with a new id.",
+  "handoff": "docs/design/claude-design/RESEARCH-R14-HANDOFF.md",
+  "archive": {
+    "name": "VERA design feedback.zip",
+    "size": 576814228,
+    "sha256": "8c297e7f678397734c225233f8a2e542499356e79a29ebe0c018da04bd20c668",
+    "locations": [
+      "Producer's Google Drive",
+      "~/.local/share/vera/design-archive/claude-design-export-2026-12-03.zip"
+    ]
+  },
+  "runtime": {
+    "https://unpkg.com/react@18.3.1/umd/react.production.min.js": {
+      "path": "design/fidelity/runtime/react.js",
+      "size": 10751,
+      "sha256": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd"
+    },
+    "https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js": {
+      "path": "design/fidelity/runtime/react-dom.js",
+      "size": 131835,
+      "sha256": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d"
+    }
+  },
+  "font": {
+    "family": "Inter",
+    "version": "4.001;git-9221beed3",
+    "path": "design/fidelity/fonts/Inter.ttc",
+    "size": 13172948,
+    "sha256": "ea4e3d9970b9b6b566110a1b0e13635fe235280b83dd2443dcb3faca1e2456ef",
+    "license": "design/fidelity/fonts/OFL.txt"
+  },
+  "designs": [
+    {
+      "id": "research-r14",
+      "title": "Research r14 final review",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-11-20",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/75#issuecomment-7051072032",
+        "quote": "I approve Research r14 for #75!"
+      },
+      "authority": ["The Research app, Desktop and Web"],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/r14",
+        "files": {
+          "VERA Research r14 - Final review.dc.html": {
+            "size": 27994,
+            "sha256": "e5d0da032f3ac2abe35144a5fb2a396fb0e40bcb84fa6141d12238d939361ca6"
+          },
+          "Research App r14.dc.html": {
+            "size": 143535,
+            "sha256": "410307abbb23d53e49cb16f76a87e1e3ed9da170539efa8a01436de2636ef7e8"
+          },
+          "Capture Frame r13.dc.html": {
+            "size": 75522,
+            "sha256": "e1f0a32671b2086358736cc95179109bcd1501da502c504c5fed384a485da8ab"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "assets/synthetic-poster-council-hearing.png": {
+            "size": 615822,
+            "sha256": "284a9d938fce6fb03503e8ad923f8ddf03123c6eadf0befcb673d540b3c38be9"
+          },
+          "assets/synthetic-frame-rc0152.png": {
+            "size": 618668,
+            "sha256": "d6f9e9d91ffc36e7b57bc86fbcd446844451581b37833d95bb105f1ed7097431"
+          },
+          "assets/research-thermal-fairmount-july.png": {
+            "size": 1767636,
+            "sha256": "1bf5edc27f986f9c58eb73347019dfe308c6871af1f4419fd1ca4d4aaa6a3021"
+          }
+        }
+      },
+      "entries": {
+        "app": "Research App r14.dc.html",
+        "review": "VERA Research r14 - Final review.dc.html"
+      }
+    },
+    {
+      "id": "research-pages-r5",
+      "title": "Research Pages and Spotlight r5",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-03",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/61#issuecomment-7383877849"
+      },
+      "authority": [
+        "Pages in Research: page picture, grouping workspace, Spotlight preview, comment unread state"
+      ],
+      "background": ["The rest of the Research app (r14 authority)"],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/r14",
+        "files": {
+          "Pages Spotlight Research App r5.dc.html": {
+            "size": 155392,
+            "sha256": "654185a4bd8acc7d4f3710f6349fff06e33d7ac5ce3f3f2e7cac83c8c81d2ab7"
+          },
+          "Pages Spotlight Page workspace r5.dc.html": {
+            "size": 129706,
+            "sha256": "eaf15546b73d32872741f744318de6b4c950146fc62be7f5ea352ae3add78d8c"
+          },
+          "Capture Frame r13.dc.html": {
+            "size": 75522,
+            "sha256": "e1f0a32671b2086358736cc95179109bcd1501da502c504c5fed384a485da8ab"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "assets/synthetic-poster-council-hearing.png": {
+            "size": 615822,
+            "sha256": "284a9d938fce6fb03503e8ad923f8ddf03123c6eadf0befcb673d540b3c38be9"
+          },
+          "assets/synthetic-frame-rc0152.png": {
+            "size": 618668,
+            "sha256": "d6f9e9d91ffc36e7b57bc86fbcd446844451581b37833d95bb105f1ed7097431"
+          },
+          "assets/research-thermal-fairmount-july.png": {
+            "size": 1767636,
+            "sha256": "1bf5edc27f986f9c58eb73347019dfe308c6871af1f4419fd1ca4d4aaa6a3021"
+          }
+        }
+      },
+      "entries": {
+        "default": "Pages Spotlight Research App r5.dc.html",
+        "page-workspace": "Pages Spotlight Page workspace r5.dc.html"
+      }
+    }
+  ]
+}
