@@ -590,10 +590,11 @@ describe("project Library API", () => {
       userId: viewer.id,
       role: "viewer",
     });
-    const kept = await owner.read("POST", `${base}/sources`, {
+    type Shown = VersionedRecord & { hidden: boolean };
+    const kept = await owner.read<Shown>("POST", `${base}/sources`, {
       kind: "web_page",
     });
-    const hidden = await owner.read("POST", `${base}/sources`, {
+    const hidden = await owner.read<Shown>("POST", `${base}/sources`, {
       kind: "offline",
     });
     const ids = async (reader: typeof owner, query: string) =>
@@ -610,10 +611,14 @@ describe("project Library API", () => {
         })
       ).statusCode,
     ).toBe(403);
-    const saved = await owner.read("PATCH", `${base}/sources/${hidden.id}`, {
-      expectedVersion: hidden.version,
-      hidden: true,
-    });
+    const saved = await owner.read<Shown>(
+      "PATCH",
+      `${base}/sources/${hidden.id}`,
+      {
+        expectedVersion: hidden.version,
+        hidden: true,
+      },
+    );
     expect(saved).toMatchObject({
       id: hidden.id,
       hidden: true,
@@ -624,7 +629,7 @@ describe("project Library API", () => {
     expect(await ids(viewer, "hidden=only")).toEqual([hidden.id]);
     expect((await ids(viewer, "")).sort()).toEqual([kept.id, hidden.id].sort());
     expect(
-      (await viewer.read("GET", `${base}/sources/${hidden.id}`)).hidden,
+      (await viewer.read<Shown>("GET", `${base}/sources/${hidden.id}`)).hidden,
     ).toBe(true);
     // A stale version is refused, as for any source edit.
     expect(
@@ -635,10 +640,14 @@ describe("project Library API", () => {
         })
       ).statusCode,
     ).toBe(409);
-    const shown = await owner.read("PATCH", `${base}/sources/${hidden.id}`, {
-      expectedVersion: saved.version,
-      hidden: false,
-    });
+    const shown = await owner.read<Shown>(
+      "PATCH",
+      `${base}/sources/${hidden.id}`,
+      {
+        expectedVersion: saved.version,
+        hidden: false,
+      },
+    );
     expect(shown.hidden).toBe(false);
     expect((await ids(owner, "hidden=exclude")).sort()).toEqual(
       [kept.id, hidden.id].sort(),
