@@ -15,9 +15,12 @@ const assetTypes = {
   preview: { mime: "video/mp4", limit: LocalFileVideoPreviewMaxBytes },
 } as const;
 
+export const libraryLocalFileAssetMimeType = (role: LocalFileAssetRole) =>
+  assetTypes[role].mime;
+
 const digest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
-const objectKey = (
+export const libraryLocalFileObjectKey = (
   projectId: string,
   sourceId: string,
   role: LocalFileAssetRole,
@@ -71,7 +74,7 @@ export async function keepLocalFileAsset(
   const { limit, mime } = assetTypes[role];
   if (!bytes.length || bytes.length > limit) throw unavailable();
   const sha256 = digest(bytes);
-  const key = objectKey(projectId, sourceId, role, sha256);
+  const key = libraryLocalFileObjectKey(projectId, sourceId, role, sha256);
   const { versionId } = await store.put({
     key,
     bytes,
@@ -109,7 +112,7 @@ export async function readLocalFileAsset(
     throw new CatalogNotFoundError("This source has no shared derivative.");
   return verifiedObject(
     store,
-    objectKey(projectId, sourceId, role, row.sha256),
+    libraryLocalFileObjectKey(projectId, sourceId, role, row.sha256),
     row.object_version_id,
     role,
     row.sha256,

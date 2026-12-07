@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
+import { runCloudMigrations } from "@research-video/db-cloud";
 
 import { restorePilot } from "../../scripts/pilot-data.ts";
+import { readPilotObjectReferences } from "../../scripts/pilot-object-references.ts";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -103,4 +106,37 @@ describe("pilot backup restore preflight fails closed without contacting Postgre
       restorePilot(fixture.backup, fixture.targetUrl, fixture.backup),
     ).rejects.toThrow("exists");
   });
+});
+
+it("requires a backup policy for each stored-object column in the migrated catalog", async () => {
+  const db = new PGlite();
+  try {
+    await runCloudMigrations(db);
+    const inventory = await readPilotObjectReferences(db);
+    expect(inventory.tables).toEqual(
+      expect.arrayContaining([
+        "transcript_artifacts",
+        "transcript_translation_artifacts",
+        "project_keyword_scans",
+        "library_still_assets",
+        "extension_capture_assets",
+        "library_reference_pictures",
+        "library_audio_assets",
+        "library_local_file_assets",
+        "local_model_feed_snapshots",
+        "local_model_candidates",
+        "local_model_evaluations",
+        "local_model_versions",
+      ]),
+    );
+    await db.exec(`
+      CREATE TABLE future_media (preview_object_key text, object_version_id text);
+      ALTER TABLE library_audio_assets ADD COLUMN derivative_object_version_id text;
+    `);
+    await expect(readPilotObjectReferences(db)).rejects.toThrow(
+      "Pilot backup coverage is missing for future_media.object_version_id, future_media.preview_object_key, library_audio_assets.derivative_object_version_id",
+    );
+  } finally {
+    await db.close();
+  }
 });
