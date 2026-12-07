@@ -712,8 +712,10 @@ export function stateBookRegions(book, references) {
       `${label}: scope of authority: ${design.id} does not own or carry ${state.governing}`,
     );
     invariant(
-      state.region === null || /^RS-DF-\d+$/.test(state.region ?? ""),
-      `${label}: region must name an RS-DF ticket or be null`,
+      Array.isArray(state.region) &&
+        state.region.length > 0 &&
+        state.region.every((ticket) => /^RS-DF-\d+$/.test(ticket)),
+      `${label}: region must list the RS-DF tickets whose regions it shows`,
     );
     invariant(
       state.app === null || APP_STATES.has(state.app),

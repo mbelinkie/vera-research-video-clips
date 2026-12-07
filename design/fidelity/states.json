@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` names the RS-DF ticket region (RS-DF-10 to RS-DF-21), filled in by the region-map step; `app` is the app state that reproduces it, or null while the app has none.",
+  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's top bar is governed by shell r1, which supersedes r14 and r5 for the top bar only (Producer, 2026-12-07) and is not locked yet; `app` is the app state that reproduces it, or null while the app has none.",
   "states": [
     {
       "id": "research-r14.desktop.failed",
@@ -37,7 +37,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
     },
     {
       "id": "research-r14.desktop.add-typed",
@@ -74,7 +74,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-16"]
     },
     {
       "id": "research-r14.desktop.video",
@@ -111,7 +111,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-13", "RS-DF-14"]
     },
     {
       "id": "research-r14.desktop.detail-council",
@@ -148,7 +148,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19"]
     },
     {
       "id": "research-r14.desktop.detail-clip",
@@ -185,7 +185,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
     },
     {
       "id": "research-r14.desktop.detail-still",
@@ -222,7 +222,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
     },
     {
       "id": "research-r14.desktop.detail-unavail",
@@ -259,7 +259,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19"]
     },
     {
       "id": "research-r14.desktop.sources",
@@ -296,7 +296,7 @@
         ]
       },
       "app": "sources",
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-11", "RS-DF-20"]
     },
     {
       "id": "research-r14.desktop.library",
@@ -333,7 +333,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
     },
     {
       "id": "research-r14.desktop.library-stills",
@@ -370,7 +370,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
     },
     {
       "id": "research-r14.desktop.article",
@@ -407,7 +407,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
       "id": "research-r14.desktop.pending",
@@ -444,7 +444,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
       "id": "research-r14.desktop.add",
@@ -481,7 +481,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-12"]
     },
     {
       "id": "research-r14.desktop.add-file",
@@ -518,7 +518,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-21"]
     },
     {
       "id": "research-r14.web.failed",
@@ -567,7 +567,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
     },
     {
       "id": "research-r14.web.add-typed",
@@ -616,7 +616,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-16"]
     },
     {
       "id": "research-r14.web.video",
@@ -665,7 +665,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-13", "RS-DF-14"]
     },
     {
       "id": "research-r14.web.detail-council",
@@ -714,7 +714,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19"]
     },
     {
       "id": "research-r14.web.detail-clip",
@@ -763,7 +763,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
     },
     {
       "id": "research-r14.web.detail-still",
@@ -812,7 +812,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
     },
     {
       "id": "research-r14.web.detail-unavail",
@@ -861,7 +861,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19"]
     },
     {
       "id": "research-r14.web.sources",
@@ -910,7 +910,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-11", "RS-DF-20"]
     },
     {
       "id": "research-r14.web.library",
@@ -959,7 +959,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-19", "RS-DF-20"]
     },
     {
       "id": "research-r14.web.library-stills",
@@ -1008,7 +1008,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-17", "RS-DF-19"]
     },
     {
       "id": "research-r14.web.article",
@@ -1057,7 +1057,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
       "id": "research-r14.web.pending",
@@ -1106,7 +1106,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
       "id": "research-r14.web.add",
@@ -1155,7 +1155,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-12"]
     },
     {
       "id": "research-r14.web.add-file",
@@ -1204,7 +1204,7 @@
         ]
       },
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-12", "RS-DF-21"]
     },
     {
       "id": "research-r5.sources",
@@ -1217,7 +1217,7 @@
       "frame": null,
       "setup": [],
       "app": "sources",
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-23"]
     },
     {
       "id": "research-r5.library",
@@ -1238,7 +1238,7 @@
         }
       ],
       "app": null,
-      "region": null
+      "region": ["RS-DF-10", "RS-DF-23"]
     },
     {
       "id": "research-r5-workspace.default",
@@ -1251,7 +1251,7 @@
       "frame": null,
       "setup": [],
       "app": null,
-      "region": null
+      "region": ["RS-DF-23"]
     }
   ]
 }

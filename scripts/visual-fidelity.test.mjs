@@ -390,6 +390,14 @@ test("the state book expands every design state into one region per viewport", a
   const badApp = clone(book);
   badApp.states[0].app = "nowhere";
   assert.throws(() => stateBookRegions(badApp, references), /app must be/);
+  const noRegion = clone(book);
+  noRegion.states[0].region = [];
+  assert.throws(() => stateBookRegions(noRegion, references), /RS-DF tickets/);
+  // Every RS-DF region ticket with a designed state is covered (RS-DF-18
+  // audio has only a fixture card in r14, so no state reaches it).
+  const covered = new Set(book.states.flatMap((s) => s.region));
+  for (let n = 10; n <= 21; n += 1)
+    if (n !== 18) assert.ok(covered.has(`RS-DF-${n}`), `RS-DF-${n}`);
   const missingSetup = clone(book);
   delete missingSetup.states[0].setup["1280x800"];
   assert.throws(
