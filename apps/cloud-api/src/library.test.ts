@@ -715,6 +715,8 @@ describe("project Library API", () => {
       ).statusCode,
     ).toBe(409);
     // A Producer can show it again, and hide and show sources themself.
+    // The Owner's own successful restore is not asserted here: cut from #298
+    // (review rule 5) and tracked in #303.
     const shown = await producer.read<Shown>(
       "PATCH",
       `${base}/sources/${hidden.id}`,
