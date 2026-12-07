@@ -506,7 +506,7 @@ export async function main(argv: string[]): Promise<number> {
       await assertNoPendingUpdate(settings.home);
       const result = await runRestoreDrill(settings);
       process.stdout.write(
-        `Restore drill passed for ${result.backup}; disposable database removed.\n`,
+        `Restore drill passed for ${result.backup}. Library audio files checked: ${result.audioFilesChecked}. Disposable database removed.\n`,
       );
       return 0;
     }

@@ -28,10 +28,19 @@ import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
-import type { TranscriptManifest } from "@research-video/contracts";
+import {
+  CloudDatabaseLocalModelOperationStore,
+  ContentAddressedImmutableArtifactStore,
+  TranscriptImmutableByteObjectStore,
+} from "@research-video/catalog/local-model-operation-runner";
+import {
+  AudioPeakCount,
+  type TranscriptManifest,
+} from "@research-video/contracts";
 import {
   createPostgresDatabase,
   runCloudMigrations,
+  type SqlDatabase,
 } from "@research-video/db-cloud";
 import {
   LocalStagedUploadUrlIssuer,
@@ -52,7 +61,9 @@ import { backupPilot, restorePilot } from "../../scripts/pilot-data.ts";
 import { createKeyFile } from "../../scripts/pilot-host/backup-crypto.ts";
 import {
   collectStatus,
+  formatStatus,
   hostSettings,
+  recoverBackup,
   runBackup,
   runRestoreDrill,
 } from "../../scripts/pilot-host/operations.ts";
@@ -62,6 +73,201 @@ const adminUrl = process.env.VERA53_TEST_PG_ADMIN_URL;
 const pgBin = process.env.VERA53_TEST_PG_BIN;
 const digest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
+
+function audioFixture() {
+  // One second of audible 440 Hz mono PCM in the application's preview format.
+  const bytes = Buffer.alloc(44 + 16_000);
+  bytes.write("RIFF", 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8_000, 24);
+  bytes.writeUInt32LE(16_000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(16_000, 40);
+  for (let sample = 0; sample < 8_000; sample++)
+    bytes.writeInt16LE(
+      Math.round(8_000 * Math.sin((2 * Math.PI * 440 * sample) / 8_000)),
+      44 + sample * 2,
+    );
+  return bytes;
+}
+
+async function keepPublishedArtifacts(
+  db: SqlDatabase,
+  store: LocalTranscriptObjectStore,
+  ids: { project: string; video: string; transcript: string; actor: string },
+) {
+  const prefix = `projects/${ids.project}/backup-fixture`;
+  const keep = (name: string) => {
+    const bytes = Buffer.from(JSON.stringify({ fixture: name }));
+    return store.put({
+      key: `${prefix}/${name}.json`,
+      bytes,
+      sha256: digest(bytes),
+      contentType: "application/json",
+    });
+  };
+  const manifest = await keep("translation-manifest");
+  const translation = await keep("translation-normalized");
+  const scan = await keep("keyword-matches");
+  const lineage = randomUUID();
+  const version = randomUUID();
+  const track = randomUUID();
+  await db.query(
+    `INSERT INTO transcript_translation_lineages
+       (id, project_id, video_id, base_transcript_version_id, original_track_id,
+        original_content_sha256, target_language, target_primary_language, provider,
+        normalization_schema_version, idempotency_key, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,'es','es','fixture',1,$7,$8)`,
+    [
+      lineage,
+      ids.project,
+      ids.video,
+      ids.transcript,
+      track,
+      "a".repeat(64),
+      lineage,
+      ids.actor,
+    ],
+  );
+  await db.query(
+    `INSERT INTO transcript_translation_versions
+       (id, lineage_id, version, translated_track_id, translated_track_version,
+        source_track_id, language, timing_precision, manifest_object_key,
+        manifest_object_version_id, manifest_sha256, status, created_by)
+     VALUES ($1,$2,1,$3,1,$4,'es','cue',$5,$6,$7,'active',$8)`,
+    [
+      version,
+      lineage,
+      randomUUID(),
+      track,
+      manifest.key,
+      manifest.versionId,
+      manifest.sha256,
+      ids.actor,
+    ],
+  );
+  for (const [type, object] of [
+    ["manifest", manifest],
+    ["translated-normalized", translation],
+  ] as const) {
+    await db.query(
+      `INSERT INTO transcript_translation_artifacts
+         (translation_version_id, artifact_type, object_key, object_version_id, byte_size, sha256)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [
+        version,
+        type,
+        object.key,
+        object.versionId,
+        object.bytes.byteLength,
+        object.sha256,
+      ],
+    );
+  }
+  await db.query(
+    `INSERT INTO project_keyword_scans
+       (id, project_id, video_id, transcript_version_id, keyword_set_version,
+        scanner_schema_version, state, attempt, approved_keyword_count, artifact_object_key,
+        artifact_object_version_id, artifact_sha256, artifact_size_bytes, artifact_schema_version,
+        occurrence_count, matched_keyword_count, terminal_actor_id, completed_at)
+     VALUES ($1,$2,$3,$4,99,1,'completed',1,1,$5,$6,$7,$8,1,0,0,$9,now())`,
+    [
+      randomUUID(),
+      ids.project,
+      ids.video,
+      ids.transcript,
+      scan.key,
+      scan.versionId,
+      scan.sha256,
+      scan.bytes.byteLength,
+      ids.actor,
+    ],
+  );
+  return [manifest, translation, scan];
+}
+
+async function keepLocalModelArtifacts(
+  db: ReturnType<typeof createPostgresDatabase>,
+  store: LocalTranscriptObjectStore,
+  actorId: string,
+) {
+  const artifacts = new ContentAddressedImmutableArtifactStore(
+    new TranscriptImmutableByteObjectStore(store),
+  );
+  const sourceId = "argos-package-index";
+  const sourceUrl = "https://fixture.invalid/argos/index.json";
+  await db.query(
+    `INSERT INTO local_model_sources (id, adapter, source_url, refresh_interval_hours)
+     VALUES ($1, 'argos-package-index', $2, 24)`,
+    [sourceId, sourceUrl],
+  );
+  const catalog = new CloudDatabaseLocalModelOperationStore(db, actorId);
+  const entry = { from_code: "en", to_code: "es" };
+  const rawFeed = JSON.stringify([entry]);
+  const feed = await artifacts.putImmutable("raw_feed", Buffer.from(rawFeed));
+  const rawEntry = await artifacts.putImmutable(
+    "raw_candidate",
+    Buffer.from(JSON.stringify(entry)),
+  );
+  const model = await artifacts.putImmutable(
+    "artifact",
+    Buffer.from("fixture model"),
+  );
+  const evidence = await artifacts.putImmutable(
+    "evaluation",
+    Buffer.from("fixture evaluation"),
+  );
+  const now = new Date().toISOString();
+  const snapshotId = randomUUID();
+  await catalog.putSnapshot(
+    {
+      id: snapshotId,
+      sourceId,
+      sourceUrl,
+      fetchedAt: now,
+      feedSha256: feed.sha256,
+      rawFeed,
+      entries: [entry],
+    },
+    feed,
+  );
+  const candidate = {
+    id: randomUUID(),
+    snapshotId,
+    sourceId,
+    artifactUrl: "https://fixture.invalid/argos/model",
+    sourceLanguage: "en",
+    targetLanguage: "es",
+    packageVersion: "1",
+    rawEntry: entry,
+  } as const;
+  await catalog.putCandidate(candidate, rawEntry);
+  const evaluationId = randomUUID();
+  await catalog.putEvaluation(
+    {
+      id: evaluationId,
+      candidate,
+      artifactSha256: model.sha256,
+      byteSize: model.byteSize,
+      archive: undefined,
+      findings: [],
+      evaluatedAt: now,
+      runtimeFamily: "argos-translate",
+      runtimeVersion: undefined,
+      recommendation: "recommended",
+    },
+    evidence,
+    model,
+  );
+  await catalog.putMirror(evaluationId, model);
+  return [feed, rawEntry, model, evidence];
+}
 
 async function freePort(): Promise<number> {
   const server = createServer();
@@ -79,6 +285,7 @@ describe.skipIf(!adminUrl || !pgBin)(
       process.env.PATH = `${pgBin}:${process.env.PATH ?? ""}`;
       const root = await mkdtemp(join(tmpdir(), "vera53-pg-"));
       const sourceName = `vera50_test_src_${randomBytes(4).toString("hex")}`;
+      let recoveredName: string | undefined;
       const admin = new Pool({ connectionString: adminUrl, max: 1 });
       await admin.query(`CREATE DATABASE "${sourceName}"`);
       const sourceUrl = new URL(adminUrl!);
@@ -134,6 +341,13 @@ describe.skipIf(!adminUrl || !pgBin)(
           localArtifacts: { store, issuer: signer, objectRoot, gate },
         });
         const marker = `SYNTHETIC-MARKER-${randomUUID()}`;
+        const wav = audioFixture();
+        const projectPath = `/api/projects/${project.id}`;
+        const auth = {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        };
+        const transcriptId = randomUUID();
+        let sourceId: string;
         try {
           const upload = async (
             type: "english-normalized" | "english-srt" | "manifest",
@@ -174,7 +388,6 @@ describe.skipIf(!adminUrl || !pgBin)(
               `1\n00:00:00,000 --> 00:00:04,000\n${marker}\n`,
             ),
           );
-          const transcriptId = randomUUID();
           const manifest: TranscriptManifest = {
             schemaVersion: 1,
             id: transcriptId,
@@ -210,9 +423,53 @@ describe.skipIf(!adminUrl || !pgBin)(
             },
           });
           expect(finalized.statusCode).toBe(200);
+          const audio = await app.inject({
+            method: "POST",
+            url: projectPath + "/audio/from-file",
+            headers: auth,
+            payload: {
+              idempotencyKey: "backup-audio-source",
+              title: "Fixture tone",
+              role: "ambience",
+              originalSha256: digest(wav),
+              durationMs: 1_000,
+              peaks: Array.from({ length: AudioPeakCount }, () => 0.25),
+              previewBase64: wav.toString("base64"),
+            },
+          });
+          expect(audio.statusCode, audio.body).toBe(201);
+          sourceId = audio.json<{ id: string }>().id;
+          const selection = await app.inject({
+            method: "POST",
+            url: projectPath + "/items",
+            headers: auth,
+            payload: {
+              idempotencyKey: "backup-audio-selection",
+              kind: "audio",
+              sourceId,
+              content: {
+                title: "Selected fixture tone",
+                startMs: 100,
+                endMs: 900,
+                role: "ambience",
+              },
+            },
+          });
+          expect(selection.statusCode, selection.body).toBe(201);
         } finally {
           await app.close();
         }
+        const published = await keepPublishedArtifacts(database, store, {
+          project: project.id,
+          video: video.id,
+          transcript: transcriptId,
+          actor: actor.userId,
+        });
+        const modelArtifacts = await keepLocalModelArtifacts(
+          database,
+          store,
+          actor.userId,
+        );
 
         // --- Backup ONLINE: the API process (here, its gate + operator port) keeps running.
         await operator.listen({ host: "127.0.0.1", port: operatorPort });
@@ -260,6 +517,60 @@ describe.skipIf(!adminUrl || !pgBin)(
         expect(status.drill.lastSuccess?.backup).toBe(backup.name);
         expect(status.problems.join("\n")).not.toMatch(/backup|drill/iu);
 
+        const recovery = await recoverBackup(
+          settings,
+          join(offsite, backup.name),
+          join(root, "recovered-objects"),
+        );
+        recoveredName = recovery.database;
+        const recoveredUrl = new URL(adminUrl!);
+        recoveredUrl.pathname = `/${recoveredName}`;
+        const recoveredDb = createPostgresDatabase(recoveredUrl.toString());
+        const recoveredStore = new LocalTranscriptObjectStore(
+          recovery.objectRoot,
+        );
+        const recoveredApi = createCloudApi({
+          catalog: new SharedProjectCatalog(recoveredDb, recoveredStore),
+          authenticate: authenticateDevBearer,
+        });
+        try {
+          const selection = await recoveredApi.inject({
+            url: projectPath + "/items?kind=audio",
+            headers: auth,
+          });
+          expect(selection.statusCode).toBe(200);
+          expect(selection.body).toContain("Selected fixture tone");
+          const playback = await recoveredApi.inject({
+            url: `${projectPath}/audio/${sourceId}/playback`,
+            headers: auth,
+          });
+          expect(playback.statusCode, playback.body).toBe(200);
+          expect(playback.headers["content-type"]).toBe("audio/wav");
+          expect(playback.rawPayload).toEqual(wav);
+          for (const object of published) {
+            const stored = await recoveredStore.get(
+              object.key,
+              object.versionId,
+            );
+            expect(stored?.sha256).toBe(object.sha256);
+          }
+          for (const artifact of modelArtifacts) {
+            const stored = await recoveredStore.head(artifact.id);
+            expect(stored).toMatchObject({
+              sha256: artifact.sha256,
+              byteSize: artifact.byteSize,
+            });
+          }
+        } finally {
+          await recoveredApi.close();
+          await recoveredDb.close();
+        }
+        expect(drill.audioFilesChecked).toBe(1);
+        expect(status.drill.lastSuccess?.audioFilesChecked).toBe(1);
+        expect(formatStatus(status)).toContain(
+          "Library audio files checked: 1",
+        );
+
         // --- A tampered off-device copy fails the drill visibly; live data untouched.
         const flipped = Buffer.from(encrypted);
         flipped[200] = (flipped[200] ?? 0) ^ 0xff;
@@ -277,6 +588,8 @@ describe.skipIf(!adminUrl || !pgBin)(
       } finally {
         await operator.close();
         await database.close();
+        if (recoveredName)
+          await admin.query(`DROP DATABASE "${recoveredName}"`);
         await admin.query(`DROP DATABASE IF EXISTS "${sourceName}"`);
         await admin.end();
         await rm(root, { recursive: true, force: true });
@@ -416,6 +729,39 @@ describe.skipIf(!adminUrl || !pgBin)(
               }
             }
           }
+          const thumbnail = Buffer.from("synthetic WebP derivative");
+          const preview = Buffer.from("synthetic MP4 derivative");
+          const localVideo = hasPictures
+            ? await catalog.library.publishLocalVisual(
+                actor,
+                project.id,
+                {
+                  kind: "local_video",
+                  bibliography: {},
+                  details: {
+                    durationMs: 1_000,
+                    localFile: {
+                      sha256: digest(Buffer.from("fixture original")),
+                      byteSize: 16,
+                      format: "mp4",
+                    },
+                  },
+                },
+                thumbnail,
+                preview,
+              )
+            : undefined;
+          if (localVideo) {
+            for (const role of ["thumbnail", "preview"] as const)
+              expected.push(
+                await catalog.library.getLocalFileAsset(
+                  actor,
+                  project.id,
+                  localVideo.id,
+                  role,
+                ),
+              );
+          }
           await database.close();
           const backup = await backupPilot(
             sourceUrl.toString(),
@@ -426,6 +772,30 @@ describe.skipIf(!adminUrl || !pgBin)(
           const manifest = JSON.parse(
             await readFile(join(backupRoot, "manifest.json"), "utf8"),
           );
+          if (!hasPictures) {
+            // Recreate the manifest layout written by the pre-#294 CLI for
+            // this historical catalog, which has no omitted object references.
+            manifest.format = "VERA50_PILOT_BACKUP_V1";
+            for (const table of [
+              "library_audio_assets",
+              "transcript_translation_artifacts",
+              "transcript_translation_versions",
+              "project_keyword_scans",
+              "local_model_feed_snapshots",
+              "local_model_candidates",
+              "local_model_evaluations",
+              "local_model_versions",
+            ]) {
+              delete manifest.tableCounts[table];
+              delete manifest.tableDigests[table];
+            }
+            const bytes = Buffer.from(JSON.stringify(manifest));
+            await writeFile(join(backupRoot, "manifest.json"), bytes);
+            await writeFile(
+              join(backupRoot, "manifest.sha256"),
+              digest(bytes) + "\n",
+            );
+          }
           // Remove only this test's original store before restoring.
           await rm(objectRoot, { recursive: true });
           const restored = await restorePilot(
@@ -448,6 +818,7 @@ describe.skipIf(!adminUrl || !pgBin)(
           expect(manifest.tableCounts.library_still_assets).toBe(3);
           expect(manifest.tableCounts.extension_capture_assets).toBe(2);
           if (hasPictures) {
+            expect(manifest.tableCounts.library_local_file_assets).toBe(2);
             expect(manifest.tableCounts.library_reference_pictures).toBe(6);
             expect(manifest.tableDigests.library_reference_pictures).toMatch(
               /^[a-f0-9]{64}$/u,

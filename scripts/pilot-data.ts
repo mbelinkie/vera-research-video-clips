@@ -20,15 +20,19 @@ import { join, dirname, isAbsolute, resolve, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { Pool } from "pg";
-import { LocalTranscriptObjectStore } from "../packages/storage/src/index.ts";
+import {
+  LocalTranscriptObjectStore,
+  type StoredObjectMetadata,
+} from "../packages/storage/src/index.ts";
 import { pilotBackupGatePath } from "../packages/db-cloud/src/maintenance.ts";
+import {
+  readPilotObjectReferences,
+  type CatalogObjectReference,
+  type PilotObjectReference,
+} from "./pilot-object-references.ts";
 
-type Ref = {
-  object_key: string;
-  object_version_id: string;
-  sha256: string;
-  byte_size: string;
-};
+const legacyFormat = "VERA50_PILOT_BACKUP_V1";
+const currentFormat = "VERA50_PILOT_BACKUP_V2";
 type ObjectEntry = {
   key: string;
   versionId: string;
@@ -38,7 +42,7 @@ type ObjectEntry = {
   file: string;
 };
 type BackupManifest = {
-  format: "VERA50_PILOT_BACKUP_V1";
+  format: typeof legacyFormat | typeof currentFormat;
   completed: true;
   createdAt: string;
   databaseName: string;
@@ -46,7 +50,7 @@ type BackupManifest = {
   tableCounts: Record<string, number>;
   tableDigests: Record<string, string>;
   sqlDumpSha256: string;
-  references: Ref[];
+  references: PilotObjectReference[];
   objects: ObjectEntry[];
   visibleHeads: Array<{ key: string; versionId: string | null }>;
 };
@@ -253,7 +257,11 @@ async function privateDir(path: string) {
       "Pilot storage path is not a private non-symlink directory",
     );
 }
-async function readSnapshot(pool: Pool) {
+async function readSnapshot(
+  pool: Pool,
+  format: BackupManifest["format"],
+  dump?: (snapshotId: string) => Promise<void>,
+) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -268,44 +276,10 @@ async function readSnapshot(pool: Pool) {
     const hasReferencePictures = schemaVersions.includes(
       "0062_library_reference_pictures",
     );
-    const references =
-      await client.query<Ref>(`SELECT object_key, object_version_id, sha256, byte_size::text
-       FROM transcript_artifacts ORDER BY object_key, object_version_id`);
-    const manifests = await client.query<{
-      manifest_object_key: string;
-      manifest_object_version_id: string;
-      manifest_sha256: string;
-    }>(
-      "SELECT manifest_object_key, manifest_object_version_id, manifest_sha256 FROM transcript_versions",
-    );
-    const referenceIds = new Set(
-      references.rows.map(
-        (ref) =>
-          ref.object_key +
-          "\u0000" +
-          ref.object_version_id +
-          "\u0000" +
-          ref.sha256,
-      ),
-    );
-    for (const manifest of manifests.rows) {
-      if (
-        !referenceIds.has(
-          manifest.manifest_object_key +
-            "\u0000" +
-            manifest.manifest_object_version_id +
-            "\u0000" +
-            manifest.manifest_sha256,
-        )
-      ) {
-        throw new Error(
-          "Catalog manifest reference is not present in transcript_artifacts",
-        );
-      }
-    }
+    const inventory = await readPilotObjectReferences(client);
     const counts: Record<string, number> = {};
     const tableDigests: Record<string, string> = {};
-    const snapshotTables = [
+    const legacyTables = [
       ...tables,
       ...(schemaVersions.includes("0053_project_library") ? libraryTables : []),
       ...(schemaVersions.includes("0054_library_source_reuse")
@@ -323,6 +297,10 @@ async function readSnapshot(pool: Pool) {
         : []),
       ...(hasReferencePictures ? ["library_reference_pictures"] : []),
     ];
+    const snapshotTables = new Set(legacyTables);
+    if (format === currentFormat) {
+      for (const table of inventory.tables) snapshotTables.add(table);
+    }
     for (const table of snapshotTables) {
       const result = await client.query<{ total: string }>(
         "SELECT count(*)::text AS total FROM " + table,
@@ -342,35 +320,19 @@ async function readSnapshot(pool: Pool) {
         ),
       );
     }
-    const stillReferences = hasStills
-      ? (
-          await client.query<Ref>(`SELECT object_key, object_version_id, sha256, byte_size::text
-          FROM library_still_assets ORDER BY object_key, object_version_id`)
-        ).rows
-      : [];
-    const captureReferences = hasCaptures
-      ? (
-          await client.query<Ref>(
-            `SELECT object_key,object_version_id,sha256,byte_size::text FROM extension_capture_assets ORDER BY object_key,object_version_id`,
-          )
-        ).rows
-      : [];
-    const pictureReferences = hasReferencePictures
-      ? (
-          await client.query<Ref>(
-            `SELECT object_key,object_version_id,sha256,byte_size::text FROM library_reference_pictures ORDER BY object_key,object_version_id`,
-          )
-        ).rows
-      : [];
+    if (dump) {
+      // The dump and inventory must see the same rows, even if a background
+      // catalog operation commits while the backup is running.
+      const { rows } = await client.query<{ id: string }>(
+        "SELECT pg_export_snapshot() AS id",
+      );
+      await dump(rows[0]!.id);
+    }
     await client.query("COMMIT");
     return {
       schemaVersions,
-      references: [
-        ...references.rows,
-        ...stillReferences,
-        ...captureReferences,
-        ...pictureReferences,
-      ],
+      references: inventory.references,
+      audioFiles: inventory.audioFiles,
       tableCounts: counts,
       tableDigests,
     };
@@ -472,29 +434,45 @@ export async function backupPilot(
   try {
     await syncDir(objectRoot);
     await drain(options.apiOrigin, options.offline, pool);
-    await mkdir(stage, { mode: 0o700 });
-    await mkdir(join(stage, "versions"), { mode: 0o700 });
     const dump = join(stage, "catalog.dump");
-    await runPgTool("pg_dump", pg.env, ["--format=custom", "--file", dump]);
-    const snapshot = await readSnapshot(pool);
+    const snapshot = await readSnapshot(
+      pool,
+      currentFormat,
+      async (snapshotId) => {
+        await mkdir(stage, { mode: 0o700 });
+        await mkdir(join(stage, "versions"), { mode: 0o700 });
+        await runPgTool("pg_dump", pg.env, [
+          "--format=custom",
+          "--snapshot",
+          snapshotId,
+          "--file",
+          dump,
+        ]);
+      },
+    );
     const store = new LocalTranscriptObjectStore(objectRoot);
+    const references = await resolveReferences(snapshot.references, store);
     const objects = new Map<string, ObjectEntry>();
     const heads: BackupManifest["visibleHeads"] = [];
     const copy = async (
       key: string,
       versionId: string,
-      expectedSha?: string,
-      expectedSize?: number,
+      ref?: PilotObjectReference,
     ) => {
       const id = key + "\u0000" + versionId;
-      if (objects.has(id)) return;
+      const copied = objects.get(id);
+      if (copied) {
+        if (ref && !matchesReference(ref, copied))
+          throw new Error("Conflicting catalog references to a stored object");
+        return;
+      }
       const obj = await store.get(key, versionId);
       if (
         !obj ||
-        (expectedSha && obj.sha256 !== expectedSha) ||
-        (expectedSize !== undefined && obj.bytes.byteLength !== expectedSize)
+        (ref &&
+          !matchesReference(ref, { ...obj, byteSize: obj.bytes.byteLength }))
       ) {
-        throw new Error("Missing or inconsistent pinned transcript version");
+        throw new Error("Missing or inconsistent pinned pilot object version");
       }
       const hash = sha(Buffer.from(key));
       const sub = join(stage, "versions", hash);
@@ -511,28 +489,15 @@ export async function backupPilot(
         file,
       });
     };
-    for (const ref of snapshot.references)
-      await copy(
-        ref.object_key,
-        ref.object_version_id,
-        ref.sha256,
-        Number(ref.byte_size),
-      );
-    for (const key of new Set(
-      snapshot.references.map((ref) => ref.object_key),
-    )) {
+    for (const ref of references)
+      await copy(ref.object_key, ref.object_version_id, ref);
+    for (const key of new Set(references.map((ref) => ref.object_key))) {
       const current = await store.get(key);
-      if (current)
-        await copy(
-          key,
-          current.versionId,
-          current.sha256,
-          current.bytes.byteLength,
-        );
+      if (current) await copy(key, current.versionId);
       heads.push({ key, versionId: current?.versionId ?? null });
     }
     const manifest: BackupManifest = {
-      format: "VERA50_PILOT_BACKUP_V1",
+      format: currentFormat,
       completed: true,
       createdAt: new Date().toISOString(),
       databaseName: pg.name,
@@ -540,7 +505,7 @@ export async function backupPilot(
       tableCounts: snapshot.tableCounts,
       tableDigests: snapshot.tableDigests,
       sqlDumpSha256: sha(await readFile(dump)),
-      references: snapshot.references,
+      references,
       objects: [...objects.values()],
       visibleHeads: heads,
     };
@@ -564,6 +529,57 @@ export async function backupPilot(
   }
 }
 
+async function resolveReferences(
+  references: CatalogObjectReference[],
+  store: LocalTranscriptObjectStore,
+): Promise<PilotObjectReference[]> {
+  const resolved: PilotObjectReference[] = [];
+  const heads = new Map<string, StoredObjectMetadata>();
+  for (const ref of references) {
+    if (ref.object_version_id !== null) {
+      resolved.push(ref);
+      continue;
+    }
+    // The local-model catalog names content by digest and reads its visible
+    // version. Verify that digest independently of the store's metadata.
+    const key = ref.object_key;
+    const digest =
+      /^language-model\/(?:raw_feed|raw_candidate|evaluation|artifact)\/([a-f0-9]{64})$/u.exec(
+        key,
+      )?.[1];
+    const head = digest
+      ? (heads.get(key) ?? (await store.head(key)))
+      : undefined;
+    if (
+      !head ||
+      head.sha256 !== digest ||
+      (ref.sha256 !== null && head.sha256 !== ref.sha256) ||
+      (ref.byte_size !== null && head.byteSize !== Number(ref.byte_size))
+    ) {
+      throw new Error("Missing or inconsistent content-addressed pilot object");
+    }
+    heads.set(key, head);
+    resolved.push({
+      object_key: key,
+      object_version_id: head.versionId,
+      sha256: head.sha256,
+      byte_size: String(head.byteSize),
+    });
+  }
+  return resolved;
+}
+
+function matchesReference(
+  ref: PilotObjectReference,
+  object: Pick<ObjectEntry, "sha256" | "byteSize" | "contentType">,
+) {
+  return (
+    object.sha256 === ref.sha256 &&
+    object.byteSize === Number(ref.byte_size) &&
+    (ref.mime_type === undefined || object.contentType === ref.mime_type)
+  );
+}
+
 async function readBackupManifest(backupRoot: string): Promise<BackupManifest> {
   const bytes = await readFile(join(backupRoot, "manifest.json"));
   const knownDigest = (
@@ -573,7 +589,7 @@ async function readBackupManifest(backupRoot: string): Promise<BackupManifest> {
     throw new Error("Corrupt backup manifest checksum");
   const manifest = JSON.parse(bytes.toString("utf8")) as BackupManifest;
   if (
-    manifest.format !== "VERA50_PILOT_BACKUP_V1" ||
+    (manifest.format !== legacyFormat && manifest.format !== currentFormat) ||
     manifest.completed !== true ||
     !Array.isArray(manifest.references) ||
     !Array.isArray(manifest.objects) ||
@@ -602,7 +618,7 @@ export async function restorePilot(
   await mustBeAbsent(targetRoot);
   const pg = localPg(targetUrl, true);
   const manifest = await readBackupManifest(backupRoot);
-  const images = new Map<string, Uint8Array>();
+  const entries = new Map<string, ObjectEntry>();
   for (const obj of manifest.objects) {
     const hash = sha(Buffer.from(obj.key));
     const expected = join("versions", hash, obj.versionId + ".blob");
@@ -615,16 +631,12 @@ export async function restorePilot(
     const data = await readFile(join(backupRoot, obj.file));
     if (data.length !== obj.byteSize || sha(data) !== obj.sha256)
       throw new Error("Corrupt backup object bytes");
-    images.set(obj.key + "\u0000" + obj.versionId, data);
+    entries.set(obj.key + "\u0000" + obj.versionId, obj);
   }
   for (const ref of manifest.references) {
     const id = ref.object_key + "\u0000" + ref.object_version_id;
-    const data = images.get(id);
-    if (
-      !data ||
-      data.length !== Number(ref.byte_size) ||
-      sha(data) !== ref.sha256
-    )
+    const entry = entries.get(id);
+    if (!entry || !matchesReference(ref, entry))
       throw new Error("Backup missing a referenced object version");
   }
   const pool = new Pool({
@@ -647,7 +659,7 @@ export async function restorePilot(
       await store.restoreVerifiedVersion({
         key: obj.key,
         versionId: obj.versionId,
-        bytes: images.get(obj.key + "\u0000" + obj.versionId)!,
+        bytes: await readFile(join(backupRoot, obj.file)),
         sha256: obj.sha256,
         contentType: obj.contentType,
       });
@@ -663,27 +675,29 @@ export async function restorePilot(
       "--exit-on-error",
       join(backupRoot, "catalog.dump"),
     ]);
-    const snapshot = await readSnapshot(pool);
+    const snapshot = await readSnapshot(pool, manifest.format);
+    const references = await resolveReferences(snapshot.references, store);
+    if (JSON.stringify(references) !== JSON.stringify(manifest.references))
+      throw new Error(
+        "Backup object inventory does not match the restored catalog. Take a fresh backup if the source is available.",
+      );
     if (
       JSON.stringify(snapshot.schemaVersions) !==
         JSON.stringify(manifest.schemaVersions) ||
       JSON.stringify(snapshot.tableCounts) !==
         JSON.stringify(manifest.tableCounts) ||
       JSON.stringify(snapshot.tableDigests) !==
-        JSON.stringify(manifest.tableDigests) ||
-      JSON.stringify(snapshot.references) !==
-        JSON.stringify(manifest.references)
+        JSON.stringify(manifest.tableDigests)
     ) {
       throw new Error(
         "Restored PostgreSQL identities/counts do not match backed-up catalog",
       );
     }
-    for (const ref of snapshot.references) {
+    for (const ref of references) {
       const obj = await store.get(ref.object_key, ref.object_version_id);
       if (
         !obj ||
-        obj.sha256 !== ref.sha256 ||
-        obj.bytes.byteLength !== Number(ref.byte_size)
+        !matchesReference(ref, { ...obj, byteSize: obj.bytes.byteLength })
       )
         throw new Error("Restored object link failed verification");
     }
@@ -692,6 +706,7 @@ export async function restorePilot(
     return {
       objects: manifest.objects.length,
       tables: Object.keys(snapshot.tableCounts).length,
+      audioFilesChecked: snapshot.audioFiles,
     };
   } catch (error) {
     // Never leave a partial plaintext copy of transcripts behind (#53 review).

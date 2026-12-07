@@ -79,9 +79,12 @@ provided here; #53 owns those. Make no backup while editing/migrating data.
    This is _not_ an alternative while other writers remain running.
 
 3. The script captures a PostgreSQL custom-format dump, schema versions and
-   table counts; verifies every exact key/version/size/SHA from
-   `transcript_artifacts`, cross-checks manifest references, and stores pinned
-   immutable object versions plus their current visible heads. It hashes the
+   table counts. It verifies pinned objects for transcripts, published
+   translations, keyword scans, Library stills and audio, local-file thumbnails
+   and previews, extension captures, reference pictures, and retained local-model
+   catalog files. Backup stops if
+   the catalog has an unclassified object-pointer column. The archive stores
+   pinned immutable object versions and their current visible heads. It hashes the
    SQL dump and writes a checksummed completion manifest last. The staging
    directory is atomically published to a previously nonexistent destination.
    A failed backup cannot claim completion, and the write gate is released.
@@ -111,6 +114,9 @@ checksum, every object file, and every catalog reference. It imports exact
 immutable IDs into an isolated staging root, verifies restored schema versions,
 table counts, reference inventories and object hashes, and only then renames
 the object root into place. It never uses `pg_restore --clean` on real data.
+A pre-#294 archive can still be verified if it contains every object referenced
+by its catalog. An archive with omitted objects fails verification. Take a fresh
+backup from the source catalog and object store if they are available.
 A failed SQL restore may leave **only the disposable test database** partially
 populated; discard it and prepare a new one before retrying. The original
 source backup and source catalog are untouched.

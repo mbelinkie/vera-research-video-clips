@@ -483,7 +483,12 @@ function drillAdmin(raw: string) {
   return url;
 }
 
-export type DrillResult = { backup: string; database: string; bytes: number };
+export type DrillResult = {
+  backup: string;
+  database: string;
+  bytes: number;
+  audioFilesChecked: number;
+};
 
 /**
  * Restores the newest off-device backup into a brand-new disposable database
@@ -528,7 +533,7 @@ export async function runRestoreDrill(
       created = true;
       const target = new URL(adminUrl.toString());
       target.pathname = `/${database}`;
-      await restorePilot(
+      const { audioFilesChecked } = await restorePilot(
         join(staging, "extract", "backup"),
         target.toString(),
         join(staging, "restored-objects"),
@@ -541,10 +546,18 @@ export async function runRestoreDrill(
       await recordRun(
         s,
         "drill",
-        { ok: true, detail: { backup: name, bytes: plaintextBytes } },
+        {
+          ok: true,
+          detail: { backup: name, bytes: plaintextBytes, audioFilesChecked },
+        },
         now,
       );
-      return { backup: name, database, bytes: plaintextBytes };
+      return {
+        backup: name,
+        database,
+        bytes: plaintextBytes,
+        audioFilesChecked,
+      };
     } catch (error) {
       let message = error instanceof Error ? error.message : String(error);
       if (created && admin) {
@@ -841,6 +854,11 @@ export function formatStatus(status: PilotStatus): string {
   const gb = (bytes: number | null) =>
     bytes === null ? "unknown" : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
   const counts = status.api.running ? status.api.counts : undefined;
+  const audioFilesChecked = status.drill.lastSuccess?.audioFilesChecked;
+  const drillAudio =
+    typeof audioFilesChecked === "number"
+      ? ` (Library audio files checked: ${audioFilesChecked})`
+      : "";
   return [
     `VERA Research pilot — ${status.checkedAt}`,
     status.problems.length
@@ -859,7 +877,7 @@ export function formatStatus(status: PilotStatus): string {
       ? `Since start: ${counts.accessDenied ?? 0} blocked by Access, ${counts.signedOut ?? 0} signed-out requests, ${counts.callbackFailed ?? 0} failed sign-ins, ${counts.forbidden ?? 0} refused, ${counts.serverErrors ?? 0} server errors, ${counts.writesPaused ?? 0} paused saves`
       : "Sign-in/auth counters: unavailable (API not running)",
     `Last good backup: ${hours(status.backup.ageHours)} → ${status.backup.destinationKind}`,
-    `Last good restore drill: ${hours(status.drill.ageHours)}`,
+    `Last good restore drill: ${hours(status.drill.ageHours)}${drillAudio}`,
     `Free disk: ${gb(status.disk.freeBytes)}`,
   ].join("\n");
 }

@@ -184,8 +184,10 @@ Nightly at `PILOT_BACKUP_HOUR` (default 3 am), with reduced CPU/disk priority:
 Weekly (`PILOT_DRILL_WEEKDAY`, default Sunday) the **restore drill** decrypts
 the newest off-device backup, restores it into a brand-new
 `vera50_test_drill_*` database and folder with all #50 integrity checks
-(dump checksum, every object hash, table counts and digests), then deletes
-both. `status` flags a backup older than 36 h or a drill older than 8 days.
+(dump checksum, every pinned object hash, table counts and digests), then
+deletes both. The drill reports the number of Library audio files verified,
+and `status` retains that number in the last successful drill record.
+`status` flags a backup older than 36 h or a drill older than 8 days.
 
 ### The backup key (Producer action)
 

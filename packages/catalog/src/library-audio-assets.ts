@@ -26,7 +26,11 @@ class AudioUnavailable extends Error {
 export const audioDigest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 
-function audioKey(projectId: string, sourceId: string, sha256: string) {
+export function libraryAudioObjectKey(
+  projectId: string,
+  sourceId: string,
+  sha256: string,
+) {
   return `projects/${projectId.toLowerCase()}/library/audio/${sourceId.toLowerCase()}/${sha256}`;
 }
 
@@ -75,7 +79,7 @@ export async function readAudioPlayback(
     versionId,
     byteCount,
   } = ref;
-  const key = audioKey(projectId, sourceId, playbackSha256);
+  const key = libraryAudioObjectKey(projectId, sourceId, playbackSha256);
   const object = await store.get(key, versionId).catch(() => undefined);
   if (
     !object ||
@@ -98,7 +102,7 @@ export async function keepAudioAsset(
   bytes: Uint8Array,
 ) {
   const { playbackSha256: sha256, mimeType: contentType } = manifest;
-  const key = audioKey(projectId, sourceId, sha256);
+  const key = libraryAudioObjectKey(projectId, sourceId, sha256);
   const stored = await store
     .put({ key, bytes, contentType, sha256 })
     .catch(() => {
