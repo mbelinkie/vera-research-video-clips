@@ -569,10 +569,16 @@ function rowArm() {
 }
 
 /** The design's wide row (its sWide: at least 900 CSS pixels across). */
+/** The design's sWide: the window is at least 900 CSS pixels wide. */
 function useWide() {
   const query = "(min-width: 900px)";
-  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  const [wide, setWide] = useState(
+    () =>
+      typeof window.matchMedia !== "function" ||
+      window.matchMedia(query).matches,
+  );
   useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
     const media = window.matchMedia(query);
     const change = () => setWide(media.matches);
     media.addEventListener("change", change);

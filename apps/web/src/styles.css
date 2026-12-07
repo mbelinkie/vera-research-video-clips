@@ -3337,6 +3337,12 @@ h1 {
   font-family: Inter, system-ui, sans-serif;
 }
 
+/* The rows are the design's: the old frame's control styles
+   (.research-project button) must not reach them. */
+.research-source-list button {
+  all: revert;
+}
+
 /* Only the Owner and Producers hide sources; any member may Show hidden. */
 .research-source-list--no-hide [data-f="hide"] {
   display: none !important;
