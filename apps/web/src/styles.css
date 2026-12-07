@@ -3314,6 +3314,11 @@ h1 {
   overflow: auto;
 }
 
+/* Only producers (owner, administrators) hide sources. */
+.research-source-list--no-hide [data-f="hide"] {
+  display: none !important;
+}
+
 .research-rows {
   list-style: none;
   padding: 0;

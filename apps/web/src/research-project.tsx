@@ -57,6 +57,7 @@ export function ResearchProject({
   browserSession,
   localImport,
   canWrite,
+  canHide = false,
   tab,
   sourceId,
   onOpenSource,
@@ -70,6 +71,8 @@ export function ResearchProject({
   browserSession: boolean;
   localImport: boolean;
   canWrite: boolean;
+  /** Producers (owner, administrators) hide sources for everyone. */
+  canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
   onOpenSource(id: string): void;
@@ -297,6 +300,7 @@ export function ResearchProject({
         request={request}
         projectId={projectId}
         tab="sources"
+        canHide={canHide}
         refresh={refresh}
         active={tab === "sources" && !sourceId}
         visible={tab === "sources" && !sourceId}

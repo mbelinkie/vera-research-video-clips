@@ -168,9 +168,12 @@ export function ResearchCatalog({
   toolbar,
   localAudio,
   canWrite = false,
+  canHide = false,
 }: CatalogProps & {
   tab: "sources" | "library";
   canWrite?: boolean;
+  /** Hiding is the producers' call (owner, administrators). */
+  canHide?: boolean;
   active: boolean;
   visible?: boolean;
   refresh: number;
@@ -284,8 +287,12 @@ export function ResearchCatalog({
     [projectId, request],
   );
   const hiddenCount =
-    useResearchRead(loadHiddenCount, active && sources, refresh + retry, true)
-      .data ?? 0;
+    useResearchRead(
+      loadHiddenCount,
+      active && sources && canHide,
+      refresh + retry,
+      true,
+    ).data ?? 0;
 
   const [arrivalIds, setArrivalIds] = useState(new Set<string>());
   useEffect(() => {
@@ -412,7 +419,7 @@ export function ResearchCatalog({
             </select>
           </label>
         )}
-        {sources && (hiddenCount > 0 || showHidden) && (
+        {sources && canHide && (hiddenCount > 0 || showHidden) && (
           <button
             type="button"
             aria-pressed={showHidden}
@@ -440,7 +447,11 @@ export function ResearchCatalog({
         <p>No {sources ? "sources" : "logged items"} match this view.</p>
       )}
       {sourceRows && (
-        <div role="list" aria-label="Sources" className="research-source-list">
+        <div
+          role="list"
+          aria-label="Sources"
+          className={`research-source-list${canHide ? "" : " research-source-list--no-hide"}`}
+        >
           {sourceRows.map((source) => {
             const row = sourceRowData(
               source,
