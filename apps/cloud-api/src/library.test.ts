@@ -338,11 +338,10 @@ describe("project Library API", () => {
         )
       ).rows,
     ).toEqual([{ n: historical.length + 2 }]);
-    const newer = await owner.read("POST", `${base}/sources`, {
-      kind: "offline",
-      bibliography: { title: confirmed("Newer source") },
-      details: { subtype: "book" },
-    });
+    // Written as the app wrote them before 0065: today's code reads columns
+    // this older schema does not have yet.
+    const newer = { id: randomUUID() };
+    await addSource(newer.id, "offline", "Newer source");
     await database.query(
       `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
        SELECT $1,$2,$3,'quote',$4,$5,applied_at,applied_at FROM schema_migrations WHERE version='0063_research_source_workspace'`,
@@ -354,11 +353,17 @@ describe("project Library API", () => {
         owner.id,
       ],
     );
-    await owner.read("POST", `${base}/items`, {
-      sourceId: late,
-      kind: "quote",
-      content: { text: "After marker only" },
-    });
+    await database.query(
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
+       VALUES($1,$2,$3,'quote',$4,$5,now(),now())`,
+      [
+        randomUUID(),
+        project.id,
+        late,
+        JSON.stringify({ text: "After marker only" }),
+        owner.id,
+      ],
+    );
     expect(
       (
         await database.query(
