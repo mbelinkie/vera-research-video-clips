@@ -2,26 +2,41 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
-  LIFTS,
   liftFiles,
+  liftRegion,
+  lockedDesign,
   regionTokens,
   scanCode,
   tree,
-} from "./design-lift.mjs";
+} from "./design-lift/core.mjs";
+import { liftConfig, ROOT } from "./design-lift.mjs";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const lift = (html, extra = {}) =>
+  liftRegion(html, { id: "t", start: "<x-dc>", ...extra });
 
 test("the generated lift files match the locked design", async () => {
-  for (const lift of LIFTS)
-    for (const [file, content] of await liftFiles(lift))
-      assert.equal(
-        await readFile(path.join(ROOT, file), "utf8"),
-        content,
-        `${file} is stale: run npm run design:lift`,
-      );
+  for (const [file, content] of await liftFiles(ROOT, await liftConfig()))
+    assert.equal(
+      await readFile(path.join(ROOT, file), "utf8"),
+      content,
+      `${file} is stale: run npm run design:lift`,
+    );
+});
+
+test("every Research app design file lifts whole", async () => {
+  const files = [
+    ["research-r14", "Research App r14.dc.html"],
+    ["research-r14", "Capture Frame r13.dc.html"],
+    ["research-pages-r5", "Pages Spotlight Research App r5.dc.html"],
+    ["research-pages-r5", "Pages Spotlight Page workspace r5.dc.html"],
+  ];
+  const config = await liftConfig();
+  for (const [design, file] of files) {
+    const { html } = await lockedDesign(ROOT, config.references, design, file);
+    assert.ok(lift(html).jsx.length > 10_000, file);
+  }
 });
 
 test("a region runs from its start tag to the matching close tag", () => {
@@ -35,6 +50,82 @@ test("a region runs from its start tag to the matching close tag", () => {
 
 test("a region start must be unique", () => {
   assert.throws(() => regionTokens("<i x></i><i x></i>", "<i x"), /not unique/);
+});
+
+test("fills, partial fills, entities and whitespace follow the runtime", () => {
+  const { jsx, props } = lift(
+    '<x-dc><p title="a {{ t }}" style="width:{{ w }}px">\n<b>{{ v.n }}</b> &nbsp;x\n</p></x-dc>',
+  );
+  assert.match(jsx, /title=\{`a \$\{t \?\? ""\}`\}/);
+  assert.match(jsx, /style=\{css\(`width:\$\{w \?\? ""\}px`\)\}/);
+  assert.match(jsx, /<b>\{fill\(v\.n\)\}<\/b>\{" \u00a0x\\n"\}/);
+  assert.equal(
+    jsx.includes('{"\\n"}'),
+    false,
+    "a bare newline renders nothing",
+  );
+  assert.deepEqual(Object.fromEntries(props).v, "{ n: ReactNode }");
+});
+
+test("sc-if, sc-for and $index lift to typed props", () => {
+  const { jsx, props } = lift(
+    '<x-dc><sc-if value="{{ on }}"><sc-for list="{{ rows }}" as="r"><i data-i="{{ $index }}" onClick="{{ r.go }}">{{ r.t }}</i></sc-for></sc-if></x-dc>',
+  );
+  assert.match(
+    jsx,
+    /\{on \? \(<>\{list\(rows\)\.map\(\(r, \$index\) => \(<Fragment key=\{\$index\}>/,
+  );
+  assert.deepEqual(Object.fromEntries(props), {
+    on: "unknown",
+    rows: 'readonly ({ t: ReactNode; go: ComponentProps<"i">["onClick"] })[]',
+  });
+});
+
+test("style-hover and style-focus become generated !important rules", () => {
+  const { jsx, rules } = lift(
+    '<x-dc><a style-hover="color:red;top:1px" style-focus="outline:0">x</a></x-dc>',
+  );
+  assert.match(jsx, /className="lift-t-0 lift-t-1"/);
+  assert.deepEqual(rules, [
+    ".lift-t-0:hover { color:red !important; top:1px !important; }",
+    ".lift-t-1:focus { outline:0 !important; }",
+  ]);
+});
+
+test("an imported component keeps its host div and comes from a prop", () => {
+  const { jsx, props } = lift(
+    '<x-dc><dc-import name="Capture Frame r13" kind="video" on-back="{{ back }}" style="width:100%;min-height:0" hint-size="1,1"></dc-import></x-dc>',
+  );
+  assert.match(
+    jsx,
+    /<div className="sc-host" data-sc-name="Capture Frame r13" style=\{css\("width:100%"\)\}><CaptureFrameR13 kind=\{"video"\} onBack=\{back\} \/><\/div>/,
+  );
+  assert.equal(
+    Object.fromEntries(props).CaptureFrameR13,
+    "ComponentType<{ kind: string; onBack: unknown }>",
+  );
+});
+
+test("a configured slot replaces its subtree with a ReactNode prop", () => {
+  const html =
+    '<x-dc><ul><sc-for list="{{ rows }}" as="r"><li>{{ r }}</li></sc-for></ul></x-dc>';
+  const { jsx, props } = lift(html, {
+    slots: { items: '<sc-for list="{{ rows }}"' },
+  });
+  assert.match(jsx, /<ul>\{items\}<\/ul>/);
+  assert.deepEqual(props, [["items", "ReactNode"]]);
+});
+
+test("unknown constructs and computed fills are refused", () => {
+  assert.throws(() => lift("<x-dc><sc-else></sc-else></x-dc>"), /not liftable/);
+  assert.throws(
+    () => lift("<x-dc><b>{{ a + b }}</b></x-dc>"),
+    /plain value paths/,
+  );
+  assert.throws(
+    () => lift('<x-dc><b style-hover="{{ s }}"></b></x-dc>'),
+    /static/,
+  );
 });
 
 test("value code is copied whole, strings and nesting included", () => {
