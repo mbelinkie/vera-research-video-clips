@@ -32,6 +32,7 @@ type StillsWorkspaceProps = {
   projectId: string;
   projects: readonly Project[];
   initialMode?: ImportMode;
+  initialUrl?: string;
   onClose?: () => void;
 };
 
@@ -279,6 +280,7 @@ export function StillsWorkspace({
   projectId,
   projects,
   initialMode,
+  initialUrl = "",
   onClose,
 }: StillsWorkspaceProps) {
   const [open, setOpen] = useState(Boolean(initialMode));
@@ -291,7 +293,10 @@ export function StillsWorkspace({
   const [importMode, setImportMode] = useState<ImportMode>(
     initialMode ?? "url",
   );
-  const [draft, setDraft] = useState<Draft>(() => emptyDraft());
+  const [draft, setDraft] = useState<Draft>(() => ({
+    ...emptyDraft(),
+    url: initialUrl,
+  }));
   const [file, setFile] = useState<File>();
   const [filePreviewUrl, setFilePreviewUrl] = useState<string>();
   const [pageSourceId, setPageSourceId] = useState("");

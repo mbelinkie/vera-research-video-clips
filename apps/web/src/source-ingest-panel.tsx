@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useId,
+  type FormEvent,
+} from "react";
 
 import {
   ApiErrorSchema,
@@ -10,10 +17,14 @@ import {
 } from "@research-video/contracts";
 
 import { apiFetch } from "./api-client.ts";
+import type { ResearchRequest } from "./research-library-data.ts";
 import { YouTubePlayer } from "./youtube-player.tsx";
 
 type SourceIngestPanelProps = Readonly<{
   projectId: string;
+  request?: ResearchRequest;
+  canWrite?: boolean;
+  embedded?: boolean;
   authorization: string;
   url: string;
   error?: string;
@@ -34,6 +45,9 @@ const providers: SourceProvider[] = [
 
 export function SourceIngestPanel({
   projectId,
+  request,
+  canWrite = true,
+  embedded = false,
   authorization,
   url,
   error,
@@ -62,29 +76,54 @@ export function SourceIngestPanel({
     "Search does not add videos or start processing until you confirm a batch.",
   );
   const searchRequest = useRef(0);
+  const searchAbort = useRef<AbortController | null>(null);
+  const unique = useId();
+  const pasteTab = embedded ? unique + "-paste" : "ingest-tab-paste";
+  const searchTab = embedded ? unique + "-search" : "ingest-tab-search";
+  const pastePanel = embedded ? unique + "-paste-panel" : "ingest-panel-paste";
+  const searchPanel = embedded
+    ? unique + "-search-panel"
+    : "ingest-panel-search";
+  const inputId = embedded ? unique + "-video-url" : "video-url";
 
-  useEffect(() => {
+  function invalidateSearch() {
     searchRequest.current += 1;
+    searchAbort.current?.abort();
     setBusy(false);
+    setResults([]);
+    setSelected(new Set());
+    setPreviewing(undefined);
+    setNextCursors({});
+  }
+  const send = (path: string, init: RequestInit = {}) =>
+    request
+      ? request(path, init)
+      : apiFetch("cloud", path, init, authorization);
+
+  useLayoutEffect(() => {
+    invalidateSearch();
+    setQuery("");
+    setMessage(
+      "Search does not add videos or start processing until you confirm a batch.",
+    );
     setCapabilities(undefined);
     setSelectedProviders(new Set());
     setResults([]);
     setSelected(new Set());
     setPreviewing(undefined);
     setNextCursors({});
-    if (!projectId || !authorization) return;
+    if (!projectId || !authorization || !canWrite) return;
     const controller = new AbortController();
     void (async () => {
       try {
-        const response = await apiFetch(
-          "cloud",
+        const response = await send(
           `/api/projects/${projectId}/source-capabilities`,
           { signal: controller.signal },
-          authorization,
         );
         const payload = await response.json().catch(() => undefined);
         if (!response.ok) throw new Error(apiMessage(payload));
         const parsed = SourceProviderCapabilitiesResponseSchema.parse(payload);
+        if (controller.signal.aborted) return;
         setCapabilities(parsed);
         const youtubeSearch = parsed.providers
           .find((entry) => entry.provider === "youtube")
@@ -104,8 +143,12 @@ export function SourceIngestPanel({
         }
       }
     })();
-    return () => controller.abort();
-  }, [authorization, projectId]);
+    return () => {
+      controller.abort();
+      searchAbort.current?.abort();
+      searchRequest.current += 1;
+    };
+  }, [authorization, projectId, request, canWrite]);
 
   const searchCapabilities = useMemo(
     () =>
@@ -122,40 +165,41 @@ export function SourceIngestPanel({
 
   function submitPaste(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    onSubmit();
+    if (canWrite && !loading) onSubmit();
   }
 
   async function search(cursors?: Partial<Record<SourceProvider, string>>) {
     if (
+      !canWrite ||
+      busy ||
       !projectId ||
       !authorization ||
       !query.trim() ||
       !selectedProviders.size
     )
       return;
+    searchAbort.current?.abort();
+    const controller = new AbortController();
+    searchAbort.current = controller;
     const requestId = ++searchRequest.current;
+    if (!cursors) {
+      setResults([]);
+      setSelected(new Set());
+      setNextCursors({});
+    }
     setBusy(true);
     setPreviewing(undefined);
     try {
       const requestedProviders = [...selectedProviders];
-      const response = await apiFetch(
-        "cloud",
-        `/api/projects/${projectId}/source-search`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            query: query.trim(),
-            providers: requestedProviders,
-            pageSize: 12,
-            ...(cursors && Object.keys(cursors).length ? { cursors } : {}),
-          }),
-        },
-        authorization,
+      const parsed = await fetchSourceSearch(
+        send,
+        projectId,
+        query,
+        requestedProviders,
+        controller.signal,
+        cursors,
       );
-      const payload = await response.json().catch(() => undefined);
-      if (!response.ok) throw new Error(apiMessage(payload));
-      const parsed = SourceSearchResponseSchema.parse(payload);
-      if (searchRequest.current !== requestId) return;
+      if (!parsed || searchRequest.current !== requestId) return;
       const successful = parsed.outcomes.filter(
         (outcome) => outcome.state === "success",
       );
@@ -187,7 +231,8 @@ export function SourceIngestPanel({
             : "No matching videos were found.",
       );
     } catch (caught) {
-      if (searchRequest.current !== requestId) return;
+      if (controller.signal.aborted || searchRequest.current !== requestId)
+        return;
       setMessage(
         caught instanceof Error ? caught.message : "Source search failed.",
       );
@@ -202,6 +247,7 @@ export function SourceIngestPanel({
   }
 
   function toggleProvider(provider: SourceProvider) {
+    invalidateSearch();
     setSelectedProviders((current) => {
       const next = new Set(current);
       if (next.has(provider)) next.delete(provider);
@@ -211,6 +257,7 @@ export function SourceIngestPanel({
   }
 
   function toggleCandidate(candidate: SourceSearchCandidate) {
+    if (!canWrite || busy) return;
     const key = candidateKey(candidate);
     setSelected((current) => {
       const next = new Set(current);
@@ -228,36 +275,36 @@ export function SourceIngestPanel({
     <section className="source-ingest-panel" aria-label="Add source videos">
       <div className="ingest-mode-tabs" role="tablist" aria-label="Add videos">
         <button
-          id="ingest-tab-paste"
+          id={pasteTab}
           type="button"
           role="tab"
           aria-selected={mode === "paste"}
-          aria-controls="ingest-panel-paste"
+          aria-controls={pastePanel}
           tabIndex={mode === "paste" ? 0 : -1}
           onClick={() => setMode("paste")}
           onKeyDown={(event) => {
             if (event.key === "ArrowRight" || event.key === "End") {
               event.preventDefault();
               setMode("search");
-              document.getElementById("ingest-tab-search")?.focus();
+              document.getElementById(searchTab)?.focus();
             }
           }}
         >
           Paste URL
         </button>
         <button
-          id="ingest-tab-search"
+          id={searchTab}
           type="button"
           role="tab"
           aria-selected={mode === "search"}
-          aria-controls="ingest-panel-search"
+          aria-controls={searchPanel}
           tabIndex={mode === "search" ? 0 : -1}
           onClick={() => setMode("search")}
           onKeyDown={(event) => {
             if (event.key === "ArrowLeft" || event.key === "Home") {
               event.preventDefault();
               setMode("paste");
-              document.getElementById("ingest-tab-paste")?.focus();
+              document.getElementById(pasteTab)?.focus();
             }
           }}
         >
@@ -267,24 +314,30 @@ export function SourceIngestPanel({
 
       {mode === "paste" ? (
         <form
-          id="ingest-panel-paste"
+          id={pastePanel}
           className="loader compact-ingest ingest-tab-panel"
           role="tabpanel"
-          aria-labelledby="ingest-tab-paste"
+          aria-labelledby={pasteTab}
           onSubmit={submitPaste}
         >
-          <label htmlFor="video-url">YouTube URL or video ID</label>
+          <label htmlFor={inputId}>YouTube URL or video ID</label>
           <div className="loader-row">
             <input
-              id="video-url"
+              id={inputId}
               value={url}
               onChange={(event) => onUrlChange(event.target.value)}
               aria-invalid={Boolean(error)}
             />
-            <button type="submit" disabled={loading}>
+            <button type="submit" disabled={!canWrite || loading}>
               {loading ? "Adding video…" : "Load video"}
             </button>
-            <button type="button" onClick={onBulkAdd}>
+            <button
+              type="button"
+              disabled={!canWrite}
+              onClick={() => {
+                if (canWrite) onBulkAdd();
+              }}
+            >
               Bulk add
             </button>
           </div>
@@ -299,13 +352,15 @@ export function SourceIngestPanel({
         </form>
       ) : (
         <form
-          id="ingest-panel-search"
+          id={searchPanel}
           className="source-search-form ingest-tab-panel"
           role="tabpanel"
-          aria-labelledby="ingest-tab-search"
+          aria-labelledby={searchTab}
           onSubmit={submitSearch}
         >
-          <fieldset disabled={!projectId || !authorization || busy}>
+          <fieldset
+            disabled={!canWrite || !projectId || !authorization || busy}
+          >
             <legend>Search platforms</legend>
             <div className="source-provider-options">
               {providers.map((provider) => {
@@ -337,11 +392,16 @@ export function SourceIngestPanel({
               value={query}
               maxLength={500}
               placeholder="Search YouTube videos"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                invalidateSearch();
+                setQuery(event.target.value);
+              }}
             />
             <button
               type="submit"
-              disabled={busy || !query.trim() || !selectedProviders.size}
+              disabled={
+                !canWrite || busy || !query.trim() || !selectedProviders.size
+              }
             >
               {busy ? "Searching…" : "Search"}
             </button>
@@ -373,6 +433,7 @@ export function SourceIngestPanel({
                   <input
                     type="checkbox"
                     checked={selected.has(key)}
+                    disabled={!canWrite || busy}
                     onChange={() => toggleCandidate(candidate)}
                   />
                   Select
@@ -395,7 +456,7 @@ export function SourceIngestPanel({
                 </span>
                 <button
                   type="button"
-                  disabled={!canPreview}
+                  disabled={!canWrite || !canPreview}
                   title={
                     canPreview
                       ? undefined
@@ -412,14 +473,15 @@ export function SourceIngestPanel({
           <div className="source-search-actions">
             <button
               type="button"
-              disabled={!selectedCandidates.length}
-              onClick={() =>
+              disabled={!canWrite || busy || !selectedCandidates.length}
+              onClick={() => {
+                if (!canWrite || busy) return;
                 onSearchCandidatesSelected(
                   selectedCandidates.map(
                     (candidate) => candidate.sourceIdentity.canonicalUrl,
                   ),
-                )
-              }
+                );
+              }}
             >
               Add selected to batch ({selectedCandidates.length})
             </button>
@@ -463,4 +525,35 @@ function apiMessage(payload: unknown) {
   return parsed.success
     ? parsed.data.error.message
     : "The request could not be completed.";
+}
+
+// Read-only candidate search. Even an adapter that cannot abort transport
+// (desktop IPC) cannot return a stale candidate page to the mounted panel.
+export async function fetchSourceSearch(
+  request: ResearchRequest,
+  projectId: string,
+  query: string,
+  providers: SourceProvider[],
+  signal: AbortSignal,
+  cursors?: Partial<Record<SourceProvider, string>>,
+) {
+  if (signal.aborted) return;
+  const response = await request(
+    `/api/projects/${encodeURIComponent(projectId)}/source-search`,
+    {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        query: query.trim(),
+        providers,
+        pageSize: 12,
+        ...(cursors && Object.keys(cursors).length ? { cursors } : {}),
+      }),
+    },
+  );
+  const payload: unknown = await response.json().catch(() => undefined);
+  if (signal.aborted) return;
+  if (!response.ok) throw new Error(apiMessage(payload));
+  return SourceSearchResponseSchema.parse(payload);
 }

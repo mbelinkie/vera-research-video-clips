@@ -107,17 +107,19 @@ export function AudioIntake({
   request,
   projectId,
   mode,
+  initialUrl = "",
   onCreated,
   onCancel,
 }: {
   request: ResearchRequest;
   projectId: string;
   mode: "file" | "url";
+  initialUrl?: string;
   onCreated(sourceId: string, file?: File): void;
   onCancel(): void;
 }) {
   const [file, setFile] = useState<File>();
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState(initialUrl);
   const [title, setTitle] = useState("");
   const [role, setRole] = useState<AudioRole | "">("");
   const [busy, setBusy] = useState(false);
