@@ -64,7 +64,8 @@ export function SourceIngestPanel({
   onSearchCandidatesSelected,
 }: SourceIngestPanelProps) {
   const [mode, setMode] = useState(initialMode);
-  const pendingQuery = useRef(initialQuery);
+  // The initial query holds until the project, session or role changes.
+  const opened = useRef({ authorization, projectId, request, canWrite });
   const [capabilities, setCapabilities] =
     useState<SourceProviderCapabilitiesResponse>();
   const [query, setQuery] = useState("");
@@ -108,8 +109,15 @@ export function SourceIngestPanel({
 
   useLayoutEffect(() => {
     invalidateSearch();
-    setQuery(pendingQuery.current);
-    pendingQuery.current = "";
+    const first = opened.current;
+    setQuery(
+      first.authorization === authorization &&
+        first.projectId === projectId &&
+        first.request === request &&
+        first.canWrite === canWrite
+        ? initialQuery
+        : "",
+    );
     setMessage(
       "Search does not add videos or start processing until you confirm a batch.",
     );

@@ -237,7 +237,10 @@ export function AddSourceDialog({
   const [url, setUrl] = useState("");
   // Plain words in the Link field search YouTube (the existing search panel).
   const [search, setSearch] = useState<string>();
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  // Hover and focus each show the tip, independently.
+  const [hoverTip, setHoverTip] = useState<{ left: number; top: number }>();
+  const [focusTip, setFocusTip] = useState<{ left: number; top: number }>();
+  const tip = hoverTip ?? focusTip;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [existingSourceId, setExistingSourceId] = useState<string>();
@@ -449,9 +452,9 @@ export function AddSourceDialog({
   const pointTo = (event: SyntheticEvent) => {
     const why = (event.target as Element).closest?.('[data-f="addwhy"]');
     const frame = root.current?.getBoundingClientRect();
-    if (!why || !frame) return setTip(undefined);
+    if (!why || !frame) return undefined;
     const at = why.getBoundingClientRect();
-    setTip({ left: at.left - frame.left, top: at.bottom - frame.top + 6 });
+    return { left: at.left - frame.left, top: at.bottom - frame.top + 6 };
   };
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Escape") {
@@ -481,9 +484,10 @@ export function AddSourceDialog({
       ref={root}
       className="research-add-dialog"
       onKeyDown={keyDown}
-      onPointerOver={pointTo}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
+      onPointerOver={(event) => setHoverTip(pointTo(event))}
+      onPointerLeave={() => setHoverTip(undefined)}
+      onFocus={(event) => setFocusTip(pointTo(event))}
+      onBlur={() => setFocusTip(undefined)}
     >
       <LiftedAddSource
         {...values}
