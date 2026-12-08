@@ -3429,10 +3429,6 @@ h1 {
   margin-top: 12px;
 }
 
-.research-library-split > .research-rows {
-  margin: 0;
-}
-
 .research-detail img,
 .research-item img {
   max-width: 100%;
@@ -3757,4 +3753,18 @@ h1 {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The Library list (r14): rows are lifted from the design (RS-DF-19, #262).
+   Like the Sources list it runs edge to edge in the r14 frame's colours. */
+.research-catalog > .research-library-body {
+  margin-inline: 0;
+}
+
+.research-library-list {
+  min-height: 0;
+  overflow: auto;
+  background: #0f1116;
+  color: #e7e4dd;
+  font-family: Inter, system-ui, sans-serif;
 }

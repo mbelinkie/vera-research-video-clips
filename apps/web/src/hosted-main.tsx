@@ -1168,6 +1168,7 @@ function App() {
         <ResearchProject
           key={JSON.stringify([projectId, authorization, csrfToken])}
           project={activeProject}
+          userId={session?.authenticated ? session.user?.id : undefined}
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}

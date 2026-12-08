@@ -70,6 +70,7 @@ export function ResearchProject({
   onSearchCandidatesSelected,
   onReviewVideo,
   legacyLibrary,
+  userId,
 }: {
   project: Project;
   auth: ResearchAuth;
@@ -87,6 +88,8 @@ export function ResearchProject({
   onSearchCandidatesSelected(urls: string[]): void;
   onReviewVideo?(source: LibrarySource): void;
   legacyLibrary?: ReactNode;
+  /** The signed-in member, whom the Library calls "you". */
+  userId?: string | undefined;
 }) {
   const { authorization, csrfToken, onUnavailable } = auth;
   const request = useMemo(
@@ -430,6 +433,7 @@ export function ResearchProject({
             refresh={refresh}
             onOpenSource={onOpenSource}
             localAudio={localAudio}
+            userId={userId}
           />
           {legacyLibrary}
         </>
