@@ -310,6 +310,43 @@
           "expression": "act"
         }
       ]
+    },
+    {
+      "id": "video-transcript",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<div style=\"min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);border-right:1px solid #1e2229\">",
+      "component": "LiftedVideoTranscript",
+      "code": [
+        { "name": "toks", "start": "const toks = " },
+        { "name": "fmtShort", "start": "const fmtShort = " },
+        { "name": "MINE", "start": "const MINE = " },
+        { "name": "NAV_ON", "start": "const NAV_ON = " },
+        { "name": "NAV_OFF", "start": "const NAV_OFF = " },
+        { "name": "chunkify", "start": "function chunkify(" },
+        { "name": "inS", "start": "const inS = (i) =>" },
+        { "name": "bgFor", "start": "const bgFor = " },
+        { "name": "wst", "start": "const wst = (i)" },
+        { "name": "spst", "start": "const spst = " },
+        { "name": "runsFor", "start": "const runsFor = " },
+        {
+          "name": "kwStyle",
+          "start": "style: \"display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid \"",
+          "expression": "on"
+        }
+      ],
+      "codeParameters": [
+        "s",
+        "W",
+        "WC",
+        "hl",
+        "fl",
+        "playW",
+        "mIdx",
+        "isKw",
+        "lgOf",
+        "VSENT"
+      ]
     }
   ]
 }
