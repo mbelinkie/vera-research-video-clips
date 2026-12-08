@@ -1,7 +1,9 @@
 /**
- * The video source view's player and transport (RS-DF-13b, #256), lifted
- * from Capture Frame r13 (video-transport.generated.tsx), with the real
- * YouTube player laid over the design's player box once it has loaded.
+ * The video source view's rail (RS-DF-13b and 13c, #256), lifted from
+ * Capture Frame r13: the player and transport (video-transport.generated.tsx),
+ * with the real YouTube player laid over the design's player box once it has
+ * loaded, then the video's logged clips and saved moments
+ * (video-rail-list.generated.tsx).
  */
 import {
   useCallback,
@@ -14,6 +16,14 @@ import {
   type SyntheticEvent,
 } from "react";
 
+import type { YouTubeSourceDetails } from "@research-video/contracts";
+
+import { LiftedVideoRailList } from "./lifted/video-rail-list.generated.tsx";
+import {
+  momentTime,
+  videoRailListValues,
+  type RailClip,
+} from "./lifted/video-rail-list-values.ts";
 import { LiftedVideoTransport } from "./lifted/video-transport.generated.tsx";
 import {
   clampSeek,
@@ -28,34 +38,60 @@ import {
   type YouTubePlayerStatus,
 } from "./youtube-player.tsx";
 
-/** Controls the design shows that need a later slice (In and Out: RS#257). */
-const NOT_WIRED = '[data-f="markin"], [data-f="markout"]';
+/**
+ * Controls the design shows that need a later slice: In, Out and Start clip
+ * here set marks, which arrive with Capture Frame (RS#257).
+ */
+const NOT_WIRED = '[data-f="markin"], [data-f="markout"], [data-f="startclip"]';
 
 type Box = { left: number; top: number; width: number; height: number };
+
+/** A clip playing its range: it stops at `endMs`. */
+type Range = { id: string; endMs: number; tag: string };
 
 export function VideoTransport({
   videoId,
   durationMs,
   moments,
+  clips,
+  clipsError,
+  userId,
+  memberName,
   playerRef,
   onReady,
-  onMoments,
+  onCue,
   tools,
 }: {
   videoId: string;
   /** The source's recorded length, until the player reports its own. */
   durationMs?: number | undefined;
-  moments: number;
+  moments: YouTubeSourceDetails["moments"];
+  /** The video's logged clips (undefined until they have loaded). */
+  clips: readonly RailClip[] | undefined;
+  clipsError?: string | undefined;
+  /** The signed-in member, whom the rail calls "You". */
+  userId?: string | undefined;
+  memberName(id: string): string;
   playerRef: RefObject<YouTubePlayerHandle | null>;
   onReady?: () => void;
-  onMoments(): void;
+  /** Seek to a moment (it waits for the player if it is not ready yet). */
+  onCue(timecodeMs: number): void;
   /** Where Capture Frame's tools mount (RS#257), below the transport. */
   tools?: ReactNode;
 }) {
   const compact = useCompact();
   const rail = useRef<HTMLElement>(null);
   const scrubRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState(initialTransport);
+  const [range, setRangeState] = useState<Range>();
+  const rangeRef = useRef<Range | undefined>(undefined);
+  const setRange = useCallback((next: Range | undefined) => {
+    rangeRef.current = next;
+    setRangeState(next);
+  }, []);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [said, say] = useState("");
   const [playerMs, setPlayerMs] = useState<number>();
   const [status, setStatus] = useState<YouTubePlayerStatus>("loading");
   const [box, setBox] = useState<Box>();
@@ -63,8 +99,16 @@ export function VideoTransport({
   const total = transportTotal(playerMs, durationMs);
 
   const onTimeChange = useCallback(
-    (ms: number) => setState((current) => ({ ...current, ph: ms / 1_000 })),
-    [],
+    (ms: number) => {
+      setState((current) => ({ ...current, ph: ms / 1_000 }));
+      // A clip stops at its Out, as the design's tick does.
+      const playing = rangeRef.current;
+      if (!playing || ms < playing.endMs) return;
+      setRange(undefined);
+      playerRef.current?.pause();
+      playerRef.current?.seekTo(playing.endMs);
+    },
+    [playerRef, setRange],
   );
   const onPlayingChange = useCallback(
     (playing: boolean) => setState((current) => ({ ...current, playing })),
@@ -99,35 +143,92 @@ export function VideoTransport({
     return () => observer.disconnect();
   }, [compact]);
 
-  const values = videoTransportValues({ total, compact, moments }, state, {
-    togglePlay: () => {
-      if (state.playing) playerRef.current?.pause();
-      else playerRef.current?.play();
+  const pause = () => {
+    setRange(undefined);
+    playerRef.current?.pause();
+  };
+  const values = videoTransportValues(
+    {
+      total,
+      compact,
+      moments: moments.length,
+      ...(range ? { playTag: range.tag } : {}),
     },
-    seek: (seconds) => {
-      const time = clampSeek(seconds, total);
-      if (playerRef.current?.seekTo(Math.round(time * 1_000)))
-        setState((current) => ({ ...current, ph: time }));
+    state,
+    {
+      togglePlay: () => {
+        if (state.playing) pause();
+        else playerRef.current?.play();
+      },
+      seek: (seconds) => {
+        setRange(undefined);
+        const time = clampSeek(seconds, total);
+        if (playerRef.current?.seekTo(Math.round(time * 1_000)))
+          setState((current) => ({ ...current, ph: time }));
+      },
+      setVolume: (vol) => {
+        setState((current) => ({ ...current, vol, muted: false }));
+        playerRef.current?.setVolume(vol);
+        playerRef.current?.setMuted(false);
+      },
+      toggleMute: () => {
+        setState((current) => ({ ...current, muted: !current.muted }));
+        playerRef.current?.setMuted(!state.muted);
+      },
+      // As the design's goMoments: scroll the list to the moments, focus their
+      // heading.
+      goMoments: () => {
+        const list = listRef.current;
+        const block = list?.querySelector<HTMLElement>('[data-f="moments"]');
+        if (!list || !block) return;
+        list.scrollTop = Math.max(0, block.offsetTop - 8);
+        list
+          .querySelector<HTMLElement>('[data-f="momhead"]')
+          ?.focus({ preventScroll: true });
+        say(`Moments, ${moments.length}. Below the logged clips.`);
+      },
+      timeAt: (clientX) => {
+        const scrub = scrubRef.current?.getBoundingClientRect();
+        if (!scrub?.width) return 0;
+        return (
+          Math.max(0, Math.min(1, (clientX - scrub.left) / scrub.width)) * total
+        );
+      },
+      scrubRef,
     },
-    setVolume: (vol) => {
-      setState((current) => ({ ...current, vol, muted: false }));
-      playerRef.current?.setVolume(vol);
-      playerRef.current?.setMuted(false);
+  );
+
+  const list = videoRailListValues(
+    {
+      clips,
+      clipsError,
+      moments,
+      userId,
+      memberName,
+      playingId: state.playing ? range?.id : undefined,
+      expanded,
     },
-    toggleMute: () => {
-      setState((current) => ({ ...current, muted: !current.muted }));
-      playerRef.current?.setMuted(!state.muted);
+    {
+      playClip: (clip, tag) => {
+        const player = playerRef.current;
+        if (!player?.seekTo(clip.startMs) || !player.play()) {
+          say("The YouTube player is unavailable.");
+          return;
+        }
+        setRange({ id: clip.id, endMs: clip.endMs, tag });
+        say(`Playing ${tag}.`);
+      },
+      stopClip: pause,
+      cue: (timecodeMs) => {
+        pause();
+        onCue(timecodeMs);
+        say(`Cued to ${momentTime(timecodeMs)}, paused.`);
+      },
+      toggle: (id) =>
+        setExpanded((current) => ({ ...current, [id]: !current[id] })),
+      listRef,
     },
-    goMoments: onMoments,
-    timeAt: (clientX) => {
-      const scrub = scrubRef.current?.getBoundingClientRect();
-      if (!scrub?.width) return 0;
-      return (
-        Math.max(0, Math.min(1, (clientX - scrub.left) / scrub.width)) * total
-      );
-    },
-    scrubRef,
-  });
+  );
 
   // "Not available yet" shows only while a control that is not wired yet is
   // hovered or focused.
@@ -136,7 +237,12 @@ export function VideoTransport({
     const frame = rail.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const at = control.getBoundingClientRect();
-    setTip({ left: at.left - frame.left, top: at.bottom - frame.top + 6 });
+    // The rail scrolls when its blocks cannot fit: the tip moves with them.
+    const scrolled = rail.current?.scrollTop ?? 0;
+    setTip({
+      left: at.left - frame.left,
+      top: at.bottom - frame.top + scrolled + 6,
+    });
   };
 
   return (
@@ -167,12 +273,12 @@ export function VideoTransport({
           {...(onReady ? { onReady } : {})}
         />
       </div>
-      {status === "error" && (
-        <p role="status" className="visually-hidden">
-          The YouTube player is unavailable.
-        </p>
-      )}
+      {/* One live message: the player's state, else what the rail last did. */}
+      <p role="status" className="visually-hidden">
+        {status === "error" ? "The YouTube player is unavailable." : said}
+      </p>
       {tools}
+      <LiftedVideoRailList {...list} />
       {tip && (
         <span
           role="tooltip"

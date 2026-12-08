@@ -139,13 +139,15 @@ export async function listAllItems(
   request: ResearchRequest,
   projectId: string,
   signal: AbortSignal,
+  /** Narrows the list, as `kind` and `sourceId` do. */
+  filter: Record<string, string> = {},
 ) {
   const items: LibraryItem[] = [];
   for (let offset = 0; ; offset += 100) {
     const page = await listItems(
       request,
       projectId,
-      new URLSearchParams({ limit: "100", offset: String(offset) }),
+      new URLSearchParams({ ...filter, limit: "100", offset: String(offset) }),
       signal,
     );
     items.push(...page);

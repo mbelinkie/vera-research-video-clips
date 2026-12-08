@@ -230,6 +230,16 @@ describe("video rail list model", () => {
     expect(empty.isArticle).toBe(false);
   });
 
+  it("gives no count until the clips load, and says why they are missing", () => {
+    expect(values({ clips: undefined }).values.listHead).toBe("Logged clips");
+    expect(values({ clips: undefined }).values.status).toBe("");
+    const failed = values({ clips: undefined, clipsError: "offline" }).values;
+    expect(failed.status).toBe(
+      "Couldn\u2019t load the logged clips. Reopen the source to try again.",
+    );
+    expect(failed.logged).toEqual([]);
+  });
+
   it("names nobody until the member list has loaded", () => {
     const { values: list } = values({
       clips: [clip({ createdBy: "user-unknown" })],

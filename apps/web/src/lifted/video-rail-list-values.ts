@@ -48,7 +48,10 @@ export type RailMoment = {
 };
 
 export type RailData = {
-  clips: readonly RailClip[];
+  /** Undefined until they have loaded. */
+  clips: readonly RailClip[] | undefined;
+  /** Why the clips could not be read, if they could not. */
+  clipsError?: string | undefined;
   moments: readonly RailMoment[];
   /** The signed-in member, whom the design calls "You". */
   userId?: string | undefined;
@@ -76,6 +79,11 @@ export function shortDate(iso: string) {
   return `${date.getDate()} ${date.toLocaleString("en-GB", { month: "short" })}`;
 }
 
+/** "1:43": a moment's time, as the design writes it. */
+export function momentTime(timecodeMs: number) {
+  return design.fmtShort(timecodeMs / 1_000);
+}
+
 /** "1:14.6 – 1:20.7": a clip's In and Out, as the design writes them. */
 export function clipRange(clip: Pick<RailClip, "startMs" | "endMs">) {
   return `${design.fmt(clip.startMs / 1_000)} – ${design.fmt(clip.endMs / 1_000)}`;
@@ -88,15 +96,19 @@ export function videoRailListValues(
   data: RailData,
   actions: RailActions,
 ): LiftedVideoRailListProps {
-  const clips = data.clips.slice().sort(newestFirst);
+  const clips = (data.clips ?? []).slice().sort(newestFirst);
   const moments = data.moments
     .slice()
     .sort((a, b) => a.timecodeMs - b.timecodeMs);
   const n = moments.length;
   return {
-    listHead: `Logged clips (${clips.length})`,
-    // Logging (and its "Clip logged" status and View in Library) is RS#257's.
-    status: "",
+    // No count until the clips have loaded: "(0)" would say there are none.
+    listHead: data.clips ? `Logged clips (${clips.length})` : "Logged clips",
+    // Logging (and its "Clip logged" status and View in Library) is RS#257's;
+    // until then the status says only why the clips are missing.
+    status: data.clipsError
+      ? "Couldn\u2019t load the logged clips. Reopen the source to try again."
+      : "",
     hasLast: false,
     viewLibLabel: "View in Library",
     viewInLib: () => undefined,
@@ -153,7 +165,7 @@ export function videoRailListValues(
     momSub:
       "Saved from the Chrome extension. Not in Library. Choosing one cues the player there, paused.",
     moments: moments.map((moment) => {
-      const time = design.fmtShort(moment.timecodeMs / 1_000);
+      const time = momentTime(moment.timecodeMs);
       const by = moment.authorId === data.userId ? "You" : moment.authorName;
       return {
         id: moment.id,

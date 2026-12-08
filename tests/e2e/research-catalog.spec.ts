@@ -2378,7 +2378,9 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     await expect(cards.nth(2)).toContainText(
       "No speech · Survey crew crossing, no speech",
     );
-    await expect(cards.nth(2)).toContainText("You · 17 Nov");
+    // This session has no profile, so the rail names its member rather than
+    // "You" (the unit tests cover "You").
+    await expect(cards.nth(2)).toContainText("Fixture Owner · 17 Nov");
     // The old Saved moments card is gone: the rail lists them, in video order.
     await expect(
       page.getByRole("heading", { name: "Saved moments" }),
@@ -2436,7 +2438,9 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
       rail.getByRole("button", { name: "Pause", exact: true }),
     ).toBeVisible();
     await expect(scrub).toHaveAttribute("aria-valuetext", "1:46.7 of 10:00");
-    await expect(rail.locator('[data-f="player"]')).toContainText("Your clip");
+    await expect(rail.locator('[data-f="player"]')).toContainText(
+      "Fixture Owner\u2019s clip",
+    );
     await page.keyboard.press("Enter");
     await expect(
       rail.getByRole("button", { name: "Play", exact: true }),
@@ -2488,9 +2492,12 @@ test("keeps the design's player placeholder when the YouTube player cannot load 
     .getByRole("button", { name: "A fixture video", exact: true })
     .click();
   const rail = page.getByRole("complementary", { name: "Player" });
-  await expect(rail.getByRole("status")).toHaveText(
-    "The YouTube player is unavailable.",
-  );
+  // The rail's list has a status of its own (RS-DF-13c).
+  await expect(
+    rail
+      .getByRole("status")
+      .filter({ hasText: "The YouTube player is unavailable." }),
+  ).toHaveCount(1);
   await expect(rail.locator('[data-f="player"]')).toHaveText("video");
   await expect(rail.locator(".video-rail-embed")).toHaveCSS(
     "visibility",

@@ -49,6 +49,7 @@ import { StillsWorkspace } from "./stills-workspace.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
+import { useVideoRailRecords } from "./video-rail-records.ts";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
@@ -157,6 +158,12 @@ export function ResearchProject({
       : loadedSource;
   const video = source?.kind === "youtube" ? source : undefined;
   const [videoDetails, setVideoDetails] = useState<YouTubeSourceDetails>();
+  const railRecords = useVideoRailRecords(
+    request,
+    projectId,
+    video?.id,
+    refresh,
+  );
 
   useEffect(() => {
     if (tab !== "sources") return;
@@ -529,21 +536,6 @@ export function ResearchProject({
           )}
           {source?.kind === "youtube" && (
             <>
-              <div className="research-toolbar">
-                <SourceDiscussion
-                  key={source.id}
-                  request={request}
-                  projectId={projectId}
-                  sourceId={source.id}
-                  refresh={refresh}
-                  onChanged={bump}
-                />
-                {onReviewVideo && (
-                  <button type="button" onClick={() => onReviewVideo(source)}>
-                    Open transcript and log clips
-                  </button>
-                )}
-              </div>
               <YouTubeSourceView
                 key={source.id}
                 nested
@@ -558,6 +550,32 @@ export function ResearchProject({
                   "durationMs" in source.details
                     ? source.details.durationMs
                     : undefined
+                }
+                rail={{
+                  clips: railRecords.clips,
+                  clipsError: railRecords.clipsError,
+                  userId,
+                  memberName: railRecords.memberName,
+                }}
+                toolbar={
+                  <div className="research-toolbar">
+                    <SourceDiscussion
+                      key={source.id}
+                      request={request}
+                      projectId={projectId}
+                      sourceId={source.id}
+                      refresh={refresh}
+                      onChanged={bump}
+                    />
+                    {onReviewVideo && (
+                      <button
+                        type="button"
+                        onClick={() => onReviewVideo(source)}
+                      >
+                        Open transcript and log clips
+                      </button>
+                    )}
+                  </div>
                 }
               />
             </>
