@@ -64,6 +64,8 @@ export function ResearchProject({
   onOpenSource,
   onCloseSource,
   onAddYouTube,
+  onBulkAdd,
+  onSearchCandidatesSelected,
   onReviewVideo,
   legacyLibrary,
 }: {
@@ -79,6 +81,8 @@ export function ResearchProject({
   onOpenSource(id: string): void;
   onCloseSource(): void;
   onAddYouTube(url?: string): void;
+  onBulkAdd(): void;
+  onSearchCandidatesSelected(urls: string[]): void;
   onReviewVideo?(source: LibrarySource): void;
   legacyLibrary?: ReactNode;
 }) {
@@ -285,6 +289,19 @@ export function ResearchProject({
           <AddSourceDialog
             key={JSON.stringify([projectId, authorization, csrfToken])}
             request={request}
+            authorization={authorization}
+            onBulkAdd={() => {
+              if (canWrite) {
+                close(false);
+                onBulkAdd();
+              }
+            }}
+            onSearchCandidatesSelected={(urls) => {
+              if (canWrite) {
+                close(false);
+                onSearchCandidatesSelected(urls);
+              }
+            }}
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}

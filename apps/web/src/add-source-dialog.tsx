@@ -10,6 +10,7 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
 } from "@research-video/contracts";
+import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedAddSourceLink } from "./lifted/add-source-link.generated.tsx";
 import { LiftedAddSourceWhy } from "./lifted/add-source-why.generated.tsx";
@@ -196,6 +197,9 @@ export function AddSourceDialog({
   pilot,
   canChooseFile,
   fileBusy = false,
+  authorization = "",
+  onBulkAdd,
+  onSearchCandidatesSelected,
   onClose,
   onLaunch,
   onSaved,
@@ -206,6 +210,9 @@ export function AddSourceDialog({
   pilot: boolean;
   canChooseFile: boolean;
   fileBusy?: boolean;
+  authorization?: string;
+  onBulkAdd?(): void;
+  onSearchCandidatesSelected?(urls: string[]): void;
   onClose(): void;
   onLaunch(action: AddAction, url: string): void;
   onSaved(id?: string): void;
@@ -218,6 +225,7 @@ export function AddSourceDialog({
   const [quote, setQuote] = useState(emptyTypedQuoteDraft);
   const [locationKind, setLocationKind] = useState<AddLocationKind>("Page");
   const [url, setUrl] = useState("");
+  const [youtube, setYoutube] = useState(false);
   const [why, setWhy] = useState("");
   const [whyOver, setWhyOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -268,6 +276,11 @@ export function AddSourceDialog({
   }, [canWrite]);
   useLayoutEffect(() => () => operation.current?.abort(), [projectId, request]);
   function launch(action: AddAction) {
+    if (action === "youtube" && canWrite && !busy) {
+      setYoutube(true);
+      setError("");
+      return;
+    }
     dispatchAddAction(
       canWrite,
       busy || !!operation.current || (action === "file" && fileBusy),
@@ -283,7 +296,9 @@ export function AddSourceDialog({
   async function submit(another: boolean) {
     if (!canWrite || operation.current || busy) return;
     if (kind === "link") {
-      launch(linkAction(url));
+      if (linkAction(url) === "youtube")
+        dispatchAddAction(canWrite, busy, "youtube", onLaunch, url);
+      else launch("web");
       return;
     }
     if (kind === "file") {
@@ -361,6 +376,7 @@ export function AddSourceDialog({
     onKind: (next) => {
       if (!busy) {
         setKind(next);
+        setYoutube(false);
         setError("");
       }
     },
@@ -415,6 +431,12 @@ export function AddSourceDialog({
       launch={launch}
     />
   );
+  useLayoutEffect(() => {
+    if (youtube)
+      root.current
+        ?.querySelector<HTMLElement>(".research-add-youtube input")
+        ?.focus();
+  }, [youtube]);
   const whyAvailable =
     kind === "typed" && canWrite && !busy && !existingSourceId;
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -448,6 +470,46 @@ export function AddSourceDialog({
           <>
             <LiftedAddSourceLink {...values} />
             {actions}
+            {youtube && canWrite && (
+              <div className="research-add-youtube">
+                <SourceIngestPanel
+                  embedded
+                  projectId={projectId}
+                  authorization={authorization}
+                  request={request}
+                  canWrite={canWrite}
+                  url={url}
+                  onUrlChange={(next) => {
+                    setUrl(next);
+                    setError("");
+                  }}
+                  onSubmit={() => {
+                    try {
+                      normalizeYouTubeUrl(url);
+                      dispatchAddAction(
+                        canWrite,
+                        busy,
+                        "youtube",
+                        onLaunch,
+                        url,
+                      );
+                    } catch (cause) {
+                      setError(
+                        cause instanceof Error
+                          ? cause.message
+                          : "Enter a valid YouTube URL or video ID.",
+                      );
+                    }
+                  }}
+                  onBulkAdd={() => {
+                    if (canWrite && !busy) onBulkAdd?.();
+                  }}
+                  onSearchCandidatesSelected={(urls) => {
+                    if (canWrite && !busy) onSearchCandidatesSelected?.(urls);
+                  }}
+                />
+              </div>
+            )}
           </>
         }
         desktopFilePanel={actions}

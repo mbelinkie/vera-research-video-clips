@@ -1,4 +1,11 @@
 import {
+  batchSnapshot,
+  sameBatchSnapshot,
+  currentBatchInputs,
+  type BatchScope,
+  type BatchInputsRequest,
+} from "./source-batch-handoff.ts";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -142,10 +149,8 @@ type BatchWorkspaceProps = {
   destination: ProjectDestination;
   notificationTarget?: DesktopNotificationNavigationTarget;
   bulkAddRequest: number;
-  externalInputsRequest?: Readonly<{
-    generation: number;
-    inputs: readonly string[];
-  }>;
+  batchScope: BatchScope;
+  externalInputsRequest?: BatchInputsRequest;
   hasOpenReviewSource?: boolean;
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy: TranscriptionExecutionPolicy;
@@ -187,6 +192,7 @@ export function BatchWorkspace({
   destination,
   notificationTarget,
   bulkAddRequest,
+  batchScope,
   externalInputsRequest,
   hasOpenReviewSource = false,
   batchProviderSelector,
@@ -198,7 +204,10 @@ export function BatchWorkspace({
   const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
   const [executionLocation, setExecutionLocation] = useState("local");
   const [priority, setPriority] = useState("normal");
-  const [preflight, setPreflight] = useState<BatchPreflightResponse>();
+  const [preflightResult, setPreflight] = useState<{
+    snapshot: ReturnType<typeof batchSnapshot>;
+    response: BatchPreflightResponse;
+  }>();
   const [csvDocument, setCsvDocument] = useState<CsvImportDocument>();
   const [csvColumnIndex, setCsvColumnIndex] = useState("");
   const [batchList, setBatchList] = useState<TranscriptionBatchListResponse>();
@@ -344,18 +353,49 @@ export function BatchWorkspace({
     bulkInputsRef.current?.focus();
   }, [bulkAddRequest]);
 
+  const externalDraftScope = useRef<BatchScope | undefined>(undefined);
+  const lastApplied = useRef<BatchInputsRequest | undefined>(undefined);
+  const canWriteBatch = Boolean(
+    authorization &&
+    projects.some(
+      (project) =>
+        project.id === projectId &&
+        (!("currentUserRole" in project) ||
+          project.currentUserRole !== "viewer"),
+    ),
+  );
   useEffect(() => {
-    if (!externalInputsRequest?.inputs.length) return;
-    setInputsText(externalInputsRequest.inputs.join("\n"));
-    setPreflight(undefined);
-    setMessage(
-      `${externalInputsRequest.inputs.length} selected search result${externalInputsRequest.inputs.length === 1 ? "" : "s"} loaded. Run preflight to check project duplicates before confirmation.`,
+    if (
+      externalDraftScope.current &&
+      externalDraftScope.current !== batchScope
+    ) {
+      externalDraftScope.current = undefined;
+      setInputsText("");
+      setCsvDocument(undefined);
+      setCsvColumnIndex("");
+      setPreflight(undefined);
+    }
+    const next = currentBatchInputs(
+      externalInputsRequest,
+      batchScope,
+      canWriteBatch,
     );
-    window.setTimeout(() => {
+    if (!next || next === lastApplied.current) return;
+    lastApplied.current = next;
+    externalDraftScope.current = batchScope;
+    setInputsText(next.inputs.join("\n"));
+    setPreflight(undefined);
+    setCsvDocument(undefined);
+    setCsvColumnIndex("");
+    setMessage(
+      "Selected search results loaded. Run preflight to check project duplicates before confirmation.",
+    );
+    const timer = window.setTimeout(() => {
       bulkInputsRef.current?.scrollIntoView({ block: "center" });
       bulkInputsRef.current?.focus();
     });
-  }, [externalInputsRequest?.generation]);
+    return () => window.clearTimeout(timer);
+  }, [externalInputsRequest, batchScope, canWriteBatch]);
 
   const inputs = useMemo(
     () =>
@@ -599,8 +639,40 @@ export function BatchWorkspace({
     ...(translationConsent ? { translationConsent } : {}),
   };
 
+  const optionsKey = JSON.stringify(requestOptions);
+  const snapshot = useMemo(
+    () => batchSnapshot(batchScope, inputs, requestOptions),
+    [batchScope, inputsText, optionsKey, externalInputsRequest],
+  );
+  const currentSnapshot = useRef(snapshot);
+  currentSnapshot.current = snapshot;
+  const pendingExternal =
+    currentBatchInputs(externalInputsRequest, batchScope, canWriteBatch) !==
+      lastApplied.current &&
+    Boolean(
+      currentBatchInputs(externalInputsRequest, batchScope, canWriteBatch),
+    );
+  const staleExternal = Boolean(
+    externalDraftScope.current && externalDraftScope.current !== batchScope,
+  );
+  const preflight =
+    canWriteBatch &&
+    !pendingExternal &&
+    !staleExternal &&
+    sameBatchSnapshot(preflightResult?.snapshot, snapshot)
+      ? preflightResult?.response
+      : undefined;
+
   async function runPreflight() {
-    if (!projectId || inputs.length === 0) return;
+    if (
+      !canWriteBatch ||
+      busy ||
+      pendingExternal ||
+      staleExternal ||
+      !projectId ||
+      inputs.length === 0
+    )
+      return;
     setBusy(true);
     try {
       const payload = await request(
@@ -610,7 +682,11 @@ export function BatchWorkspace({
           body: JSON.stringify({ inputs, ...requestOptions }),
         },
       );
-      setPreflight(BatchPreflightResponseSchema.parse(payload));
+      if (!sameBatchSnapshot(snapshot, currentSnapshot.current)) return;
+      const response = BatchPreflightResponseSchema.parse(payload);
+      if (response.projectId !== projectId)
+        throw new Error("Preflight does not match the selected project.");
+      setPreflight({ snapshot, response });
       setMessage(
         "Preflight complete. Review every row before creating the batch.",
       );
@@ -661,6 +737,10 @@ export function BatchWorkspace({
   async function createBatch() {
     if (
       createBatchInFlight.current ||
+      busy ||
+      !canWriteBatch ||
+      pendingExternal ||
+      staleExternal ||
       !projectId ||
       !preflight ||
       !batchName.trim()
@@ -681,6 +761,11 @@ export function BatchWorkspace({
         },
       );
       const created = CreateTranscriptionBatchResponseSchema.parse(payload);
+      if (
+        created.batch.projectId !== projectId ||
+        currentSnapshot.current.scope !== snapshot.scope
+      )
+        return;
       setSelectedBatch(created);
       setSelectedBatchId(created.batch.id);
       setBatchName("");
@@ -2643,7 +2728,13 @@ export function BatchWorkspace({
                 <div className="action-row">
                   <button
                     type="button"
-                    disabled={busy || inputs.length === 0}
+                    disabled={
+                      !canWriteBatch ||
+                      busy ||
+                      pendingExternal ||
+                      staleExternal ||
+                      inputs.length === 0
+                    }
                     onClick={runPreflight}
                   >
                     Preflight {inputs.length || ""}
@@ -2651,7 +2742,9 @@ export function BatchWorkspace({
                   <button
                     type="button"
                     className="primary-action"
-                    disabled={busy || !preflight || !batchName.trim()}
+                    disabled={
+                      !canWriteBatch || busy || !preflight || !batchName.trim()
+                    }
                     onClick={createBatch}
                   >
                     Create batch

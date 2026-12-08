@@ -3703,3 +3703,9 @@ h1 {
 .transcript-list-wrap .cue-time {
   white-space: nowrap;
 }
+
+.research-add-youtube {
+  max-height: min(36vh, 300px);
+  overflow: auto;
+  min-width: 0;
+}

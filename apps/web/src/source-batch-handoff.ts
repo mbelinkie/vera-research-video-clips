@@ -1,0 +1,66 @@
+import { useMemo, useRef, useState } from "react";
+
+// An identity is deliberately not a string: switching A -> B -> A must not
+// resurrect an old selection or preflight.
+export type BatchScope = object;
+export type BatchInputsRequest = Readonly<{
+  scope: BatchScope;
+  inputs: readonly string[];
+}>;
+
+export function scopedBatchInputs(
+  scope: BatchScope,
+  canWrite: boolean,
+  inputs: readonly string[],
+): BatchInputsRequest | undefined {
+  if (!canWrite || !inputs.length) return;
+  return { scope, inputs: [...inputs] };
+}
+
+export function currentBatchInputs(
+  request: BatchInputsRequest | undefined,
+  scope: BatchScope,
+  canWrite: boolean,
+) {
+  return canWrite && request?.scope === scope ? request : undefined;
+}
+
+export function useSourceBatchHandoff(
+  projectId: string,
+  authorization: string,
+  sessionIdentity: string | undefined,
+  canWrite: boolean,
+) {
+  const scope = useMemo(
+    () => ({}),
+    [projectId, authorization, sessionIdentity, canWrite],
+  );
+  const current = useRef(scope);
+  current.current = scope;
+  const [request, setRequest] = useState<BatchInputsRequest>();
+  return {
+    scope,
+    request: currentBatchInputs(request, scope, canWrite),
+    select(inputs: readonly string[]) {
+      if (current.current !== scope || !projectId || !authorization) return;
+      const next = scopedBatchInputs(scope, canWrite, inputs);
+      if (next) setRequest(next);
+    },
+  };
+}
+
+// A response can be used only for the same input/options snapshot and scope.
+// Capture before the request, check again after it resolves and at confirmation.
+export function batchSnapshot(
+  scope: BatchScope,
+  inputs: readonly string[],
+  options: unknown,
+) {
+  return { scope, key: JSON.stringify([inputs, options]) };
+}
+export function sameBatchSnapshot(
+  first: ReturnType<typeof batchSnapshot> | undefined,
+  second: ReturnType<typeof batchSnapshot>,
+) {
+  return first === second;
+}

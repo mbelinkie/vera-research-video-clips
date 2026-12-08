@@ -1,3 +1,4 @@
+import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 
@@ -464,10 +465,7 @@ function App() {
   const [pendingNotificationTarget, setPendingNotificationTarget] =
     useState<DesktopNotificationNavigationTarget>();
   const [bulkAddRequest, setBulkAddRequest] = useState(0);
-  const [searchBatchRequest, setSearchBatchRequest] = useState<{
-    generation: number;
-    inputs: string[];
-  }>();
+
   const [unreadActivityCount, setUnreadActivityCount] = useState(0);
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -2768,6 +2766,16 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
+  const handoff = useSourceBatchHandoff(
+    projectId,
+    authorization,
+    user?.id,
+    Boolean(activeProject && activeProject.currentUserRole !== "viewer"),
+  );
+  function openBulkAdd() {
+    setDestination("videos");
+    setBulkAddRequest((request) => request + 1);
+  }
   const activeResearchSource =
     researchSource?.projectId === projectId
       ? researchSource.sourceId
@@ -2821,11 +2829,10 @@ function App() {
             }}
             onCloseSource={() => setResearchSource(undefined)}
             onAddYouTube={(nextUrl) => {
-              if (nextUrl) setUrl(nextUrl);
-              requestAnimationFrame(() =>
-                document.getElementById("video-url")?.focus(),
-              );
+              if (nextUrl) void loadVideoUrl(nextUrl);
             }}
+            onBulkAdd={openBulkAdd}
+            onSearchCandidatesSelected={handoff.select}
             onReviewVideo={(source) => {
               const video = projectVideos?.find(
                 (candidate) => candidate.id === source.id,
@@ -2889,17 +2896,11 @@ function App() {
             setVideoLoadMessage(undefined);
           }}
           onSubmit={loadVideo}
-          onBulkAdd={() => {
-            setDestination("videos");
-            setBulkAddRequest((request) => request + 1);
-          }}
-          onSearchCandidatesSelected={(inputs) => {
-            setDestination("videos");
-            setSearchBatchRequest((current) => ({
-              generation: (current?.generation ?? 0) + 1,
-              inputs,
-            }));
-          }}
+          canWrite={Boolean(
+            activeProject && activeProject.currentUserRole !== "viewer",
+          )}
+          onBulkAdd={openBulkAdd}
+          onSearchCandidatesSelected={handoff.select}
         />
       }
       accountSettings={
@@ -3279,8 +3280,9 @@ function App() {
           hasOpenReviewSource={Boolean(workspaceTarget)}
           {...(notificationTarget ? { notificationTarget } : {})}
           bulkAddRequest={bulkAddRequest}
-          {...(searchBatchRequest
-            ? { externalInputsRequest: searchBatchRequest }
+          batchScope={handoff.scope}
+          {...(handoff.request
+            ? { externalInputsRequest: handoff.request }
             : {})}
         />
       }

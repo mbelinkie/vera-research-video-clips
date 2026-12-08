@@ -1,3 +1,10 @@
+import {
+  batchSnapshot,
+  sameBatchSnapshot,
+  currentBatchInputs,
+  type BatchScope,
+  type BatchInputsRequest,
+} from "./source-batch-handoff.ts";
 import { z } from "zod";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -43,6 +50,9 @@ import {
 
 type BatchWorkspaceProps = {
   hidden?: boolean;
+  batchScope: BatchScope;
+  bulkAddRequest: number;
+  externalInputsRequest?: BatchInputsRequest;
   hideProjectPicker?: boolean;
   authorization: string;
   browserSession?: boolean;
@@ -75,6 +85,9 @@ type LanguageDecisionDraft = {
 
 export function BatchWorkspace({
   hidden,
+  batchScope,
+  bulkAddRequest,
+  externalInputsRequest,
   hideProjectPicker,
   authorization,
   browserSession = false,
@@ -93,11 +106,13 @@ export function BatchWorkspace({
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
   const [inputsText, setInputsText] = useState("");
+  const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
+  const createBatchInFlight = useRef(false);
   const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
   const [executionLocation, setExecutionLocation] = useState("local");
   const [priority, setPriority] = useState("normal");
   const [preflightResult, setPreflight] = useState<{
-    context: ProjectContext;
+    snapshot: ReturnType<typeof batchSnapshot>;
     response: BatchPreflightResponse;
   }>();
   const [csvDocument, setCsvDocument] = useState<CsvImportDocument>();
@@ -125,10 +140,6 @@ export function BatchWorkspace({
   ) {
     currentContext.current = { projectId, authorization };
   }
-  const preflight =
-    preflightResult?.context === currentContext.current
-      ? preflightResult.response
-      : undefined;
   const sameContext = (targetProjectId: string, targetAuth = authorization) =>
     currentContext.current.projectId === targetProjectId &&
     currentContext.current.authorization === targetAuth;
@@ -149,10 +160,60 @@ export function BatchWorkspace({
     setLanguageDecisionDrafts({});
   }, [projectId, authorization]);
 
+  useEffect(() => {
+    if (!bulkAddRequest) return;
+    bulkInputsRef.current?.scrollIntoView({ block: "center" });
+    bulkInputsRef.current?.focus();
+  }, [bulkAddRequest]);
+
   const visibleReviewItems = reviewProjectId === projectId ? reviewItems : [];
   const visibleBatches =
     batchList?.batches.filter((entry) => entry.batch.projectId === projectId) ??
     [];
+
+  const externalDraftScope = useRef<BatchScope | undefined>(undefined);
+  const lastApplied = useRef<BatchInputsRequest | undefined>(undefined);
+  const canWriteBatch = Boolean(
+    authorization &&
+    projects.some(
+      (project) =>
+        project.id === projectId &&
+        (!("currentUserRole" in project) ||
+          project.currentUserRole !== "viewer"),
+    ),
+  );
+  useEffect(() => {
+    if (
+      externalDraftScope.current &&
+      externalDraftScope.current !== batchScope
+    ) {
+      externalDraftScope.current = undefined;
+      setInputsText("");
+      setCsvDocument(undefined);
+      setCsvColumnIndex("");
+      setPreflight(undefined);
+    }
+    const next = currentBatchInputs(
+      externalInputsRequest,
+      batchScope,
+      canWriteBatch,
+    );
+    if (!next || next === lastApplied.current) return;
+    lastApplied.current = next;
+    externalDraftScope.current = batchScope;
+    setInputsText(next.inputs.join("\n"));
+    setPreflight(undefined);
+    setCsvDocument(undefined);
+    setCsvColumnIndex("");
+    setMessage(
+      "Selected search results loaded. Run preflight to check project duplicates before confirmation.",
+    );
+    const timer = window.setTimeout(() => {
+      bulkInputsRef.current?.scrollIntoView({ block: "center" });
+      bulkInputsRef.current?.focus();
+    });
+    return () => window.clearTimeout(timer);
+  }, [externalInputsRequest, batchScope, canWriteBatch]);
 
   const inputs = useMemo(
     () =>
@@ -341,8 +402,40 @@ export function BatchWorkspace({
     ...(translationConsent ? { translationConsent } : {}),
   };
 
+  const optionsKey = JSON.stringify(requestOptions);
+  const snapshot = useMemo(
+    () => batchSnapshot(batchScope, inputs, requestOptions),
+    [batchScope, inputsText, optionsKey, externalInputsRequest],
+  );
+  const currentSnapshot = useRef(snapshot);
+  currentSnapshot.current = snapshot;
+  const pendingExternal =
+    currentBatchInputs(externalInputsRequest, batchScope, canWriteBatch) !==
+      lastApplied.current &&
+    Boolean(
+      currentBatchInputs(externalInputsRequest, batchScope, canWriteBatch),
+    );
+  const staleExternal = Boolean(
+    externalDraftScope.current && externalDraftScope.current !== batchScope,
+  );
+  const preflight =
+    canWriteBatch &&
+    !pendingExternal &&
+    !staleExternal &&
+    sameBatchSnapshot(preflightResult?.snapshot, snapshot)
+      ? preflightResult?.response
+      : undefined;
+
   async function runPreflight() {
-    if (!projectId || inputs.length === 0) return;
+    if (
+      !canWriteBatch ||
+      busy ||
+      pendingExternal ||
+      staleExternal ||
+      !projectId ||
+      inputs.length === 0
+    )
+      return;
     const context = currentContext.current;
     setBusy(true);
     try {
@@ -353,11 +446,15 @@ export function BatchWorkspace({
           body: JSON.stringify({ inputs, ...requestOptions }),
         },
       );
-      if (currentContext.current !== context) return;
+      if (
+        currentContext.current !== context ||
+        !sameBatchSnapshot(snapshot, currentSnapshot.current)
+      )
+        return;
       const response = BatchPreflightResponseSchema.parse(payload);
       if (response.projectId !== projectId)
         throw new Error("Preflight does not match the selected project.");
-      setPreflight({ context, response });
+      setPreflight({ snapshot, response });
       setMessage(preflightCompleteMessage);
     } catch (error) {
       if (currentContext.current === context) setMessage(errorMessage(error));
@@ -404,7 +501,18 @@ export function BatchWorkspace({
   }
 
   async function createBatch() {
-    if (!projectId || !preflight || !batchName.trim()) return;
+    if (
+      createBatchInFlight.current ||
+      busy ||
+      !canWriteBatch ||
+      pendingExternal ||
+      staleExternal ||
+      !projectId ||
+      !preflight ||
+      !batchName.trim()
+    )
+      return;
+    createBatchInFlight.current = true;
     setBusy(true);
     try {
       const payload = await request(
@@ -419,6 +527,11 @@ export function BatchWorkspace({
         },
       );
       const created = CreateTranscriptionBatchResponseSchema.parse(payload);
+      if (
+        created.batch.projectId !== projectId ||
+        currentSnapshot.current.scope !== snapshot.scope
+      )
+        return;
       setSelectedBatch(created);
       setSelectedBatchId(created.batch.id);
       setPreflight(undefined);
@@ -427,6 +540,7 @@ export function BatchWorkspace({
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
+      createBatchInFlight.current = false;
       setBusy(false);
     }
   }
@@ -660,6 +774,7 @@ export function BatchWorkspace({
               <label>
                 YouTube URLs or video IDs, one per line
                 <textarea
+                  ref={bulkInputsRef}
                   value={inputsText}
                   onChange={(event) => {
                     setInputsText(event.target.value);
@@ -760,7 +875,13 @@ export function BatchWorkspace({
               <div className="action-row">
                 <button
                   type="button"
-                  disabled={busy || inputs.length === 0}
+                  disabled={
+                    !canWriteBatch ||
+                    busy ||
+                    pendingExternal ||
+                    staleExternal ||
+                    inputs.length === 0
+                  }
                   onClick={runPreflight}
                 >
                   Preflight {inputs.length || ""}
@@ -768,7 +889,9 @@ export function BatchWorkspace({
                 <button
                   type="button"
                   className="primary-action"
-                  disabled={busy || !preflight || !batchName.trim()}
+                  disabled={
+                    !canWriteBatch || busy || !preflight || !batchName.trim()
+                  }
                   onClick={createBatch}
                 >
                   Create batch

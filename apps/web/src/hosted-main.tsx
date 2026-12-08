@@ -1,3 +1,4 @@
+import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, {
   useCallback,
   useEffect,
@@ -1024,6 +1025,17 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
+  const handoff = useSourceBatchHandoff(
+    projectId,
+    authorization,
+    csrfToken,
+    Boolean(
+      activeProject &&
+      (!("currentUserRole" in activeProject) ||
+        activeProject.currentUserRole !== "viewer"),
+    ),
+  );
+  const [bulkAddRequest, setBulkAddRequest] = useState(0);
   const activeReceipt =
     sourceReceipt?.projectId === projectId ? sourceReceipt : undefined;
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
@@ -1173,11 +1185,10 @@ function App() {
           onOpenSource={(id) => openSourceReceipt(projectId, id)}
           onCloseSource={closeSourceReceipt}
           onAddYouTube={(nextUrl) => {
-            if (nextUrl) setUrl(nextUrl);
-            requestAnimationFrame(() =>
-              document.getElementById("video-url")?.focus(),
-            );
+            if (nextUrl) loadVideoUrl(nextUrl);
           }}
+          onBulkAdd={() => setBulkAddRequest((value) => value + 1)}
+          onSearchCandidatesSelected={handoff.select}
           onReviewVideo={(source) => {
             const videoUrl =
               source.sourceIdentity?.canonicalUrl ??
@@ -1819,6 +1830,9 @@ function App() {
       </section>
       <BatchWorkspace
         hidden={hideResearchTools}
+        batchScope={handoff.scope}
+        bulkAddRequest={bulkAddRequest}
+        {...(handoff.request ? { externalInputsRequest: handoff.request } : {})}
         authorization={authorization}
         browserSession={browserMode || managedResearch}
         csrfToken={csrfToken}

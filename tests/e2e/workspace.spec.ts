@@ -171,6 +171,161 @@ async function connectFakeProject(page: Page, projects = [liveProject]) {
   await expect(page.getByLabel("Target project")).toHaveValue(projects[0]!);
 }
 
+test("Add source search hands off real candidate inputs without auto-preflight or creation and clears them across projects", async ({
+  page,
+}) => {
+  const canonicalUrl = `https://www.youtube.com/watch?v=${liveVideo}`;
+  const writes: string[] = [];
+  await page.route("**/cloud-api/api/projects/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const target = path.split("/")[4];
+    if (path.endsWith("/source-capabilities"))
+      return route.fulfill({
+        json: {
+          providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+            (provider) => ({
+              provider,
+              operations: [
+                {
+                  operation: "search",
+                  state: provider === "youtube" ? "available" : "unsupported",
+                  configured: provider === "youtube",
+                },
+                {
+                  operation: "embed-preview",
+                  state: "unavailable",
+                  configured: false,
+                },
+              ],
+            }),
+          ),
+        },
+      });
+    if (path.endsWith("/source-search")) {
+      writes.push(`search:${target}`);
+      expect(request.postDataJSON().query).toBe("synthetic query");
+      return route.fulfill({
+        json: {
+          outcomes: [
+            {
+              provider: "youtube",
+              state: "success",
+              candidates: [
+                {
+                  sourceIdentity: {
+                    schemaVersion: 1,
+                    provider: "youtube",
+                    providerMediaId: liveVideo,
+                    canonicalUrl,
+                  },
+                  title: "Synthetic search candidate",
+                  availability: "available",
+                  provenance: { provider: "youtube", resultPosition: 0 },
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    if (path.endsWith("/videos/preflight")) {
+      writes.push(`preflight:${target}`);
+      const { inputs, ...options } = request.postDataJSON();
+      expect(inputs).toEqual([canonicalUrl]);
+      return route.fulfill({
+        json: {
+          projectId: target,
+          options,
+          items: [
+            {
+              inputIndex: 0,
+              input: canonicalUrl,
+              status: "ready",
+              processingNeed: "transcription",
+              title: "Preflight fixture",
+            },
+          ],
+          summary: {
+            total: 1,
+            ready: 1,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        },
+      });
+    }
+    if (path.endsWith("/transcription-batches")) {
+      if (request.method() === "POST") {
+        writes.push(`create:${target}`);
+        expect(request.postDataJSON().inputs).toEqual([canonicalUrl]);
+        return route.fulfill({
+          json: fakeBatch(liveProject, liveBatch, liveVideo, "transcribing"),
+        });
+      }
+      return route.fulfill({ json: { batches: [] } });
+    }
+    if (path.endsWith(`/transcription-batches/${liveBatch}`))
+      return route.fulfill({
+        json: fakeBatch(liveProject, liveBatch, liveVideo, "transcribing"),
+      });
+    if (path.endsWith("/review-inbox"))
+      return route.fulfill({ json: { items: [] } });
+    if (path.endsWith("/sources") || path.endsWith("/items"))
+      return route.fulfill({ json: [] });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await connectFakeProject(page, [liveProject, secondProject]);
+  const queue = page.getByRole("region", { name: "Transcription queue" });
+  const inputs = queue.getByLabel("YouTube URLs or video IDs, one per line");
+  const create = queue.getByRole("button", { name: "Create batch" });
+  async function selectCandidate() {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog
+      .getByRole("button", { name: "YouTube URL", exact: true })
+      .click();
+    await dialog.getByRole("tab", { name: "Search", exact: true }).click();
+    await dialog.getByLabel("Search videos").fill("synthetic query");
+    await dialog.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(dialog.getByText("Synthetic search candidate")).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Preview", exact: true }),
+    ).toBeDisabled();
+    await dialog.getByRole("checkbox", { name: "Select", exact: true }).check();
+    await dialog
+      .getByRole("button", { name: "Add selected to batch (1)" })
+      .click();
+    await expect(dialog).toBeHidden();
+    await expect(inputs).toHaveValue(canonicalUrl);
+    await expect(create).toBeDisabled();
+  }
+  await selectCandidate();
+  expect(writes).toEqual([`search:${liveProject}`]);
+  await queue.getByRole("button", { name: "Preflight 1" }).click();
+  await expect(create).toBeEnabled();
+  await page.getByLabel("Target project").selectOption(secondProject);
+  await expect(inputs).toHaveValue("");
+  await expect(create).toBeDisabled();
+  await page.getByLabel("Target project").selectOption(liveProject);
+  await expect(inputs).toHaveValue("");
+  await selectCandidate();
+  await queue.getByRole("button", { name: "Preflight 1" }).click();
+  await expect(create).toBeEnabled();
+  expect(writes).toEqual([
+    `search:${liveProject}`,
+    `preflight:${liveProject}`,
+    `search:${liveProject}`,
+    `preflight:${liveProject}`,
+  ]);
+  await create.click();
+  await expect.poll(() => writes.at(-1)).toBe(`create:${liveProject}`);
+});
+
 for (const delayed of [false, true]) {
   test(`batch preflight resets on project switch (${delayed ? "late" : "completed"} response)`, async ({
     page,
