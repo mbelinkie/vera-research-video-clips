@@ -265,7 +265,13 @@ test("Add source search hands off real candidate inputs without auto-preflight o
           json: fakeBatch(liveProject, liveBatch, liveVideo, "transcribing"),
         });
       }
-      return route.fulfill({ json: { batches: [] } });
+      return route.fulfill({
+        json: {
+          batches: writes.includes(`create:${target}`)
+            ? [fakeBatch(liveProject, liveBatch, liveVideo, "transcribing")]
+            : [],
+        },
+      });
     }
     if (path.endsWith(`/transcription-batches/${liveBatch}`))
       return route.fulfill({
@@ -281,17 +287,23 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   const queue = page.getByRole("region", { name: "Transcription queue" });
   const inputs = queue.getByLabel("YouTube URLs or video IDs, one per line");
   const create = queue.getByRole("button", { name: "Create batch" });
+  let searches = 0;
   async function selectCandidate() {
     await page
       .getByRole("button", { name: "+ Add source", exact: true })
       .click();
     const dialog = page.getByRole("dialog", { name: "Add a source" });
-    await dialog
-      .getByRole("button", { name: "YouTube URL", exact: true })
-      .click();
-    await dialog.getByRole("tab", { name: "Search", exact: true }).click();
-    await dialog.getByLabel("Search videos").fill("synthetic query");
+    // Plain words in the Link field open YouTube search with them, unsent.
+    await dialog.getByLabel("Link", { exact: true }).fill("synthetic query");
+    await dialog.getByLabel("Link", { exact: true }).press("Enter");
+    const search = dialog.getByLabel("Search videos");
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("synthetic query");
+    expect(writes.filter((entry) => entry.startsWith("search:"))).toHaveLength(
+      searches,
+    );
     await dialog.getByRole("button", { name: "Search", exact: true }).click();
+    searches += 1;
     await expect(dialog.getByText("Synthetic search candidate")).toBeVisible();
     await expect(
       dialog.getByRole("button", { name: "Preview", exact: true }),
@@ -324,6 +336,20 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   ]);
   await create.click();
   await expect.poll(() => writes.at(-1)).toBe(`create:${liveProject}`);
+  // The new batch then shows its progress, and each item its state.
+  await expect(
+    queue.getByRole("button", { name: /^Immediate review/ }),
+  ).toContainText("active · 0 ready · 1 active · 0 queued");
+  await expect(queue.getByRole("cell", { name: "transcribing" })).toBeVisible();
+  // A pasted YouTube link goes to the existing YouTube path.
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByLabel("YouTube URL or video ID")).toHaveValue(
+    canonicalUrl,
+  );
 });
 
 for (const delayed of [false, true]) {

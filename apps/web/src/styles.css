@@ -3291,8 +3291,18 @@ h1 {
   inset: 0;
   z-index: 100;
 }
-.research-add-dialog [role="dialog"] {
-  box-sizing: border-box;
+/* The dialog is the design's markup: the app's element styles (box sizing,
+   labels, controls) must not reach it. The existing intake panels it hosts
+   (YouTube search, file actions) keep the app's styles. */
+.research-add-dialog
+  [role="dialog"]
+  :not(
+    .research-add-youtube,
+    .research-add-youtube *,
+    .research-add-actions,
+    .research-add-actions *
+  ) {
+  all: revert;
 }
 .research-add-actions {
   display: flex;

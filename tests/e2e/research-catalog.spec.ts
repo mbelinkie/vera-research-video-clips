@@ -1501,10 +1501,10 @@ test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-
   const dialog = catalog.getByRole("dialog", { name: "Add a source" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
-  const menu = dialog.getByRole("group", { name: "Add a source" });
+  // r14's Link panel is one field: no per-kind buttons.
   await expect(
-    menu.getByRole("button", { name: "Web page URL" }),
-  ).toBeVisible();
+    dialog.getByRole("button", { name: "Web page URL" }),
+  ).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(add).toBeFocused();
@@ -1561,21 +1561,45 @@ for (const viewport of [
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(dialog.getByLabel("Article title · required")).toHaveValue("");
     await dialog.getByRole("tab", { name: "Link", exact: true }).click();
-    await dialog
-      .getByLabel("Link", { exact: true })
-      .fill("https://example.org/source");
-    await dialog
-      .getByRole("button", { name: "Web page URL", exact: true })
-      .click();
-    await expect(dialog).toBeHidden();
-    await expect(page.getByLabel("Web page URL", { exact: true })).toHaveValue(
-      "https://example.org/source",
-    );
-    await page
-      .locator(".research-intake")
-      .getByRole("button", { name: "Cancel", exact: true })
-      .click();
-    await expect(add).toBeFocused();
+    // Why this? is the Why added note: no web write path yet, so it is
+    // read-only and says so only on hover or focus.
+    const why = dialog.getByLabel(/^Why this\?/);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await why.focus();
+    await expect(why).not.toBeEditable();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    const link = dialog.getByLabel("Link", { exact: true });
+    await link.focus();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await why.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await page.mouse.move(2, 2);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    // Each pasted link goes to the existing intake for its kind.
+    for (const [pasted, field, close] of [
+      ["https://example.org/source", "Web page URL", "Cancel"],
+      ["https://example.org/map.png", "Public image URL", "Close stills"],
+      ["https://example.org/interview.m4a", "Audio URL", "Cancel"],
+    ] as const) {
+      if (!(await dialog.isVisible())) await add.click();
+      await dialog.getByLabel("Link", { exact: true }).fill(pasted);
+      await dialog
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      await expect(dialog).toBeHidden();
+      const input = page.getByLabel(field, { exact: true });
+      await expect(input).toHaveValue(pasted);
+      // Leaving that intake closes it and returns focus to + Add source.
+      await page
+        .locator("section, form, .research-intake")
+        .filter({ has: input })
+        .filter({ has: page.getByRole("button", { name: close, exact: true }) })
+        .last()
+        .getByRole("button", { name: close, exact: true })
+        .click();
+      await expect(input).toHaveCount(0);
+      await expect(add).toBeFocused();
+    }
     expect(writes).toEqual([]);
   });
 }
@@ -1587,11 +1611,11 @@ test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   const catalog = page.getByRole("region", { name: "Research sources" });
   await catalog.getByRole("button", { name: "+ Add source" }).click();
   const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await dialog
+    .getByLabel("Link", { exact: true })
+    .fill("https://example.org/source");
   await expect(
-    dialog.getByRole("button", { name: "Web page URL", exact: true }),
-  ).toBeDisabled();
-  await expect(
-    dialog.getByRole("button", { name: "YouTube URL", exact: true }),
+    dialog.getByRole("button", { name: "Add source", exact: true }),
   ).toBeDisabled();
   await dialog.getByRole("tab", { name: "File", exact: true }).click();
   await expect(
@@ -1600,9 +1624,6 @@ test("a Sources viewer cannot launch Add intake or save typed sources", async ({
     }),
   ).toBeDisabled();
   await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Typed quote", exact: true }),
-  ).toBeDisabled();
   await expect(
     dialog.getByRole("button", { name: "Save", exact: true }),
   ).toBeDisabled();
