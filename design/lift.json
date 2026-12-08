@@ -264,6 +264,52 @@
       "file": "Research App r14.dc.html",
       "start": "<span style=\"font:400 11.5px/1.4 Inter,sans-serif;color:#8b929e\">Shown as",
       "component": "LiftedAddSourceWhyHelp"
+    },
+    {
+      "id": "video-rail-list",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<div ref=\"{{ listRef }}\" data-f=\"list\"",
+      "component": "LiftedVideoRailList",
+      "code": [
+        {
+          "name": "fmt",
+          "start": "const fmt = (t) =>"
+        },
+        {
+          "name": "fmtShort",
+          "start": "const fmtShort = "
+        },
+        {
+          "name": "MINE",
+          "start": "const MINE = "
+        },
+        {
+          "name": "cardStyle",
+          "start": "cardStyle: \"display:grid;border:1px solid ",
+          "expression": "{ s, l, isPl }"
+        },
+        {
+          "name": "textStyle",
+          "start": "textStyle: \"margin:0;color:#e7e4dd",
+          "expression": "{ video, longT, ex }"
+        },
+        {
+          "name": "swatch",
+          "start": "swatch: \"flex:0 0 14px",
+          "expression": "l"
+        },
+        {
+          "name": "noteStyle",
+          "start": "noteStyle: \"font:400 12.5px",
+          "expression": "m"
+        },
+        {
+          "name": "rowStyle",
+          "start": "rowStyle: \"display:grid;border-radius:6px;",
+          "expression": "act"
+        }
+      ]
     }
   ]
 }
