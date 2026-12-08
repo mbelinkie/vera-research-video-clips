@@ -3810,8 +3810,8 @@ h1 {
   line-height: normal;
 }
 
-.video-transcript > :first-child,
-.video-transcript > :first-child * {
+.video-source-frame.video-transcript > :first-child,
+.video-source-frame.video-transcript > :first-child * {
   all: revert;
 }
 
@@ -3827,6 +3827,16 @@ h1 {
    below the transcript and the rail. */
 .video-source-records {
   padding-block: 20px;
+}
+
+/* The body keeps the whole view's height, as the design's; the records are
+   reached by scrolling the view. */
+.video-source-view:has(> .video-source-records) {
+  overflow-y: auto;
+}
+
+.video-source-view:has(> .video-source-records) > .video-source-body {
+  flex: 0 0 100%;
 }
 
 /* The design's rail: a column that scrolls only when its blocks cannot fit. */
