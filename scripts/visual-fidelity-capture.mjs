@@ -661,7 +661,7 @@ export const APP_STATE_OPENERS = {
   // The Sources toolbar's Add menu, open.
   add: async (page, app) => {
     await openSources(page, app);
-    await page.locator("details.research-add > summary").click();
+    await page.getByRole("button", { name: "+ Add source" }).click();
     await page
       .getByRole("button", { name: "Web page URL", exact: true })
       .waitFor(APP_WAIT);

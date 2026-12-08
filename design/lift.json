@@ -43,6 +43,27 @@
       "file": "Capture Frame r13.dc.html",
       "start": "<x-dc>",
       "component": "LiftedCaptureFrame"
+    },
+    {
+      "id": "sources-list",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
+      "component": "LiftedSourcesList",
+      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" },
+      "code": [
+        { "name": "sKey", "start": "const sKey = " },
+        {
+          "name": "sHeadStyle",
+          "start": "sHeadStyle: \"display:grid",
+          "expression": "_"
+        },
+        {
+          "name": "showHiddenStyle",
+          "start": "showHiddenStyle: \"height:26px",
+          "expression": "showH"
+        }
+      ]
     }
   ]
 }

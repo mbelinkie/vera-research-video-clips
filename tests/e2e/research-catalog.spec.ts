@@ -255,6 +255,8 @@ async function research(
           .filter(
             (source) =>
               (!kind || source.kind === kind) &&
+              (query.get("hidden") !== "only" || source.hidden === true) &&
+              (query.get("hidden") !== "exclude" || source.hidden !== true) &&
               (source.bibliography.title?.value ?? "")
                 .toLowerCase()
                 .includes(q) &&
@@ -369,6 +371,7 @@ async function research(
         const body = req.postDataJSON();
         expect(body.expectedVersion).toBe(source.version);
         Object.assign(source.bibliography, body.bibliography);
+        if (typeof body.hidden === "boolean") source.hidden = body.hidden;
         source.version += 1;
         return route.fulfill({ json: source });
       }
@@ -865,7 +868,7 @@ test("registers and relinks a local original through the desktop picker bridge",
   );
   await page
     .getByRole("region", { name: "Research sources" })
-    .getByText("+ Add", { exact: true })
+    .getByRole("button", { name: "+ Add source" })
     .click();
   await page.getByRole("button", { name: "File from this Mac" }).click();
   await expect(page.getByText("Relink required on this Mac")).toBeVisible();
@@ -1445,6 +1448,64 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   await expect(arrival.getByText("today", { exact: true })).toBeVisible({
     timeout: 8_000,
   });
+});
+
+test("Sources list: Kind, Hide with Undo, Show hidden and the Add menu (RS-DF-11)", async ({
+  page,
+}) => {
+  const { sourceQueries } = await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const title = catalog.getByRole("button", {
+    name: "A fixture article",
+    exact: true,
+  });
+  await expect(title).toBeVisible();
+
+  await catalog.locator('[data-f="skind"]').selectOption("Web page");
+  await expect(catalog.getByText(/^Showing \d+ of \d+ sources$/)).toBeVisible();
+  await expect.poll(() => sourceQueries.at(-1)?.get("kind")).toBe("web_page");
+  await catalog.locator('[data-f="skind"]').selectOption("any");
+
+  await catalog
+    .getByRole("button", { name: "Hide source: A fixture article" })
+    .click();
+  const note = catalog.getByRole("status").filter({ hasText: "hidden from" });
+  await expect(note).toHaveText(
+    "\u201CA fixture article\u201D is hidden from Sources. Its Library items stay in Library.Undo",
+  );
+  await expect(catalog.getByRole("button", { name: "Undo" })).toBeFocused();
+  await expect(title).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(title).toBeFocused();
+
+  await catalog
+    .getByRole("button", { name: "Hide source: A fixture article" })
+    .click();
+  await catalog.getByRole("button", { name: "Show hidden (1)" }).click();
+  await expect(
+    catalog.getByText("1 hidden source", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    catalog.getByRole("button", { name: "\u2190 Back to Sources" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await catalog
+    .getByRole("button", { name: "Show in Sources: A fixture article" })
+    .click();
+  await expect(
+    catalog.getByText("\u201CA fixture article\u201D is back in Sources."),
+  ).toBeVisible();
+  const add = catalog.getByRole("button", { name: "+ Add source" });
+  await expect(add).toBeFocused();
+  await expect(title).toBeVisible();
+
+  await add.click();
+  const menu = catalog.getByRole("group", { name: "Add a source" });
+  await expect(
+    menu.getByRole("button", { name: "Web page URL" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(add).toBeFocused();
 });
 
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
