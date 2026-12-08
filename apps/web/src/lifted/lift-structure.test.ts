@@ -17,11 +17,19 @@ import {
   sampleValues,
 } from "../../../../scripts/design-lift/structure.mjs";
 import { liftConfig, ROOT } from "../../../../scripts/design-lift.mjs";
+import { LiftedAddSourceLink } from "./add-source-link.generated.tsx";
+import { LiftedAddSourceDesktopFile } from "./add-source-desktop-file.generated.tsx";
+import { LiftedAddSourceWebFile } from "./add-source-web-file.generated.tsx";
+import { LiftedAddSourceWhy } from "./add-source-why.generated.tsx";
+import { LiftedAddSource } from "./add-source.generated.tsx";
 import { LiftedCaptureFrame } from "./capture-frame.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
   "research-app": LiftedResearchApp as unknown as ComponentType<
+    Record<string, unknown>
+  >,
+  "add-source": LiftedAddSource as unknown as ComponentType<
     Record<string, unknown>
   >,
   "capture-frame": LiftedCaptureFrame as unknown as ComponentType<
@@ -48,8 +56,34 @@ describe("lifted regions match the design's page structure", async () => {
       for (const [name, type] of lifted.props)
         if (type.startsWith("ComponentType<"))
           props[name] = () => createElement("lift-import");
+      // Add retains the complete design structure in the generator; its
+      // production slots substitute real operational controls for prototype ones.
+      const fullRegion =
+        id === "add-source" ? { ...region, slots: {} } : region;
+      if (id === "add-source") {
+        const original = sampleValues(liftRegion(html, fullRegion).shape);
+        Object.assign(props, {
+          linkPanel: createElement(LiftedAddSourceLink, original as never),
+          desktopFilePanel: createElement(
+            LiftedAddSourceDesktopFile,
+            original as never,
+          ),
+          webFilePanel: createElement(
+            LiftedAddSourceWebFile,
+            original as never,
+          ),
+          whyPanel: createElement(LiftedAddSourceWhy, {
+            ...original,
+            whyHelp: createElement(
+              "span",
+              null,
+              "Shown as “Why added” next to the title when teammates open the source. Owners and Editors can edit it. Viewers can read it.",
+            ),
+          } as never),
+        });
+      }
       const markup = renderToStaticMarkup(createElement(Component, props));
-      const expected = designStructure(html, region);
+      const expected = designStructure(html, fullRegion);
       expect(expected.length).toBeGreaterThan(100);
       expect(markupStructure(markup)).toEqual(expected);
     });

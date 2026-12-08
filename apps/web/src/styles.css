@@ -3285,24 +3285,30 @@ h1 {
   min-width: 0;
 }
 
-/* The Add menu "+ Add source" opens, under the Sources toolbar's right end,
-   until RS-DF-12 (#255) lifts the Add a source dialog. */
-.research-add-menu {
-  position: absolute;
-  z-index: 2;
-  top: 46px;
-  right: 20px;
-  min-width: 190px;
-  display: grid;
-  gap: 4px;
-  padding: 8px;
-  border: 1px solid #484c55;
-  border-radius: 6px;
-  background: #202329;
+/* The lifted Add overlay is a viewport modal, outside the scrollable list. */
+.research-add-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
 }
-
-.research-add-menu[hidden] {
-  display: none;
+.research-add-dialog [role="dialog"] {
+  box-sizing: border-box;
+}
+.research-add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.research-add-why {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.research-add-why span:last-child {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: #9aa1ab;
 }
 
 /* r14 runs Research content edge to edge: the page keeps the design's 8px
@@ -3692,6 +3698,12 @@ h1 {
 
 .transcript-list-wrap .cue-time {
   white-space: nowrap;
+}
+
+.research-add-youtube {
+  max-height: min(36vh, 300px);
+  overflow: auto;
+  min-width: 0;
 }
 
 /* The video source view (r14, Capture Frame r13): its head is lifted from the

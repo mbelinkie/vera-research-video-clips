@@ -870,6 +870,10 @@ test("registers and relinks a local original through the desktop picker bridge",
     .getByRole("region", { name: "Research sources" })
     .getByRole("button", { name: "+ Add source" })
     .click();
+  await page
+    .getByRole("dialog", { name: "Add a source" })
+    .getByRole("tab", { name: "File", exact: true })
+    .click();
   await page.getByRole("button", { name: "File from this Mac" }).click();
   await expect(page.getByText("Relink required on this Mac")).toBeVisible();
   await expect(
@@ -1445,7 +1449,7 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   });
 });
 
-test("Sources list: Kind, Hide with Undo, Show hidden and the Add menu (RS-DF-11)", async ({
+test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
   const { sourceQueries } = await research(page);
@@ -1494,13 +1498,116 @@ test("Sources list: Kind, Hide with Undo, Show hidden and the Add menu (RS-DF-11
   await expect(title).toBeVisible();
 
   await add.click();
-  const menu = catalog.getByRole("group", { name: "Add a source" });
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+  const menu = dialog.getByRole("group", { name: "Add a source" });
   await expect(
     menu.getByRole("button", { name: "Web page URL" }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
+  await expect(dialog).toBeHidden();
   await expect(add).toBeFocused();
+});
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`Add dialog branches, explicit URL handoff and cancel are read-only at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        request.url().includes(`/api/projects/${projectId}/`)
+      )
+        writes.push(request.url());
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    await add.click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    await expect(
+      dialog.getByRole("button", {
+        name: /File (copy or preview|from this Mac)/,
+      }),
+    ).toBeVisible();
+    await expect(dialog.getByText("fixture picker")).toHaveCount(0);
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await expect(
+      dialog.getByRole("button", { name: "Save", exact: true }),
+    ).toBeDisabled();
+    await dialog.getByLabel("Article title · required").fill("Unsaved article");
+    await dialog.getByLabel("Quote · required").fill("Unsaved quotation");
+    await expect(
+      dialog.getByRole("button", { name: "Save", exact: true }),
+    ).toBeEnabled();
+    await dialog.getByRole("tab", { name: "PDF · later", exact: true }).click();
+    await expect(
+      dialog.getByText("PDF sources come later (#85)"),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(add).toBeFocused();
+    await add.click();
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await expect(dialog.getByLabel("Article title · required")).toHaveValue("");
+    await dialog.getByRole("tab", { name: "Link", exact: true }).click();
+    await dialog
+      .getByLabel("Link", { exact: true })
+      .fill("https://example.org/source");
+    await dialog
+      .getByRole("button", { name: "Web page URL", exact: true })
+      .click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByLabel("Web page URL", { exact: true })).toHaveValue(
+      "https://example.org/source",
+    );
+    await page
+      .locator(".research-intake")
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    await expect(add).toBeFocused();
+    expect(writes).toEqual([]);
+  });
+}
+
+test("a Sources viewer cannot launch Add intake or save typed sources", async ({
+  page,
+}) => {
+  await research(page, { reader: true });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await expect(
+    dialog.getByRole("button", { name: "Web page URL", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    dialog.getByRole("button", { name: "YouTube URL", exact: true }),
+  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: "File", exact: true }).click();
+  await expect(
+    dialog.getByRole("button", {
+      name: /File (copy or preview|from this Mac)/,
+    }),
+  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+  await expect(
+    dialog.getByRole("button", { name: "Typed quote", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    dialog.getByRole("button", { name: "Save", exact: true }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
 });
 
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({

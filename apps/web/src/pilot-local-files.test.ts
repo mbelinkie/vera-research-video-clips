@@ -1,18 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Project } from "@research-video/contracts";
-
-const project: Project = {
-  id: "c9dd960d-661a-4c7b-a62f-0aca353a95db",
-  name: "Pilot project",
-  description: "",
-  kind: "shared",
-  visibility: "invitation_only",
-  version: 1,
-  createdAt: "2026-12-01T00:00:00Z",
-  updatedAt: "2026-12-01T00:00:00Z",
-};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -33,20 +21,17 @@ it.each(["pilot", "desktop"] as const)(
             researchVideoDesktop: { chooseLocalFile: vi.fn() },
           },
     );
-    const { ResearchProject } = await import("./research-project.tsx");
-    const { LocalOriginalStatus } = await import("./local-file-player.tsx");
+    const { AddSourceActions } = await import("./add-source-dialog.tsx");
+    const { LocalOriginalStatus, localFilesUnavailableInPilot } =
+      await import("./local-file-player.tsx");
+    expect(localFilesUnavailableInPilot()).toBe(pilot);
     const intake = renderToStaticMarkup(
-      createElement(ResearchProject, {
-        project,
-        auth: { authorization: "" },
-        browserSession: pilot,
-        localImport: !pilot,
+      createElement(AddSourceActions, {
+        kind: "file",
+        pilot: localFilesUnavailableInPilot(),
         canWrite: true,
-        tab: "sources",
-        sourceId: undefined,
-        onOpenSource: vi.fn(),
-        onCloseSource: vi.fn(),
-        onAddYouTube: vi.fn(),
+        busy: false,
+        launch: vi.fn(),
       }),
     );
     const original = renderToStaticMarkup(

@@ -287,20 +287,23 @@ test("a region may take its design selector and setup per viewport", () => {
 
 test("a region may be several blocks, each its selector's first match", () => {
   const { references, regions } = inputs;
-  const transport = regions.regions.find(
-    (region) => region.id === "research.source.video.transport",
+  const blocks = clone(regions);
+  const head = blocks.regions.find(
+    (region) => region.id === "research.source.video.head",
   );
-  assert.deepEqual(regionAt(transport, "1024x768").design.selector, [
+  head.design.selector["1024x768"] = [
+    '#F1024 [data-f="playerblock"]',
+    '#F1024 [data-f="transport"]',
+  ];
+  head.app.selector = ['[data-f="playerblock"]', '[data-f="transport"]'];
+  assert.doesNotThrow(() => validateRegionMap(blocks, references));
+  assert.deepEqual(regionAt(head, "1024x768").design.selector, [
     '#F1024 [data-f="playerblock"]',
     '#F1024 [data-f="transport"]',
   ]);
-  assert.deepEqual(transport.app.selector, [
-    '[data-f="playerblock"]',
-    '[data-f="transport"]',
-  ]);
   for (const selector of [[], ["#a", 1]]) {
-    const broken = clone(regions);
-    broken.regions.find((region) => region.id === transport.id).app.selector =
+    const broken = clone(blocks);
+    broken.regions.find((region) => region.id === head.id).app.selector =
       selector;
     assert.throws(
       () => validateRegionMap(broken, references),
