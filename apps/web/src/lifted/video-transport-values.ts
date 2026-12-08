@@ -106,7 +106,9 @@ export function videoTransportValues(
     false,
     known ? data.total : Infinity,
   ) as unknown as DesignCode;
-  const elapsed = design.fmt(state.ph);
+  // Tenths first: the design's fmt floors the minutes, then rounds the
+  // seconds, so 59.97 s would read "0:60.0".
+  const elapsed = design.fmt(Math.round(state.ph * 10) / 10);
   const length = known ? videoLength(data.total * 1_000) : "";
   const muted = state.muted || state.vol === 0;
   return {
@@ -137,6 +139,7 @@ export function videoTransportValues(
     scrubKey: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "k") {
         event.preventDefault();
+        event.stopPropagation();
         return actions.togglePlay();
       }
       const target = scrubKeyTarget(event.key, state.ph, data.total);

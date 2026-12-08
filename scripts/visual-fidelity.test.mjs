@@ -215,7 +215,11 @@ test("region map enforces scope of authority and never locks an overview", () =>
     regions.regions
       .filter((region) => region.status === "locked")
       .map((region) => region.id),
-    ["research.sources.row", "research.source.video.head"],
+    [
+      "research.sources.row",
+      "research.source.video.head",
+      "research.source.video.transport",
+    ],
   );
   for (const region of regions.regions)
     if (region.kind === "overview") assert.equal(region.status, "pending");

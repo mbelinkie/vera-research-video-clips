@@ -15,7 +15,7 @@ import {
 const NOT_WIRED = '[data-f="whyedit"], [data-f="whysave"]';
 
 /** The design's compact frame: the window is at most 1024 CSS pixels wide. */
-function useCompact() {
+export function useCompact() {
   const query = "(max-width: 1024px)";
   const [compact, setCompact] = useState(
     () =>

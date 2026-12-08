@@ -554,6 +554,11 @@ export function ResearchProject({
                 projectName={project.name}
                 onClose={onCloseSource}
                 onDetails={setVideoDetails}
+                durationMs={
+                  "durationMs" in source.details
+                    ? source.details.durationMs
+                    : undefined
+                }
               />
             </>
           )}

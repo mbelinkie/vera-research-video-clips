@@ -207,6 +207,133 @@
       ]
     },
     {
+      "id": "research.source.video.transport",
+      "kind": "region",
+      "status": "locked",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": [
+            "#F1280 [data-f=\"playerblock\"]",
+            "#F1280 [data-f=\"transport\"]"
+          ],
+          "1024x768": [
+            "#F1024 [data-f=\"playerblock\"]",
+            "#F1024 [data-f=\"transport\"]"
+          ]
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: video\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Home",
+              "target": {
+                "selector": "#F1280 [data-f=\"scrub\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"srctitle\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: video\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Home",
+              "target": {
+                "selector": "#F1024 [data-f=\"scrub\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"srctitle\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "source-video",
+        "selector": ["[data-f=\"playerblock\"]", "[data-f=\"transport\"]"]
+      },
+      "routes": [
+        {
+          "name": "focus Seek",
+          "steps": [
+            {
+              "viewport": "1280x800",
+              "action": "focus",
+              "design": {
+                "selector": "#F1280 [data-f=\"scrub\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"scrub\"]"
+              }
+            },
+            {
+              "viewport": "1024x768",
+              "action": "focus",
+              "design": {
+                "selector": "#F1024 [data-f=\"scrub\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"scrub\"]"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mute",
+          "steps": [
+            {
+              "viewport": "1280x800",
+              "action": "click",
+              "design": {
+                "selector": "#F1280 [data-f=\"mute\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mute\"]"
+              }
+            },
+            {
+              "viewport": "1024x768",
+              "action": "click",
+              "design": {
+                "selector": "#F1024 [data-f=\"mute\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mute\"]"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "research.library.row",
       "kind": "region",
       "status": "pending",

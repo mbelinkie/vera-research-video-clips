@@ -3731,6 +3731,59 @@ h1 {
   all: revert;
 }
 
+/* The video's body: today's records, then the rail (Capture Frame r13's
+   player and transport, RS-DF-13b) at the window's right edge, 420px wide or
+   380px in the compact frame, as the design's body grid. */
+.video-source-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 20px;
+  align-items: start;
+  margin-right: -20px;
+}
+
+@media (max-width: 1024px) {
+  .video-source-body {
+    grid-template-columns: minmax(0, 1fr) 380px;
+  }
+}
+
+.video-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* What the lifted blocks inherit, as from the design's frame. */
+  font-size: 16px;
+  font-weight: 400;
+  line-height: normal;
+}
+
+/* The lifted player and transport are the design's own markup: none of the
+   app's element styles (box sizing, labels, controls) reach them. */
+.video-rail :is([data-f="playerblock"], [data-f="transport"]),
+.video-rail :is([data-f="playerblock"], [data-f="transport"]) * {
+  all: revert;
+}
+
+/* The real player covers the design's player box once it has loaded; until
+   then (or if it cannot load) the design's placeholder shows. */
+.video-rail-embed {
+  position: absolute;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.video-rail-embed:not([data-player-state="ready"]) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.video-rail-embed .player-frame {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
 .not-available-tip {
   position: absolute;
   z-index: 40;

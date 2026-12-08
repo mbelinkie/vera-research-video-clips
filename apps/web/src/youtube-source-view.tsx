@@ -8,6 +8,7 @@ import {
 import { normalizeYouTubeUrl } from "@research-video/providers";
 
 import { researchRequest } from "./research-library-data.ts";
+import { VideoTransport } from "./video-transport.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 
 type SourceReceipt = Readonly<{
@@ -23,8 +24,13 @@ type YouTubeSourceViewProps = Readonly<{
   onAuthUnavailable?: () => void;
   onClose(): void;
   nested?: boolean;
-  /** Called with the loaded details, or undefined while there are none. */
+  /**
+   * Called with the loaded details, or undefined while there are none. Set in
+   * Research, which shows the lifted video source view (RS-DF-13).
+   */
   onDetails?(details: YouTubeSourceDetails | undefined): void;
+  /** The source's recorded length (Research), until the player has its own. */
+  durationMs?: number | undefined;
 }>;
 
 const uuidPattern =
@@ -82,6 +88,7 @@ export function YouTubeSourceView({
   onClose,
   nested = false,
   onDetails,
+  durationMs,
 }: YouTubeSourceViewProps) {
   const [details, setDetails] = useState<YouTubeSourceDetails>();
   const [videoId, setVideoId] = useState<string>();
@@ -92,6 +99,7 @@ export function YouTubeSourceView({
   );
   const [message, setMessage] = useState<string>();
   const playerRef = useRef<YouTubePlayerHandle>(null);
+  const momentsHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
 
@@ -198,7 +206,7 @@ export function YouTubeSourceView({
         </p>
       ) : null}
       {details && videoId ? (
-        <div className="batch-grid">
+        <div className={onDetails ? "video-source-body" : "batch-grid"}>
           <div className="batch-list">
             <section
               className="queue-card youtube-source-record"
@@ -222,7 +230,9 @@ export function YouTubeSourceView({
               className="queue-card youtube-source-record"
               aria-label="Saved moments"
             >
-              <h3>Saved moments</h3>
+              <h3 ref={momentsHeading} tabIndex={-1}>
+                Saved moments
+              </h3>
               {details.moments.length ? (
                 <div className="batch-list">
                   {details.moments.map((moment) => (
@@ -251,19 +261,33 @@ export function YouTubeSourceView({
               )}
             </section>
           </div>
-          <div className="video-panel">
-            <YouTubePlayer
-              ref={playerRef}
+          {onDetails ? (
+            <VideoTransport
               videoId={videoId}
+              durationMs={durationMs}
+              moments={details.moments.length}
+              playerRef={playerRef}
               onReady={seekPendingMoment}
-              onRangeInterrupted={() => undefined}
-              onTimeChange={setCurrentMs}
+              onMoments={() => {
+                momentsHeading.current?.scrollIntoView({ block: "nearest" });
+                momentsHeading.current?.focus({ preventScroll: true });
+              }}
             />
-            <div className="video-details source-playback-details">
-              <p className="eyebrow">Playback position</p>
-              <strong>{formatMomentTime(currentMs)}</strong>
+          ) : (
+            <div className="video-panel">
+              <YouTubePlayer
+                ref={playerRef}
+                videoId={videoId}
+                onReady={seekPendingMoment}
+                onRangeInterrupted={() => undefined}
+                onTimeChange={setCurrentMs}
+              />
+              <div className="video-details source-playback-details">
+                <p className="eyebrow">Playback position</p>
+                <strong>{formatMomentTime(currentMs)}</strong>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       ) : null}
     </section>

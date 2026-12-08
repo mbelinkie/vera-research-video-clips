@@ -33,6 +33,9 @@ type YouTubePlayerInstance = {
   pauseVideo(): void;
   playVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
+  setVolume(volume: number): void;
+  mute(): void;
+  unMute(): void;
 };
 
 type YouTubeNamespace = {
@@ -101,7 +104,15 @@ export const BrowserYouTubePlayer = forwardRef<
   YouTubePlayerHandle,
   YouTubePlayerProps
 >(function BrowserYouTubePlayer(
-  { videoId, onRangeInterrupted, onReady, onTimeChange, onDurationChange },
+  {
+    videoId,
+    onRangeInterrupted,
+    onReady,
+    onTimeChange,
+    onDurationChange,
+    onPlayingChange,
+    onStatusChange,
+  },
   forwardedRef,
 ) {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -111,6 +122,9 @@ export const BrowserYouTubePlayer = forwardRef<
   const pausedRef = useRef(false);
   const rangeRef = useRef<PlaybackRange | undefined>(undefined);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  // Read when the player reports, so a new callback never rebuilds the player.
+  const playingChange = useRef(onPlayingChange);
+  playingChange.current = onPlayingChange;
 
   useImperativeHandle(
     forwardedRef,
@@ -163,6 +177,18 @@ export const BrowserYouTubePlayer = forwardRef<
         reportDuration(player.getDuration());
         return true;
       },
+      setVolume(volume) {
+        if (!readyRef.current || !playerRef.current) return false;
+        playerRef.current.setVolume(volume);
+        return true;
+      },
+      setMuted(muted) {
+        const player = playerRef.current;
+        if (!readyRef.current || !player) return false;
+        if (muted) player.mute();
+        else player.unMute();
+        return true;
+      },
     }),
     [onDurationChange, onRangeInterrupted, onTimeChange, videoId],
   );
@@ -175,6 +201,8 @@ export const BrowserYouTubePlayer = forwardRef<
   useEffect(() => {
     onDurationChange?.(undefined);
   }, [onDurationChange, videoId]);
+
+  useEffect(() => onStatusChange?.(state), [onStatusChange, state]);
 
   useLayoutEffect(() => {
     let disposed = false;
@@ -190,6 +218,7 @@ export const BrowserYouTubePlayer = forwardRef<
       failed = true;
       readyRef.current = false;
       playingRef.current = false;
+      playingChange.current?.(false);
       pausedRef.current = false;
       rangeRef.current = undefined;
       setState("error");
@@ -224,6 +253,7 @@ export const BrowserYouTubePlayer = forwardRef<
             onStateChange: (event) => {
               if (disposed || failed || !readyRef.current) return;
               playingRef.current = event.data === youtube.PlayerState.PLAYING;
+              playingChange.current?.(playingRef.current);
               pausedRef.current = event.data === youtube.PlayerState.PAUSED;
               if (event.data !== youtube.PlayerState.ENDED) return;
               const range = rangeRef.current;

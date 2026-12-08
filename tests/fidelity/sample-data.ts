@@ -180,6 +180,38 @@ export const SAMPLE_REASONS = [
   },
 ] as const;
 
+/** Maya Chen, who saved the video's second moment (r14 MOMENTS m2). */
+export const SAMPLE_MOMENT_AUTHOR = {
+  subject:
+    "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#fidelity-maya-chen",
+  name: "Maya Chen",
+  email: "maya.chen@example.test",
+} as const;
+
+/**
+ * Saved moments on the video, as the design shows them (r14 MOMENTS m1 and
+ * m2; the transport's "2 moments" link, RS-DF-13b). Only the Chrome
+ * extension writes them, so the seed stores them directly.
+ */
+export const SAMPLE_MOMENTS = [
+  {
+    id: "5d0c6a52-4f7e-4a39-9f43-0d3c1b2a7e01",
+    source: "reflective-roofs",
+    timecodeMs: 103_000,
+    note: "Street ambience for the transition",
+    by: SAMPLE_MEMBER,
+    createdAt: "2026-11-17T15:00:00.000Z",
+  },
+  {
+    id: "5d0c6a52-4f7e-4a39-9f43-0d3c1b2a7e02",
+    source: "reflective-roofs",
+    timecodeMs: 127_000,
+    note: null,
+    by: SAMPLE_MOMENT_AUTHOR,
+    createdAt: "2026-11-18T15:00:00.000Z",
+  },
+] as const;
+
 type SeedQuery = {
   query(sql: string, parameters: unknown[]): Promise<unknown>;
 };
@@ -248,6 +280,34 @@ export async function seedSampleProject(
     },
   );
   await catalog.addMember(actor, project.id, member.id, "researcher");
+  const momentAuthor = await catalog.registerVerifiedSubject(
+    SAMPLE_MOMENT_AUTHOR.subject,
+    SAMPLE_MOMENT_AUTHOR.name,
+    {
+      email: SAMPLE_MOMENT_AUTHOR.email,
+      observedAt: new Date(SAMPLE_MOMENTS[1].createdAt),
+    },
+  );
+  await catalog.addMember(actor, project.id, momentAuthor.id, "researcher");
+  const authors = new Map<string, string>([
+    [SAMPLE_MEMBER.subject, member.id],
+    [SAMPLE_MOMENT_AUTHOR.subject, momentAuthor.id],
+  ]);
+  for (const moment of SAMPLE_MOMENTS)
+    await database.query(
+      `INSERT INTO youtube_source_moments
+         (id, project_id, source_id, timecode_ms, note, created_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        moment.id,
+        project.id,
+        ids.get(moment.source),
+        moment.timecodeMs,
+        moment.note,
+        authors.get(moment.by.subject),
+        moment.createdAt,
+      ],
+    );
   for (const reason of SAMPLE_REASONS)
     await database.query(
       `UPDATE library_sources

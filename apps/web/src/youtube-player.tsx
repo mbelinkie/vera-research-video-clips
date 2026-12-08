@@ -25,7 +25,12 @@ export type YouTubePlayerHandle = {
   play(): boolean;
   pause(): boolean;
   requestDuration(): boolean;
+  /** 0–100. */
+  setVolume(volume: number): boolean;
+  setMuted(muted: boolean): boolean;
 };
+
+export type YouTubePlayerStatus = "loading" | "ready" | "error";
 
 export type YouTubePlayerProps = {
   videoId: string;
@@ -33,6 +38,10 @@ export type YouTubePlayerProps = {
   onRangeInterrupted?: () => void;
   onReady?: () => void;
   onDurationChange?: (milliseconds: number | undefined) => void;
+  onPlayingChange?: (playing: boolean) => void;
+  onStatusChange?: (status: YouTubePlayerStatus) => void;
+  /** Leave out the player's own Play button (a transport drives it). */
+  bare?: boolean;
 };
 
 const playerOrigin = "https://www.youtube-nocookie.com";
@@ -42,7 +51,16 @@ const DesktopYouTubePlayer = forwardRef<
   YouTubePlayerHandle,
   YouTubePlayerProps
 >(function DesktopYouTubePlayer(
-  { videoId, onRangeInterrupted, onReady, onTimeChange, onDurationChange },
+  {
+    videoId,
+    onRangeInterrupted,
+    onReady,
+    onTimeChange,
+    onDurationChange,
+    onPlayingChange,
+    onStatusChange,
+    bare = false,
+  },
   forwardedRef,
 ) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -135,9 +153,15 @@ const DesktopYouTubePlayer = forwardRef<
         return setPlayback("pauseVideo");
       },
       requestDuration: () => readyRef.current && command("getDuration"),
+      setVolume: (volume) => readyRef.current && command("setVolume", [volume]),
+      setMuted: (muted) =>
+        readyRef.current && command(muted ? "mute" : "unMute"),
     }),
     [onRangeInterrupted, onTimeChange, state],
   );
+
+  useEffect(() => onPlayingChange?.(playing), [onPlayingChange, playing]);
+  useEffect(() => onStatusChange?.(state), [onStatusChange, state]);
 
   useEffect(() => {
     rangeRef.current = undefined;
@@ -261,14 +285,16 @@ const DesktopYouTubePlayer = forwardRef<
           </div>
         ) : null}
       </div>
-      <button
-        type="button"
-        className="quiet-button"
-        disabled={state !== "ready"}
-        onClick={() => setPlayback(playing ? "pauseVideo" : "playVideo")}
-      >
-        {playing ? "Pause video" : "Play video"}
-      </button>
+      {!bare && (
+        <button
+          type="button"
+          className="quiet-button"
+          disabled={state !== "ready"}
+          onClick={() => setPlayback(playing ? "pauseVideo" : "playVideo")}
+        >
+          {playing ? "Pause video" : "Play video"}
+        </button>
+      )}
     </>
   );
 });

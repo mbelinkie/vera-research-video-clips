@@ -82,6 +82,12 @@ describe("video transport model", () => {
       playAria: "Pause",
     });
     expect(textOf(later.totalLabel)).toBe(" / 2:41:07");
+    // The design's fmt floors the minutes first; just under a minute must
+    // not read "0:60.0".
+    expect(values({ ...initialTransport, ph: 59.97 }).elapsed).toBe("1:00.0");
+    expect(values({ ...initialTransport, ph: 119.951 }).phText).toBe(
+      "2:00.0 of 14:22",
+    );
     expect(textOf(values().totalLabel)).toBe(" / 14:22");
   });
 
@@ -156,8 +162,10 @@ describe("video transport model", () => {
     });
     v.scrubKey?.(key("End") as never);
     expect(handlers.seek).toHaveBeenLastCalledWith(862);
-    v.scrubKey?.(key("k") as never);
+    const k = key("k");
+    v.scrubKey?.(k as never);
     expect(handlers.togglePlay).toHaveBeenCalledOnce();
+    expect(k.stopPropagation).toHaveBeenCalled();
   });
 
   it("shows In, Out, caption and range as designed but empty for now", () => {

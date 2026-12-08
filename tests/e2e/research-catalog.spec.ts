@@ -2093,3 +2093,178 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   await detail.getByRole("button", { name: "Close details" }).click();
   await expect(rows.first()).toBeFocused();
 });
+
+/** A local stand-in for the YouTube player API (no network in tests). */
+const youtubeApiStub = `window.__veraSeekCalls=[];
+  window.YT={PlayerState:{ENDED:0,PLAYING:1,PAUSED:2},Player:class{
+    constructor(element,options){this.options=options;this.time=0;this.volume=100;this.muted=false;
+      window.__veraPlayers=(window.__veraPlayers||[]).concat(this);
+      setTimeout(()=>options.events.onReady(),0)}
+    cueVideoById(){}
+    loadVideoById(options){this.time=options.startSeconds}
+    destroy(){}
+    getCurrentTime(){return this.time}
+    getDuration(){return 600}
+    playVideo(){this.options.events.onStateChange({data:1})}
+    pauseVideo(){this.options.events.onStateChange({data:2})}
+    seekTo(seconds){this.time=seconds;window.__veraSeekCalls.push(seconds)}
+    setVolume(volume){this.volume=volume}
+    mute(){this.muted=true}
+    unMute(){this.muted=false}
+  }};window.onYouTubeIframeAPIReady?.();`;
+
+test.describe("video source player and transport (RS-DF-13b)", () => {
+  // The page's CSP (script-src 'self') refuses the hosted YouTube API script,
+  // so the stand-in above can only load with CSP bypassed. The app's CSP is
+  // unchanged; this exercises the transport against the stubbed player.
+  test.use({ bypassCSP: true });
+
+  test("plays, seeks and mutes a YouTube source from the lifted transport", async ({
+    page,
+  }) => {
+    await research(page);
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+      route.fulfill({
+        json: {
+          sourceId: videoId,
+          title: "A fixture video",
+          reason: null,
+          moments: [103_000, 127_000].map((timecodeMs, index) => ({
+            id: id(900 + index),
+            timecodeMs,
+            note: index ? null : "Street ambience",
+            authorId: id(950),
+            authorName: "Jun Park",
+            createdAt: "2026-11-17T15:00:00.000Z",
+          })),
+          url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+        },
+      }),
+    );
+    const player = () =>
+      page.evaluate(() => {
+        const [first] = (
+          window as unknown as {
+            __veraPlayers: { time: number; volume: number; muted: boolean }[];
+          }
+        ).__veraPlayers;
+        return {
+          time: first?.time,
+          volume: first?.volume,
+          muted: first?.muted,
+        };
+      });
+    const focusOnBody = () =>
+      page.evaluate(() => document.activeElement === document.body);
+
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "A fixture video" }),
+    ).toBeFocused();
+    const rail = page.getByRole("complementary", { name: "Player" });
+    await expect(rail.locator('[data-f="player"]')).toBeVisible();
+    await expect(rail.locator('[data-f="transport"]')).toBeVisible();
+    // The embed covers the design's player box once it is ready.
+    await expect(
+      rail.locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+
+    // The length comes from the player (the fixture source records none).
+    const scrub = rail.getByRole("slider", { name: "Seek" });
+    await expect(scrub).toHaveAttribute("aria-valuemax", "600");
+    await expect(rail.locator('[data-f="elapsed"]')).toHaveText(
+      "0:00.0 / 10:00",
+    );
+    // The player starts at the transport's volume, sound on.
+    await expect.poll(player).toMatchObject({ volume: 70, muted: false });
+
+    const play = rail.getByRole("button", { name: "Play", exact: true });
+    await play.click();
+    const pause = rail.getByRole("button", { name: "Pause", exact: true });
+    await expect(pause).toBeFocused();
+    await pause.click();
+    await expect(play).toBeFocused();
+
+    await scrub.focus();
+    await page.keyboard.press("End");
+    await expect(scrub).toHaveAttribute("aria-valuenow", "600");
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowRight");
+    await expect(scrub).toHaveAttribute("aria-valuetext", "0:05.0 of 10:00");
+    await expect(scrub).toBeFocused();
+    const box = await scrub.boundingBox();
+    if (!box) throw new Error("the scrub has no box");
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(scrub).toHaveAttribute("aria-valuenow", "300");
+    await expect(scrub).toBeFocused();
+    expect((await player()).time).toBe(300);
+
+    const mute = rail.getByRole("button", { name: "Mute", exact: true });
+    await mute.click();
+    const unmute = rail.getByRole("button", { name: "Unmute", exact: true });
+    await expect(unmute).toHaveText("Muted");
+    await expect(unmute).toBeFocused();
+    await expect.poll(player).toMatchObject({ muted: true });
+    const volume = rail.getByRole("slider", { name: "Volume" });
+    await volume.fill("35");
+    await expect(volume).toHaveValue("35");
+    await expect(rail.getByRole("button", { name: "Mute" })).toHaveText("Vol");
+    await expect.poll(player).toMatchObject({ volume: 35, muted: false });
+
+    // In and Out wait for Capture Frame (RS#257): as designed, with a hint.
+    const markIn = rail.getByRole("button", { name: "Mark In at playhead" });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await markIn.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await rail.getByRole("button", { name: "Mark Out at playhead" }).focus();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+
+    // "2 moments ↓" goes to the saved moments; a moment seeks the transport.
+    await rail.getByRole("button", { name: "2 moments ↓" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Saved moments" }),
+    ).toBeFocused();
+    await page.getByTestId("youtube-source-moment").first().click();
+    await expect(scrub).toHaveAttribute("aria-valuetext", "1:43.0 of 10:00");
+    expect(await focusOnBody()).toBe(false);
+  });
+});
+
+test("keeps the design's player placeholder when the YouTube player cannot load (RS-DF-13b)", async ({
+  page,
+}) => {
+  await research(page);
+  await page.route("https://www.youtube.com/iframe_api", (route) =>
+    route.abort("blockedbyclient"),
+  );
+  await page
+    .getByRole("button", { name: "A fixture video", exact: true })
+    .click();
+  const rail = page.getByRole("complementary", { name: "Player" });
+  await expect(rail.getByRole("status")).toHaveText(
+    "The YouTube player is unavailable.",
+  );
+  await expect(rail.locator('[data-f="player"]')).toHaveText("video");
+  await expect(rail.locator(".video-rail-embed")).toHaveCSS(
+    "visibility",
+    "hidden",
+  );
+  // No length is recorded and the player never reported one.
+  await expect(rail.locator('[data-f="elapsed"]')).toHaveText("0:00.0");
+  await expect(rail.getByRole("slider", { name: "Seek" })).not.toHaveAttribute(
+    "aria-valuemax",
+  );
+  await expect(
+    page.getByRole("heading", { level: 2, name: "A fixture video" }),
+  ).toBeFocused();
+});
