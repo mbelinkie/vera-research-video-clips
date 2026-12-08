@@ -3714,9 +3714,52 @@ h1 {
   font-family: Inter, system-ui, sans-serif;
 }
 
-/* The head is the design's: the old frame's control styles must not reach it. */
-.video-source-frame :is(button, textarea) {
+/* The head and rail are the design's: the old frame's control styles must not
+   reach them. */
+.video-source-frame :is(button, textarea, input) {
   all: revert;
+}
+
+/* The video's body: today's records, then the rail (Capture Frame r13's
+   player and transport, RS-DF-13b) at the window's right edge, 420px wide or
+   380px in the compact frame, as the design's body grid. */
+.video-source-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 20px;
+  align-items: start;
+  margin-right: -20px;
+}
+
+@media (max-width: 1024px) {
+  .video-source-body {
+    grid-template-columns: minmax(0, 1fr) 380px;
+  }
+}
+
+.video-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The real player covers the design's player box once it has loaded; until
+   then (or if it cannot load) the design's placeholder shows. */
+.video-rail-embed {
+  position: absolute;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.video-rail-embed:not([data-player-state="ready"]) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.video-rail-embed .player-frame {
+  height: 100%;
+  aspect-ratio: auto;
 }
 
 .not-available-tip {
