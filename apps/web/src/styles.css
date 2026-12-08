@@ -3700,14 +3700,10 @@ h1 {
 
 /* The video source view (r14, Capture Frame r13): its head is lifted from the
    design (RS-DF-13, #256) and runs edge to edge like the Sources list. */
+/* Capture Frame r13 fills the window's width: the workspace reaches past the
+   page's 8px margin, which the top bar keeps. */
 .research-project > .research-source-workspace--video {
-  margin-inline: 0;
-}
-
-/* Capture Frame r13 fills the window's width, without the Sources list's
-   8px page margin. */
-.shell:has(> .research-project .research-source-workspace--video) {
-  padding-inline: 0;
+  margin-inline: -8px;
 }
 
 .research-source-workspace--video > :not(.video-source-frame) {

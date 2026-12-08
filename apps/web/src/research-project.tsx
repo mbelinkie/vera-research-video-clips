@@ -163,6 +163,14 @@ export function ResearchProject({
     }
   }, [sourceId, tab]);
 
+  // A video's head replaces the loading heading, and focus would go with it:
+  // put it back on the video's own (visually hidden) heading.
+  const videoId = video?.id;
+  useEffect(() => {
+    if (videoId && document.activeElement === document.body)
+      sourceHeading.current?.focus();
+  }, [videoId]);
+
   function closeIntake() {
     setIntake(undefined);
     focusAdd();
