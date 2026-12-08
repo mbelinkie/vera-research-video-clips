@@ -1838,6 +1838,11 @@ test("shows read counts in the source workspace and retains the article reply dr
   await expect(
     page.getByRole("region", { name: "YouTube source view" }),
   ).toBeVisible();
+  // Focus stays on the workspace heading once the video's head replaces the
+  // loading heading (RS-DF-13, #256).
+  await expect(
+    page.getByRole("heading", { level: 2, name: "A fixture video" }),
+  ).toBeFocused();
   await page
     .getByRole("button", { name: "Comments · 2 · 1 new", exact: true })
     .click();
