@@ -1,0 +1,428 @@
+/**
+ * The lifted transcript column's template values (RS-DF-13d, #256): the
+ * project's published English transcript as Capture Frame r13 shows a video's
+ * text, made with the design's own code (video-transcript-code.generated.ts):
+ * its chunking, its run styles (playing word, keywords, search matches,
+ * logged-clip underlines) and its keyword chips. The design builds the same
+ * values in `renderVals` (lines 316–345, 401–411).
+ *
+ * Timing stays honest: a word carries its own time only when the transcript
+ * is word-timed. Otherwise each word carries its caption line's time, a click
+ * seeks to the start of that line and no single word is shown as playing.
+ */
+import type { NormalizedTranscript } from "@research-video/contracts";
+
+import type { LiftedVideoTranscriptProps } from "./video-transcript.generated.tsx";
+import { liftedCode } from "./video-transcript-code.generated.ts";
+import type { RailClip } from "./video-rail-list-values.ts";
+
+/** A transcript word, in the design's shape (`VW`): seconds, normalized text. */
+export type Word = { t: string; n: string; s: number; e: number; gap?: true };
+/** A caption line (the design's sentence, `VSENT`). */
+export type Sentence = {
+  first: number;
+  last: number;
+  s: number;
+  e: number;
+  pause: number;
+  gap?: true;
+  txt: string;
+};
+export type TranscriptText = {
+  W: Word[];
+  VSENT: Sentence[];
+  /** Each word's character offset (the design's `offs`). */
+  WC: number[];
+  /** True only when every word carries its own time. */
+  wordTimed: boolean;
+};
+
+/** What the column shows: loading, the text, none published, or a failure. */
+export type TranscriptLoad =
+  | { state: "loading" }
+  | { state: "ready"; text: TranscriptText }
+  | { state: "unavailable" }
+  | { state: "error"; message: string };
+
+/** Silence this long between caption lines shows as a "No speech" stretch. */
+export const GAP_MIN_SECONDS = 5;
+
+/** The design's chunk length (its `chunkMin` default, 10 s). */
+const CHUNK_MIN = 10;
+
+type Run = { c: number; t: string; st: string };
+type DesignCode = {
+  toks(text: string): string[];
+  fmtShort(seconds: number): string;
+  NAV_ON: string;
+  NAV_OFF: string;
+  chunkify(min: number): { first: number; last: number; s: number }[];
+  runsFor(indexes: number[]): Run[];
+  kwStyle(on: boolean): string;
+};
+type Flash = { a: number; b: number; ph: 1 | 2 };
+type Logged = { mine: boolean };
+
+const code = (
+  s: { playing: boolean; tf: boolean; caret: number },
+  W: Word[],
+  WC: number[],
+  fl: Flash | null,
+  playW: number,
+  mIdx: number[],
+  isKw: boolean[],
+  lgOf: (Logged | null)[],
+  VSENT: Sentence[],
+) =>
+  // The design's selection highlight (`hl`) belongs to capture (RS#257).
+  liftedCode(
+    s,
+    W,
+    WC,
+    null,
+    fl,
+    playW,
+    mIdx,
+    isKw,
+    lgOf,
+    VSENT,
+  ) as unknown as DesignCode;
+
+const design = code(
+  { playing: false, tf: false, caret: 0 },
+  [],
+  [],
+  null,
+  -1,
+  [],
+  [],
+  [],
+  [],
+);
+
+// Capture Frame r13 line 138. Copied by hand: the lift's code scanner reads
+// the quote inside its regular expression as an unterminated string.
+export const norm = (t: string) =>
+  t
+    .toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/[^a-z0-9'-]/g, "")
+    .replace(/^'+|'+$/g, "");
+
+/** Every place `phrase` occurs, as word ranges (the design's `occ`, line 143). */
+export function occ(W: readonly Word[], phrase: string) {
+  const n = design.toks(phrase).map(norm);
+  const out: [number, number][] = [];
+  if (!n.length) return out;
+  for (let i = 0; i + n.length <= W.length; i++)
+    if (n.every((part, k) => W[i + k]?.n === part))
+      out.push([i, i + n.length - 1]);
+  return out;
+}
+
+/** Words a time range covers (the design's `wordsIn`, line 235). */
+export function wordsIn(W: readonly Word[], a: number, b: number) {
+  const out: number[] = [];
+  W.forEach((w, i) => {
+    if (
+      w.gap
+        ? w.s < b - 0.05 && w.e > a + 0.05
+        : Math.min(b, w.e) - Math.max(a, w.s) >= 0.5 * (w.e - w.s) - 0.01
+    )
+      out.push(i);
+  });
+  return out;
+}
+
+/** The design's words and caption lines, from a published transcript. */
+export function transcriptText(
+  transcript: NormalizedTranscript,
+): TranscriptText {
+  const W: Word[] = [];
+  const VSENT: Sentence[] = [];
+  const segments = [...transcript.segments].sort(
+    (a, b) => a.startMs - b.startMs || a.ordinal - b.ordinal,
+  );
+  const tokens = new Map<string, NormalizedTranscript["tokens"]>();
+  for (const token of transcript.tokens)
+    tokens.set(token.segmentId, [
+      ...(tokens.get(token.segmentId) ?? []),
+      token,
+    ]);
+  let wordTimed = transcript.track.timingPrecision === "word";
+  segments.forEach((segment, index) => {
+    const s0 = segment.startMs / 1_000;
+    const e0 = segment.endMs / 1_000;
+    const previous = VSENT[VSENT.length - 1];
+    if (previous && s0 - previous.e >= GAP_MIN_SECONDS) {
+      const gap = Math.round(s0 - previous.e);
+      W.push({
+        t: `No speech · ${gap} s`,
+        n: "",
+        s: previous.e,
+        e: s0,
+        gap: true,
+      });
+      VSENT.push({
+        first: W.length - 1,
+        last: W.length - 1,
+        s: previous.e,
+        e: s0,
+        pause: 0,
+        gap: true,
+        txt: "[no speech]",
+      });
+    }
+    const timed = (tokens.get(segment.id) ?? [])
+      .slice()
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const first = W.length;
+    if (
+      wordTimed &&
+      timed.length &&
+      timed.every(
+        (token) => token.startMs !== undefined && token.endMs !== undefined,
+      )
+    )
+      for (const token of timed)
+        for (const t of design.toks(token.text))
+          W.push({
+            t,
+            n: norm(t),
+            s: token.startMs! / 1_000,
+            e: token.endMs! / 1_000,
+          });
+    else {
+      // Caption timing: every word carries its line's time.
+      wordTimed = false;
+      for (const t of design.toks(segment.text))
+        W.push({ t, n: norm(t), s: s0, e: e0 });
+    }
+    if (W.length === first) return;
+    const next = segments[index + 1];
+    VSENT.push({
+      first,
+      last: W.length - 1,
+      s: s0,
+      e: e0,
+      pause: next ? Math.max(0, next.startMs / 1_000 - e0) : 0,
+      txt: segment.text,
+    });
+  });
+  let c = 0;
+  const WC = W.map((w) => {
+    const at = c;
+    c += w.t.length + 1;
+    return at;
+  });
+  return { W, VSENT, WC, wordTimed };
+}
+
+/** The word at character offset `c` (the design's `wordAt`, line 249). */
+export function wordAt(WC: readonly number[], W: readonly Word[], c: number) {
+  let lo = 0;
+  let hi = WC.length - 1;
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1;
+    if (WC[m]! <= c) lo = m;
+    else hi = m - 1;
+  }
+  return { i: lo, inSp: c >= WC[lo]! + (W[lo]?.t.length ?? 0) };
+}
+
+/**
+ * The word playing at `t` seconds (the design's `wordAtTime`, line 283), or
+ * -1. Only a word-timed transcript has one: a caption's words share a time.
+ */
+export function wordAtTime(text: TranscriptText, t: number) {
+  if (!text.wordTimed) return -1;
+  return text.W.findIndex((w) => t >= w.s && t < w.e + 0.05);
+}
+
+/** Where choosing word `i` seeks the player, in milliseconds. */
+export function seekTarget(text: TranscriptText, i: number) {
+  const w = text.W[i];
+  return w ? Math.round(w.s * 1_000) : undefined;
+}
+
+/** The caret after an arrow key (the design's `textKey`, line 271). */
+export function caretAfter(key: string, caret: number, count: number) {
+  if (key !== "ArrowLeft" && key !== "ArrowRight") return undefined;
+  return Math.max(
+    0,
+    Math.min(count - 1, caret + (key === "ArrowRight" ? 1 : -1)),
+  );
+}
+
+/** Search matches (the design's `M`, line 323): whole words, last one a prefix. */
+export function searchMatches(W: readonly Word[], q: string) {
+  const qn = q.trim() ? design.toks(q).map(norm).filter(Boolean) : [];
+  const M: [number, number][] = [];
+  if (qn.length)
+    for (let i = 0; i + qn.length <= W.length; i++)
+      if (
+        qn.every((part, k) => {
+          const n = W[i + k]!.n;
+          return k === qn.length - 1 ? n.startsWith(part) : n === part;
+        })
+      )
+        M.push([i, i + qn.length - 1]);
+  return M;
+}
+
+/** What a word says to a screen reader when the caret reaches it. */
+export function wordSay(w: Word) {
+  return w.gap
+    ? `No speech, ${Math.round(w.e - w.s)} seconds. Enter plays from it.`
+    : w.t;
+}
+
+export type TranscriptState = {
+  q: string;
+  mi: number;
+  kwOn: string;
+  kwAt: Record<string, number>;
+  caret: number;
+  tf: boolean;
+  flash: Flash | null;
+};
+export const initialTranscript: TranscriptState = {
+  q: "",
+  mi: 0,
+  kwOn: "",
+  kwAt: {},
+  caret: 0,
+  tf: false,
+  flash: null,
+};
+
+type Handlers = Pick<
+  LiftedVideoTranscriptProps,
+  | "setQ"
+  | "searchKey"
+  | "textDown"
+  | "textKey"
+  | "textFocus"
+  | "textBlur"
+  | "textRef"
+  | "scRef"
+>;
+
+/** The lifted column's values for a loaded transcript. */
+export function videoTranscriptValues(
+  input: {
+    text: TranscriptText;
+    /** The project's keyword labels (the design's `PROJECT_KW`). */
+    keywords: readonly string[];
+    clips: readonly RailClip[] | undefined;
+    userId?: string | undefined;
+    /** The playhead, in seconds, and whether the player is playing. */
+    ph: number;
+    playing: boolean;
+  },
+  s: TranscriptState,
+  actions: Handlers & {
+    /** Go to match or keyword occurrence `[a, b]` and say `message`. */
+    jump(
+      range: [number, number],
+      patch: Partial<TranscriptState>,
+      message: string,
+    ): void;
+  },
+): LiftedVideoTranscriptProps {
+  const { W, WC, VSENT } = input.text;
+  const kwOcc = input.keywords.map((label) => occ(W, label));
+  const isKw = new Array<boolean>(W.length).fill(false);
+  kwOcc.forEach((os) =>
+    os.forEach(([a, b]) => {
+      for (let i = a; i <= b; i++) isKw[i] = true;
+    }),
+  );
+  const M = searchMatches(W, s.q);
+  const mIdx = new Array<number>(W.length).fill(0);
+  M.forEach(([a, b], k) => {
+    for (let i = a; i <= b; i++) mIdx[i] = k === s.mi ? 2 : 1;
+  });
+  const lgOf = new Array<Logged | null>(W.length).fill(null);
+  for (const clip of input.clips ?? []) {
+    const l = {
+      mine: Boolean(input.userId) && clip.createdBy === input.userId,
+    };
+    for (const i of wordsIn(W, clip.startMs / 1_000, clip.endMs / 1_000))
+      if (!W[i]!.gap && (!lgOf[i] || l.mine)) lgOf[i] = l;
+  }
+  const playW =
+    input.playing || input.ph > 0 ? wordAtTime(input.text, input.ph) : -1;
+  const d = code(
+    { playing: input.playing, tf: s.tf, caret: s.caret },
+    W,
+    WC,
+    s.flash,
+    playW,
+    mIdx,
+    isKw,
+    lgOf,
+    VSENT,
+  );
+  const chunks = d.chunkify(CHUNK_MIN).map((c) => {
+    const idx: number[] = [];
+    for (let i = c.first; i <= c.last; i++) idx.push(i);
+    return { time: d.fmtShort(c.s), runs: d.runsFor(idx) };
+  });
+  const hits = input.keywords
+    .map((label, k) => ({ label, os: kwOcc[k]! }))
+    .filter((x) => x.os.length);
+  const none = input.keywords.filter((_, k) => !kwOcc[k]!.length);
+  const goMatch = (step: number) => {
+    if (!M.length) return;
+    const mi = (s.mi + step + M.length) % M.length;
+    actions.jump(M[mi]!, { mi }, `Match ${mi + 1} of ${M.length}`);
+  };
+  return {
+    ...actions,
+    q: s.q,
+    searchPh: "Search transcript",
+    matchLabel: s.q.trim()
+      ? M.length
+        ? `${s.mi + 1} of ${M.length}`
+        : "None"
+      : "",
+    noMatches: !M.length,
+    navBtn: M.length ? d.NAV_ON : d.NAV_OFF,
+    prevMatch: () => goMatch(-1),
+    nextMatch: () => goMatch(1),
+    searchKey: (event) => {
+      if (event.key !== "Enter") return actions.searchKey?.(event);
+      event.preventDefault();
+      goMatch(event.shiftKey ? -1 : 1);
+    },
+    isArticle: false,
+    showImgs: false,
+    toggleImgs: () => undefined,
+    blocks: [],
+    isVideo: true,
+    kwChips: hits.map(({ label, os }) => {
+      const on = s.kwOn === label;
+      const at = s.kwAt[label];
+      return {
+        label,
+        count: on && at != null ? `${at + 1}/${os.length}` : String(os.length),
+        aria: `${label}, ${os.length}${os.length === 1 ? " mention" : " mentions"}. Jump to next`,
+        style: d.kwStyle(on),
+        jump: () => {
+          const nx = at == null || !on ? 0 : (at + 1) % os.length;
+          actions.jump(
+            os[nx]!,
+            { kwOn: label, kwAt: { ...s.kwAt, [label]: nx } },
+            `${label}, ${nx + 1} of ${os.length}`,
+          );
+        },
+      };
+    }),
+    kwRest: none.length ? `+${none.length} no hits` : "",
+    kwRestNames: `No hits here: ${none.join(", ")}`,
+    chunks,
+    textAria:
+      "Transcript. Drag to select whole words. Arrow keys move by word, Shift with arrows selects. Escape clears.",
+  };
+}
