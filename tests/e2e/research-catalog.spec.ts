@@ -2251,13 +2251,229 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
 
     // "2 moments ↓" goes to the saved moments; a moment seeks the transport.
+    // (RS-DF-13c moved the moments into the rail.)
     await rail.getByRole("button", { name: "2 moments ↓" }).click();
     await expect(
-      page.getByRole("heading", { name: "Saved moments" }),
+      rail.getByRole("heading", { name: "Moments (2)" }),
     ).toBeFocused();
-    await page.getByTestId("youtube-source-moment").first().click();
+    await rail.getByRole("button", { name: /^Cue the player to 1:43/ }).click();
     await expect(scrub).toHaveAttribute("aria-valuetext", "1:43.0 of 10:00");
     expect(await focusOnBody()).toBe(false);
+  });
+
+  test("lists logged clips and moments in the rail, cues a moment and plays a clip's range (RS-DF-13c)", async ({
+    page,
+  }) => {
+    const { items } = await research(page);
+    // Two more clips on the video, logged earlier by the session member and
+    // by Jun Park; the fixture's own clip ("A clip excerpt") is the newest.
+    items.push(
+      ...[
+        {
+          by: secondMemberId,
+          at: "2026-11-18T15:00:00.000Z",
+          content: {
+            startMs: 74_600,
+            endMs: 80_700,
+            text: "Eleven degrees cooler",
+          },
+          notes: "",
+        },
+        {
+          by: userId,
+          at: "2026-11-17T15:00:00.000Z",
+          content: { startMs: 106_650, endMs: 114_650 },
+          notes: "Survey crew crossing, no speech",
+        },
+      ].map(({ by, at, content, notes }, index) =>
+        LibraryItemSchema.parse({
+          kind: "clip",
+          id: id(700 + index),
+          projectId,
+          sourceId: videoId,
+          createdBy: by,
+          content,
+          topics: [],
+          notes,
+          version: 1,
+          createdAt: at,
+          updatedAt: at,
+        }),
+      ),
+    );
+    await page.route(`**/projects/${projectId}/members`, (route) =>
+      route.fulfill({
+        json: [userId, secondMemberId].map((member, index) => ({
+          projectId,
+          userId: member,
+          role: index ? "researcher" : "owner",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          user: {
+            id: member,
+            handle: index ? "jun" : "fixture",
+            displayName: index ? "Jun Park" : "Fixture Owner",
+          },
+        })),
+      }),
+    );
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+      route.fulfill({
+        json: {
+          sourceId: videoId,
+          title: "A fixture video",
+          reason: null,
+          moments: [127_000, 103_000].map((timecodeMs, index) => ({
+            id: id(900 + index),
+            timecodeMs,
+            note: index ? "Street ambience" : null,
+            authorId: id(950),
+            authorName: "Maya Chen",
+            createdAt: "2026-11-17T15:00:00.000Z",
+          })),
+          url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+        },
+      }),
+    );
+    const seekCalls = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __veraSeekCalls: number[] }).__veraSeekCalls,
+      );
+    const setPlayerTime = (seconds: number) =>
+      page.evaluate((time) => {
+        const [first] = (
+          window as unknown as { __veraPlayers: { time: number }[] }
+        ).__veraPlayers;
+        if (first) first.time = time;
+      }, seconds);
+    const focusOnBody = () =>
+      page.evaluate(() => document.activeElement === document.body);
+
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    const rail = page.getByRole("complementary", { name: "Player" });
+    await expect(
+      rail.locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    const list = rail.locator('[data-f="list"]');
+    await expect(list.getByRole("heading", { level: 3 }).first()).toHaveText(
+      "Logged clips (3)",
+    );
+    await expect(list).toContainText("Newest first");
+    // Newest first, each with its text (or what is on screen), who and range.
+    const cards = list.locator("[data-open]");
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(0)).toContainText("\u201CA clip excerpt\u201D");
+    await expect(cards.nth(1)).toContainText("Jun Park · 18 Nov");
+    await expect(cards.nth(1)).toContainText("1:14.6 – 1:20.7");
+    await expect(cards.nth(2)).toContainText(
+      "No speech · Survey crew crossing, no speech",
+    );
+    await expect(cards.nth(2)).toContainText("You · 17 Nov");
+    // The old Saved moments card is gone: the rail lists them, in video order.
+    await expect(
+      page.getByRole("heading", { name: "Saved moments" }),
+    ).toHaveCount(0);
+    await expect(
+      rail.getByRole("heading", { name: "Moments (2)" }),
+    ).toBeVisible();
+    const cues = rail.locator('[data-f="momcue"]');
+    await expect(cues.nth(0)).toContainText("1:43");
+    await expect(cues.nth(0)).toContainText("Street ambience");
+    await expect(cues.nth(1)).toContainText("No note");
+
+    // A moment cues the player there, paused; focus stays on it.
+    const scrub = rail.getByRole("slider", { name: "Seek" });
+    await rail
+      .getByRole("button", {
+        name: "Cue the player to 2:07, no note. Stays paused",
+      })
+      .click();
+    await expect(scrub).toHaveAttribute("aria-valuetext", "2:07.0 of 10:00");
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    await expect(cues.nth(1)).toBeFocused();
+
+    // A logged clip plays its range: from In, and it stops at Out.
+    const junClip = rail.getByRole("button", {
+      name: /^Clip 1:14\.6 to 1:20\.7, logged by Jun Park, 18 Nov/,
+    });
+    await junClip.click();
+    await expect(junClip).toBeFocused();
+    await expect(
+      rail.getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
+    await expect(scrub).toHaveAttribute("aria-valuetext", "1:14.6 of 10:00");
+    expect(await seekCalls()).toContain(74.6);
+    await expect(junClip).toContainText("■");
+    await expect(rail.locator('[data-f="player"]')).toContainText(
+      "Jun Park\u2019s clip",
+    );
+    await setPlayerTime(80.9);
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    await expect(scrub).toHaveAttribute("aria-valuetext", "1:20.7 of 10:00");
+    expect((await seekCalls()).at(-1)).toBe(80.7);
+    await expect(junClip).toContainText("▶");
+    await expect(junClip).toBeFocused();
+
+    // By keyboard: Enter plays a clip, and Enter again stops it.
+    const mine = cards.nth(2);
+    await mine.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      rail.getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
+    await expect(scrub).toHaveAttribute("aria-valuetext", "1:46.7 of 10:00");
+    await expect(rail.locator('[data-f="player"]')).toContainText("Your clip");
+    await page.keyboard.press("Enter");
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    await expect(mine).toBeFocused();
+
+    // Start clip here sets In (RS#257): as designed, with a hint.
+    const start = rail.getByRole("button", { name: /^Start a clip at 1:43/ });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await start.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await start.focus();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    expect(await focusOnBody()).toBe(false);
+  });
+
+  test("shows the rail's empty states (RS-DF-13c)", async ({ page }) => {
+    const { items } = await research(page);
+    items.splice(
+      0,
+      items.length,
+      ...items.filter((item) => item.sourceId !== videoId),
+    );
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    const list = page
+      .getByRole("complementary", { name: "Player" })
+      .locator('[data-f="list"]');
+    await expect(list.getByRole("heading", { level: 3 })).toHaveText(
+      "Logged clips (0)",
+    );
+    await expect(list.locator("[data-open]")).toHaveCount(0);
+    // The design shows no Moments block on a video with none.
+    await expect(list.locator('[data-f="moments"]')).toHaveCount(0);
   });
 });
 
