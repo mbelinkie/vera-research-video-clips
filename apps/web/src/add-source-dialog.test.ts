@@ -65,7 +65,7 @@ function options(request: ResearchRequest) {
 }
 
 describe("Add source controller", () => {
-  it("opens without fetching or dispatching and renders the actual link choices; cancel has no write", () => {
+  it("opens without fetching or dispatching and renders the design's link panel only; cancel has no write", () => {
     const request = vi.fn<ResearchRequest>();
     const onLaunch = vi.fn(),
       onClose = vi.fn(),
@@ -83,19 +83,43 @@ describe("Add source controller", () => {
       }),
     );
     expect(markup).toContain('role="dialog"');
-    expect(markup).toContain(">Web page URL</button>");
-    expect(markup).toContain(">Image URL</button>");
-    expect(markup).toContain(">Audio URL</button>");
-    expect(markup).toContain(">YouTube URL</button>");
+    // r14's Link panel is one field: no per-kind buttons (RS-DF-12, #255).
+    for (const label of [
+      "Web page URL",
+      "Image URL",
+      "Audio URL",
+      "YouTube URL",
+    ])
+      expect(markup).not.toContain(`>${label}</button>`);
+    expect(markup).toContain('data-f="addurl"');
     expect(markup).toContain(">Cancel</button>");
     expect(markup).not.toContain("fixture picker");
-    expect(markup).toContain("Source notes are supported for Typed sources.");
+    // Why this? is the design's Why added note: same markup and help text,
+    // read-only until a web write path for the note exists (e2e checks it).
+    expect(markup).toContain(
+      "Shown as “Why added” next to the title when teammates open the source.",
+    );
+    expect(markup).not.toContain("<fieldset disabled");
+    // The design names its ids after its frame (F1280, compact F1024).
+    expect(markup).toContain('aria-labelledby="add-F1280"');
     expect(request).not.toHaveBeenCalled();
     expect(onLaunch).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
     // Cancel is solely a close callback; the end-to-end test also exercises Escape.
     onClose();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("routes a pasted link by what it is, and plain words to YouTube search", () => {
+    expect(linkAction("https://youtu.be/M7lc1UVf-VE")).toBe("youtube");
+    expect(linkAction("M7lc1UVf-VE")).toBe("youtube");
+    expect(linkAction("https://example.org/story")).toBe("web");
+    expect(linkAction("northfieldledger.example/2026/11/cooling")).toBe("web");
+    expect(linkAction("https://example.org/map.PNG?size=2")).toBe("image");
+    expect(linkAction("https://example.org/a/interview.m4a")).toBe("audio-url");
+    expect(linkAction("  cooling centers  ")).toBe("search");
+    expect(linkAction("heat")).toBe("search");
+    expect(linkAction("")).toBe("search");
   });
 
   it("routes actual explicit branch actions only for writable, idle sessions", () => {
@@ -118,7 +142,6 @@ describe("Add source controller", () => {
     expect(launch.mock.calls).toEqual(
       actions.map((action) => [action, "https://example.org/"]),
     );
-    expect(linkAction("https://youtu.be/M7lc1UVf-VE")).toBe("youtube");
     expect(linkAction("https://youtube.example/watch?v=M7lc1UVf-VE")).toBe(
       "web",
     );

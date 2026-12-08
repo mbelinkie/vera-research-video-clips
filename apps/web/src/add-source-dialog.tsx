@@ -1,9 +1,9 @@
 import {
   useLayoutEffect,
-  useId,
   useRef,
   useState,
   type KeyboardEvent,
+  type SyntheticEvent,
 } from "react";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
@@ -49,13 +49,33 @@ export function dispatchAddAction(
   launch(action, url);
 }
 
-export function linkAction(url: string): AddAction {
+export type LinkAction = Exclude<AddAction, "file" | "quote"> | "search";
+const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+const AUDIO = /\.(?:mp3|m4a|wav|aac|ogg|oga|flac|opus)$/i;
+
+/** r14's Link field takes any link: route it to the existing intake for its
+ * kind. Plain words are not a link; they search YouTube instead. */
+export function linkAction(text: string): LinkAction {
+  const value = text.trim();
+  if (!value || /\s/.test(value)) return "search";
   try {
-    normalizeYouTubeUrl(url);
+    normalizeYouTubeUrl(value);
     return "youtube";
   } catch {
-    return "web";
+    // Not YouTube: a web, image or audio link, or a search.
   }
+  let link: URL;
+  try {
+    link = new URL(
+      /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? value : `https://${value}`,
+    );
+  } catch {
+    return "search";
+  }
+  if (!link.hostname.includes(".")) return "search";
+  if (IMAGE.test(link.pathname)) return "image";
+  if (AUDIO.test(link.pathname)) return "audio-url";
+  return "web";
 }
 
 export function emptyOfflineDraft(): OfflineSourceDraft {
@@ -164,14 +184,6 @@ export function AddSourceActions({
       role="group"
       aria-label="Add a source"
     >
-      {kind === "link" && (
-        <>
-          {button("web", "Web page URL")}
-          {button("youtube", "YouTube URL")}
-          {button("image", "Image URL")}
-          {button("audio-url", "Audio URL")}
-        </>
-      )}
       {kind === "file" && (
         <>
           {button(
@@ -185,7 +197,6 @@ export function AddSourceActions({
           )}
         </>
       )}
-      {kind === "typed" && button("quote", "Typed quote")}
     </div>
   );
 }
@@ -217,7 +228,6 @@ export function AddSourceDialog({
   onLaunch(action: AddAction, url: string): void;
   onSaved(id?: string): void;
 }) {
-  const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<AddKind>("link");
   const [typedKind, setTypedKind] = useState<AddTypedKind>("article");
@@ -225,9 +235,9 @@ export function AddSourceDialog({
   const [quote, setQuote] = useState(emptyTypedQuoteDraft);
   const [locationKind, setLocationKind] = useState<AddLocationKind>("Page");
   const [url, setUrl] = useState("");
-  const [youtube, setYoutube] = useState(false);
-  const [why, setWhy] = useState("");
-  const [whyOver, setWhyOver] = useState(false);
+  // Plain words in the Link field search YouTube (the existing search panel).
+  const [search, setSearch] = useState<string>();
+  const [tip, setTip] = useState<{ left: number; top: number }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [existingSourceId, setExistingSourceId] = useState<string>();
@@ -270,23 +280,21 @@ export function AddSourceDialog({
       '[data-f="add-typed"] [role="radio"]',
     ) ?? [])
       field.disabled = !!existingSourceId || busy || !canWrite;
+    // Why this? is the Why added note, which has no web write path yet.
+    const why = root.current?.querySelector("textarea[data-f='addwhy']");
+    if (why instanceof HTMLTextAreaElement) why.readOnly = true;
   }, [kind, typedKind, existingSourceId, busy, canWrite]);
   useLayoutEffect(() => {
     if (!canWrite) operation.current?.abort();
   }, [canWrite]);
   useLayoutEffect(() => () => operation.current?.abort(), [projectId, request]);
   function launch(action: AddAction) {
-    if (action === "youtube" && canWrite && !busy) {
-      setYoutube(true);
-      setError("");
-      return;
-    }
     dispatchAddAction(
       canWrite,
       busy || !!operation.current || (action === "file" && fileBusy),
       action,
       onLaunch,
-      url,
+      url.trim(),
     );
   }
   function close() {
@@ -296,9 +304,11 @@ export function AddSourceDialog({
   async function submit(another: boolean) {
     if (!canWrite || operation.current || busy) return;
     if (kind === "link") {
-      if (linkAction(url) === "youtube")
-        dispatchAddAction(canWrite, busy, "youtube", onLaunch, url);
-      else launch("web");
+      const action = linkAction(url);
+      if (action === "search") {
+        setSearch(url.trim());
+        setError("");
+      } else launch(action);
       return;
     }
     if (kind === "file") {
@@ -315,7 +325,7 @@ export function AddSourceDialog({
         request,
         projectId,
         canWrite,
-        source: { ...source, notes: why },
+        source,
         quote: {
           ...quote,
           page: quote.page.trim()
@@ -355,17 +365,19 @@ export function AddSourceDialog({
       }
     }
   }
+  const compact = typeof window !== "undefined" && window.innerHeight <= 768;
   const values = liftedAddSourceValues({
-    id,
+    // The design names its ids after its frame: F1280, or F1024 compact.
+    id: compact ? "F1024" : "F1280",
     kind,
-    compact: typeof window !== "undefined" && window.innerHeight <= 768,
+    compact,
     web: !canChooseFile,
     canWrite,
     busy: busy || (kind === "file" && fileBusy),
     canChooseFile,
     url,
-    why: kind === "typed" ? why : "",
-    whyOver: kind === "typed" && whyOver,
+    why: "",
+    whyOver: false,
     typedKind,
     source,
     quote,
@@ -376,7 +388,7 @@ export function AddSourceDialog({
     onKind: (next) => {
       if (!busy) {
         setKind(next);
-        setYoutube(false);
+        setSearch(undefined);
         setError("");
       }
     },
@@ -391,13 +403,7 @@ export function AddSourceDialog({
       }
     },
     onUrl: setUrl,
-    onWhy: (next, overflow) => {
-      if (!busy && !existingSourceId && kind === "typed") {
-        setWhy(next);
-        setWhyOver(overflow);
-        sourceKey.current = crypto.randomUUID();
-      }
-    },
+    onWhy: () => {},
     onSourceField: (field, value) => {
       if (!busy && !existingSourceId) {
         setSource((current) => ({ ...current, [field]: value }));
@@ -432,13 +438,21 @@ export function AddSourceDialog({
     />
   );
   useLayoutEffect(() => {
-    if (youtube)
+    if (search !== undefined)
       root.current
-        ?.querySelector<HTMLElement>(".research-add-youtube input")
+        ?.querySelector<HTMLElement>(
+          ".research-add-youtube [aria-label='Search videos']",
+        )
         ?.focus();
-  }, [youtube]);
-  const whyAvailable =
-    kind === "typed" && canWrite && !busy && !existingSourceId;
+  }, [search]);
+  // "Not available yet" shows only while Why this? is hovered or focused.
+  const pointTo = (event: SyntheticEvent) => {
+    const why = (event.target as Element).closest?.('[data-f="addwhy"]');
+    const frame = root.current?.getBoundingClientRect();
+    if (!why || !frame) return setTip(undefined);
+    const at = why.getBoundingClientRect();
+    setTip({ left: at.left - frame.left, top: at.bottom - frame.top + 6 });
+  };
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -463,17 +477,25 @@ export function AddSourceDialog({
     }
   }
   return (
-    <div ref={root} className="research-add-dialog" onKeyDown={keyDown}>
+    <div
+      ref={root}
+      className="research-add-dialog"
+      onKeyDown={keyDown}
+      onPointerOver={pointTo}
+      onFocus={pointTo}
+      onBlur={() => setTip(undefined)}
+    >
       <LiftedAddSource
         {...values}
         linkPanel={
           <>
             <LiftedAddSourceLink {...values} />
-            {actions}
-            {youtube && canWrite && (
+            {search !== undefined && canWrite && (
               <div className="research-add-youtube">
                 <SourceIngestPanel
                   embedded
+                  initialMode="search"
+                  initialQuery={search}
                   projectId={projectId}
                   authorization={authorization}
                   request={request}
@@ -526,24 +548,7 @@ export function AddSourceDialog({
         }
         whyPanel={
           <>
-            <div
-              title={!whyAvailable ? "Not available yet" : undefined}
-              tabIndex={!whyAvailable ? 0 : undefined}
-            >
-              <fieldset disabled={!whyAvailable} className="research-add-why">
-                <LiftedAddSourceWhy
-                  {...values}
-                  whyHelp={
-                    <span>
-                      {kind === "typed"
-                        ? "Saved as offline source notes."
-                        : "Source notes are supported for Typed sources."}
-                    </span>
-                  }
-                />
-              </fieldset>
-            </div>
-            {kind === "typed" && actions}
+            <LiftedAddSourceWhy {...values} />
             {error && <p role="alert">{error}</p>}
             {busy && <p role="status">Saving…</p>}
             {existingSourceId && kind === "typed" && (
@@ -554,6 +559,15 @@ export function AddSourceDialog({
           </>
         }
       />
+      {tip && (
+        <span
+          role="tooltip"
+          className="not-available-tip"
+          style={{ left: tip.left, top: tip.top }}
+        >
+          Not available yet
+        </span>
+      )}
     </div>
   );
 }

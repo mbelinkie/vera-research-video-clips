@@ -360,7 +360,7 @@
       }
     },
     {
-      "id": "research.add.link.1280",
+      "id": "research.add.link",
       "kind": "region",
       "status": "pending",
       "authority": "research-r14",
@@ -368,29 +368,77 @@
         "design": "research-r14",
         "entry": "review"
       },
-      "viewports": ["1280x800"],
+      "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "#F1280 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "selector": {
+          "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
+          "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
+        },
         "window": {
           "width": 1600,
           "height": 1000
         },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "#F1280 button[title=\"jump: add\"]"
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add\"]"
+              }
             }
-          }
-        ]
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add\"]"
+              }
+            }
+          ]
+        }
       },
       "app": {
         "state": "add",
-        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])"
-      }
+        "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[role=\"dialog\"] h3"
+            }
+          }
+        ]
+      },
+      "routes": [
+        {
+          "name": "focus Link",
+          "steps": [
+            {
+              "viewport": "1280x800",
+              "action": "focus",
+              "design": {
+                "selector": "#F1280 [data-f=\"addurl\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"addurl\"]"
+              }
+            },
+            {
+              "viewport": "1024x768",
+              "action": "focus",
+              "design": {
+                "selector": "#F1024 [data-f=\"addurl\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"addurl\"]"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
-      "id": "research.add.link.1024",
+      "id": "research.add.typed",
       "kind": "region",
       "status": "pending",
       "authority": "research-r14",
@@ -398,121 +446,83 @@
         "design": "research-r14",
         "entry": "review"
       },
-      "viewports": ["1024x768"],
+      "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "#F1024 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "selector": {
+          "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
+          "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
+        },
         "window": {
           "width": 1600,
           "height": 1000
         },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "#F1024 button[title=\"jump: add\"]"
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
             }
-          }
-        ]
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            }
+          ]
+        }
       },
       "app": {
         "state": "add",
-        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])"
-      }
-    },
-    {
-      "id": "research.add.file.1280",
-      "kind": "region",
-      "status": "pending",
-      "authority": "research-r14",
-      "reference": {
-        "design": "research-r14",
-        "entry": "review"
-      },
-      "viewports": ["1280x800"],
-      "design": {
-        "selector": "#F1280 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "#F1280 button[title=\"jump: add-file\"]"
-            }
-          }
-        ]
-      },
-      "app": null
-    },
-    {
-      "id": "research.add.file.1024",
-      "kind": "region",
-      "status": "pending",
-      "authority": "research-r14",
-      "reference": {
-        "design": "research-r14",
-        "entry": "review"
-      },
-      "viewports": ["1024x768"],
-      "design": {
-        "selector": "#F1024 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "#F1024 button[title=\"jump: add-file\"]"
-            }
-          }
-        ]
-      },
-      "app": null
-    },
-    {
-      "id": "research.add.typed.1280",
-      "kind": "region",
-      "status": "pending",
-      "authority": "research-r14",
-      "reference": {
-        "design": "research-r14",
-        "entry": "review"
-      },
-      "viewports": ["1280x800"],
-      "design": {
-        "selector": "#F1280 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "#F1280 button[title=\"jump: add-typed\"]"
-            }
-          }
-        ]
-      },
-      "app": {
-        "state": "add",
-        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
         "setup": [
           {
             "action": "click",
             "target": {
               "selector": "[data-f=\"addkind-typed\"]"
             }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[role=\"dialog\"] h3"
+            }
           }
         ]
-      }
+      },
+      "routes": [
+        {
+          "name": "Book",
+          "steps": [
+            {
+              "viewport": "1280x800",
+              "action": "click",
+              "design": {
+                "selector": "#F1280 [data-f=\"addtype-book\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"addtype-book\"]"
+              }
+            },
+            {
+              "viewport": "1024x768",
+              "action": "click",
+              "design": {
+                "selector": "#F1024 [data-f=\"addtype-book\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"addtype-book\"]"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
-      "id": "research.add.typed.1024",
+      "id": "research.add.file",
       "kind": "region",
       "status": "pending",
       "authority": "research-r14",
@@ -520,34 +530,36 @@
         "design": "research-r14",
         "entry": "review"
       },
-      "viewports": ["1024x768"],
+      "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "#F1024 div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "selector": {
+          "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
+          "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
+        },
         "window": {
           "width": 1600,
           "height": 1000
         },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "#F1024 button[title=\"jump: add-typed\"]"
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-file\"]"
+              }
             }
-          }
-        ]
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-file\"]"
+              }
+            }
+          ]
+        }
       },
-      "app": {
-        "state": "add",
-        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-f=\"addkind-typed\"]"
-            }
-          }
-        ]
-      }
+      "app": null
     }
   ]
 }

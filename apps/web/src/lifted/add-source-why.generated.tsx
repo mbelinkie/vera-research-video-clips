@@ -17,7 +17,6 @@ export type LiftedAddSourceWhyProps = {
     ComponentProps<"span">["id"];
   addCount: ReactNode;
   addCountStyle: string;
-  whyHelp: ReactNode;
 };
 
 export function LiftedAddSourceWhy({
@@ -26,7 +25,6 @@ export function LiftedAddSourceWhy({
   addCountId,
   addCount,
   addCountStyle,
-  whyHelp,
 }: LiftedAddSourceWhyProps) {
   return (
     <label
@@ -58,7 +56,11 @@ export function LiftedAddSourceWhy({
       >
         {fill(addCount)}
       </span>
-      {whyHelp}
+      <span style={css("font:400 11.5px/1.4 Inter,sans-serif;color:#8b929e")}>
+        {
+          "Shown as “Why added” next to the title when teammates open the source. Owners and Editors can edit it. Viewers can read it."
+        }
+      </span>
     </label>
   );
 }

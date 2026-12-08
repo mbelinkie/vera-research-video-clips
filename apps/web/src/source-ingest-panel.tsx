@@ -25,6 +25,9 @@ type SourceIngestPanelProps = Readonly<{
   request?: ResearchRequest;
   canWrite?: boolean;
   embedded?: boolean;
+  /** Open on Search with this query (not sent until Search is pressed). */
+  initialMode?: "paste" | "search";
+  initialQuery?: string;
   authorization: string;
   url: string;
   error?: string;
@@ -48,6 +51,8 @@ export function SourceIngestPanel({
   request,
   canWrite = true,
   embedded = false,
+  initialMode = "paste",
+  initialQuery = "",
   authorization,
   url,
   error,
@@ -58,7 +63,8 @@ export function SourceIngestPanel({
   onBulkAdd,
   onSearchCandidatesSelected,
 }: SourceIngestPanelProps) {
-  const [mode, setMode] = useState<"paste" | "search">("paste");
+  const [mode, setMode] = useState(initialMode);
+  const pendingQuery = useRef(initialQuery);
   const [capabilities, setCapabilities] =
     useState<SourceProviderCapabilitiesResponse>();
   const [query, setQuery] = useState("");
@@ -102,7 +108,8 @@ export function SourceIngestPanel({
 
   useLayoutEffect(() => {
     invalidateSearch();
-    setQuery("");
+    setQuery(pendingQuery.current);
+    pendingQuery.current = "";
     setMessage(
       "Search does not add videos or start processing until you confirm a batch.",
     );

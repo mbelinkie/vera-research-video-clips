@@ -295,7 +295,6 @@ export function liftedAddSourceValues(
     addGoStyle: ok ? code.GOLD : code.OFF,
     addMoreStyle: ok ? MORE : code.OFF,
     addGoLabel: file ? "Add file" : typed ? "Save" : "Add source",
-    whyHelp: null,
   };
   return {
     ...values,
