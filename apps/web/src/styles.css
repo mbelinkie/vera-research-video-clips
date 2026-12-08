@@ -3299,6 +3299,7 @@ h1 {
   :not(
     .research-add-youtube,
     .research-add-youtube *,
+    .research-add-actions,
     .research-add-actions *
   ) {
   all: revert;

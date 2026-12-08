@@ -1576,10 +1576,10 @@ for (const viewport of [
     await page.mouse.move(2, 2);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     // Each pasted link goes to the existing intake for its kind.
-    for (const [pasted, field] of [
-      ["https://example.org/source", "Web page URL"],
-      ["https://example.org/map.png", "Public image URL"],
-      ["https://example.org/interview.m4a", "Audio URL"],
+    for (const [pasted, field, close] of [
+      ["https://example.org/source", "Web page URL", "Cancel"],
+      ["https://example.org/map.png", "Public image URL", "Close stills"],
+      ["https://example.org/interview.m4a", "Audio URL", "Cancel"],
     ] as const) {
       if (!(await dialog.isVisible())) await add.click();
       await dialog.getByLabel("Link", { exact: true }).fill(pasted);
@@ -1587,12 +1587,18 @@ for (const viewport of [
         .getByRole("button", { name: "Add source", exact: true })
         .click();
       await expect(dialog).toBeHidden();
-      await expect(page.getByLabel(field, { exact: true })).toHaveValue(pasted);
+      const input = page.getByLabel(field, { exact: true });
+      await expect(input).toHaveValue(pasted);
+      // Leaving that intake closes it and returns focus to + Add source.
       await page
-        .locator(".research-intake, .research-project")
-        .getByRole("button", { name: "Cancel", exact: true })
-        .first()
+        .locator("section, form, .research-intake")
+        .filter({ has: input })
+        .filter({ has: page.getByRole("button", { name: close, exact: true }) })
+        .last()
+        .getByRole("button", { name: close, exact: true })
         .click();
+      await expect(input).toHaveCount(0);
+      await expect(add).toBeFocused();
     }
     expect(writes).toEqual([]);
   });

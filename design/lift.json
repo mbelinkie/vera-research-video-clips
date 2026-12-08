@@ -253,7 +253,17 @@
       "design": "research-r14",
       "file": "Research App r14.dc.html",
       "start": "<label style=\"display:grid;gap:6px;font:600 12px/1.2 Inter,sans-serif;color:#c3c8d0\"><span>Why this?",
-      "component": "LiftedAddSourceWhy"
+      "component": "LiftedAddSourceWhy",
+      "slots": {
+        "whyHelp": "<span style=\"font:400 11.5px/1.4 Inter,sans-serif;color:#8b929e\">Shown as"
+      }
+    },
+    {
+      "id": "add-source-why-help",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<span style=\"font:400 11.5px/1.4 Inter,sans-serif;color:#8b929e\">Shown as",
+      "component": "LiftedAddSourceWhyHelp"
     }
   ]
 }

@@ -14,6 +14,7 @@ import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedAddSourceLink } from "./lifted/add-source-link.generated.tsx";
 import { LiftedAddSourceWhy } from "./lifted/add-source-why.generated.tsx";
+import { LiftedAddSourceWhyHelp } from "./lifted/add-source-why-help.generated.tsx";
 import {
   liftedAddSourceValues,
   type AddKind,
@@ -497,6 +498,8 @@ export function AddSourceDialog({
             {search !== undefined && canWrite && (
               <div className="research-add-youtube">
                 <SourceIngestPanel
+                  // A new search from the Link field starts a fresh panel.
+                  key={search}
                   embedded
                   initialMode="search"
                   initialQuery={search}
@@ -552,7 +555,10 @@ export function AddSourceDialog({
         }
         whyPanel={
           <>
-            <LiftedAddSourceWhy {...values} />
+            <LiftedAddSourceWhy
+              {...values}
+              whyHelp={<LiftedAddSourceWhyHelp />}
+            />
             {error && <p role="alert">{error}</p>}
             {busy && <p role="status">Saving…</p>}
             {existingSourceId && kind === "typed" && (
