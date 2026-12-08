@@ -8,7 +8,6 @@
  * it is ready. Closing stdin (or SIGTERM) stops it and removes its temp files.
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer as createTlsServer } from "node:https";
@@ -29,7 +28,7 @@ import type {
   IdentityProvider,
   VerifiedTokens,
 } from "../../apps/cloud-api/src/browser-auth/provider.ts";
-import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
+import { seedSampleProject } from "./sample-data.ts";
 
 const webRoot = resolve("dist/web");
 if (!existsSync(join(webRoot, "index.html")))
@@ -124,10 +123,11 @@ const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
   email,
   observedAt: new Date(FIXED_TIME),
 });
-const actor = { userId: user.id, externalSubject: user.externalSubject };
-const project = await seedSampleProject(catalog, actor, pinClock, database);
-await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
-  createHash("sha256").update(bytes).digest("hex"),
+await seedSampleProject(
+  catalog,
+  { userId: user.id, externalSubject: user.externalSubject },
+  pinClock,
+  database,
 );
 
 const auth = createBrowserAuth({
