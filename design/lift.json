@@ -15,26 +15,12 @@
         "sWide": "boolean",
         "sNarrow": "boolean"
       },
-      "types": {
-        "./sources-row-values.ts": ["LiftedSourceRowValues"]
-      },
+      "types": { "./sources-row-values.ts": ["LiftedSourceRowValues"] },
       "code": [
-        {
-          "name": "ACC",
-          "start": "const ACC = "
-        },
-        {
-          "name": "thumb",
-          "start": "function thumb("
-        },
-        {
-          "name": "sKey",
-          "start": "const sKey = "
-        },
-        {
-          "name": "stStyle",
-          "start": "const stStyle = "
-        },
+        { "name": "ACC", "start": "const ACC = " },
+        { "name": "thumb", "start": "function thumb(" },
+        { "name": "sKey", "start": "const sKey = " },
+        { "name": "stStyle", "start": "const stStyle = " },
         {
           "name": "rowStyle",
           "start": "style: \"display:grid;grid-template-columns:",
@@ -49,9 +35,7 @@
       "file": "Research App r14.dc.html",
       "start": "<x-dc>",
       "component": "LiftedResearchApp",
-      "slots": {
-        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\""
-      }
+      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" }
     },
     {
       "id": "capture-frame",
@@ -136,14 +120,9 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
       "component": "LiftedSourcesList",
-      "slots": {
-        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\""
-      },
+      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" },
       "code": [
-        {
-          "name": "sKey",
-          "start": "const sKey = "
-        },
+        { "name": "sKey", "start": "const sKey = " },
         {
           "name": "sHeadStyle",
           "start": "sHeadStyle: \"display:grid",
@@ -162,29 +141,13 @@
       "file": "Research App r14.dc.html",
       "start": "<div role=\"option\" data-row=\"{{ r.id }}\"",
       "component": "LiftedLibraryRow",
-      "props": {
-        "r": "LiftedLibraryRowValues"
-      },
-      "types": {
-        "./library-row-values.ts": ["LiftedLibraryRowValues"]
-      },
+      "props": { "r": "LiftedLibraryRowValues" },
+      "types": { "./library-row-values.ts": ["LiftedLibraryRowValues"] },
       "code": [
-        {
-          "name": "ACC",
-          "start": "const ACC = "
-        },
-        {
-          "name": "KNAME",
-          "start": "const KNAME = "
-        },
-        {
-          "name": "famOf",
-          "start": "const famOf = "
-        },
-        {
-          "name": "thumb",
-          "start": "function thumb("
-        },
+        { "name": "ACC", "start": "const ACC = " },
+        { "name": "KNAME", "start": "const KNAME = " },
+        { "name": "famOf", "start": "const famOf = " },
+        { "name": "thumb", "start": "function thumb(" },
         {
           "name": "textStyle",
           "start": "textStyle: \"font:\" + (it.k",
