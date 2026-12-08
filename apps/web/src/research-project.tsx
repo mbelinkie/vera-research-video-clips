@@ -45,6 +45,7 @@ import {
 } from "./local-file-player.tsx";
 import { LocalFilesWorkspace } from "./local-files-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
+import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
@@ -77,7 +78,7 @@ export function ResearchProject({
   sourceId: string | undefined;
   onOpenSource(id: string): void;
   onCloseSource(): void;
-  onAddYouTube(): void;
+  onAddYouTube(url?: string): void;
   onReviewVideo?(source: LibrarySource): void;
   legacyLibrary?: ReactNode;
 }) {
@@ -97,6 +98,7 @@ export function ResearchProject({
     | "audio-url"
     | "audio-file"
   >();
+  const [intakeUrl, setIntakeUrl] = useState("");
   const [localAudio, setLocalAudio] = useState<{
     sourceId: string;
     file: File;
@@ -117,6 +119,7 @@ export function ResearchProject({
   const [updatedSource, setUpdatedSource] = useState<LibrarySource>();
   const [sourceRetry, setSourceRetry] = useState(0);
   const focusSource = useRef("");
+  const focusAddPending = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
   // The lifted "+ Add source" button (RS-DF-11) has no ref; find it by its
   // design field, as the design's own focus() does.
@@ -160,14 +163,24 @@ export function ResearchProject({
   }, [sourceId, tab]);
 
   function closeIntake() {
+    chooseFile.current?.abort();
     setIntake(undefined);
-    focusAdd();
+    setIntakeUrl("");
+    focusAddPending.current = true;
     bump();
   }
 
   const pilot = localFilesUnavailableInPilot();
+  useEffect(() => {
+    if (!canWrite || tab !== "sources" || sourceId) {
+      chooseFile.current?.abort();
+      setIntake(undefined);
+      setIntakeUrl("");
+    }
+  }, [canWrite, tab, sourceId, chooseFile]);
 
   async function registerFile() {
+    if (!canWrite || chooseFile.current) return;
     const bridge = desktopBridge();
     setIntake("file");
     setFileError("");
@@ -178,18 +191,35 @@ export function ResearchProject({
     try {
       const saved = await bridge.chooseLocalFile({ projectId });
       if (operation.signal.aborted) return;
+      const savedId = saved ? verifySource(saved, projectId).id : undefined;
       closeIntake();
-      if (saved) onOpenSource(verifySource(saved, projectId).id);
+      if (savedId) onOpenSource(savedId);
     } catch (error) {
       if (!operation.signal.aborted)
         setFileError(
           researchError(error, "Research could not register this file."),
         );
     } finally {
-      chooseFile.current = null;
-      if (!operation.signal.aborted) setFilePending(false);
+      if (chooseFile.current === operation) {
+        chooseFile.current = null;
+        setFilePending(false);
+      }
     }
   }
+
+  useEffect(() => {
+    if (!focusAddPending.current || intake) return;
+    focusAddPending.current = false;
+    if (tab === "sources" && !sourceId) focusAdd();
+  }, [intake, tab, sourceId, refresh]);
+
+  useEffect(() => {
+    if (!intake || intake === "web") return;
+    const target = document.querySelector<HTMLElement>(
+      '.research-project .research-intake:not([hidden]) :is(input,button:not(:disabled)), .research-project [aria-label="Typed quotes"] button:not(:disabled)',
+    );
+    target?.focus();
+  }, [intake]);
 
   function sourceChanged(updated: LibrarySource) {
     setUpdatedSource(updated);
@@ -205,70 +235,18 @@ export function ResearchProject({
     projects: [project],
   };
 
-  const tools = (
-    <>
-      <button
-        type="button"
-        disabled={!canWrite}
-        onClick={() => {
-          onAddYouTube();
-        }}
-      >
-        YouTube URL
-      </button>
-      <button
-        type="button"
-        disabled={!canWrite}
-        onClick={() => {
-          setIntake("web");
-        }}
-      >
-        Web page URL
-      </button>
-      <button
-        type="button"
-        disabled={!canWrite}
-        onClick={() => {
-          setIntake("image");
-        }}
-      >
-        Image URL
-      </button>
-      <button
-        type="button"
-        disabled={!canWrite}
-        onClick={() => {
-          setIntake("audio-url");
-        }}
-      >
-        Audio URL
-      </button>
-      <button
-        type="button"
-        disabled={!canWrite || filePending}
-        onClick={() => {
-          void registerFile();
-        }}
-      >
-        {pilot ? "File copy or preview" : "File from this Mac"}
-      </button>
-      {pilot && (
-        <p>Registering originals by reference is unavailable in the pilot.</p>
-      )}
-      <button type="button" disabled>
-        PDF (unavailable)
-      </button>
-      <button
-        type="button"
-        disabled={!canWrite}
-        onClick={() => {
-          setIntake("quote");
-        }}
-      >
-        Typed quote
-      </button>
-    </>
-  );
+  function launchAdd(action: AddAction, url: string) {
+    if (!canWrite) return;
+    if (action !== "file") chooseFile.current?.abort();
+    focusAddPending.current = false;
+    setIntakeUrl(url);
+    if (action === "youtube") {
+      setIntake(undefined);
+      onAddYouTube(url);
+    } else if (action === "file") {
+      void registerFile();
+    } else setIntake(action);
+  }
 
   return (
     <section
@@ -303,13 +281,36 @@ export function ResearchProject({
           setIntake(undefined);
           onOpenSource(id);
         }}
-        addMenu={tools}
+        renderAddDialog={(close) => (
+          <AddSourceDialog
+            key={JSON.stringify([projectId, authorization, csrfToken])}
+            request={request}
+            projectId={projectId}
+            canWrite={canWrite}
+            pilot={pilot}
+            canChooseFile={!pilot && !!desktopBridge()?.chooseLocalFile}
+            fileBusy={filePending}
+            onClose={close}
+            onLaunch={(action, url) => {
+              close(false);
+              launchAdd(action, url);
+            }}
+            onSaved={(id) => {
+              bump();
+              if (id) {
+                close(false);
+                onOpenSource(id);
+              }
+            }}
+          />
+        )}
       />
-      {tab === "sources" && !sourceId && intake === "web" && (
+      {canWrite && tab === "sources" && !sourceId && intake === "web" && (
         <WebPageIntake
           request={request}
           projectId={projectId}
           localImport={localImport}
+          initialUrl={intakeUrl}
           onCancel={closeIntake}
           onCreated={(id) => {
             closeIntake();
@@ -317,7 +318,7 @@ export function ResearchProject({
           }}
         />
       )}
-      {tab === "sources" && !sourceId && intake === "quote" && (
+      {canWrite && tab === "sources" && !sourceId && intake === "quote" && (
         <TypedQuotesWorkspace
           {...sharedIntake}
           initialOpen
@@ -326,7 +327,7 @@ export function ResearchProject({
           onClose={closeIntake}
         />
       )}
-      {tab === "sources" && !sourceId && intake === "file" && (
+      {canWrite && tab === "sources" && !sourceId && intake === "file" && (
         <div
           className="research-detail research-intake research-toolbar"
           aria-label="File type"
@@ -365,23 +366,27 @@ export function ResearchProject({
           )}
         </div>
       )}
-      {tab === "sources" &&
+      {canWrite &&
+        tab === "sources" &&
         !sourceId &&
         (intake === "audio-url" || intake === "audio-file") && (
           <AudioIntake
             request={request}
             projectId={projectId}
             mode={intake === "audio-url" ? "url" : "file"}
+            initialUrl={intake === "audio-url" ? intakeUrl : ""}
             onCreated={audioOpened}
             onCancel={closeIntake}
           />
         )}
-      {tab === "sources" &&
+      {canWrite &&
+        tab === "sources" &&
         !sourceId &&
         (intake === "image" || intake === "image-file") && (
           <StillsWorkspace
             {...sharedIntake}
             initialMode={intake === "image" ? "url" : "file"}
+            initialUrl={intake === "image" ? intakeUrl : ""}
             onClose={closeIntake}
           />
         )}
@@ -567,16 +572,18 @@ function WebPageIntake({
   request,
   projectId,
   localImport,
+  initialUrl = "",
   onCancel,
   onCreated,
 }: {
   request: ResearchRequest;
   projectId: string;
   localImport: boolean;
+  initialUrl?: string;
   onCancel(): void;
   onCreated(id: string): void;
 }) {
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState(initialUrl);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const input = useRef<HTMLInputElement>(null);

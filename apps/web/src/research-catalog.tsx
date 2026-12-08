@@ -171,7 +171,7 @@ export function ResearchCatalog({
   visible = true,
   refresh,
   onOpenSource,
-  addMenu,
+  renderAddDialog,
   localAudio,
   canWrite = false,
   canHide = false,
@@ -183,8 +183,8 @@ export function ResearchCatalog({
   active: boolean;
   visible?: boolean;
   refresh: number;
-  /** The Add menu "+ Add source" opens (Sources). */
-  addMenu?: ReactNode;
+  /** Render the scoped Add dialog only while it is open. */
+  renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
   localAudio?: { sourceId: string; file: File } | undefined;
 }) {
   const [filters, setFilters] = useState(emptyFilters);
@@ -207,6 +207,13 @@ export function ResearchCatalog({
   const [undoSource, setUndoSource] = useState<LibrarySource>();
   const [addOpen, setAddOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState("");
+  useEffect(() => {
+    if (!active || !visible) setAddOpen(false);
+  }, [active, visible, projectId, request]);
+  function closeAdd(restoreFocus = true) {
+    setAddOpen(false);
+    if (restoreFocus) setFocusTarget('[data-f="addsrc"]');
+  }
   const viewRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const wide = useWide();
@@ -485,12 +492,6 @@ export function ResearchCatalog({
         <div
           ref={viewRef}
           className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || !addOpen) return;
-            event.preventDefault();
-            setAddOpen(false);
-            setFocusTarget('[data-f="addsrc"]');
-          }}
         >
           <LiftedSourcesList
             {...liftedSourcesListValues({
@@ -511,7 +512,7 @@ export function ResearchCatalog({
                 setNote("");
                 setUndoSource(undefined);
               },
-              onAdd: () => setAddOpen((open) => !open),
+              onAdd: () => setAddOpen(true),
               onUndo: () => {
                 if (undoSource) void toggleHidden(undoSource, true);
               },
@@ -564,18 +565,7 @@ export function ResearchCatalog({
               )
             }
           />
-          <div
-            className="research-add-menu"
-            role="group"
-            aria-label="Add a source"
-            hidden={!addOpen}
-            onClick={(event) => {
-              if ((event.target as HTMLElement).closest("button"))
-                setAddOpen(false);
-            }}
-          >
-            {addMenu}
-          </div>
+          {active && visible && addOpen && renderAddDialog?.(closeAdd)}
         </div>
       )}
       {itemRows && (

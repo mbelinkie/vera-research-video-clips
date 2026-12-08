@@ -1172,7 +1172,12 @@ function App() {
           sourceId={activeReceipt?.sourceId}
           onOpenSource={(id) => openSourceReceipt(projectId, id)}
           onCloseSource={closeSourceReceipt}
-          onAddYouTube={() => document.getElementById("video-url")?.focus()}
+          onAddYouTube={(nextUrl) => {
+            if (nextUrl) setUrl(nextUrl);
+            requestAnimationFrame(() =>
+              document.getElementById("video-url")?.focus(),
+            );
+          }}
           onReviewVideo={(source) => {
             const videoUrl =
               source.sourceIdentity?.canonicalUrl ??

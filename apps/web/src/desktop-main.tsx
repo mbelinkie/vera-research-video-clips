@@ -2820,7 +2820,12 @@ function App() {
               setDestination("videos");
             }}
             onCloseSource={() => setResearchSource(undefined)}
-            onAddYouTube={() => document.getElementById("video-url")?.focus()}
+            onAddYouTube={(nextUrl) => {
+              if (nextUrl) setUrl(nextUrl);
+              requestAnimationFrame(() =>
+                document.getElementById("video-url")?.focus(),
+              );
+            }}
             onReviewVideo={(source) => {
               const video = projectVideos?.find(
                 (candidate) => candidate.id === source.id,

@@ -21,21 +21,8 @@ export type LiftedAddSourceProps = {
     style: string;
   }[];
   addIsLink: unknown;
-  addUrl: ComponentProps<"input">["value"];
-  setAddUrl: ComponentProps<"input">["onChange"];
-  addKey: ComponentProps<"input">["onKeyDown"];
   addIsFileDesk: unknown;
-  addFiles: readonly {
-    name: ReactNode;
-    meta: ReactNode;
-    key: string | number | boolean;
-    on: ComponentProps<"button">["aria-checked"];
-    pick: ComponentProps<"button">["onClick"];
-    style: string;
-  }[];
   addIsFileWeb: unknown;
-  addOpenDesktop: ComponentProps<"button">["onClick"];
-  addDeskNote: ReactNode;
   addIsTyped: unknown;
   addTypes: readonly {
     label: ReactNode;
@@ -71,12 +58,6 @@ export type LiftedAddSourceProps = {
   addTReqStyle: string;
   addIsPdf: unknown;
   addShowWhy: unknown;
-  addWhy: ComponentProps<"textarea">["value"];
-  setAddWhy: ComponentProps<"textarea">["onChange"];
-  addCountId: ComponentProps<"textarea">["aria-describedby"] &
-    ComponentProps<"span">["id"];
-  addCount: ReactNode;
-  addCountStyle: string;
   closeAdd: ComponentProps<"button">["onClick"];
   submitAddMore: ComponentProps<"button">["onClick"];
   addOff: ComponentProps<"button">["disabled"];
@@ -85,20 +66,18 @@ export type LiftedAddSourceProps = {
   submitAdd: ComponentProps<"button">["onClick"];
   addGoStyle: string;
   addBoxStyle: string;
+  linkPanel: ReactNode;
+  desktopFilePanel: ReactNode;
+  webFilePanel: ReactNode;
+  whyPanel: ReactNode;
 };
 
 export function LiftedAddSource({
   addTitleId,
   addKinds,
   addIsLink,
-  addUrl,
-  setAddUrl,
-  addKey,
   addIsFileDesk,
-  addFiles,
   addIsFileWeb,
-  addOpenDesktop,
-  addDeskNote,
   addIsTyped,
   addTypes,
   addTypeHint,
@@ -115,11 +94,6 @@ export function LiftedAddSource({
   addTReqStyle,
   addIsPdf,
   addShowWhy,
-  addWhy,
-  setAddWhy,
-  addCountId,
-  addCount,
-  addCountStyle,
   closeAdd,
   submitAddMore,
   addOff,
@@ -128,6 +102,10 @@ export function LiftedAddSource({
   submitAdd,
   addGoStyle,
   addBoxStyle,
+  linkPanel,
+  desktopFilePanel,
+  webFilePanel,
+  whyPanel,
 }: LiftedAddSourceProps) {
   return (
     <div
@@ -172,127 +150,9 @@ export function LiftedAddSource({
             </Fragment>
           ))}
         </div>
-        {addIsLink ? (
-          <>
-            <label
-              style={css(
-                "display:grid;gap:6px;font:600 12px/1.2 Inter,sans-serif;color:#c3c8d0",
-              )}
-            >
-              {"Link"}
-              <input
-                type="url"
-                data-f="addurl"
-                value={addUrl ?? ""}
-                onChange={setAddUrl}
-                onKeyDown={addKey}
-                placeholder="Paste a web page or YouTube link"
-                style={css(
-                  "height:32px;padding:0 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 13px/1 Inter,sans-serif;outline:none",
-                )}
-                className="lift-add-source-1"
-              />
-            </label>
-          </>
-        ) : null}
-        {addIsFileDesk ? (
-          <>
-            <div
-              role="radiogroup"
-              aria-label="Choose a file on this Mac (fixture)"
-              style={css("display:grid;gap:6px")}
-            >
-              <span
-                style={css("font:600 12px/1.2 Inter,sans-serif;color:#c3c8d0")}
-              >
-                {"File on this Mac "}
-                <span style={css("font-weight:400;color:#8b929e")}>
-                  {"· fixture picker"}
-                </span>
-              </span>
-              {list(addFiles).map((f, index) => (
-                <Fragment key={index}>
-                  <button
-                    type="button"
-                    role="radio"
-                    data-f={f.key}
-                    aria-checked={f.on}
-                    onClick={f.pick}
-                    style={css(f.style)}
-                  >
-                    <span
-                      style={css(
-                        "font:600 12.5px/1.3 Inter,sans-serif;color:#f2efe8",
-                      )}
-                    >
-                      {fill(f.name)}
-                    </span>
-                    <span
-                      style={css(
-                        "font:400 11.5px/1.3 ui-monospace,Menlo,monospace;color:#c3c8d0",
-                      )}
-                    >
-                      {fill(f.meta)}
-                    </span>
-                  </button>
-                </Fragment>
-              ))}
-              <span
-                style={css(
-                  "font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty",
-                )}
-              >
-                {
-                  "The original stays on this Mac and isn’t uploaded. Teammates see the record and anything you log, but they can’t play it."
-                }
-              </span>
-            </div>
-          </>
-        ) : null}
-        {addIsFileWeb ? (
-          <>
-            <div
-              data-f="add-file-web"
-              style={css(
-                "display:grid;gap:8px;padding:10px 12px;border:1px dashed #6b98b5;border-radius:7px",
-              )}
-            >
-              <span
-                style={css(
-                  "font:500 12.5px/1.5 Inter,sans-serif;color:#e7e4dd;text-wrap:pretty",
-                )}
-              >
-                {
-                  "Files from your computer are added in VERA Desktop, which keeps the original on that Mac. VERA Web can’t read local files."
-                }
-              </span>
-              <div
-                style={css(
-                  "display:flex;gap:8px;align-items:center;flex-wrap:wrap",
-                )}
-              >
-                <button
-                  type="button"
-                  data-f="add-open-desktop"
-                  onClick={addOpenDesktop}
-                  style={css(
-                    "height:28px;padding:0 12px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer",
-                  )}
-                >
-                  {"Open in Desktop"}
-                </button>
-                <span
-                  role="status"
-                  style={css(
-                    "font:500 12px/1.4 Inter,sans-serif;color:#9ed6b4",
-                  )}
-                >
-                  {fill(addDeskNote)}
-                </span>
-              </div>
-            </div>
-          </>
-        ) : null}
+        {addIsLink ? <>{linkPanel}</> : null}
+        {addIsFileDesk ? <>{desktopFilePanel}</> : null}
+        {addIsFileWeb ? <>{webFilePanel}</> : null}
         {addIsTyped ? (
           <>
             <div data-f="add-typed" style={css("display:grid;gap:12px")}>
@@ -317,7 +177,7 @@ export function LiftedAddSource({
                         aria-checked={m.on}
                         onClick={m.pick}
                         style={css(m.style)}
-                        className="lift-add-source-2"
+                        className="lift-add-source-1"
                       >
                         {fill(m.label)}
                       </button>
@@ -357,7 +217,7 @@ export function LiftedAddSource({
                         style={css(
                           "height:32px;min-width:0;padding:0 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 13px/1 Inter,sans-serif;outline:none",
                         )}
-                        className="lift-add-source-3"
+                        className="lift-add-source-2"
                       />
                     </label>
                   </Fragment>
@@ -391,7 +251,7 @@ export function LiftedAddSource({
                     style={css(
                       "resize:vertical;padding:8px 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 14px/1.5 Georgia,serif;outline:none",
                     )}
-                    className="lift-add-source-4"
+                    className="lift-add-source-3"
                   ></textarea>
                 </label>
                 <div style={css("grid-column:1 / -1;display:grid;gap:5px")}>
@@ -431,7 +291,7 @@ export function LiftedAddSource({
                       style={css(
                         "height:32px;min-width:0;padding:0 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 13px/1 Inter,sans-serif;outline:none",
                       )}
-                      className="lift-add-source-5"
+                      className="lift-add-source-4"
                     />
                   </div>
                 </div>
@@ -450,7 +310,7 @@ export function LiftedAddSource({
                     style={css(
                       "height:32px;min-width:0;padding:0 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 13px/1 Inter,sans-serif;outline:none",
                     )}
-                    className="lift-add-source-6"
+                    className="lift-add-source-5"
                   />
                 </label>
                 <label
@@ -468,7 +328,7 @@ export function LiftedAddSource({
                     style={css(
                       "height:32px;min-width:0;padding:0 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 13px/1 Inter,sans-serif;outline:none",
                     )}
-                    className="lift-add-source-7"
+                    className="lift-add-source-6"
                   />
                 </label>
                 <span
@@ -512,51 +372,7 @@ export function LiftedAddSource({
             </div>
           </>
         ) : null}
-        {addShowWhy ? (
-          <>
-            <label
-              style={css(
-                "display:grid;gap:6px;font:600 12px/1.2 Inter,sans-serif;color:#c3c8d0",
-              )}
-            >
-              <span>
-                {"Why this? "}
-                <span style={css("font-weight:400;color:#8b929e")}>
-                  {"· optional"}
-                </span>
-              </span>
-              <textarea
-                data-f="addwhy"
-                rows={3}
-                value={addWhy ?? ""}
-                onChange={setAddWhy}
-                aria-describedby={addCountId}
-                placeholder="What should teammates look for here?"
-                style={css(
-                  "resize:none;padding:8px 10px;border:1px solid #2f3540;border-radius:6px;background:#0c0e12;color:#e7e4dd;font:400 13px/1.45 Inter,sans-serif;outline:none",
-                )}
-                className="lift-add-source-8"
-              ></textarea>
-              <span
-                id={addCountId}
-                data-f="addcount"
-                aria-live="polite"
-                style={css(addCountStyle)}
-              >
-                {fill(addCount)}
-              </span>
-              <span
-                style={css(
-                  "font:400 11.5px/1.4 Inter,sans-serif;color:#8b929e",
-                )}
-              >
-                {
-                  "Shown as “Why added” next to the title when teammates open the source. Owners and Editors can edit it. Viewers can read it."
-                }
-              </span>
-            </label>
-          </>
-        ) : null}
+        {addShowWhy ? <>{whyPanel}</> : null}
         <div
           style={css(
             "display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px",
@@ -569,7 +385,7 @@ export function LiftedAddSource({
             style={css(
               "height:30px;padding:0 12px;border:1px solid #2f3540;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer",
             )}
-            className="lift-add-source-9"
+            className="lift-add-source-7"
           >
             {"Cancel"}
           </button>
@@ -581,7 +397,7 @@ export function LiftedAddSource({
                 onClick={submitAddMore}
                 disabled={addOff}
                 style={css(addMoreStyle)}
-                className="lift-add-source-10"
+                className="lift-add-source-8"
               >
                 {"Save and add another"}
               </button>
@@ -593,7 +409,7 @@ export function LiftedAddSource({
             onClick={submitAdd}
             disabled={addOff}
             style={css(addGoStyle)}
-            className="lift-add-source-11"
+            className="lift-add-source-9"
           >
             {fill(addGoLabel)}
           </button>

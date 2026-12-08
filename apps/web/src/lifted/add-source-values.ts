@@ -1,12 +1,28 @@
 /** RS-DF-12: adapt controlled intake state to the locked Add overlay.
  * No prototype file fixtures, simulated mutations or network requests.
  */
-import type { ChangeEvent } from "react";
+import { createElement, type ChangeEvent } from "react";
 import type {
   OfflineSourceDraft,
   TypedQuoteDraft,
 } from "../typed-quote-model.ts";
 import type { LiftedAddSourceProps } from "./add-source.generated.tsx";
+import {
+  LiftedAddSourceLink,
+  type LiftedAddSourceLinkProps,
+} from "./add-source-link.generated.tsx";
+import {
+  LiftedAddSourceDesktopFile,
+  type LiftedAddSourceDesktopFileProps,
+} from "./add-source-desktop-file.generated.tsx";
+import {
+  LiftedAddSourceWebFile,
+  type LiftedAddSourceWebFileProps,
+} from "./add-source-web-file.generated.tsx";
+import {
+  LiftedAddSourceWhy,
+  type LiftedAddSourceWhyProps,
+} from "./add-source-why.generated.tsx";
 import { liftedCode } from "./add-source-code.generated.ts";
 
 export type AddKind = "link" | "file" | "typed" | "pdf";
@@ -119,7 +135,11 @@ export function limitAddWhy(value: string) {
 
 export function liftedAddSourceValues(
   state: AddSourceValuesState,
-): LiftedAddSourceProps {
+): LiftedAddSourceProps &
+  LiftedAddSourceLinkProps &
+  LiftedAddSourceDesktopFileProps &
+  LiftedAddSourceWebFileProps &
+  LiftedAddSourceWhyProps {
   const art = state.typedKind === "article";
   const need = [
     ...(!state.source.title.trim() ? ["title"] : []),
@@ -148,7 +168,14 @@ export function liftedAddSourceValues(
     (field: "text" | "page" | "speaker" | "speakerTitle") =>
     (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       state.onQuoteField(field, event.target.value);
-  return {
+  const values: Omit<
+    LiftedAddSourceProps,
+    "linkPanel" | "desktopFilePanel" | "webFilePanel" | "whyPanel"
+  > &
+    LiftedAddSourceLinkProps &
+    LiftedAddSourceDesktopFileProps &
+    LiftedAddSourceWebFileProps &
+    LiftedAddSourceWhyProps = {
     addTitleId: `add-${state.id}`,
     addBoxStyle: code.addBoxStyle(
       { addKind: state.kind },
@@ -268,5 +295,13 @@ export function liftedAddSourceValues(
     addGoStyle: ok ? code.GOLD : code.OFF,
     addMoreStyle: ok ? MORE : code.OFF,
     addGoLabel: file ? "Add file" : typed ? "Save" : "Add source",
+    whyHelp: null,
+  };
+  return {
+    ...values,
+    linkPanel: createElement(LiftedAddSourceLink, values),
+    desktopFilePanel: createElement(LiftedAddSourceDesktopFile, values),
+    webFilePanel: createElement(LiftedAddSourceWebFile, values),
+    whyPanel: createElement(LiftedAddSourceWhy, values),
   };
 }
