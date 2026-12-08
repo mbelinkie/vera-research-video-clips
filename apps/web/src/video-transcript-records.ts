@@ -1,0 +1,79 @@
+/**
+ * What the video source view's transcript column reads (RS-DF-13d, #256): the
+ * project's published English transcript for the video, and the project's
+ * keywords. Both are existing reads; a 404 means no transcript is published.
+ */
+import { useCallback } from "react";
+
+import {
+  ProjectKeywordCatalogSchema,
+  PublishedEnglishTranscriptSchema,
+} from "@research-video/contracts";
+
+import { useResearchRead } from "./research-catalog.tsx";
+import {
+  projectPath,
+  readResearch,
+  ResearchRequestError,
+  type ResearchRequest,
+} from "./research-library-data.ts";
+import {
+  transcriptText,
+  type TranscriptLoad,
+} from "./lifted/video-transcript-values.ts";
+
+export function useVideoTranscript(
+  request: ResearchRequest,
+  projectId: string,
+  youtubeVideoId: string | undefined,
+  refresh: number,
+): { load: TranscriptLoad; keywords: readonly string[] } {
+  const loadTranscript = useCallback(
+    async (signal: AbortSignal): Promise<TranscriptLoad> => {
+      if (!youtubeVideoId) return { state: "unavailable" };
+      try {
+        const { transcript } = await readResearch(
+          request,
+          `${projectPath(projectId)}/transcripts/english/${encodeURIComponent(youtubeVideoId)}`,
+          PublishedEnglishTranscriptSchema,
+          { signal },
+        );
+        if (
+          transcript.track.videoId !== youtubeVideoId ||
+          transcript.track.kind !== "english"
+        )
+          throw new Error("The published transcript is for another video.");
+        return { state: "ready", text: transcriptText(transcript) };
+      } catch (error) {
+        if (error instanceof ResearchRequestError && error.status === 404)
+          return { state: "unavailable" };
+        throw error;
+      }
+    },
+    [projectId, request, youtubeVideoId],
+  );
+  const loadKeywords = useCallback(
+    async (signal: AbortSignal) =>
+      (
+        await readResearch(
+          request,
+          `${projectPath(projectId)}/keywords`,
+          ProjectKeywordCatalogSchema,
+          { signal },
+        )
+      ).keywords
+        .filter((keyword) => keyword.enabled)
+        .map((keyword) => keyword.label),
+    [projectId, request],
+  );
+  const enabled = Boolean(youtubeVideoId);
+  const transcript = useResearchRead(loadTranscript, enabled, refresh);
+  // Keywords only add chips and bold words; without them the text still shows.
+  const keywords = useResearchRead(loadKeywords, enabled, refresh).data ?? [];
+  const load: TranscriptLoad = transcript.data
+    ? transcript.data
+    : transcript.error
+      ? { state: "error", message: transcript.error }
+      : { state: "loading" };
+  return { load, keywords };
+}

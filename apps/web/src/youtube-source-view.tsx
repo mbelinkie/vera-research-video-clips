@@ -47,6 +47,15 @@ type YouTubeSourceViewProps = Readonly<{
   };
   /** Research's source actions, above the shared reason. */
   toolbar?: ReactNode;
+  /**
+   * Research's transcript column (RS-DF-13d), left of the rail. It plays from
+   * a time through the rail's transport. The records go below the body.
+   */
+  transcript?(playback: {
+    ph: number;
+    playing: boolean;
+    seek(ms: number): void;
+  }): ReactNode;
 }>;
 
 const uuidPattern =
@@ -107,6 +116,7 @@ export function YouTubeSourceView({
   durationMs,
   rail,
   toolbar,
+  transcript,
 }: YouTubeSourceViewProps) {
   const [details, setDetails] = useState<YouTubeSourceDetails>();
   const [videoId, setVideoId] = useState<string>();
@@ -117,6 +127,12 @@ export function YouTubeSourceView({
   );
   const [message, setMessage] = useState<string>();
   const playerRef = useRef<YouTubePlayerHandle>(null);
+  const seekRef = useRef<((ms: number) => boolean) | undefined>(undefined);
+  const [playhead, setPlayhead] = useState({ ph: 0, playing: false });
+  const onPlayhead = useCallback(
+    (ph: number, playing: boolean) => setPlayhead({ ph, playing }),
+    [],
+  );
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
 
@@ -194,6 +210,28 @@ export function YouTubeSourceView({
     }
   }, []);
 
+  const loaded = Boolean(details && videoId);
+  const reasonCard = details ? (
+    <section
+      className="queue-card youtube-source-record"
+      aria-label="Shared source reason"
+      data-testid="youtube-source-reason"
+    >
+      <h3>Shared source reason</h3>
+      {details.reason ? (
+        <>
+          <p>{details.reason.text}</p>
+          <p className="muted">
+            Last edited by {details.reason.updatedByName} ·{" "}
+            {new Date(details.reason.updatedAt).toLocaleString()}
+          </p>
+        </>
+      ) : (
+        <p className="muted">No shared reason has been saved.</p>
+      )}
+    </section>
+  ) : null;
+
   return (
     <section
       className={onDetails ? "video-source-view" : "loader"}
@@ -213,7 +251,7 @@ export function YouTubeSourceView({
       </div>
 
       {/* Research's source actions stay while the details load or fail. */}
-      {details && videoId ? null : toolbar}
+      {transcript || loaded ? null : toolbar}
       {state === "loading" ? (
         <p className="form-message" role="status">
           Loading source details…
@@ -226,61 +264,54 @@ export function YouTubeSourceView({
       ) : null}
       {details && videoId ? (
         <div className={onDetails ? "video-source-body" : "batch-grid"}>
-          <div className="batch-list">
-            {toolbar}
-            <section
-              className="queue-card youtube-source-record"
-              aria-label="Shared source reason"
-              data-testid="youtube-source-reason"
-            >
-              <h3>Shared source reason</h3>
-              {details.reason ? (
-                <>
-                  <p>{details.reason.text}</p>
-                  <p className="muted">
-                    Last edited by {details.reason.updatedByName} ·{" "}
-                    {new Date(details.reason.updatedAt).toLocaleString()}
-                  </p>
-                </>
-              ) : (
-                <p className="muted">No shared reason has been saved.</p>
-              )}
-            </section>
-            {/* In Research, the rail lists the moments (RS-DF-13c). */}
-            <section
-              className="queue-card youtube-source-record"
-              aria-label="Saved moments"
-              hidden={Boolean(onDetails)}
-            >
-              <h3>Saved moments</h3>
-              {details.moments.length ? (
-                <div className="batch-list">
-                  {details.moments.map((moment) => (
-                    <button
-                      type="button"
-                      className="source-moment"
-                      key={moment.id}
-                      data-testid="youtube-source-moment"
-                      data-moment-id={moment.id}
-                      data-timecode-ms={moment.timecodeMs}
-                      aria-label={`Seek to moment at ${formatMomentTime(moment.timecodeMs)}. ${moment.note ?? "No note"}. Saved by ${moment.authorName}`}
-                      onClick={() => seekMoment(moment.timecodeMs)}
-                    >
-                      <time dateTime={`PT${moment.timecodeMs / 1_000}S`}>
-                        {formatMomentTime(moment.timecodeMs)}
-                      </time>
-                      <span>
-                        {moment.note ?? "No note"}
-                        <small>Saved by {moment.authorName}</small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="muted">No saved moments yet.</p>
-              )}
-            </section>
-          </div>
+          {transcript ? (
+            transcript({
+              ...playhead,
+              seek: (ms) => {
+                // Waits for the player, as a moment does, if it is not ready.
+                if (!seekRef.current?.(ms)) seekMoment(ms);
+              },
+            })
+          ) : (
+            <div className="batch-list">
+              {toolbar}
+              {reasonCard}
+              {/* In Research, the rail lists the moments (RS-DF-13c). */}
+              <section
+                className="queue-card youtube-source-record"
+                aria-label="Saved moments"
+                hidden={Boolean(onDetails)}
+              >
+                <h3>Saved moments</h3>
+                {details.moments.length ? (
+                  <div className="batch-list">
+                    {details.moments.map((moment) => (
+                      <button
+                        type="button"
+                        className="source-moment"
+                        key={moment.id}
+                        data-testid="youtube-source-moment"
+                        data-moment-id={moment.id}
+                        data-timecode-ms={moment.timecodeMs}
+                        aria-label={`Seek to moment at ${formatMomentTime(moment.timecodeMs)}. ${moment.note ?? "No note"}. Saved by ${moment.authorName}`}
+                        onClick={() => seekMoment(moment.timecodeMs)}
+                      >
+                        <time dateTime={`PT${moment.timecodeMs / 1_000}S`}>
+                          {formatMomentTime(moment.timecodeMs)}
+                        </time>
+                        <span>
+                          {moment.note ?? "No note"}
+                          <small>Saved by {moment.authorName}</small>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted">No saved moments yet.</p>
+                )}
+              </section>
+            </div>
+          )}
           {onDetails ? (
             <VideoTransport
               videoId={videoId}
@@ -293,6 +324,8 @@ export function YouTubeSourceView({
               playerRef={playerRef}
               onReady={seekPendingMoment}
               onCue={seekMoment}
+              onPlayhead={onPlayhead}
+              seekRef={seekRef}
             />
           ) : (
             <div className="video-panel">
@@ -309,6 +342,14 @@ export function YouTubeSourceView({
               </div>
             </div>
           )}
+        </div>
+      ) : null}
+      {/* Research's records, below the transcript and rail: one stable place,
+          so a Comments draft survives the details loading. */}
+      {transcript ? (
+        <div className="batch-list video-source-records">
+          {toolbar}
+          {loaded ? reasonCard : null}
         </div>
       ) : null}
     </section>
