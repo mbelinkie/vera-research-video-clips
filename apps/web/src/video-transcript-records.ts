@@ -25,21 +25,21 @@ import {
 export function useVideoTranscript(
   request: ResearchRequest,
   projectId: string,
-  youtubeVideoId: string | undefined,
+  providerMediaId: string | undefined,
   refresh: number,
 ): { load: TranscriptLoad; keywords: readonly string[] } {
   const loadTranscript = useCallback(
     async (signal: AbortSignal): Promise<TranscriptLoad> => {
-      if (!youtubeVideoId) return { state: "unavailable" };
+      if (!providerMediaId) return { state: "unavailable" };
       try {
         const { transcript } = await readResearch(
           request,
-          `${projectPath(projectId)}/transcripts/english/${encodeURIComponent(youtubeVideoId)}`,
+          `${projectPath(projectId)}/transcripts/english/${encodeURIComponent(providerMediaId)}`,
           PublishedEnglishTranscriptSchema,
           { signal },
         );
         if (
-          transcript.track.videoId !== youtubeVideoId ||
+          transcript.track.videoId !== providerMediaId ||
           transcript.track.kind !== "english"
         )
           throw new Error("The published transcript is for another video.");
@@ -50,7 +50,7 @@ export function useVideoTranscript(
         throw error;
       }
     },
-    [projectId, request, youtubeVideoId],
+    [projectId, request, providerMediaId],
   );
   const loadKeywords = useCallback(
     async (signal: AbortSignal) =>
@@ -66,7 +66,7 @@ export function useVideoTranscript(
         .map((keyword) => keyword.label),
     [projectId, request],
   );
-  const enabled = Boolean(youtubeVideoId);
+  const enabled = Boolean(providerMediaId);
   const transcript = useResearchRead(loadTranscript, enabled, refresh);
   // Keywords only add chips and bold words; without them the text still shows.
   const keywords = useResearchRead(loadKeywords, enabled, refresh).data ?? [];
