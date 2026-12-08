@@ -602,9 +602,8 @@ for (const surface of ["Library", "workspace"] as const) {
             .getByRole("button", { name: "Library" })
             .click();
           await page
-            .getByRole("listitem")
+            .getByRole("option")
             .filter({ hasText: "Ambient audio" })
-            .getByRole("button", { name: "View audio" })
             .click();
         } else {
           await page
@@ -783,7 +782,8 @@ test("plays a shared local video preview and logs a cue-backed clip in Library",
   await expect(
     page
       .getByRole("region", { name: "Research library" })
-      .getByText("Local angle", { exact: true }),
+      // The r14 row shows a clip's words; its title is in the detail.
+      .getByRole("option", { name: /\u201CLocal footage\u201D/u }),
   ).toBeVisible();
 });
 
@@ -972,9 +972,8 @@ test("shows a missing local original beside a saved clip in Library and relinks 
     .getByRole("button", { name: "Library" })
     .click();
   await page
-    .getByRole("listitem")
+    .getByRole("option")
     .filter({ hasText: "Saved local range" })
-    .getByRole("button", { name: "View clip" })
     .click();
   const detail = page.getByRole("complementary", {
     name: "Library item detail",
@@ -1071,9 +1070,8 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .getByRole("button", { name: "Library" })
     .click();
   await page
-    .getByRole("listitem")
+    .getByRole("option")
     .filter({ hasText: "Saved local range" })
-    .getByRole("button", { name: "View clip" })
     .click();
   const detail = page.getByRole("complementary", {
     name: "Library item detail",
@@ -1173,9 +1171,8 @@ test("retries the original once when the recheck confirms it is available at the
     .getByRole("button", { name: "Library" })
     .click();
   await page
-    .getByRole("listitem")
+    .getByRole("option")
     .filter({ hasText: "Saved local range" })
-    .getByRole("button", { name: "View clip" })
     .click();
   const detail = page.getByRole("complementary", {
     name: "Library item detail",
@@ -1283,9 +1280,8 @@ test("keeps the shared preview playing after two failed original loads at the sa
     .getByRole("button", { name: "Library" })
     .click();
   await page
-    .getByRole("listitem")
+    .getByRole("option")
     .filter({ hasText: "Saved local range" })
-    .getByRole("button", { name: "View clip" })
     .click();
   const detail = page.getByRole("complementary", {
     name: "Library item detail",
@@ -1377,9 +1373,8 @@ test("shows a missing local image original in saved still detail and relinks it"
     .getByRole("button", { name: "Library" })
     .click();
   await page
-    .getByRole("listitem")
+    .getByRole("option")
     .filter({ hasText: "A retained still" })
-    .getByRole("button", { name: "View still" })
     .click();
   const detail = page.getByRole("complementary", {
     name: "Library item detail",
@@ -1565,9 +1560,9 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   const library = page.getByRole("region", { name: "Research library" });
   await expect(library.getByText("A clip excerpt")).toBeVisible();
   await expect(library.getByText("Ambient audio")).toBeVisible();
-  await expect(library.getByText("Fixture photographer")).toBeVisible();
+  await expect(library.getByText("A retained still")).toBeVisible();
   await library.getByLabel("Item kind").selectOption("quote");
-  await library.getByRole("button", { name: "View quote" }).click();
+  await library.getByRole("listbox").getByRole("option").first().click();
   await expect(
     library.getByRole("heading", { name: "Quote details" }),
   ).toBeFocused();
@@ -1934,3 +1929,60 @@ for (const edit of ["numeric", "player"] as const) {
     expect(sent[2]).not.toHaveProperty("content.text");
   });
 }
+
+test("moves through the r14 Library rows by keyboard and previews a still", async ({
+  page,
+}) => {
+  await research(page);
+  const picture = await readFile(
+    new URL(
+      "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+      import.meta.url,
+    ),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/stills/*/assets/thumbnail`,
+    (route) => route.fulfill({ contentType: "image/png", body: picture }),
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  const rows = page
+    .getByRole("listbox", { name: "Library items, 3 shown" })
+    .getByRole("option");
+  await expect(rows).toHaveCount(3);
+  const still = rows.filter({ hasText: "A retained still" });
+  // The still's thumbnail, then its larger preview on hover.
+  await expect(still.locator("img")).toHaveCount(1);
+  await still.hover();
+  await expect(still.locator("img")).toHaveCount(2);
+  await page.mouse.move(0, 0);
+  await expect(still.locator("img")).toHaveCount(1);
+
+  // One row is in the tab order; arrows, Home and End move it (r14 listKey).
+  await expect(rows.first()).toHaveAttribute("tabindex", "0");
+  await rows.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.nth(1)).toBeFocused();
+  await expect(rows.nth(1)).toHaveAttribute("tabindex", "0");
+  await expect(rows.first()).toHaveAttribute("tabindex", "-1");
+  await page.keyboard.press("End");
+  await expect(still).toBeFocused();
+  await expect(still.locator("img")).toHaveCount(2);
+  await page.keyboard.press("Home");
+  await expect(rows.first()).toBeFocused();
+  await expect(still.locator("img")).toHaveCount(1);
+
+  // Enter opens the detail; closing it returns to the row.
+  await page.keyboard.press("Enter");
+  await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+  const detail = page.getByRole("complementary", {
+    name: "Library item detail",
+  });
+  await expect(
+    detail.getByRole("heading", { name: "Clip details" }),
+  ).toBeFocused();
+  await detail.getByRole("button", { name: "Close details" }).click();
+  await expect(rows.first()).toBeFocused();
+});

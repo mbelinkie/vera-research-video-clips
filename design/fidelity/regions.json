@@ -205,6 +205,32 @@
           ]
         }
       ]
+    },
+    {
+      "id": "research.library.row",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]",
+        "setup": [
+          {
+            "action": "click",
+            "design": {
+              "selector": "button[data-f=\"tab-library\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "library",
+        "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+      }
     }
   ]
 }

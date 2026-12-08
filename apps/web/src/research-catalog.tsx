@@ -3,6 +3,8 @@ import {
   useEffect,
   useRef,
   useState,
+  type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { z } from "zod";
@@ -25,6 +27,8 @@ import { AudioPlayer, audioRoles } from "./audio-player.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
+import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
+import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
 import { LiftedSourcesList } from "./lifted/sources-list.generated.tsx";
 import {
   hideNote,
@@ -175,8 +179,11 @@ export function ResearchCatalog({
   localAudio,
   canWrite = false,
   canHide = false,
+  userId,
 }: CatalogProps & {
   tab: "sources" | "library";
+  /** The signed-in member, whom Library rows call "you". */
+  userId?: string | undefined;
   canWrite?: boolean;
   /** Hiding is the Owner's or a Producer's call (stored as "administrator"). */
   canHide?: boolean;
@@ -192,7 +199,9 @@ export function ResearchCatalog({
   const [retry, setRetry] = useState(0);
   const [selectedItemId, setSelectedItemId] = useState("");
   const detailRef = useRef<HTMLHeadingElement>(null);
-  const openedItem = useRef<HTMLButtonElement>(null);
+  const openedItem = useRef<HTMLElement>(null);
+  const [focusId, setFocusId] = useState("");
+  const [peekId, setPeekId] = useState("");
   const selectedId = useRef("");
   const seen = useRef<{
     scope: string;
@@ -303,8 +312,12 @@ export function ResearchCatalog({
     [projectId, request],
   );
   const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
-  const members =
-    useResearchRead(loadMembers, active && !sources, refresh).data ?? [];
+  const memberList = useResearchRead(
+    loadMembers,
+    active && !sources,
+    refresh,
+  ).data;
+  const members = memberList ?? [];
   // What each source has logged ("1 quote"), and how many sources are hidden.
   const loadLogged = useCallback(
     (signal: AbortSignal) => listAllItems(request, projectId, signal),
@@ -405,6 +418,47 @@ export function ResearchCatalog({
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
   const selectedItem = itemRows?.find((item) => item.id === selectedItemId);
+  const rowTabStop = itemRows?.some((item) => item.id === focusId)
+    ? focusId
+    : itemRows?.[0]?.id;
+
+  // The design's list keys (r14 listKey): arrows, Home and End move, Enter opens.
+  function listKey(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    const keys = ["ArrowDown", "ArrowUp", "Home", "End", "Enter"];
+    if (!keys.includes(event.key) || target.getAttribute("role") !== "option")
+      return;
+    event.preventDefault();
+    if (event.key === "Enter") return target.click();
+    const options = [
+      ...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'),
+    ];
+    const last = options.length - 1;
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? last
+          : Math.max(
+              0,
+              Math.min(
+                last,
+                options.indexOf(target) + (event.key === "ArrowDown" ? 1 : -1),
+              ),
+            );
+    const id = itemRows?.[next]?.id;
+    if (id) setFocusId(id);
+    options[next]?.focus();
+  }
+  function memberName(id: string) {
+    if (id === userId) return "you";
+    // Until the member list has loaded (or when it cannot), name nobody.
+    if (!memberList) return "";
+    return (
+      memberList.find(({ user }) => user.id === id)?.user.displayName ??
+      "Former member"
+    );
+  }
 
   return (
     <section
@@ -579,24 +633,35 @@ export function ResearchCatalog({
         </div>
       )}
       {itemRows && (
-        <div className={selectedItem ? "research-library-split" : undefined}>
-          <ul className="research-rows">
-            {itemRows.map((item) => (
-              <li key={item.id} className="research-item">
-                <ItemSummary request={request} item={item} />
-                <button
-                  type="button"
-                  aria-expanded={item.id === selectedItemId}
-                  onClick={(event) => {
-                    openedItem.current = event.currentTarget;
-                    setSelectedItemId(item.id);
-                  }}
-                >
-                  View {itemKinds[item.kind].toLowerCase()}
-                </button>
-              </li>
+        <div
+          className={`research-library-body${selectedItem ? " research-library-split" : ""}`}
+        >
+          <div
+            role="listbox"
+            aria-label={`Library items, ${itemRows.length} shown`}
+            className="research-library-list"
+            onKeyDown={listKey}
+          >
+            {itemRows.map((item, index) => (
+              <LibraryRow
+                key={item.id}
+                request={request}
+                item={item}
+                loggedBy={memberName(item.createdBy)}
+                open={item.id === selectedItemId}
+                focusable={item.id === rowTabStop}
+                peek={item.id === peekId}
+                low={index >= itemRows.length - 2 && index > 1}
+                onOpen={(event) => {
+                  openedItem.current = event.currentTarget;
+                  setFocusId(item.id);
+                  setPeekId("");
+                  setSelectedItemId(item.id);
+                }}
+                onPeek={(on) => setPeekId(on ? item.id : "")}
+              />
             ))}
-          </ul>
+          </div>
           {selectedItem && (
             <aside className="research-detail" aria-label="Library item detail">
               <div className="section-heading">
@@ -900,17 +965,58 @@ function AudioItemPlayer({
   );
 }
 
-export function ResearchImage({
+/** A Library row: the lifted r14 row, filled from the item and its source. */
+function LibraryRow({
   request,
-  path,
-  alt,
+  item,
+  ...options
 }: {
   request: ResearchRequest;
-  path: string;
-  alt: string;
+  item: LibraryItem;
+  loggedBy: string;
+  open: boolean;
+  focusable: boolean;
+  peek: boolean;
+  low: boolean;
+  onOpen: (event: MouseEvent<HTMLElement>) => void;
+  onPeek: (on: boolean) => void;
 }) {
+  const { projectId, sourceId } = item;
+  const loadSource = useCallback(
+    (signal: AbortSignal) =>
+      getResearchSource(request, projectId, sourceId, signal),
+    [projectId, request, sourceId],
+  );
+  const { data: source } = useResearchRead(loadSource);
+  const localPicture =
+    registeredFile(source) &&
+    (item.kind === "still"
+      ? source?.kind === "image"
+      : item.kind === "clip" && source?.kind === "local_video");
+  const picturePath = !source
+    ? undefined
+    : localPicture
+      ? `${localFilePath(projectId, sourceId)}/thumbnail`
+      : item.kind === "still"
+        ? `${projectPath(projectId)}/stills/${item.id}/assets/thumbnail`
+        : undefined;
+  const picture = useResearchImage(request, picturePath);
+  return (
+    <LiftedLibraryRow
+      r={liftedLibraryRowValues(item, {
+        ...options,
+        sourceTitle: source ? sourceTitle(source) : "",
+        picture: picture?.path === picturePath ? picture?.url : undefined,
+      })}
+    />
+  );
+}
+
+/** A Research picture as an object URL, fetched with the member's access. */
+function useResearchImage(request: ResearchRequest, path: string | undefined) {
   const [image, setImage] = useState<{ path: string; url?: string }>();
   useEffect(() => {
+    if (!path) return;
     const controller = new AbortController();
     let url: string | undefined;
     void request(path, { signal: controller.signal, cache: "no-store" })
@@ -935,7 +1041,19 @@ export function ResearchImage({
       if (url) URL.revokeObjectURL(url);
     };
   }, [path, request]);
+  return image;
+}
 
+export function ResearchImage({
+  request,
+  path,
+  alt,
+}: {
+  request: ResearchRequest;
+  path: string;
+  alt: string;
+}) {
+  const image = useResearchImage(request, path);
   if (image?.path !== path) return <span role="status">Loading picture…</span>;
   return image.url ? (
     <img src={image.url} alt={alt} />

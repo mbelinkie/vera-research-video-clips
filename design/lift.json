@@ -88,6 +88,36 @@
           "expression": "showH"
         }
       ]
+    },
+    {
+      "id": "library-row",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div role=\"option\" data-row=\"{{ r.id }}\"",
+      "component": "LiftedLibraryRow",
+      "props": { "r": "LiftedLibraryRowValues" },
+      "types": { "./library-row-values.ts": ["LiftedLibraryRowValues"] },
+      "code": [
+        { "name": "ACC", "start": "const ACC = " },
+        { "name": "KNAME", "start": "const KNAME = " },
+        { "name": "famOf", "start": "const famOf = " },
+        { "name": "thumb", "start": "function thumb(" },
+        {
+          "name": "textStyle",
+          "start": "textStyle: \"font:\" + (it.k",
+          "expression": "it"
+        },
+        {
+          "name": "peekStyle",
+          "start": "peekStyle: \"position:absolute;left:102px;",
+          "expression": "low"
+        },
+        {
+          "name": "rowStyle",
+          "start": "style: \"position:relative;display:grid;grid-template-columns:76px",
+          "expression": "isOpen"
+        }
+      ]
     }
   ]
 }

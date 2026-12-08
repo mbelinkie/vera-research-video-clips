@@ -2805,6 +2805,7 @@ function App() {
           <ResearchProject
             key={JSON.stringify([projectId, authorization, user?.id])}
             project={activeProject}
+            userId={user?.id}
             auth={{ authorization }}
             browserSession={false}
             localImport

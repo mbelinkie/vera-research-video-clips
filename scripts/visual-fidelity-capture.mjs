@@ -646,7 +646,11 @@ export const APP_STATE_OPENERS = {
       .click();
     const library = page.getByRole("region", { name: "Research library" });
     await library.waitFor(APP_WAIT);
-    await library.locator(".research-rows li").first().waitFor(APP_WAIT);
+    await library
+      .getByRole("listbox")
+      .getByRole("option")
+      .first()
+      .waitFor(APP_WAIT);
   },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
   "source-video": async (page, app) => {
