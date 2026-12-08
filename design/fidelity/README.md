@@ -94,14 +94,19 @@ Regions are lifted, not retyped. `npm run design:lift` turns each region in
 `<id>-code.generated.ts` for copied value code); `npm test` fails when one is
 stale or hand edited. Lifted today: the Sources row (`sources-row`), the
 whole r14 app frame (`research-app`, with the Sources rows as a slot),
-Capture Frame r13 (`capture-frame`) and the Library row (`library-row`).
+Capture Frame r13 (`capture-frame`), the video source head and player and
+transport (`video-source-head`, `video-transport`) and the Library row
+(`library-row`).
 
 A region names its `design` and locked `file`, the unique `start` text of its
 first tag (`<x-dc>` for a whole file) and its `component`. Optional:
 `props` / `types` (hand-written types for some values), `slots` (a subtree
 replaced by a ReactNode prop, by its start text), `imports` (prop name for a
-`<dc-import>`, default the PascalCase name) and `code` / `codeParameters`
-(design code copied verbatim). Every other value is a prop typed from how the
+`<dc-import>`, default the PascalCase name), `fills` (unique literal markup
+lifted as the same markup with a `{{ fill }}`, for a value the design
+hard-codes, such as its video's length) and `code` / `codeParameters`
+(design code copied verbatim). A region may start at an `<sc-if>`; its
+blocks render as one fragment. Every other value is a prop typed from how the
 template reads it. A text fill renders the design's `sc-interp` span, or the
 React node the app passes in. An imported component renders the design's
 host `<div>` and the component the app passes in, usually one that fills

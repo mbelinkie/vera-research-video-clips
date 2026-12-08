@@ -15,12 +15,26 @@
         "sWide": "boolean",
         "sNarrow": "boolean"
       },
-      "types": { "./sources-row-values.ts": ["LiftedSourceRowValues"] },
+      "types": {
+        "./sources-row-values.ts": ["LiftedSourceRowValues"]
+      },
       "code": [
-        { "name": "ACC", "start": "const ACC = " },
-        { "name": "thumb", "start": "function thumb(" },
-        { "name": "sKey", "start": "const sKey = " },
-        { "name": "stStyle", "start": "const stStyle = " },
+        {
+          "name": "ACC",
+          "start": "const ACC = "
+        },
+        {
+          "name": "thumb",
+          "start": "function thumb("
+        },
+        {
+          "name": "sKey",
+          "start": "const sKey = "
+        },
+        {
+          "name": "stStyle",
+          "start": "const stStyle = "
+        },
         {
           "name": "rowStyle",
           "start": "style: \"display:grid;grid-template-columns:",
@@ -35,7 +49,9 @@
       "file": "Research App r14.dc.html",
       "start": "<x-dc>",
       "component": "LiftedResearchApp",
-      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" }
+      "slots": {
+        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\""
+      }
     },
     {
       "id": "capture-frame",
@@ -69,14 +85,65 @@
       ]
     },
     {
+      "id": "video-transport",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div data-keep=\"1\" data-f=\"playerblock\"",
+      "component": "LiftedVideoTransport",
+      "fills": {
+        "aria-valuemax=\"862\"": "aria-valuemax=\"{{ phMax }}\"",
+        "<span style=\"color:#8b929e\"> / 14:22</span>": "<span style=\"color:#8b929e\">{{ totalLabel }}</span>"
+      },
+      "code": [
+        {
+          "name": "fmt",
+          "start": "const fmt = (t) =>"
+        },
+        {
+          "name": "pct",
+          "start": "const pct = (t) =>"
+        },
+        {
+          "name": "markStyle",
+          "start": "const markStyle = (on) =>"
+        },
+        {
+          "name": "playerStyle",
+          "start": "playerStyle: \"position:relative;aspect-ratio",
+          "expression": "_"
+        },
+        {
+          "name": "scrubPlayed",
+          "start": "scrubPlayed: \"position:absolute",
+          "expression": "s"
+        },
+        {
+          "name": "scrubKnob",
+          "start": "scrubKnob: \"position:absolute",
+          "expression": "s"
+        },
+        {
+          "name": "volStyle",
+          "start": "volStyle: \"width:",
+          "expression": "cmp"
+        }
+      ],
+      "codeParameters": ["cmp", "big", "DUR"]
+    },
+    {
       "id": "sources-list",
       "design": "research-r14",
       "file": "Research App r14.dc.html",
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
       "component": "LiftedSourcesList",
-      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" },
+      "slots": {
+        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\""
+      },
       "code": [
-        { "name": "sKey", "start": "const sKey = " },
+        {
+          "name": "sKey",
+          "start": "const sKey = "
+        },
         {
           "name": "sHeadStyle",
           "start": "sHeadStyle: \"display:grid",
@@ -95,13 +162,29 @@
       "file": "Research App r14.dc.html",
       "start": "<div role=\"option\" data-row=\"{{ r.id }}\"",
       "component": "LiftedLibraryRow",
-      "props": { "r": "LiftedLibraryRowValues" },
-      "types": { "./library-row-values.ts": ["LiftedLibraryRowValues"] },
+      "props": {
+        "r": "LiftedLibraryRowValues"
+      },
+      "types": {
+        "./library-row-values.ts": ["LiftedLibraryRowValues"]
+      },
       "code": [
-        { "name": "ACC", "start": "const ACC = " },
-        { "name": "KNAME", "start": "const KNAME = " },
-        { "name": "famOf", "start": "const famOf = " },
-        { "name": "thumb", "start": "function thumb(" },
+        {
+          "name": "ACC",
+          "start": "const ACC = "
+        },
+        {
+          "name": "KNAME",
+          "start": "const KNAME = "
+        },
+        {
+          "name": "famOf",
+          "start": "const famOf = "
+        },
+        {
+          "name": "thumb",
+          "start": "function thumb("
+        },
         {
           "name": "textStyle",
           "start": "textStyle: \"font:\" + (it.k",
