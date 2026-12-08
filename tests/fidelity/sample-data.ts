@@ -424,3 +424,265 @@ export async function seedSampleProject(
   pinClock(null);
   return project;
 }
+
+/**
+ * The project's keywords, as the design's PROJECT_KW (Capture Frame r13 line
+ * 146), and the video's transcript (lines 165–186): its sentences, pauses and
+ * the word times its own formula gives. Both are added through the catalog's
+ * own paths: a reviewed keyword suggestion, and a published transcript bundle
+ * (staged upload, checksummed objects, transactional finalize). RS-DF-13d.
+ */
+export const SAMPLE_KEYWORDS = [
+  "Heat island",
+  "Canopy",
+  "Pavement",
+  "Bus shelter",
+  "Cooling centers",
+  "Public health",
+  "Council",
+  "Street trees",
+  "Adaptation",
+] as const;
+
+/** [sentence, pause after it in seconds]; a null sentence is 20 s of no speech. */
+export const SAMPLE_TRANSCRIPT: readonly (readonly [string | null, number])[] =
+  [
+    [
+      "We started this on the hottest week of the year, which in hindsight was the only honest way to do it.",
+      0.4,
+    ],
+    [
+      "The instruments were cheap and the method was boring: walk the same four blocks at the same three times of day, every day, and write the number down.",
+      1.1,
+    ],
+    [
+      "The first thing anyone notices is that the heat island effect is not evenly distributed inside a neighborhood.",
+      0.3,
+    ],
+    [
+      "It is a block-by-block phenomenon, and two streets over you get a different summer.",
+      2.4,
+    ],
+    [
+      "The adaptation money went to the roofs first because the math was simple to explain to a council.",
+      0.3,
+    ],
+    [
+      "Reflective coatings are cheap per square metre, and the shade argument only lands when you can show the same block twice, once at noon and once after dark.",
+      0.9,
+    ],
+    ["We measured it twice in the same afternoon.", 0.8],
+    [
+      "The block with the tree canopy ran eleven degrees cooler than the block without it, and that gap held until well after sunset.",
+      0.9,
+    ],
+    ["Public health data made the same point from the other direction.", 0.4],
+    [
+      "Emergency calls cluster in the evening, after the pavement has been storing energy all day.",
+      0.3,
+    ],
+    [
+      "The canopy gap shows up in those calls before it shows up in a plan.",
+      0.6,
+    ],
+    [null, 0.6],
+    ["So the recommendation ends up being unglamorous.", 0.5],
+    [
+      "Plant early, plant on the west side of the street, and keep the cooling centers open past midnight during an advisory.",
+      1.6,
+    ],
+    ["Nobody on the council argued with the temperatures.", 0.4],
+    [
+      "The argument was about who pays for the trees and who waters them for the first three summers.",
+      0.6,
+    ],
+    [
+      "Two of the blocks on the survey had already lost trees to the last drought.",
+      0.3,
+    ],
+    [
+      "The replacements were smaller and the canopy will take a decade to close again.",
+      0.4,
+    ],
+    [
+      "In the meantime the cooling centers carry the load, and they close at nine.",
+      0.3,
+    ],
+    ["That is the gap the recommendation is trying to close.", 0],
+  ];
+
+type Store = {
+  put(input: {
+    key: string;
+    bytes: Uint8Array;
+    contentType: string;
+    sha256: string;
+  }): Promise<{ versionId: string }>;
+};
+
+/** Add the keywords and publish the video's English transcript. */
+export async function seedSampleTranscript(
+  catalog: SharedProjectCatalog,
+  actor: Actor,
+  projectId: string,
+  store: Store,
+  sha256: (bytes: Uint8Array) => string,
+) {
+  let set = (await catalog.listProjectKeywords(actor, projectId))
+    .keywordSetVersion;
+  for (const label of SAMPLE_KEYWORDS) {
+    const suggested = await catalog.suggestProjectKeyword(actor, projectId, {
+      proposedLabel: label,
+      language: "en",
+      phrase: label,
+      idempotencyKey: `fidelity-keyword:${label}`,
+    });
+    if (suggested.resolution === "already_approved") continue;
+    set = (
+      await catalog.reviewProjectKeywordSuggestion(
+        actor,
+        projectId,
+        suggested.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: suggested.suggestion.version,
+          expectedKeywordSetVersion: set,
+          idempotencyKey: `fidelity-keyword-review:${label}`,
+        },
+      )
+    ).keywordSetVersion;
+  }
+
+  const roofs = SAMPLE_SOURCES.find(({ key }) => key === "reflective-roofs")!;
+  const youtubeVideoId = roofs.sourceIdentity!.providerMediaId;
+  const video = await catalog.addVideo(actor, projectId, {
+    youtubeVideoId,
+    canonicalUrl: roofs.sourceIdentity!.canonicalUrl,
+    title: roofs.bibliography.title!.value as string,
+    durationMs: 862_000,
+    sourceLanguage: "en",
+  });
+  // The design's word times (line 182): each word 0.16 s + 0.045 s a letter,
+  // 0.04 s apart, rounded to tenths; a pause after each sentence.
+  const trackId = "7a3c2e10-5b1d-4e8f-9c2a-0d13a0000001";
+  const segments: object[] = [];
+  const tokens: object[] = [];
+  let t = 14;
+  SAMPLE_TRANSCRIPT.forEach(([text, pause]) => {
+    if (!text) {
+      t += 20 + pause;
+      return;
+    }
+    const segmentId = `7a3c2e10-5b1d-4e8f-9c2a-0d13b${String(segments.length).padStart(7, "0")}`;
+    const first = tokens.length;
+    let startMs = 0;
+    let endMs = 0;
+    for (const word of text.split(/\s+/)) {
+      const d = 0.16 + 0.045 * word.length;
+      const s = Math.round(t * 10) * 100;
+      const e = Math.round((t + d) * 10) * 100;
+      if (tokens.length === first) startMs = s;
+      endMs = e;
+      tokens.push({
+        id: `7a3c2e10-5b1d-4e8f-9c2a-${String(tokens.length).padStart(12, "0")}`,
+        segmentId,
+        ordinal: tokens.length,
+        text: word,
+        startMs: s,
+        endMs: e,
+      });
+      t += d + 0.04;
+    }
+    segments.push({
+      id: segmentId,
+      trackId,
+      ordinal: segments.length,
+      startMs,
+      endMs,
+      text,
+    });
+    t += pause;
+  });
+  const transcript = {
+    track: {
+      id: trackId,
+      videoId: youtubeVideoId,
+      language: "en",
+      kind: "english",
+      source: "youtube-manual",
+      provider: "fidelity-sample",
+      timingPrecision: "word",
+      schemaVersion: 1,
+      contentSha256: "0".repeat(64),
+      version: 1,
+    },
+    segments,
+    tokens,
+  };
+  const grant = await catalog.createTranscriptUpload(actor, {
+    projectId,
+    catalogVideoId: video.id,
+    lineageId: "7a3c2e10-5b1d-4e8f-9c2a-0d13a0000002",
+    version: 1,
+    artifactTypes: ["english-normalized", "english-srt"],
+  });
+  const upload = async <
+    T extends "english-normalized" | "english-srt" | "manifest",
+  >(
+    type: T,
+    text: string,
+  ) => {
+    const target = grant.targets.find((item) => item.type === type)!;
+    const bytes = new TextEncoder().encode(text);
+    const hash = sha256(bytes);
+    const stored = await store.put({
+      key: target.objectKey,
+      bytes,
+      contentType:
+        type === "english-srt" ? "application/x-subrip" : "application/json",
+      sha256: hash,
+    });
+    return {
+      type,
+      objectKey: target.objectKey,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.length,
+      sha256: hash,
+    };
+  };
+  const normalized = await upload(
+    "english-normalized",
+    JSON.stringify(transcript),
+  );
+  const srt = await upload(
+    "english-srt",
+    "1\n00:00:14,000 --> 00:00:20,000\nWe started this\n",
+  );
+  const transcriptId = "7a3c2e10-5b1d-4e8f-9c2a-0d13a0000003";
+  const manifest = await upload(
+    "manifest",
+    JSON.stringify({
+      schemaVersion: 1,
+      id: transcriptId,
+      projectId,
+      catalogVideoId: video.id,
+      videoId: youtubeVideoId,
+      lineageId: grant.lineageId,
+      version: 1,
+      sourceLanguage: "en",
+      targetLanguage: "en",
+      timingPrecision: "word",
+      provider: "fidelity-sample",
+      normalizationSchemaVersion: 1,
+      jobId: grant.jobId,
+      createdBy: actor.userId,
+      createdAt: "2026-08-21T14:30:00.000Z",
+      artifacts: [normalized, srt],
+    }),
+  );
+  await catalog.finalizeTranscript(actor, {
+    uploadId: grant.uploadId,
+    idempotencyKey: `fidelity:${transcriptId}`,
+    manifest,
+  });
+}
