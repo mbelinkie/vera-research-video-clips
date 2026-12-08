@@ -64,6 +64,11 @@ describe("Library row values", () => {
     expect(row.style).toContain("inset 3px 0 0 #c49b50");
   });
 
+  it("leaves the logger out until the member list names them", () => {
+    const row = liftedLibraryRowValues(quote, { ...options, loggedBy: "" });
+    expect(row.meta).toBe("13 Nov");
+  });
+
   it("writes each kind's main line", () => {
     const timed = { ...base, content: { startMs: 62_000, endMs: 64_000 } };
     expect(

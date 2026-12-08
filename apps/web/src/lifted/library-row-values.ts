@@ -128,7 +128,9 @@ export function liftedLibraryRowValues(
     isHid: false,
     used: false,
     usedLabel: "",
-    meta: [options.loggedBy, addedDay(item.createdAt)].join(" · "),
+    meta: [options.loggedBy, addedDay(item.createdAt)]
+      .filter(Boolean)
+      .join(" · "),
     hasCm: false,
     cmLabel: "",
     unread: false,

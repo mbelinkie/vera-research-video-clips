@@ -312,8 +312,12 @@ export function ResearchCatalog({
     [projectId, request],
   );
   const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
-  const members =
-    useResearchRead(loadMembers, active && !sources, refresh).data ?? [];
+  const memberList = useResearchRead(
+    loadMembers,
+    active && !sources,
+    refresh,
+  ).data;
+  const members = memberList ?? [];
   // What each source has logged ("1 quote"), and how many sources are hidden.
   const loadLogged = useCallback(
     (signal: AbortSignal) => listAllItems(request, projectId, signal),
@@ -448,8 +452,10 @@ export function ResearchCatalog({
   }
   function memberName(id: string) {
     if (id === userId) return "you";
+    // Until the member list has loaded (or when it cannot), name nobody.
+    if (!memberList) return "";
     return (
-      members.find(({ user }) => user.id === id)?.user.displayName ??
+      memberList.find(({ user }) => user.id === id)?.user.displayName ??
       "Former member"
     );
   }
