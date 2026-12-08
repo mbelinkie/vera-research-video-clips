@@ -3714,9 +3714,8 @@ h1 {
   font-family: Inter, system-ui, sans-serif;
 }
 
-/* The head and rail are the design's: the old frame's control styles must not
-   reach them. */
-.video-source-frame :is(button, textarea, input) {
+/* The head is the design's: the old frame's control styles must not reach it. */
+.video-source-frame :is(button, textarea) {
   all: revert;
 }
 
@@ -3741,6 +3740,17 @@ h1 {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* What the lifted blocks inherit, as from the design's frame. */
+  font-size: 16px;
+  font-weight: 400;
+  line-height: normal;
+}
+
+/* The lifted player and transport are the design's own markup: none of the
+   app's element styles (box sizing, labels, controls) reach them. */
+.video-rail :is([data-f="playerblock"], [data-f="transport"]),
+.video-rail :is([data-f="playerblock"], [data-f="transport"]) * {
+  all: revert;
 }
 
 /* The real player covers the design's player box once it has loaded; until
