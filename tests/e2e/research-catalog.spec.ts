@@ -2430,6 +2430,23 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     await expect(junClip).toContainText("▶");
     await expect(junClip).toBeFocused();
 
+    // Switching clips mid-play starts the new clip at its own In, even when
+    // that is past the playing clip's Out.
+    await junClip.click();
+    await expect(
+      rail.getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
+    await cards.nth(2).click();
+    await expect(scrub).toHaveAttribute("aria-valuetext", "1:46.7 of 10:00");
+    expect((await seekCalls()).at(-1)).toBe(106.65);
+    await expect(
+      rail.getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
+    await cards.nth(2).click();
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+
     // By keyboard: Enter plays a clip, and Enter again stops it.
     const mine = cards.nth(2);
     await mine.focus();
@@ -2479,6 +2496,23 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     // The design shows no Moments block on a video with none.
     await expect(list.locator('[data-f="moments"]')).toHaveCount(0);
   });
+});
+
+test("keeps Comments and Open transcript when the video's details cannot load (RS-DF-13c)", async ({
+  page,
+}) => {
+  await research(page);
+  await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page
+    .getByRole("button", { name: "A fixture video", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByRole("alert")).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: /^Comments/ }),
+  ).toBeVisible();
 });
 
 test("keeps the design's player placeholder when the YouTube player cannot load (RS-DF-13b)", async ({

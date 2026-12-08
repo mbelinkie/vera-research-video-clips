@@ -210,6 +210,9 @@ export function VideoTransport({
     },
     {
       playClip: (clip, tag) => {
+        // End the playing range first: the seek reports the new In at once,
+        // which may lie past the old Out.
+        setRange(undefined);
         const player = playerRef.current;
         if (!player?.seekTo(clip.startMs) || !player.play()) {
           say("The YouTube player is unavailable.");

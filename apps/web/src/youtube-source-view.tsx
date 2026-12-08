@@ -212,6 +212,8 @@ export function YouTubeSourceView({
         )}
       </div>
 
+      {/* Research's source actions stay while the details load or fail. */}
+      {details && videoId ? null : toolbar}
       {state === "loading" ? (
         <p className="form-message" role="status">
           Loading source details…
