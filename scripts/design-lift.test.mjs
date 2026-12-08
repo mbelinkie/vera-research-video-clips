@@ -116,6 +116,41 @@ test("a configured slot replaces its subtree with a ReactNode prop", () => {
   assert.deepEqual(props, [["items", "ReactNode"]]);
 });
 
+test("a configured fill replaces a value the design hard-codes", () => {
+  const html =
+    '<x-dc><div aria-valuemax="862"><span> / 14:22</span></div><i> / 14:22</i></x-dc>';
+  const { jsx, props } = lift(html, {
+    fills: {
+      'aria-valuemax="862"': 'aria-valuemax="{{ max }}"',
+      "<span> / 14:22</span>": "<span>{{ total }}</span>",
+    },
+  });
+  assert.match(jsx, /aria-valuemax=\{max\}/);
+  assert.match(
+    jsx,
+    /<span>\{fill\(total\)\}<\/span><\/div><i>\{" \/ 14:22"\}<\/i>/,
+  );
+  assert.deepEqual(props, [
+    ["total", "ReactNode"],
+    ["max", 'ComponentProps<"div">["aria-valuemax"]'],
+  ]);
+  assert.throws(
+    () => lift(html, { fills: { " / 14:22": "{{ total }}" } }),
+    /not unique/,
+  );
+});
+
+test("a region may start at an <sc-if> holding several blocks", () => {
+  const { jsx } = liftRegion(
+    '<sc-if value="{{ on }}"><p>a</p><p>b</p></sc-if>',
+    {
+      id: "t",
+      start: "<sc-if",
+    },
+  );
+  assert.equal(jsx, '<>{on ? (<><p>{"a"}</p><p>{"b"}</p></>) : null}</>');
+});
+
 test("unknown constructs and computed fills are refused", () => {
   assert.throws(() => lift("<x-dc><sc-else></sc-else></x-dc>"), /not liftable/);
   assert.throws(
