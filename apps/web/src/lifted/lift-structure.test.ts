@@ -17,11 +17,15 @@ import {
   sampleValues,
 } from "../../../../scripts/design-lift/structure.mjs";
 import { liftConfig, ROOT } from "../../../../scripts/design-lift.mjs";
+import { LiftedAddSource } from "./add-source.generated.tsx";
 import { LiftedCaptureFrame } from "./capture-frame.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
   "research-app": LiftedResearchApp as unknown as ComponentType<
+    Record<string, unknown>
+  >,
+  "add-source": LiftedAddSource as unknown as ComponentType<
     Record<string, unknown>
   >,
   "capture-frame": LiftedCaptureFrame as unknown as ComponentType<
