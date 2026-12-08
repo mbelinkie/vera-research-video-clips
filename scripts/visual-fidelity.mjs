@@ -507,13 +507,21 @@ export function validateRegionMap(map, references) {
       region.design && typeof region.design === "object",
       `${label}: needs a design side`,
     );
-    invariant(
-      region.design.selector === null ||
-        typeof region.design.selector === "string",
-      `${label}: design selector must be a string, or null for the window`,
-    );
-    for (const step of region.design.setup ?? [])
-      validateStep(`${label} design setup`, step);
+    // Selector and setup may be given per viewport, as in the state book, for
+    // a design that shows each width in its own frame (the r14 review page).
+    for (const viewport of region.viewports) {
+      const { design } = regionAt(region, viewport);
+      invariant(
+        design.selector === null || typeof design.selector === "string",
+        `${label}: design selector must be a string, or null for the window`,
+      );
+      invariant(
+        Array.isArray(design.setup ?? []),
+        `${label} ${viewport}: design setup must be a list`,
+      );
+      for (const step of design.setup ?? [])
+        validateStep(`${label} design setup`, step);
+    }
     if (region.app !== null) {
       invariant(
         region.app && APP_STATES.has(region.app.state),
@@ -677,6 +685,16 @@ function perViewport(value, viewport) {
   if (value && typeof value === "object" && !Array.isArray(value))
     return value[viewport];
   return value;
+}
+
+/** A region's design side at one viewport (selector and setup resolved). */
+export function regionAt(region, viewport) {
+  const design = {
+    ...region.design,
+    selector: perViewport(region.design.selector, viewport),
+    setup: perViewport(region.design.setup, viewport),
+  };
+  return { ...region, design };
 }
 
 /**

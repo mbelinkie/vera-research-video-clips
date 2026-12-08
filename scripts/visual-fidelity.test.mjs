@@ -17,6 +17,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   parseHandoffHashes,
+  regionAt,
   stateBookRegions,
   validateExceptions,
   validateRegionMap,
@@ -214,7 +215,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
     regions.regions
       .filter((region) => region.status === "locked")
       .map((region) => region.id),
-    ["research.sources.row"],
+    ["research.sources.row", "research.source.video.head"],
   );
   for (const region of regions.regions)
     if (region.kind === "overview") assert.equal(region.status, "pending");
@@ -247,6 +248,36 @@ test("region map enforces scope of authority and never locks an overview", () =>
   assert.throws(
     () => validateRegionMap(lockedNoApp, references),
     /must have an app side/,
+  );
+});
+
+test("a region may take its design selector and setup per viewport", () => {
+  const { references, regions } = inputs;
+  const head = regions.regions.find(
+    (region) => region.id === "research.source.video.head",
+  );
+  const narrow = regionAt(head, "1024x768").design;
+  assert.equal(narrow.selector, '#F1024 div:has(> [data-f="srctitle"])');
+  assert.equal(narrow.setup[0].target.selector.startsWith("#F1024 "), true);
+  assert.equal(
+    regionAt(head, "1280x800").design.selector.startsWith("#F1280 "),
+    true,
+  );
+  // A region given once for every viewport resolves unchanged.
+  const row = regions.regions.find(
+    (region) => region.id === "research.sources.row",
+  );
+  assert.deepEqual(regionAt(row, "1024x768").design, {
+    ...row.design,
+    setup: row.design.setup,
+  });
+
+  const missing = clone(regions);
+  delete missing.regions.find((region) => region.id === head.id).design
+    .selector["1024x768"];
+  assert.throws(
+    () => validateRegionMap(missing, references),
+    /design selector must be a string/,
   );
 });
 
