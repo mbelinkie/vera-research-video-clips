@@ -23,6 +23,8 @@ type YouTubeSourceViewProps = Readonly<{
   onAuthUnavailable?: () => void;
   onClose(): void;
   nested?: boolean;
+  /** Called with the loaded details, or undefined while there are none. */
+  onDetails?(details: YouTubeSourceDetails | undefined): void;
 }>;
 
 const uuidPattern =
@@ -79,6 +81,7 @@ export function YouTubeSourceView({
   onAuthUnavailable,
   onClose,
   nested = false,
+  onDetails,
 }: YouTubeSourceViewProps) {
   const [details, setDetails] = useState<YouTubeSourceDetails>();
   const [videoId, setVideoId] = useState<string>();
@@ -89,6 +92,8 @@ export function YouTubeSourceView({
   );
   const [message, setMessage] = useState<string>();
   const playerRef = useRef<YouTubePlayerHandle>(null);
+
+  useEffect(() => onDetails?.(details), [details, onDetails]);
 
   useEffect(() => {
     if (!authorization || !receipt.projectId || !receipt.sourceId) {
@@ -170,7 +175,7 @@ export function YouTubeSourceView({
       aria-label="YouTube source view"
       data-testid="youtube-source-view"
     >
-      <div className="section-heading">
+      <div className="section-heading" hidden={Boolean(onDetails)}>
         <div>
           <h2>{details?.title ?? "YouTube source"}</h2>
           {projectName ? <p className="muted">Project: {projectName}</p> : null}

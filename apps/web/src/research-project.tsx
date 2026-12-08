@@ -15,6 +15,7 @@ import {
   type LibrarySource,
   type LibraryItem,
   type Project,
+  type YouTubeSourceDetails,
 } from "@research-video/contracts";
 import {
   getResearchSource,
@@ -45,6 +46,7 @@ import {
 } from "./local-file-player.tsx";
 import { LocalFilesWorkspace } from "./local-files-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
+import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
@@ -121,7 +123,10 @@ export function ResearchProject({
   const [sourceRetry, setSourceRetry] = useState(0);
   const focusSource = useRef("");
   const sourceHeading = useRef<HTMLHeadingElement>(null);
-  const addButton = useRef<HTMLElement>(null);
+  // The lifted "+ Add source" button (RS-DF-11) has no ref; find it by its
+  // design field, as the design's own focus() does.
+  const focusAdd = () =>
+    document.querySelector<HTMLElement>('[data-f="addsrc"]')?.focus();
   const bump = useCallback(() => setRefresh((value) => value + 1), []);
   const projectId = project.id;
   const loadSource = useCallback(
@@ -143,6 +148,8 @@ export function ResearchProject({
     updatedSource.version >= loadedSource.version
       ? updatedSource
       : loadedSource;
+  const video = source?.kind === "youtube" ? source : undefined;
+  const [videoDetails, setVideoDetails] = useState<YouTubeSourceDetails>();
 
   useEffect(() => {
     if (tab !== "sources") return;
@@ -153,14 +160,23 @@ export function ResearchProject({
       const title = document.querySelector<HTMLButtonElement>(
         `[data-srow="${focusSource.current}"] [data-f="stitle"]`,
       );
-      (title ?? addButton.current)?.focus();
+      if (title) title.focus();
+      else focusAdd();
       focusSource.current = "";
     }
   }, [sourceId, tab]);
 
+  // A video's head replaces the loading heading, and focus would go with it:
+  // put it back on the video's own (visually hidden) heading.
+  const videoId = video?.id;
+  useEffect(() => {
+    if (videoId && document.activeElement === document.body)
+      sourceHeading.current?.focus();
+  }, [videoId]);
+
   function closeIntake() {
     setIntake(undefined);
-    addButton.current?.focus();
+    focusAdd();
     bump();
   }
 
@@ -205,77 +221,68 @@ export function ResearchProject({
   };
 
   const tools = (
-    <details className="research-add">
-      <summary ref={addButton}>+ Add</summary>
-      <div>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            onAddYouTube();
-          }}
-        >
-          YouTube URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("web");
-          }}
-        >
-          Web page URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("image");
-          }}
-        >
-          Image URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("audio-url");
-          }}
-        >
-          Audio URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite || filePending}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            void registerFile();
-          }}
-        >
-          {pilot ? "File copy or preview" : "File from this Mac"}
-        </button>
-        {pilot && (
-          <p>Registering originals by reference is unavailable in the pilot.</p>
-        )}
-        <button type="button" disabled>
-          PDF (unavailable)
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("quote");
-          }}
-        >
-          Typed quote
-        </button>
-      </div>
-    </details>
+    <>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          onAddYouTube();
+        }}
+      >
+        YouTube URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("web");
+        }}
+      >
+        Web page URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("image");
+        }}
+      >
+        Image URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("audio-url");
+        }}
+      >
+        Audio URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite || filePending}
+        onClick={() => {
+          void registerFile();
+        }}
+      >
+        {pilot ? "File copy or preview" : "File from this Mac"}
+      </button>
+      {pilot && (
+        <p>Registering originals by reference is unavailable in the pilot.</p>
+      )}
+      <button type="button" disabled>
+        PDF (unavailable)
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("quote");
+        }}
+      >
+        Typed quote
+      </button>
+    </>
   );
 
   return (
@@ -311,7 +318,7 @@ export function ResearchProject({
           setIntake(undefined);
           onOpenSource(id);
         }}
-        toolbar={tools}
+        addMenu={tools}
       />
       {tab === "sources" && !sourceId && intake === "web" && (
         <WebPageIntake
@@ -411,20 +418,50 @@ export function ResearchProject({
       )}
       {tab === "sources" && sourceId && (
         <section
-          className="research-source-workspace"
+          className={
+            video
+              ? "research-source-workspace research-source-workspace--video"
+              : "research-source-workspace"
+          }
           aria-label="Source workspace"
         >
-          <div className="section-heading research-source-heading">
-            <button type="button" onClick={onCloseSource}>
-              Back to Sources
-            </button>
-            <h2 ref={sourceHeading} tabIndex={-1}>
-              {source ? sourceTitle(source) : "Source workspace"}
-            </h2>
-            {source && (
-              <span className="research-kind">{sourceKinds[source.kind]}</span>
-            )}
-          </div>
+          {video ? (
+            <>
+              {/* The design's head has no heading; this one keeps the
+                  workspace's heading and focus target for assistive tech. */}
+              <h2 ref={sourceHeading} tabIndex={-1} className="visually-hidden">
+                {sourceTitle(video)}
+              </h2>
+              <VideoSourceHead
+                title={sourceTitle(video)}
+                durationMs={
+                  "durationMs" in video.details
+                    ? video.details.durationMs
+                    : undefined
+                }
+                reason={
+                  videoDetails?.sourceId === video.id
+                    ? videoDetails.reason
+                    : undefined
+                }
+                onBack={onCloseSource}
+              />
+            </>
+          ) : (
+            <div className="section-heading research-source-heading">
+              <button type="button" onClick={onCloseSource}>
+                Back to Sources
+              </button>
+              <h2 ref={sourceHeading} tabIndex={-1}>
+                {source ? sourceTitle(source) : "Source workspace"}
+              </h2>
+              {source && (
+                <span className="research-kind">
+                  {sourceKinds[source.kind]}
+                </span>
+              )}
+            </div>
+          )}
           {sourceState.error && (
             <p role="alert">
               {sourceState.error}{" "}
@@ -494,6 +531,7 @@ export function ResearchProject({
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}
                 projectName={project.name}
                 onClose={onCloseSource}
+                onDetails={setVideoDetails}
               />
             </>
           )}

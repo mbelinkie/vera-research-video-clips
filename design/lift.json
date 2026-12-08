@@ -45,6 +45,51 @@
       "component": "LiftedCaptureFrame"
     },
     {
+      "id": "video-source-head",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<div style=\"position:relative;flex:0 0 auto;min-height:46px",
+      "component": "LiftedVideoSourceHead",
+      "code": [
+        {
+          "name": "whyWrap",
+          "start": "whyWrap: \"position:relative;",
+          "expression": "cmp"
+        },
+        {
+          "name": "whyChipStyle",
+          "start": "whyChipStyle: \"flex:1;",
+          "expression": "s"
+        },
+        {
+          "name": "whyCountStyle",
+          "start": "whyCountStyle: \"font:",
+          "expression": "s"
+        }
+      ]
+    },
+    {
+      "id": "sources-list",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
+      "component": "LiftedSourcesList",
+      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" },
+      "code": [
+        { "name": "sKey", "start": "const sKey = " },
+        {
+          "name": "sHeadStyle",
+          "start": "sHeadStyle: \"display:grid",
+          "expression": "_"
+        },
+        {
+          "name": "showHiddenStyle",
+          "start": "showHiddenStyle: \"height:26px",
+          "expression": "showH"
+        }
+      ]
+    },
+    {
       "id": "library-row",
       "design": "research-r14",
       "file": "Research App r14.dc.html",

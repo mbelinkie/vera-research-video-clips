@@ -28,6 +28,7 @@ import {
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
+  regionAt,
   verifyReferences,
 } from "./visual-fidelity.mjs";
 
@@ -651,21 +652,19 @@ export const APP_STATE_OPENERS = {
       .first()
       .waitFor(APP_WAIT);
   },
-  // The sample project's one video source, "council-hearing".
+  // The design's video source (r14 s1), "reflective-roofs" in the sample.
   "source-video": async (page, app) => {
     await openSources(page, app);
-    await page
-      .getByRole("button", { name: /^City council budget hearing/ })
-      .click();
+    await page.getByRole("button", { name: /^Cooling cities/ }).click();
     await page
       .getByRole("region", { name: "Source workspace" })
-      .getByRole("heading", { level: 2, name: /^City council budget hearing/ })
+      .locator('[data-f="srctitle"][title^="Cooling cities"]')
       .waitFor(APP_WAIT);
   },
   // The Sources toolbar's Add menu, open.
   add: async (page, app) => {
     await openSources(page, app);
-    await page.locator("details.research-add > summary").click();
+    await page.getByRole("button", { name: "+ Add source" }).click();
     await page
       .getByRole("button", { name: "Web page URL", exact: true })
       .waitFor(APP_WAIT);
@@ -1082,7 +1081,8 @@ export async function runGate({
   }
 
   /** Render the design DESIGN_RENDERS times, compare each repeat with the first, then measure the app. */
-  async function runRegion(region, viewportName, viewportPath) {
+  async function runRegion(mapped, viewportName, viewportPath) {
+    const region = regionAt(mapped, viewportName);
     const regionPath = path.join(viewportPath, region.id);
     await mkdir(regionPath, { recursive: true });
     const renders = [];
