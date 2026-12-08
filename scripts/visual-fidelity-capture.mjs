@@ -316,11 +316,9 @@ async function runStep(page, step, side, viewport) {
   return "done";
 }
 
-export async function screenshotRegion(page, selector) {
-  const options = { animations: "disabled", caret: "hide", scale: "css" };
-  if (!selector) return page.screenshot(options);
-  // Whole-pixel clip, in page coordinates, so a frame at a half pixel never gains a row.
-  const box = await page
+/** One block's box, in page coordinates. */
+async function blockBox(page, selector) {
+  return page
     .locator(selector)
     .first()
     .evaluate((element) => {
@@ -340,6 +338,24 @@ export async function screenshotRegion(page, selector) {
         height: rect.height,
       };
     });
+}
+
+export async function screenshotRegion(page, selector) {
+  const options = { animations: "disabled", caret: "hide", scale: "css" };
+  if (!selector) return page.screenshot(options);
+  // A region of several blocks is their joint box.
+  const blocks = [];
+  for (const entry of [selector].flat())
+    blocks.push(await blockBox(page, entry));
+  const x = Math.min(...blocks.map((block) => block.x));
+  const y = Math.min(...blocks.map((block) => block.y));
+  const box = {
+    x,
+    y,
+    width: Math.max(...blocks.map((block) => block.x + block.width)) - x,
+    height: Math.max(...blocks.map((block) => block.y + block.height)) - y,
+  };
+  // Whole-pixel clip, in page coordinates, so a frame at a half pixel never gains a row.
   invariant(
     box.width > 0 && box.height > 0,
     `region ${selector} has no visible box`,
@@ -392,11 +408,16 @@ export async function settle(page, selector) {
 export async function collectStructure(page, selector) {
   return page.evaluate(
     ({ selector: rootSelector, properties }) => {
-      const root = rootSelector
-        ? document.querySelector(rootSelector)
-        : document.body;
-      if (!root) return null;
-      const origin = root.getBoundingClientRect();
+      // A region of several blocks is walked block by block from their joint box.
+      const roots = Array.isArray(rootSelector)
+        ? rootSelector.map((entry) => document.querySelector(entry))
+        : [rootSelector ? document.querySelector(rootSelector) : document.body];
+      if (roots.some((root) => !root)) return null;
+      const boxes = roots.map((root) => root.getBoundingClientRect());
+      const origin = {
+        x: Math.min(...boxes.map((box) => box.x)),
+        y: Math.min(...boxes.map((box) => box.y)),
+      };
       const round = (value) => Math.round(value * 100) / 100;
       const skipped = new Set([
         "SCRIPT",
@@ -409,7 +430,10 @@ export async function collectStructure(page, selector) {
       const elements = [];
       const walk = (element, trail) => {
         if (skipped.has(element.tagName)) return;
-        const rect = element.getBoundingClientRect();
+        // An element with no box (display: none) has no position either.
+        const rect = element.getClientRects().length
+          ? element.getBoundingClientRect()
+          : { x: origin.x, y: origin.y, width: 0, height: 0 };
         const style = getComputedStyle(element);
         const aria = {};
         for (const attribute of element.attributes) {
@@ -448,7 +472,14 @@ export async function collectStructure(page, selector) {
           index += 1;
         }
       };
-      walk(root, root.tagName.toLowerCase());
+      roots.forEach((root, index) =>
+        walk(
+          root,
+          roots.length > 1
+            ? `${root.tagName.toLowerCase()}:${index}`
+            : root.tagName.toLowerCase(),
+        ),
+      );
       return elements;
     },
     { selector, properties: STYLE_PROPERTIES },
@@ -468,6 +499,12 @@ async function focusDescriptor(page) {
 }
 
 async function ariaSnapshot(page, selector) {
+  if (Array.isArray(selector)) {
+    const blocks = [];
+    for (const entry of selector)
+      blocks.push(await page.locator(entry).first().ariaSnapshot());
+    return blocks.join("\n");
+  }
   const locator = selector
     ? page.locator(selector).first()
     : page.locator("body");

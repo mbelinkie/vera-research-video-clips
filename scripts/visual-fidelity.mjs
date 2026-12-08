@@ -512,8 +512,8 @@ export function validateRegionMap(map, references) {
     for (const viewport of region.viewports) {
       const { design } = regionAt(region, viewport);
       invariant(
-        design.selector === null || typeof design.selector === "string",
-        `${label}: design selector must be a string, or null for the window`,
+        validSelector(design.selector),
+        `${label}: design selector must be a string, a list of strings, or null for the window`,
       );
       invariant(
         Array.isArray(design.setup ?? []),
@@ -526,6 +526,10 @@ export function validateRegionMap(map, references) {
       invariant(
         region.app && APP_STATES.has(region.app.state),
         `${label}: app side needs a known state (${[...APP_STATES].join(", ")}) or null`,
+      );
+      invariant(
+        validSelector(region.app.selector ?? null),
+        `${label}: app selector must be a string, a list of strings, or null for the window`,
       );
       for (const step of region.app.setup ?? [])
         validateStep(`${label} app setup`, step);
@@ -678,6 +682,20 @@ export function blockingFailures(results) {
     }
   }
   return failures;
+}
+
+/**
+ * A region's selector: null for the window, one CSS selector, or a list of
+ * them for a region made of several blocks (each its selector's first match,
+ * read as one region: their joint box, structure and accessibility).
+ */
+function validSelector(selector) {
+  if (selector === null || typeof selector === "string") return true;
+  return (
+    Array.isArray(selector) &&
+    selector.length > 0 &&
+    selector.every((entry) => typeof entry === "string")
+  );
 }
 
 /** A value given once for every viewport, or as an object keyed by viewport. */

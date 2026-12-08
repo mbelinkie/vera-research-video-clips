@@ -69,6 +69,52 @@
       ]
     },
     {
+      "id": "video-transport",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div data-keep=\"1\" data-f=\"playerblock\"",
+      "component": "LiftedVideoTransport",
+      "fills": {
+        "aria-valuemax=\"862\"": "aria-valuemax=\"{{ phMax }}\"",
+        "<span style=\"color:#8b929e\"> / 14:22</span>": "<span style=\"color:#8b929e\">{{ totalLabel }}</span>"
+      },
+      "code": [
+        {
+          "name": "fmt",
+          "start": "const fmt = (t) =>"
+        },
+        {
+          "name": "pct",
+          "start": "const pct = (t) =>"
+        },
+        {
+          "name": "markStyle",
+          "start": "const markStyle = (on) =>"
+        },
+        {
+          "name": "playerStyle",
+          "start": "playerStyle: \"position:relative;aspect-ratio",
+          "expression": "_"
+        },
+        {
+          "name": "scrubPlayed",
+          "start": "scrubPlayed: \"position:absolute",
+          "expression": "s"
+        },
+        {
+          "name": "scrubKnob",
+          "start": "scrubKnob: \"position:absolute",
+          "expression": "s"
+        },
+        {
+          "name": "volStyle",
+          "start": "volStyle: \"width:",
+          "expression": "cmp"
+        }
+      ],
+      "codeParameters": ["cmp", "big", "DUR"]
+    },
+    {
       "id": "sources-list",
       "design": "research-r14",
       "file": "Research App r14.dc.html",

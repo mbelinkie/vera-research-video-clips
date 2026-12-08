@@ -409,7 +409,14 @@ function lineOf(html, text) {
 }
 
 /** Lift one region of `html`: the component source, its CSS rules, its shape. */
-export function liftRegion(html, region) {
+export function liftRegion(design, region) {
+  // A fill for a value the design hard-codes (its video's length, say): the
+  // unique literal markup is lifted as the same markup with a {{ fill }}.
+  let html = design;
+  for (const [literal, filled] of Object.entries(region.fills ?? {})) {
+    const at = uniqueIndex(html, literal, "fill");
+    html = html.slice(0, at) + filled + html.slice(at + literal.length);
+  }
   const context = {
     id: region.id,
     where: region.id,
@@ -425,7 +432,9 @@ export function liftRegion(html, region) {
       ]),
     ),
   };
-  const jsx = emit(tree(regionTokens(html, region.start)), context);
+  const root = emit(tree(regionTokens(html, region.start)), context);
+  // A region that starts at an <sc-if> renders its blocks as one fragment.
+  const jsx = root.startsWith("{") ? `<>${root}</>` : root;
   for (const [, slot] of context.slots)
     if (!slot.used)
       fail(`${region.id}: slot ${slot.name} is outside the region`);
