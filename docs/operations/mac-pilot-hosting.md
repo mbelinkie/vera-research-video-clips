@@ -57,7 +57,7 @@ Open **VERA Producer Controls** from Applications (a helper runs
 working when the website or tunnel is down, and drives the commands below:
 guided setup, status, Open/Pause access, backups, recovery tests, a restore
 test with membership comparison, and the #48 acceptance walkthrough. See
-[Research #107](../../specs/active/research-107-producer-controls.md).
+[Research #107](../../specs/completed/research-107-producer-controls.md).
 `npm run controls -- --demo` shows the same screens with example data.
 
 ## Commands (`npm run pilot -- <command>`)
@@ -95,6 +95,22 @@ database commands idle while the update is running.
 npm run pilot -- update
 npm run pilot -- status
 ```
+
+Once `status` passes, reinstall Producer Controls from the same durable
+checkout, before the Producer next opens it:
+
+```bash
+npm run controls -- install-app
+```
+
+The app otherwise keeps running its old worktree, whose **Install services**
+button would point all four LaunchAgents back at that old code. The reinstall
+also stops a Producer Controls panel still running from the old copy.
+
+After the move, the current Producer Controls offers **Start Research**, not
+**Install services**, while the services exist. Re-offering Install services
+after the move, and a test that `pilot install` keeps the release paths, were
+cut from #295 and wait on the Producer (#316).
 
 The updater fetches the current `origin/main` commit and builds its website in
 `$PILOT_HOME/releases/<commit-prefix>-<suffix>`. Once that succeeds, it stops

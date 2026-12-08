@@ -74,15 +74,62 @@
         "setup": [
           {
             "action": "press",
-            "key": "o",
+            "key": "b",
             "app": {
-              "role": "combobox",
-              "name": "Source kind"
+              "selector": "[data-f=\"skind\"]"
             }
           },
           {
             "action": "focus",
             "app": {
+              "selector": "nav[aria-label=\"Research\"] button"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.sources.list",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "div:has(> [role=\"list\"][aria-label=\"Sources\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-f=\"tab-sources\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "sources",
+        "selector": "div:has(> [role=\"list\"][aria-label=\"Sources\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
               "selector": "nav[aria-label=\"Research\"] button"
             }
           }

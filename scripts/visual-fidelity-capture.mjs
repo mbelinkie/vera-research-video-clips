@@ -648,7 +648,7 @@ export const APP_STATE_OPENERS = {
     await library.waitFor(APP_WAIT);
     await library.locator(".research-rows li").first().waitFor(APP_WAIT);
   },
-  // The design's video source (r14 s1), "cooling-cities" in the sample.
+  // The design's video source (r14 s1), "reflective-roofs" in the sample.
   "source-video": async (page, app) => {
     await openSources(page, app);
     await page.getByRole("button", { name: /^Cooling cities/ }).click();
@@ -660,7 +660,7 @@ export const APP_STATE_OPENERS = {
   // The Sources toolbar's Add menu, open.
   add: async (page, app) => {
     await openSources(page, app);
-    await page.locator("details.research-add > summary").click();
+    await page.getByRole("button", { name: "+ Add source" }).click();
     await page
       .getByRole("button", { name: "Web page URL", exact: true })
       .waitFor(APP_WAIT);

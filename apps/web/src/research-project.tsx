@@ -120,7 +120,10 @@ export function ResearchProject({
   const [sourceRetry, setSourceRetry] = useState(0);
   const focusSource = useRef("");
   const sourceHeading = useRef<HTMLHeadingElement>(null);
-  const addButton = useRef<HTMLElement>(null);
+  // The lifted "+ Add source" button (RS-DF-11) has no ref; find it by its
+  // design field, as the design's own focus() does.
+  const focusAdd = () =>
+    document.querySelector<HTMLElement>('[data-f="addsrc"]')?.focus();
   const bump = useCallback(() => setRefresh((value) => value + 1), []);
   const projectId = project.id;
   const loadSource = useCallback(
@@ -154,14 +157,15 @@ export function ResearchProject({
       const title = document.querySelector<HTMLButtonElement>(
         `[data-srow="${focusSource.current}"] [data-f="stitle"]`,
       );
-      (title ?? addButton.current)?.focus();
+      if (title) title.focus();
+      else focusAdd();
       focusSource.current = "";
     }
   }, [sourceId, tab]);
 
   function closeIntake() {
     setIntake(undefined);
-    addButton.current?.focus();
+    focusAdd();
     bump();
   }
 
@@ -206,77 +210,68 @@ export function ResearchProject({
   };
 
   const tools = (
-    <details className="research-add">
-      <summary ref={addButton}>+ Add</summary>
-      <div>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            onAddYouTube();
-          }}
-        >
-          YouTube URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("web");
-          }}
-        >
-          Web page URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("image");
-          }}
-        >
-          Image URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("audio-url");
-          }}
-        >
-          Audio URL
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite || filePending}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            void registerFile();
-          }}
-        >
-          {pilot ? "File copy or preview" : "File from this Mac"}
-        </button>
-        {pilot && (
-          <p>Registering originals by reference is unavailable in the pilot.</p>
-        )}
-        <button type="button" disabled>
-          PDF (unavailable)
-        </button>
-        <button
-          type="button"
-          disabled={!canWrite}
-          onClick={(event) => {
-            event.currentTarget.closest("details")?.removeAttribute("open");
-            setIntake("quote");
-          }}
-        >
-          Typed quote
-        </button>
-      </div>
-    </details>
+    <>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          onAddYouTube();
+        }}
+      >
+        YouTube URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("web");
+        }}
+      >
+        Web page URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("image");
+        }}
+      >
+        Image URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("audio-url");
+        }}
+      >
+        Audio URL
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite || filePending}
+        onClick={() => {
+          void registerFile();
+        }}
+      >
+        {pilot ? "File copy or preview" : "File from this Mac"}
+      </button>
+      {pilot && (
+        <p>Registering originals by reference is unavailable in the pilot.</p>
+      )}
+      <button type="button" disabled>
+        PDF (unavailable)
+      </button>
+      <button
+        type="button"
+        disabled={!canWrite}
+        onClick={() => {
+          setIntake("quote");
+        }}
+      >
+        Typed quote
+      </button>
+    </>
   );
 
   return (
@@ -312,7 +307,7 @@ export function ResearchProject({
           setIntake(undefined);
           onOpenSource(id);
         }}
-        toolbar={tools}
+        addMenu={tools}
       />
       {tab === "sources" && !sourceId && intake === "web" && (
         <WebPageIntake

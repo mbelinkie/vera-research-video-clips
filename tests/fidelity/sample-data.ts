@@ -107,16 +107,48 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
     },
     details: { subtype: "book" },
   },
-  // The r14 design's video source (s1), opened by the `source-video` state.
+  // The rest of the design's ten sources (RS-DF-11, #254): the Sources count
+  // reads "10 sources" on both sides.
   {
-    key: "cooling-cities",
+    key: "thermal-map",
+    addedAt: "2026-11-14T14:00:00.000Z",
+    kind: "image",
+    bibliography: {
+      title: confirmed("Thermal map, Fairmount block, July.png"),
+    },
+    details: { width: 2400, height: 1600 },
+  },
+  {
+    key: "ortiz-interview",
+    addedAt: "2026-11-12T17:50:00.000Z",
+    kind: "audio",
+    bibliography: { title: confirmed("Interview, Dr. Lena Ortiz (raw).m4a") },
+    details: { durationMs: 2_530_000 },
+  },
+  {
+    key: "heat-wave-interview",
+    addedAt: "2026-08-26T15:30:00.000Z",
+    kind: "youtube",
+    sourceIdentity: {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: "Fx3kW9qLm2A",
+      canonicalUrl: "https://www.youtube.com/watch?v=Fx3kW9qLm2A",
+    },
+    bibliography: {
+      title: confirmed("Entrevista sobre olas de calor urbano"),
+    },
+    details: { durationMs: 1_427_000 },
+  },
+  {
+    key: "reflective-roofs",
     addedAt: "2026-08-21T14:00:00.000Z",
     kind: "youtube",
     sourceIdentity: {
       schemaVersion: 1,
       provider: "youtube",
-      providerMediaId: "rfl3ctR00fs",
-      canonicalUrl: "https://www.youtube.com/watch?v=rfl3ctR00fs",
+      providerMediaId: "Rf7pT2vNc8E",
+      canonicalUrl: "https://www.youtube.com/watch?v=Rf7pT2vNc8E",
     },
     bibliography: {
       title: confirmed(
@@ -142,7 +174,7 @@ export const SAMPLE_MEMBER = {
  */
 export const SAMPLE_REASONS = [
   {
-    source: "cooling-cities",
+    source: "reflective-roofs",
     text: "Main explainer for the cooling segment. The 11\u00B0 canopy figure matches the city\u2019s 2025 survey. Keep the street ambience at 1:43 for the transition.",
     updatedAt: "2026-11-17T15:00:00.000Z",
   },
