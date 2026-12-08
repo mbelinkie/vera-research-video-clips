@@ -49,6 +49,8 @@ export type TransportData = {
   compact: boolean;
   /** Saved moments on this video, for the "2 moments ↓" link. */
   moments: number;
+  /** Names the clip playing its range ("Your clip"), as the design's tag. */
+  playTag?: string | undefined;
 };
 
 export type TransportActions = {
@@ -115,9 +117,9 @@ export function videoTransportValues(
     isVideo: true,
     playerStyle: design.playerStyle(undefined),
     togglePlay: () => actions.togglePlay(),
-    // Clip playback tags and transcript captions come with later slices.
-    hasPlayTag: false,
-    playTag: "",
+    hasPlayTag: Boolean(data.playTag),
+    playTag: data.playTag ?? "",
+    // Transcript captions come with the transcript column (13d).
     hasCaption: false,
     caption: "",
     scrubRef: actions.scrubRef,

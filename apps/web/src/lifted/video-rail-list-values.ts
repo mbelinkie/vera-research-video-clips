@@ -112,7 +112,8 @@ export function videoRailListValues(
     hasLast: false,
     viewLibLabel: "View in Library",
     viewInLib: () => undefined,
-    orderNote: "Newest first",
+    // As the design: the note gives way to a status.
+    orderNote: data.clipsError ? "" : "Newest first",
     logged: clips.map((clip) => {
       const mine = clip.createdBy === data.userId;
       const by = mine ? "You" : data.memberName(clip.createdBy);
@@ -125,7 +126,11 @@ export function videoRailListValues(
       const playing = data.playingId === clip.id;
       const open = () => {
         if (playing) actions.stopClip();
-        else actions.playClip(clip, mine ? "Your clip" : `${by}’s clip`);
+        else
+          actions.playClip(
+            clip,
+            mine ? "Your clip" : by ? `${by}’s clip` : "Logged clip",
+          );
       };
       const long = shown.length > 200;
       const expanded = Boolean(data.expanded[clip.id]);
@@ -137,7 +142,7 @@ export function videoRailListValues(
         hasRange: true,
         range: clipRange(clip),
         playGlyph: playing ? "■" : "▶",
-        aria: `Clip ${fmt(clip.startMs / 1_000)} to ${fmt(clip.endMs / 1_000)}, logged by ${by}, ${date}: ${shown.slice(0, 90)}. Enter plays it.`,
+        aria: `Clip ${fmt(clip.startMs / 1_000)} to ${fmt(clip.endMs / 1_000)}, ${by ? `logged by ${by}, ` : ""}${date}: ${shown.slice(0, 90)}. Enter plays it.`,
         open,
         key: (event: KeyboardEvent<HTMLDivElement>) => {
           if (event.target !== event.currentTarget) return;

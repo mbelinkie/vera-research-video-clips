@@ -212,6 +212,79 @@ export const SAMPLE_MOMENTS = [
   },
 ] as const;
 
+/**
+ * The video's logged clips, as r14 ITEMS RC-0120 to RC-0131 show them in the
+ * rail (RS-DF-13c): range, words (or, with no speech, what is on screen), who
+ * logged it and when (09:00 in New York is 14:00 UTC). The app logs a YouTube
+ * clip only from its transcript, which the sample does not have until 13d, so
+ * the seed stores them directly; the API reads them as it reads any clip.
+ */
+export const SAMPLE_VIDEO_CLIPS = [
+  {
+    id: "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0120",
+    by: SAMPLE_MOMENT_AUTHOR,
+    loggedAt: "2026-11-16T15:00:00.000Z",
+    content: {
+      startMs: 22_200,
+      endMs: 33_300,
+      text: "The instruments were cheap and the method was boring: walk the same four blocks at the same three times of day, every day, and write the number down.",
+    },
+    notes: "",
+  },
+  {
+    id: "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0121",
+    by: SAMPLE_MOMENT_AUTHOR,
+    loggedAt: "2026-11-16T15:20:00.000Z",
+    content: {
+      startMs: 42_500,
+      endMs: 48_400,
+      text: "It is a block-by-block phenomenon, and two streets over you get a different summer.",
+    },
+    notes: "",
+  },
+  {
+    id: "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0129",
+    by: SAMPLE_MEMBER,
+    loggedAt: "2026-11-17T14:00:00.000Z",
+    content: { startMs: 106_650, endMs: 114_650 },
+    notes: "Survey crew crossing at the bus shelter, wide shot, no speech",
+  },
+  {
+    id: "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0128",
+    by: SAMPLE_MEMBER,
+    loggedAt: "2026-11-17T14:30:00.000Z",
+    content: {
+      startMs: 127_000,
+      endMs: 135_600,
+      text: "Plant early, plant on the west side of the street, and keep the cooling centers open past midnight during an advisory.",
+    },
+    notes: "",
+  },
+  {
+    id: "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0130",
+    by: SAMPLE_MEMBER,
+    loggedAt: "2026-11-18T21:00:00.000Z",
+    content: {
+      startMs: 161_100,
+      endMs: 166_700,
+      text: "In the meantime the cooling centers carry the load, and they close at nine.",
+    },
+    notes: "",
+  },
+  {
+    id: "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0131",
+    // The signed-in member (the design's "You").
+    by: null,
+    loggedAt: "2026-11-19T14:00:00.000Z",
+    content: {
+      startMs: 74_600,
+      endMs: 80_700,
+      text: "The block with the tree canopy ran eleven degrees cooler than the block without it,",
+    },
+    notes: "",
+  },
+] as const;
+
 type SeedQuery = {
   query(sql: string, parameters: unknown[]): Promise<unknown>;
 };
@@ -306,6 +379,22 @@ export async function seedSampleProject(
         moment.note,
         authors.get(moment.by.subject),
         moment.createdAt,
+      ],
+    );
+  for (const clip of SAMPLE_VIDEO_CLIPS)
+    await database.query(
+      `INSERT INTO library_items
+         (id, project_id, source_id, kind, content, notes, created_by,
+          created_at, updated_at)
+       VALUES ($1, $2, $3, 'clip', $4, $5, $6, $7, $7)`,
+      [
+        clip.id,
+        project.id,
+        ids.get("reflective-roofs"),
+        JSON.stringify(clip.content),
+        clip.notes,
+        clip.by ? authors.get(clip.by.subject) : actor.userId,
+        clip.loggedAt,
       ],
     );
   for (const reason of SAMPLE_REASONS)

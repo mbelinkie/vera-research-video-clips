@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   ApiErrorSchema,
@@ -7,6 +13,7 @@ import {
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 
+import type { RailClip } from "./lifted/video-rail-list-values.ts";
 import { researchRequest } from "./research-library-data.ts";
 import { VideoTransport } from "./video-transport.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
@@ -31,6 +38,15 @@ type YouTubeSourceViewProps = Readonly<{
   onDetails?(details: YouTubeSourceDetails | undefined): void;
   /** The source's recorded length (Research), until the player has its own. */
   durationMs?: number | undefined;
+  /** Research's rail (RS-DF-13c): the video's logged clips and who logged them. */
+  rail?: {
+    clips: readonly RailClip[] | undefined;
+    clipsError?: string | undefined;
+    userId?: string | undefined;
+    memberName(id: string): string;
+  };
+  /** Research's source actions, above the shared reason. */
+  toolbar?: ReactNode;
 }>;
 
 const uuidPattern =
@@ -89,6 +105,8 @@ export function YouTubeSourceView({
   nested = false,
   onDetails,
   durationMs,
+  rail,
+  toolbar,
 }: YouTubeSourceViewProps) {
   const [details, setDetails] = useState<YouTubeSourceDetails>();
   const [videoId, setVideoId] = useState<string>();
@@ -99,7 +117,6 @@ export function YouTubeSourceView({
   );
   const [message, setMessage] = useState<string>();
   const playerRef = useRef<YouTubePlayerHandle>(null);
-  const momentsHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
 
@@ -179,7 +196,7 @@ export function YouTubeSourceView({
 
   return (
     <section
-      className="loader"
+      className={onDetails ? "video-source-view" : "loader"}
       aria-label="YouTube source view"
       data-testid="youtube-source-view"
     >
@@ -195,6 +212,8 @@ export function YouTubeSourceView({
         )}
       </div>
 
+      {/* Research's source actions stay while the details load or fail. */}
+      {details && videoId ? null : toolbar}
       {state === "loading" ? (
         <p className="form-message" role="status">
           Loading source details…
@@ -208,6 +227,7 @@ export function YouTubeSourceView({
       {details && videoId ? (
         <div className={onDetails ? "video-source-body" : "batch-grid"}>
           <div className="batch-list">
+            {toolbar}
             <section
               className="queue-card youtube-source-record"
               aria-label="Shared source reason"
@@ -226,13 +246,13 @@ export function YouTubeSourceView({
                 <p className="muted">No shared reason has been saved.</p>
               )}
             </section>
+            {/* In Research, the rail lists the moments (RS-DF-13c). */}
             <section
               className="queue-card youtube-source-record"
               aria-label="Saved moments"
+              hidden={Boolean(onDetails)}
             >
-              <h3 ref={momentsHeading} tabIndex={-1}>
-                Saved moments
-              </h3>
+              <h3>Saved moments</h3>
               {details.moments.length ? (
                 <div className="batch-list">
                   {details.moments.map((moment) => (
@@ -265,13 +285,14 @@ export function YouTubeSourceView({
             <VideoTransport
               videoId={videoId}
               durationMs={durationMs}
-              moments={details.moments.length}
+              moments={details.moments}
+              clips={rail?.clips}
+              clipsError={rail?.clipsError}
+              userId={rail?.userId}
+              memberName={rail?.memberName ?? (() => "")}
               playerRef={playerRef}
               onReady={seekPendingMoment}
-              onMoments={() => {
-                momentsHeading.current?.scrollIntoView({ block: "nearest" });
-                momentsHeading.current?.focus({ preventScroll: true });
-              }}
+              onCue={seekMoment}
             />
           ) : (
             <div className="video-panel">

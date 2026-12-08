@@ -694,6 +694,127 @@
         }
       },
       "app": null
+    },
+    {
+      "id": "research.source.video.list",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"list\"]",
+          "1024x768": "#F1024 [data-f=\"list\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: video\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Home",
+              "target": {
+                "selector": "#F1280 [data-f=\"scrub\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"srctitle\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: video\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Home",
+              "target": {
+                "selector": "#F1024 [data-f=\"scrub\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"srctitle\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "source-video",
+        "selector": "[data-f=\"list\"]"
+      },
+      "routes": [
+        {
+          "name": "focus a clip",
+          "steps": [
+            {
+              "viewport": "1280x800",
+              "action": "focus",
+              "design": {
+                "selector": "#F1280 [data-f=\"list\"] [data-open]"
+              },
+              "app": {
+                "selector": "[data-f=\"list\"] [data-open]"
+              }
+            },
+            {
+              "viewport": "1024x768",
+              "action": "focus",
+              "design": {
+                "selector": "#F1024 [data-f=\"list\"] [data-open]"
+              },
+              "app": {
+                "selector": "[data-f=\"list\"] [data-open]"
+              }
+            }
+          ]
+        },
+        {
+          "name": "go to Moments",
+          "steps": [
+            {
+              "viewport": "1280x800",
+              "action": "click",
+              "design": {
+                "selector": "#F1280 [data-f=\"momjump\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"momjump\"]"
+              }
+            },
+            {
+              "viewport": "1024x768",
+              "action": "click",
+              "design": {
+                "selector": "#F1024 [data-f=\"momjump\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"momjump\"]"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

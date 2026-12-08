@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
+// Dates are local ("17 Nov"); pin the zone so the tests hold on any machine.
+process.env.TZ = "America/New_York";
+
 import {
   clipRange,
   shortDate,
@@ -17,7 +20,7 @@ const clip = (overrides: Partial<RailClip> = {}): RailClip => ({
   text: "The block with the tree canopy ran eleven degrees cooler",
   notes: "",
   createdBy: me,
-  createdAt: "2026-11-19T14:00:00.000Z",
+  createdAt: "2026-11-19T12:00:00.000Z",
   ...overrides,
 });
 const moment = (overrides: Partial<RailMoment> = {}): RailMoment => ({
@@ -26,7 +29,7 @@ const moment = (overrides: Partial<RailMoment> = {}): RailMoment => ({
   note: "Street ambience for the transition",
   authorId: "user-jun",
   authorName: "Jun Park",
-  createdAt: "2026-11-17T15:00:00.000Z",
+  createdAt: "2026-11-17T12:00:00.000Z",
   ...overrides,
 });
 const names: Record<string, string> = {
@@ -64,7 +67,7 @@ describe("video rail list model", () => {
     expect(clipRange(clip({ startMs: 106_650, endMs: 114_650 }))).toBe(
       "1:46.7 – 1:54.7",
     );
-    expect(shortDate("2026-11-17T15:00:00.000Z")).toBe("17 Nov");
+    expect(shortDate("2026-11-17T12:00:00.000Z")).toBe("17 Nov");
   });
 
   it("lists logged clips newest first, with who and when", () => {
@@ -73,14 +76,14 @@ describe("video rail list model", () => {
         clip({
           id: "old",
           createdBy: "user-maya",
-          createdAt: "2026-11-16T15:00:00.000Z",
+          createdAt: "2026-11-16T12:00:00.000Z",
           text: "Old",
         }),
         clip({ id: "new" }),
         clip({
           id: "mid",
           createdBy: "user-jun",
-          createdAt: "2026-11-18T15:00:00.000Z",
+          createdAt: "2026-11-18T12:00:00.000Z",
           text: "Mid",
         }),
       ],
@@ -187,7 +190,7 @@ describe("video rail list model", () => {
           note: null,
           authorId: "user-maya",
           authorName: "Maya Chen",
-          createdAt: "2026-11-18T15:00:00.000Z",
+          createdAt: "2026-11-18T12:00:00.000Z",
         }),
         moment(),
       ],
@@ -238,12 +241,19 @@ describe("video rail list model", () => {
       "Couldn\u2019t load the logged clips. Reopen the source to try again.",
     );
     expect(failed.logged).toEqual([]);
+    expect(failed.orderNote).toBe("");
   });
 
   it("names nobody until the member list has loaded", () => {
-    const { values: list } = values({
+    const { values: list, actions } = values({
       clips: [clip({ createdBy: "user-unknown" })],
     });
     expect(list.logged[0]?.meta).toBe("19 Nov");
+    expect(list.logged[0]?.aria).toMatch(/^Clip 1:14\.6 to 1:20\.7, 19 Nov: /);
+    list.logged[0]?.open?.({} as never);
+    expect(actions.playClip).toHaveBeenCalledWith(
+      expect.anything(),
+      "Logged clip",
+    );
   });
 });
