@@ -986,6 +986,252 @@
           ]
         }
       ]
+    },
+    {
+      "id": "research.library.detail.clip",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
+          "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: detail-clip\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: detail-clip\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "library",
+        "selector": "section[aria-label=\"Library item detail\"]",
+        "setup": [
+          {
+            "action": "click",
+            "app": {
+              "selector": "[role=\"option\"][aria-label*=\"eleven degrees cooler\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.library.detail.quote",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
+          "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: library\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-row=\"Q-0011\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: library\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-row=\"Q-0011\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "library",
+        "selector": "section[aria-label=\"Library item detail\"]",
+        "setup": [
+          {
+            "action": "click",
+            "app": {
+              "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.library.detail.still",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
+          "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: detail-still\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: detail-still\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "research.library.detail.audio",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
+          "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: library\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-row=\"A-0002\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: library\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-row=\"A-0002\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "research.library.detail.unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
+          "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: detail-unavail\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: detail-unavail\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
     }
   ]
 }

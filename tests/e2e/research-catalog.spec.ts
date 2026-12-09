@@ -612,7 +612,7 @@ for (const surface of ["Library", "workspace"] as const) {
         }
         const detail =
           surface === "Library"
-            ? page.getByRole("complementary", { name: "Library item detail" })
+            ? page.getByRole("region", { name: "Library item detail" })
             : page.getByRole("region", { name: "Audio workspace" });
         const audio = detail.getByLabel("Audio playback", { exact: true });
         const preview = detail.getByText(/Shared preview ·/u);
@@ -979,7 +979,7 @@ test("shows a missing local original beside a saved clip in Library and relinks 
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
@@ -1077,7 +1077,7 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
@@ -1178,7 +1178,7 @@ test("retries the original once when the recheck confirms it is available at the
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(
@@ -1287,7 +1287,7 @@ test("keeps the shared preview playing after two failed original loads at the sa
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect.poll(() => originalRequests).toBeGreaterThanOrEqual(2);
@@ -1380,7 +1380,7 @@ test("shows a missing local image original in saved still detail and relinks it"
     .getByRole("option")
     .filter({ hasText: "A retained still" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
@@ -1692,10 +1692,13 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await library
     .getByRole("combobox", { name: "Kind", exact: true })
     .selectOption("quote");
-  await library.getByRole("listbox").getByRole("option").first().click();
+  const quoteRow = library.getByRole("listbox").getByRole("option").first();
+  await quoteRow.click();
+  // The detail opens beside the list; focus stays on the row (r14, docked).
   await expect(
-    library.getByRole("heading", { name: "Quote details" }),
-  ).toBeFocused();
+    library.getByRole("heading", { level: 2, name: "Quote", exact: true }),
+  ).toBeVisible();
+  await expect(quoteRow).toBeFocused();
   await library.getByRole("button", { name: "Open source" }).click();
   await expect(
     page
@@ -2104,16 +2107,18 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   await expect(rows.first()).toBeFocused();
   await expect(still.locator("img")).toHaveCount(1);
 
-  // Enter opens the detail; closing it returns to the row.
+  // Enter opens the detail beside the list, and focus stays on the row
+  // (r14, docked); closing it returns to the row.
   await page.keyboard.press("Enter");
   await expect(rows.first()).toHaveAttribute("aria-selected", "true");
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(
-    detail.getByRole("heading", { name: "Clip details" }),
-  ).toBeFocused();
-  await detail.getByRole("button", { name: "Close details" }).click();
+    detail.getByRole("heading", { level: 2, name: "Clip", exact: true }),
+  ).toBeVisible();
+  await expect(rows.first()).toBeFocused();
+  await detail.getByRole("button", { name: "Close detail" }).click();
   await expect(rows.first()).toBeFocused();
 });
 
@@ -2666,6 +2671,228 @@ test("keeps the design's player placeholder when the YouTube player cannot load 
   await expect(
     page.getByRole("heading", { level: 2, name: "A fixture video" }),
   ).toBeFocused();
+});
+
+test.describe("Library detail panel (RS-DF-19c)", () => {
+  // The YouTube stand-in loads only with CSP bypassed, as in RS-DF-13b.
+  test.use({ bypassCSP: true });
+
+  test("opens each kind's detail by mouse and keyboard, plays a clip's saved range and closes back to its row", async ({
+    page,
+  }) => {
+    const { items } = await research(page);
+    items.push(
+      LibraryItemSchema.parse({
+        kind: "quote",
+        id: id(800),
+        projectId,
+        sourceId: articleId,
+        createdBy: userId,
+        content: {
+          text: "Shade is infrastructure.",
+          speaker: "Marisol Vega",
+          speakerTitle: "organizer",
+          location: "¶4",
+        },
+        topics: [],
+        notes: "",
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    const picture = await readFile(
+      new URL(
+        "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+        import.meta.url,
+      ),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/*`,
+      (route) => route.fulfill({ contentType: "image/png", body: picture }),
+    );
+    const setPlayerTime = (seconds: number) =>
+      page.evaluate((time) => {
+        const [first] = (
+          window as unknown as { __veraPlayers: { time: number }[] }
+        ).__veraPlayers;
+        if (first) first.time = time;
+      }, seconds);
+    const seekCalls = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __veraSeekCalls: number[] }).__veraSeekCalls,
+      );
+
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .getByRole("button", { name: "Library" })
+      .click();
+    const rows = page
+      .getByRole("listbox", { name: "Library items, 4 shown" })
+      .getByRole("option");
+    await expect(rows).toHaveCount(4);
+    const detail = page.getByRole("region", { name: "Library item detail" });
+
+    // A clip, by mouse: its range, source and the design's player. Docked
+    // beside the list, focus stays on the row (r14).
+    await rows.filter({ hasText: "A clip excerpt" }).click();
+    await expect(
+      detail.getByRole("heading", { level: 2, name: "Clip", exact: true }),
+    ).toBeVisible();
+    await expect(rows.filter({ hasText: "A clip excerpt" })).toBeFocused();
+    await expect(detail).toContainText("1 of 4");
+    await expect(detail).toContainText("A fixture video · YouTube");
+    await expect(detail.locator("dl")).toContainText(
+      "In0:00.0Out0:02.0Duration2.0 sTopicsEvidence",
+    );
+    await expect(
+      detail.locator('.library-detail-embed[data-player-state="ready"]'),
+    ).toBeAttached();
+    await expect(detail.locator(".library-detail-embed")).toBeHidden();
+
+    // Play runs from In and stops at Out (r14 pvPlay).
+    await detail
+      .getByRole("button", {
+        name: "Play this clip from In 0:00.0 to Out 0:02.0",
+      })
+      .click();
+    const pause = detail.getByRole("button", { name: "Pause" });
+    await expect(pause).toBeFocused();
+    expect((await seekCalls()).at(-1)).toBe(0);
+    await expect(detail.locator(".library-detail-embed")).toBeVisible();
+    await setPlayerTime(1);
+    await expect(detail.locator('[data-f="pv-bar"]')).toContainText(
+      "0:01.0 · Out 0:02.0",
+    );
+    await setPlayerTime(2.1);
+    const play = detail.getByRole("button", { name: /^Play this clip/ });
+    await expect(play).toBeFocused();
+    await expect(detail.locator('[data-f="pv-bar"]')).toHaveCount(0);
+    await expect(detail).toContainText(
+      "Stopped at Out (0:02.0). Play starts again from In.",
+    );
+    // Past the Out nothing plays on: a later time changes nothing.
+    await setPlayerTime(5);
+    await expect(play).toBeVisible();
+    await expect(detail.locator('[data-f="pv-bar"]')).toHaveCount(0);
+
+    // Next and Previous step through the list.
+    await detail.getByRole("button", { name: "Next ›" }).click();
+    await expect(detail).toContainText("2 of 4");
+    await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Audio");
+    await expect(detail.locator("dl")).toContainText("In0:00.0Out0:01.0");
+    await detail.getByRole("button", { name: "‹ Previous" }).click();
+    await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Clip");
+
+    // The ⋯ menu needs Hide and Delete: as designed, with a hint, inert.
+    const menu = detail.getByRole("button", { name: "Actions for this clip" });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await menu.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await menu.click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+    // Close returns focus to the clip's row.
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await expect(detail).toHaveCount(0);
+    await expect(rows.filter({ hasText: "A clip excerpt" })).toBeFocused();
+
+    // A still, by keyboard: its picture and credit.
+    const still = rows.filter({ hasText: "A retained still" });
+    await still.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      detail.getByRole("heading", { level: 2, name: "Still", exact: true }),
+    ).toBeVisible();
+    await expect(still).toBeFocused();
+    await expect(
+      detail.getByRole("img", { name: "A retained still" }),
+    ).toBeVisible();
+    await expect(detail.locator("dl")).toContainText(
+      "CreditPhoto: Fixture photographer",
+    );
+    await expect(detail.getByRole("button", { name: /^Play/ })).toHaveCount(0);
+    await detail.getByRole("button", { name: "Close detail" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(still).toBeFocused();
+
+    // With the detail open, the arrows carry it along the list (r14).
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowUp");
+    await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Audio");
+    await expect(rows.nth(1)).toBeFocused();
+
+    // A quote: its text, location and quoted person; Edit is not wired yet.
+    await page.keyboard.press("End");
+    await expect(
+      detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
+    ).toBeVisible();
+    await expect(rows.last()).toBeFocused();
+    await expect(detail).toContainText("Shade is infrastructure.");
+    await expect(detail.locator("dl")).toContainText("Location¶4");
+    await expect(detail.locator('[data-f="qp-block"]')).toContainText(
+      "Quoted personMarisol Vega, organizer",
+    );
+    const edit = detail.getByRole("button", { name: "Edit" });
+    await edit.focus();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await edit.click();
+    await expect(
+      detail.getByRole("group", { name: "Quoted person" }),
+    ).toHaveCount(0);
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await expect(rows.last()).toBeFocused();
+  });
+
+  test("fills the frame at 1024 wide, says when a clip cannot play and goes back to Library", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await research(page);
+    // The YouTube player API cannot load.
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.abort(),
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .getByRole("button", { name: "Library" })
+      .click();
+    const list = page.getByRole("listbox", { name: /^Library items/ });
+    const clip = list.getByRole("option").filter({ hasText: "A clip excerpt" });
+    await clip.click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("heading", { level: 2, name: "Clip", exact: true }),
+    ).toBeFocused();
+    await expect(list).toBeHidden();
+    // The design's player box stays until Play, which then says why not.
+    await expect(
+      detail.locator('.library-detail-embed[data-player-state="error"]'),
+    ).toBeAttached();
+    await detail.getByRole("button", { name: /^Play this clip/ }).click();
+    await expect(detail).toContainText(
+      "Playback unavailableThis clip’s video can’t play here. The excerpt, range and citation are kept.",
+    );
+    await expect(detail.getByRole("button", { name: /^Play/ })).toHaveCount(0);
+    await expect(detail.getByRole("heading", { level: 2 })).toBeFocused();
+    await expect(detail.locator("dl")).toContainText("In0:00.0Out0:02.0");
+    await expect(
+      detail.getByRole("button", { name: "Close detail" }),
+    ).toHaveCount(0);
+    await detail.getByRole("button", { name: "← Back to Library" }).click();
+    await expect(list).toBeVisible();
+    await expect(clip).toBeFocused();
+  });
 });
 
 test.describe("video source transcript column (RS-DF-13d)", () => {
