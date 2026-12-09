@@ -830,3 +830,66 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await context.close();
   }
 });
+
+test("host admin can publish a global notice; dismissal stays scoped to the member and revision", async ({
+  browser,
+}) => {
+  const a = await browser.newContext({ ignoreHTTPSErrors: true });
+  const b = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const alice = await signIn(a, "alice");
+    const bob = await signIn(b, "bob");
+    await expect(
+      bob.getByRole("button", { name: "Account options" }),
+    ).toHaveCount(0);
+    const open = async () => {
+      await alice.getByRole("button", { name: "Account options" }).click();
+      await alice
+        .getByRole("button", { name: /Planned downtime notice/ })
+        .click();
+    };
+    await open();
+    await expect(alice.getByLabel("Message")).toBeFocused();
+    await alice.getByRole("button", { name: "Show notice" }).click();
+    await expect(
+      alice.getByRole("alert").filter({ hasText: "Write the message" }),
+    ).toBeVisible();
+    const until = new Date(Date.now() + 3600000).toISOString();
+    await alice
+      .getByLabel("Message")
+      .fill("VERA will be offline Thursday 2–4 pm");
+    await alice.getByLabel("Show until").fill(until);
+    await alice.getByRole("button", { name: "Show notice" }).click();
+    await expect(
+      alice.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
+    ).toBeVisible();
+    await bob.reload();
+    await expect(
+      bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
+    ).toBeVisible();
+    await bob.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await bob.reload();
+    await expect(
+      bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      alice.getByRole("button", { name: "Dismiss", exact: true }),
+    ).toBeVisible();
+    await open();
+    await alice.getByLabel("Message").fill("Updated downtime");
+    await alice.getByRole("button", { name: "Show notice" }).click();
+    await bob.reload();
+    await expect(
+      bob.getByText("Updated downtime", { exact: true }),
+    ).toBeVisible();
+    await open();
+    await alice.getByRole("button", { name: "Remove notice" }).click();
+    await bob.reload();
+    await expect(
+      bob.getByText("Updated downtime", { exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await a.close();
+    await b.close();
+  }
+});

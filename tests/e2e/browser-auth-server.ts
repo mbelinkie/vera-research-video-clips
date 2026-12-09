@@ -1,3 +1,4 @@
+import { PlannedDowntime } from "../../apps/cloud-api/src/planned-downtime.ts";
 /** Local-only fake provider and transient TLS fixture. No live AWS or user data. */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -141,6 +142,7 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
+  plannedDowntime: new PlannedDowntime(temp, subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },
 });
 app.post<{

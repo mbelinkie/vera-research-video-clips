@@ -3988,3 +3988,169 @@ h1 {
   height: 100%;
   aspect-ratio: auto;
 }
+
+/* TL1104 r2: host-wide planned downtime, within the existing hosted shell. */
+.planned-downtime-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  background: #262117;
+  border-bottom: 1px solid #3a3016;
+  color: #f4e1b9;
+  font:
+    500 12.5px/1.4 Inter,
+    sans-serif;
+}
+.planned-downtime-banner span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.planned-downtime-banner button {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #d1ad67;
+  border-radius: 6px;
+  background: transparent;
+  color: #f4e1b9;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+  cursor: pointer;
+}
+.planned-downtime-account {
+  display: inline-block;
+  position: relative;
+  margin-left: 8px;
+}
+.planned-downtime-menu {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  z-index: 90;
+  width: min(300px, 85vw);
+  padding: 6px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  color: #f2efe8;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+}
+.planned-downtime-menu button {
+  width: 100%;
+  display: grid;
+  gap: 2px;
+  padding: 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #f2efe8;
+  text-align: left;
+  font:
+    600 13px/1.3 Inter,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.planned-downtime-menu button:hover {
+  background: #232833;
+}
+.planned-downtime-menu span,
+.planned-downtime-dialog p,
+#dt-time-help {
+  color: #9aa1ab;
+  font:
+    400 11.5px/1.45 Inter,
+    sans-serif;
+}
+.planned-downtime-dialog {
+  position: fixed;
+  top: 96px;
+  margin: 0 auto;
+  width: min(480px, calc(100% - 48px));
+  padding: 16px 18px;
+  border: 1px solid #2a2f38;
+  border-radius: 10px;
+  background: #171a20;
+  color: #f2efe8;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+}
+.planned-downtime-dialog::backdrop {
+  background: transparent;
+}
+.planned-downtime-dialog form {
+  display: grid;
+  gap: 14px;
+}
+.planned-downtime-dialog h2 {
+  margin: 0;
+  font:
+    700 14px/1.3 Inter,
+    sans-serif;
+}
+.planned-downtime-dialog p {
+  margin: 4px 0 0;
+}
+.planned-downtime-dialog label {
+  display: grid;
+  gap: 4px;
+  color: #c3c8d0;
+  font:
+    600 12px/1.3 Inter,
+    sans-serif;
+}
+.planned-downtime-dialog input {
+  height: 30px;
+  width: 100%;
+  padding: 0 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    400 12.5px/1 Inter,
+    sans-serif;
+}
+.planned-downtime-dialog input[aria-invalid="true"] {
+  border-color: #c98a8a;
+}
+.planned-downtime-dialog [role="alert"] {
+  margin-top: -8px;
+  color: #f6d4d4;
+  font:
+    600 12px/1.45 Inter,
+    sans-serif;
+}
+.planned-downtime-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.planned-downtime-actions span {
+  flex: 1;
+}
+.planned-downtime-actions button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12.5px/1 Inter,
+    sans-serif;
+  cursor: pointer;
+}
+.planned-downtime-actions .dt-remove {
+  border-color: #c98a8a;
+  background: #2a1a1c;
+  color: #f6d4d4;
+}
+.planned-downtime-actions .dt-save {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+  font-weight: 700;
+}
