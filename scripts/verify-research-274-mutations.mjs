@@ -111,6 +111,15 @@ const cases = [
     occurrence: 2,
   },
   {
+    name: "deliberate save key rotation",
+    file: "apps/web/src/save-intent.ts",
+    changes: [["previous?.fingerprint === fingerprint", "Boolean(previous)"]],
+    test: "apps/web/src/save-intent.test.ts",
+    filter:
+      "replays an unchanged attempted create, rotates changed payloads and allows a fresh identical intentional create",
+    assertion: "expect(changed.key).not.toBe(initial.key);",
+  },
+  {
     name: "draft explicit review",
     file: "apps/chrome-extension/confirm.js",
     changes: [
@@ -249,7 +258,7 @@ try {
     clean();
   }
   console.log(
-    "All eight #274 guard mutations failed at named assertions and passed restored.",
+    "All nine #274 guard mutations failed at named assertions and passed restored.",
   );
 } finally {
   rmSync(scratch, { recursive: true, force: true });
