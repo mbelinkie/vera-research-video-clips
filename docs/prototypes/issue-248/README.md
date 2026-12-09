@@ -3,6 +3,7 @@
 Approved by the Producer on 2026-12-08 (mbelinkie/vera-research-video-clips#248). It is the source for the PDF screens of #85 (PDF sources): adding a PDF by link or file and its refusals (too large, too many pages, password-protected, damaged, not a PDF), Preparing pages and its failures (a page that failed, stalled progress), the PDF reader (selecting, logging a quote with Who is quoted, Topics and note, Copy with citation, zoom, Find, page navigation and the caret), the project keyword row and page strip, the page-break confirm, Box a still (drag, two clicks, keyboard), scanned and mixed PDFs page by page, PDF rows in Sources, and PDF quotes and stills in the Library with View larger.
 
 Settled across r1–r3 (the decision log in the ZIP has every entry):
+
 - The keyword row copies Capture Frame r13's row. Counts cover the whole PDF; the row wraps to at most two lines before anything goes into More (N).
 - A saved highlight is one rectangle per line covering only the selected words, stored relative to the page. Every view draws from it.
 - Nothing is logged or copied across a page break without the confirm; the part kept is the part on the earlier page.
