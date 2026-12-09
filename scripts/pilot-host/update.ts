@@ -2,12 +2,10 @@ import { execFile } from "node:child_process";
 import {
   access,
   lstat,
-  mkdir,
   mkdtemp,
   readFile,
   realpath,
   rm,
-  rmdir,
   unlink,
 } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -15,6 +13,15 @@ import { dirname, join, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
+import {
+  disableAccessJob,
+  enableAccessJob,
+  initializeAccessIntent,
+  pilotUpdateJournalPath,
+  readAccessIntent,
+  withAccessLock,
+  type AccessLaunchd,
+} from "./access-intent.ts";
 import { assertPilotUpdateTarget } from "../pilot-data.ts";
 import {
   ensurePrivateDir,
@@ -52,11 +59,7 @@ type UpdateJournal = {
   backup?: string;
   committed?: boolean;
 };
-type Launchd = {
-  loaded: (job: PilotJob) => Promise<boolean>;
-  load: (job: PilotJob) => Promise<void>;
-  unload: (job: PilotJob) => Promise<void>;
-};
+type Launchd = AccessLaunchd;
 type UpdateOptions = {
   settings: HostSettings;
   launchd: Launchd;
@@ -66,19 +69,14 @@ type UpdateOptions = {
 };
 
 export const pendingReleasePath = (root: string) => join(root, pendingMarker);
-export const pilotUpdateJournalPath = (home: string) =>
-  join(home, "state", "update.json");
+export {
+  assertNoPendingUpdate,
+  pilotUpdateJournalPath,
+} from "./access-intent.ts";
 const activeReleasePath = (home: string) => join(home, "state", "release.json");
 const releasesPath = (home: string) => join(home, "releases");
 const plistPath = (dir: string, job: PilotJob) =>
   join(dir, `${labelFor(job)}.plist`);
-
-export async function assertNoPendingUpdate(home: string) {
-  if (await exists(pilotUpdateJournalPath(home)))
-    throw new Error(
-      "A pilot update is in progress or needs recovery. Check `npm run pilot -- status`.",
-    );
-}
 
 export async function readReleaseCommit(
   root: string,
@@ -211,12 +209,27 @@ async function quiesce(launchd: Launchd) {
 
 async function startCandidate(options: UpdateOptions, journal: UpdateJournal) {
   const { launchd } = options;
-  await launchd.load("api");
-  await options.waitForApi(journal.release.commit);
+  const intent = (await readAccessIntent(options.settings.home)).intent;
+  if (intent.api) {
+    await enableAccessJob(launchd, "api");
+    await options.waitForApi(journal.release.commit);
+  } else {
+    await disableAccessJob(launchd, "api");
+    if (!journal.committed)
+      throw new Error("Pilot API is not authorized to start");
+  }
   await launchd.load("backup");
   await launchd.load("drill");
-  if (journal.previous.tunnel.loaded) await launchd.load("tunnel");
-  else if (await launchd.loaded("tunnel")) await launchd.unload("tunnel");
+}
+
+/** Never restore a tunnel during an unfinished update, including rollback
+ * to a release that predates the supervisor consent guard. */
+async function restoreTunnel(options: UpdateOptions) {
+  const intent = (await readAccessIntent(options.settings.home)).intent;
+  if (intent.tunnel) {
+    await options.waitForApi();
+    await enableAccessJob(options.launchd, "tunnel");
+  } else await disableAccessJob(options.launchd, "tunnel");
 }
 
 async function finishUpdate(options: UpdateOptions, release: PilotRelease) {
@@ -226,7 +239,8 @@ async function finishUpdate(options: UpdateOptions, release: PilotRelease) {
   const path = pilotUpdateJournalPath(options.settings.home);
   await unlink(path);
   await syncDirectory(dirname(path));
-  options.log(`Research is running release ${release.commit}.`);
+  options.log(`Research release ${release.commit} promoted.`);
+  await restoreTunnel(options);
 }
 
 function catalogIdentity(settings: HostSettings) {
@@ -246,6 +260,7 @@ async function rollback(options: UpdateOptions, journal: UpdateJournal) {
       "Reinstate the pilot database, object root and backup destination used for the update before recovering",
     );
   const journalPath = pilotUpdateJournalPath(settings.home);
+  await disableAccessJob(launchd, "tunnel");
   await quiesce(launchd);
   if (journal.backup) {
     const installedApi = await readPlist(options.plistDir, "api");
@@ -265,33 +280,17 @@ async function rollback(options: UpdateOptions, journal: UpdateJournal) {
     if (plist === null) await rm(path, { force: true });
     else await writeAtomicFile(path, plist, 0o644);
   }
-  if (journal.previous.api.loaded) {
-    await launchd.load("api");
+  const intent = (await readAccessIntent(settings.home)).intent;
+  if (intent.api && journal.previous.api.plist !== null) {
+    await enableAccessJob(launchd, "api");
     await options.waitForApi();
-  }
-  for (const job of ["backup", "drill", "tunnel"] as const)
+  } else await disableAccessJob(launchd, "api");
+  for (const job of ["backup", "drill"] as const)
     if (journal.previous[job].loaded) await launchd.load(job);
   await unlink(journalPath);
   await syncDirectory(dirname(journalPath));
   await rm(journal.release.root, { recursive: true, force: true });
   options.log("The previous pilot release and LaunchAgents were restored.");
-}
-
-async function withUpdateLock<T>(home: string, work: () => Promise<T>) {
-  await ensurePrivateDir(join(home, "state"));
-  const lock = join(home, "state", "update.lock");
-  await mkdir(lock, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EEXIST")
-      throw new Error(
-        "A pilot update is already running or was interrupted. See the update recovery runbook.",
-      );
-    throw error;
-  });
-  try {
-    return await work();
-  } finally {
-    await rmdir(lock);
-  }
 }
 
 export async function updatePilot(
@@ -300,12 +299,18 @@ export async function updatePilot(
   stage: () => Promise<PilotRelease>,
 ) {
   const { settings, launchd } = options;
-  return withUpdateLock(settings.home, async () => {
+  return withAccessLock(settings.home, async () => {
     const journalPath = pilotUpdateJournalPath(settings.home);
     if (await exists(journalPath))
       throw new Error(
         "Recover the interrupted update with `npm run pilot -- update --recover` first",
       );
+    const intent = await initializeAccessIntent(settings.home, launchd, {
+      log: options.log,
+    });
+    if (!intent.api || !(await launchd.loaded("api")))
+      throw new Error("Start the authorized pilot API before updating.");
+    await options.waitForApi();
     for (const tool of ["pg_dump", "pg_restore", "psql"]) {
       await run(tool, ["--version"]).catch(() => {
         throw new Error(
@@ -334,6 +339,9 @@ export async function updatePilot(
       candidateApiPlist: plists.api!,
       catalog: catalogIdentity(settings),
     };
+    // Disable the legacy login path before the journal can become pending.
+    // This changes observed state only, never Producer consent.
+    await disableAccessJob(launchd, "tunnel");
     await writeState(journalPath, journal);
     try {
       await quiesce(launchd);
@@ -371,6 +379,13 @@ export async function updatePilot(
           `Pilot update failed (${message(error)}). Recovery incomplete (${message(rollbackError)}). Run \`npm run pilot -- update --recover\` after resolving the problem.`,
         );
       }
+      try {
+        await restoreTunnel(options);
+      } catch (accessError) {
+        throw new Error(
+          `Pilot update rolled back (${message(error)}), but access could not resume (${message(accessError)}). Check status; use connect if appropriate.`,
+        );
+      }
       throw new Error(`Pilot update rolled back: ${message(error)}`);
     }
     await finishUpdate(options, release);
@@ -391,17 +406,21 @@ async function exists(path: string) {
 }
 
 export async function recoverPilotUpdate(options: UpdateOptions) {
-  return withUpdateLock(options.settings.home, async () => {
+  return withAccessLock(options.settings.home, async () => {
     const journal = await readState<UpdateJournal>(
       pilotUpdateJournalPath(options.settings.home),
     );
     if (!journal)
       throw new Error("No recoverable pilot update journal was found");
     await assertRelease(options.settings.home, journal.release);
+    await disableAccessJob(options.launchd, "tunnel");
     if (journal.committed) {
       await startCandidate(options, journal);
       await finishUpdate(options, journal.release);
-    } else await rollback(options, journal);
+    } else {
+      await rollback(options, journal);
+      await restoreTunnel(options);
+    }
   });
 }
 

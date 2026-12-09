@@ -1,0 +1,239 @@
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  accessIntentPath,
+  pilotUpdateJournalPath,
+  changeAccess,
+  initializeAccessIntent,
+  readAccessIntent,
+  withAccessLock,
+  writeAccessIntent,
+  type AccessLaunchd,
+} from "../../scripts/pilot-host/access-intent.ts";
+import {
+  hasEnabledOverride,
+  labelFor,
+  type PilotJob,
+} from "../../scripts/pilot-host/launchd.ts";
+
+const roots: string[] = [];
+afterEach(async () => {
+  for (const root of roots.splice(0))
+    await rm(root, { recursive: true, force: true });
+});
+
+async function fixture() {
+  const home = await mkdtemp(join(tmpdir(), "vera-intent-"));
+  roots.push(home);
+  const loaded = new Set<PilotJob>();
+  const enabled = new Set<PilotJob>();
+  const events: string[] = [];
+  const fail = new Set<string>();
+  const launchd: AccessLaunchd = {
+    loaded: async (job) => loaded.has(job),
+    setEnabled: async (job, on) => {
+      const event = `${on ? "enable" : "disable"}:${job}`;
+      events.push(event);
+      if (fail.has(event)) throw new Error(event);
+      if (on) enabled.add(job);
+      else enabled.delete(job);
+    },
+    load: async (job) => {
+      events.push(`load:${job}`);
+      if (!enabled.has(job) || fail.has(`load:${job}`))
+        throw new Error("load failed");
+      loaded.add(job);
+    },
+    unload: async (job) => {
+      events.push(`unload:${job}`);
+      if (fail.has(`unload:${job}`)) throw new Error("unload failed");
+      loaded.delete(job);
+    },
+  };
+  const command = (action: Parameters<typeof changeAccess>[2], origin = true) =>
+    withAccessLock(home, () =>
+      changeAccess(home, launchd, action, async () => origin),
+    );
+  const migrate = (adoptOpen = false, origin = true) =>
+    withAccessLock(home, () =>
+      initializeAccessIntent(home, launchd, {
+        adoptOpen,
+        checkOrigin: async () => origin,
+        log: () => undefined,
+      }),
+    );
+  const state = () => readAccessIntent(home);
+  const login = async () => {
+    loaded.clear();
+    const { intent } = await state();
+    for (const job of ["api", "tunnel"] as const)
+      if (enabled.has(job) && intent[job]) await launchd.load(job);
+  };
+  return {
+    home,
+    loaded,
+    enabled,
+    events,
+    fail,
+    command,
+    migrate,
+    state,
+    login,
+    launchd,
+  };
+}
+
+describe("durable pilot access", () => {
+  it("fails closed for missing, malformed, incompatible or nonprivate state", async () => {
+    const f = await fixture();
+    expect(await f.state()).toEqual({
+      kind: "missing",
+      intent: { version: 1, api: false, tunnel: false },
+    });
+    await writeAccessIntent(f.home, { version: 1, api: true, tunnel: true });
+    for (const text of [
+      "{",
+      '{"version":2,"api":true,"tunnel":true}',
+      '{"version":1,"api":false,"tunnel":true}',
+      '{"version":1,"api":"true","tunnel":true}',
+    ]) {
+      await writeFile(accessIntentPath(f.home), text);
+      expect((await f.state()).kind).toBe("invalid");
+      expect((await f.state()).intent.tunnel).toBe(false);
+    }
+    await writeAccessIntent(f.home, { version: 1, api: true, tunnel: true });
+    await chmod(accessIntentPath(f.home), 0o644);
+    expect((await f.state()).kind).toBe("invalid");
+  });
+
+  it("restores open access, then preserves pause and stop across login", async () => {
+    const f = await fixture();
+    await f.migrate();
+    await f.login();
+    expect([...f.loaded]).toEqual([]);
+    await f.command("start");
+    await expect(f.command("connect", false)).rejects.toThrow(
+      "pilot API is not running",
+    );
+    expect((await f.state()).intent.tunnel).toBe(false);
+    await f.command("connect");
+    await f.login();
+    expect([...f.loaded]).toEqual(["api", "tunnel"]);
+    await f.command("disconnect");
+    await f.login();
+    expect([...f.loaded]).toEqual(["api"]);
+    expect(f.enabled.has("tunnel")).toBe(false);
+    await f.command("stop");
+    await f.login();
+    expect([...f.loaded]).toEqual([]);
+    await f.command("start");
+    await f.login();
+    expect([...f.loaded]).toEqual(["api"]);
+  });
+
+  it("requires explicit, exact-origin confirmation of an already-loaded legacy tunnel", async () => {
+    const f = await fixture();
+    f.loaded.add("api");
+    f.loaded.add("tunnel");
+    await expect(f.migrate()).rejects.toThrow("consent is unknown");
+    expect((await f.state()).kind).toBe("missing");
+    await expect(f.migrate(true, false)).rejects.toThrow("exact pilot origin");
+    await f.migrate(true);
+    await f.login();
+    expect([...f.loaded]).toEqual(["api", "tunnel"]);
+    await f.command("disconnect");
+    await expect(f.migrate(true)).rejects.toThrow("already exists");
+    expect((await f.state()).intent.tunnel).toBe(false);
+  });
+
+  it("never adopts an installed but unloaded legacy tunnel", async () => {
+    const f = await fixture();
+    f.loaded.add("api");
+    f.enabled.add("tunnel");
+    await f.migrate();
+    await f.login();
+    expect([...f.loaded]).toEqual(["api"]);
+  });
+
+  it("rolls failed open back and keeps a failed close closed at login", async () => {
+    const f = await fixture();
+    await f.command("start");
+    f.fail.add("load:tunnel");
+    await expect(f.command("connect")).rejects.toThrow("load failed");
+    expect((await f.state()).intent.tunnel).toBe(false);
+    expect(f.enabled.has("tunnel")).toBe(false);
+    f.fail.clear();
+    await f.command("connect");
+    f.fail.add("unload:tunnel");
+    await expect(f.command("disconnect")).rejects.toThrow(
+      "Could not fully close",
+    );
+    expect((await f.state()).intent.tunnel).toBe(false);
+    expect(f.enabled.has("tunnel")).toBe(false);
+    await f.login();
+    expect([...f.loaded]).toEqual(["api"]);
+  });
+
+  it("simulates an interruption between close override and state write, or state and open override", async () => {
+    const f = await fixture();
+    await f.command("start");
+    await f.command("connect");
+    await f.launchd.setEnabled("tunnel", false);
+    await f.login();
+    expect([...f.loaded]).toEqual(["api"]);
+    await writeAccessIntent(f.home, { version: 1, api: true, tunnel: false });
+    await f.launchd.setEnabled("tunnel", true);
+    await f.login();
+    expect([...f.loaded]).toEqual(["api"]);
+  });
+
+  it("rejects new openings during a pending update but permits intentional closure", async () => {
+    const f = await fixture();
+    await f.command("start");
+    await f.command("connect");
+    await writeFile(pilotUpdateJournalPath(f.home), "interrupted journal");
+    await expect(f.command("connect")).rejects.toThrow("needs recovery");
+    await expect(f.command("start")).rejects.toThrow("needs recovery");
+    await f.command("disconnect");
+    expect((await f.state()).intent).toEqual({
+      version: 1,
+      api: true,
+      tunnel: false,
+    });
+    await f.command("stop");
+    expect((await f.state()).intent.api).toBe(false);
+  });
+
+  it("serializes command and update ownership without stealing the lock", async () => {
+    const f = await fixture();
+    await withAccessLock(f.home, async () => {
+      await expect(f.command("connect")).rejects.toThrow(
+        "running or was interrupted",
+      );
+      expect((await f.state()).kind).toBe("missing");
+    });
+    await f.command("start");
+  });
+
+  it("requires a precise explicit enable override, not another job or unknown text", () => {
+    const key = labelFor("tunnel");
+    for (const value of ["false", "enabled"])
+      expect(
+        hasEnabledOverride(
+          `disabled services = {\n  "${key}" => ${value}\n}`,
+          "tunnel",
+        ),
+      ).toBe(true);
+    for (const output of [
+      "",
+      `"${key}" => true`,
+      `"${key}" => disabled`,
+      `"${key}.other" => false`,
+      `"${key}" => false\n"${key}" => true`,
+    ])
+      expect(hasEnabledOverride(output, "tunnel")).toBe(false);
+  });
+});

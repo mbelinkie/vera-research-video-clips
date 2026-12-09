@@ -30,7 +30,17 @@ import {
   writeState,
 } from "../../scripts/pilot-host/files.ts";
 import * as pilotData from "../../scripts/pilot-data.ts";
-import { renderPlist } from "../../scripts/pilot-host/launchd.ts";
+import {
+  readAccessIntent,
+  writeAccessIntent,
+  type AccessLaunchd,
+} from "../../scripts/pilot-host/access-intent.ts";
+import {
+  labelFor,
+  PILOT_JOBS,
+  renderPlist,
+  type PilotJob,
+} from "../../scripts/pilot-host/launchd.ts";
 import {
   clearStaleBackupGate,
   collectStatus,
@@ -49,6 +59,8 @@ import {
 import { renderTunnelConfig } from "../../scripts/pilot-host/tunnel.ts";
 import {
   pendingReleasePath,
+  pilotUpdateJournalPath,
+  recoverPilotUpdate,
   readReleaseCommit,
   stagePilotRelease,
 } from "../../scripts/pilot-host/update.ts";
@@ -143,6 +155,103 @@ copyFileSync("site.html", "dist/web/index.html");
   );
   expect(await stat(pendingReleasePath(release.root))).toBeDefined();
 }, 15_000);
+
+describe("interrupted update login recovery", () => {
+  it.each([
+    { committed: true, api: true, tunnel: true },
+    { committed: true, api: true, tunnel: false },
+    { committed: true, api: false, tunnel: false },
+    { committed: false, api: true, tunnel: true },
+    { committed: false, api: true, tunnel: false },
+    { committed: false, api: false, tunnel: false },
+    { committed: false, api: null, tunnel: null },
+  ])(
+    "restores only saved consent, not previous loaded jobs: %j",
+    async ({ committed, api, tunnel }) => {
+      const root = await newRoot();
+      const home = join(root, "pilot");
+      const release = {
+        root: join(home, "releases", "candidate"),
+        commit: "a".repeat(40),
+      };
+      const plistDir = join(root, "agents");
+      await mkdir(release.root, { recursive: true, mode: 0o700 });
+      await mkdir(plistDir);
+      await writeState(join(release.root, ".pilot-release.json"), {
+        commit: release.commit,
+      });
+      await writeFile(pendingReleasePath(release.root), "");
+      const settings = hostSettings({
+        PILOT_HOME: home,
+        PILOT_PG_URL: "postgres://test:test@localhost:5432/test",
+        PILOT_OBJECT_ROOT: join(home, "objects"),
+        PILOT_BACKUP_DESTINATION: join(root, "backups"),
+        PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+      });
+      const journal = pilotUpdateJournalPath(home);
+      if (api !== null && tunnel !== null)
+        await writeAccessIntent(home, { version: 1, api, tunnel });
+      await writeState(journal, {
+        release,
+        previous: Object.fromEntries(
+          PILOT_JOBS.map((job) => [job, { loaded: true, plist: `old-${job}` }]),
+        ),
+        candidateApiPlist: "candidate-api",
+        catalog: JSON.stringify([
+          "localhost:5432",
+          "/test",
+          settings.objectRoot,
+          settings.destination,
+        ]),
+        committed,
+      });
+      for (const job of PILOT_JOBS)
+        await writeFile(
+          join(plistDir, `${labelFor(job)}.plist`),
+          `candidate-${job}`,
+        );
+      const enabled = new Set<PilotJob>();
+      const loaded = new Set<PilotJob>();
+      const launchd: AccessLaunchd = {
+        loaded: async (job) => loaded.has(job),
+        setEnabled: async (job, on) => {
+          if (on) enabled.add(job);
+          else enabled.delete(job);
+        },
+        load: async (job) => {
+          if (job === "api" || job === "tunnel")
+            expect(enabled.has(job)).toBe(true);
+          if (job === "tunnel")
+            await expect(stat(journal)).rejects.toMatchObject({
+              code: "ENOENT",
+            });
+          loaded.add(job);
+        },
+        unload: async (job) => {
+          loaded.delete(job);
+        },
+      };
+      const before = await readAccessIntent(home);
+      await recoverPilotUpdate({
+        settings,
+        launchd,
+        plistDir,
+        waitForApi: async () => {
+          expect(loaded.has("api")).toBe(true);
+        },
+        log: () => undefined,
+      });
+      expect(await readAccessIntent(home)).toEqual(before);
+      expect(loaded.has("api")).toBe(api === true);
+      expect(loaded.has("tunnel")).toBe(tunnel === true);
+      expect(enabled.has("api")).toBe(api === true);
+      expect(enabled.has("tunnel")).toBe(tunnel === true);
+      expect(loaded.has("backup")).toBe(true);
+      expect(loaded.has("drill")).toBe(true);
+      await expect(stat(journal)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+});
 
 describe("encrypted backup files", () => {
   const key = randomBytes(32);
@@ -329,6 +438,7 @@ describe("launchd jobs", () => {
   it("keeps the API and tunnel alive, schedules backups gently and never embeds secrets", () => {
     const api = renderPlist("api", settings);
     expect(api).toContain("<key>KeepAlive</key><true/>");
+    expect(api).toContain("<key>Disabled</key><true/>");
     expect(api).toContain("<string>run-api</string>");
     expect(api).toContain("VERA Research &lt;app&gt; &amp; co");
     expect(api).toContain("<key>PILOT_ENV_FILE</key>");
@@ -338,10 +448,12 @@ describe("launchd jobs", () => {
     expect(tunnel).toContain("<string>run-tunnel</string>");
     expect(tunnel).toContain("<key>PILOT_CLOUDFLARED</key>");
     expect(tunnel).toContain("<key>KeepAlive</key><true/>");
+    expect(tunnel).toContain("<key>Disabled</key><true/>");
     const backup = renderPlist("backup", settings);
     expect(backup).toContain("<key>StartCalendarInterval</key>");
     expect(backup).toContain("<key>LowPriorityIO</key><true/>");
     expect(backup).not.toContain("KeepAlive");
+    expect(backup).not.toContain("Disabled");
     expect(renderPlist("drill", settings)).toContain(
       "<key>Weekday</key><integer>0</integer>",
     );
