@@ -384,7 +384,10 @@
           }
         ]
       },
-      "app": null
+      "app": {
+        "state": "add",
+        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])"
+      }
     },
     {
       "id": "research.add.link.1024",
@@ -411,7 +414,10 @@
           }
         ]
       },
-      "app": null
+      "app": {
+        "state": "add",
+        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])"
+      }
     },
     {
       "id": "research.add.file.1280",
@@ -492,7 +498,18 @@
           }
         ]
       },
-      "app": null
+      "app": {
+        "state": "add",
+        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
+          }
+        ]
+      }
     },
     {
       "id": "research.add.typed.1024",
@@ -519,7 +536,18 @@
           }
         ]
       },
-      "app": null
+      "app": {
+        "state": "add",
+        "selector": "div:has(> [role=\"dialog\"][aria-modal=\"true\"]):has([data-f=\"addcancel\"])",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
+          }
+        ]
+      }
     },
     {
       "id": "research.add.link",
@@ -559,7 +587,18 @@
           ]
         }
       },
-      "app": null,
+      "app": {
+        "state": "add",
+        "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[role=\"dialog\"] h3"
+            }
+          }
+        ]
+      },
       "routes": [
         {
           "name": "focus Link",
@@ -626,7 +665,24 @@
           ]
         }
       },
-      "app": null,
+      "app": {
+        "state": "add",
+        "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[role=\"dialog\"] h3"
+            }
+          }
+        ]
+      },
       "routes": [
         {
           "name": "Book",
