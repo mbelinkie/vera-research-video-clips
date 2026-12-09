@@ -58,6 +58,8 @@ async function research(
   options: {
     reader?: boolean;
     markReadFailures?: number;
+    markReadWrongScope?: boolean;
+    discussionCanReply?: boolean;
     role?: "owner" | "administrator" | "researcher" | "viewer";
     hiddenArticle?: boolean;
     hideFailures?: ("error" | "identity" | "visibility")[];
@@ -421,7 +423,9 @@ async function research(
       if (match[2] === "/discussion" && method === "GET")
         return route.fulfill({
           json: {
-            canReply: !options.reader && options.role !== "viewer",
+            canReply:
+              options.discussionCanReply ??
+              (!options.reader && options.role !== "viewer"),
             more: false,
             comments: [
               {
@@ -471,6 +475,10 @@ async function research(
       if (match[2] === "/discussion/read") {
         expect(req.postDataJSON()).toEqual([id(51)]);
         markReadRequests.push(source.id);
+        if (options.markReadWrongScope && markReadRequests.length === 1)
+          return route.fulfill({
+            json: { [videoId]: { total: 2, unread: 0 } },
+          });
         if (markReadRequests.length <= (options.markReadFailures ?? 0))
           return route.fulfill({ status: 503, json: {} });
         counts[source.id] = { total: counts[source.id]?.total ?? 2, unread: 0 };
@@ -2052,6 +2060,8 @@ for (const viewport of [
       const { visibilityRequests, markReadRequests } = await research(page, {
         role,
         hiddenArticle: true,
+        // A stale server permission must not enable a viewer to post.
+        discussionCanReply: true,
       });
       const catalog = page.getByRole("region", { name: "Research sources" });
       await expect(
@@ -2159,7 +2169,10 @@ test("RS-DF-20 ignores a visibility completion after leaving Sources", async ({
 test("dismisses source comments on read failure and retries without losing unread counts", async ({
   page,
 }) => {
-  const { markReadRequests } = await research(page, { markReadFailures: 2 });
+  const { markReadRequests } = await research(page, {
+    markReadFailures: 2,
+    markReadWrongScope: true,
+  });
   const article = page
     .getByRole("listitem")
     .filter({ hasText: "A fixture article" });
