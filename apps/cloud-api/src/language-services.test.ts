@@ -503,6 +503,12 @@ describe("project paid-service policy API", () => {
     const second = await catalog.createProject(user, {
       name: "Second project",
     });
+    const owned = await catalog.createProject(
+      extraActors["Bearer researcher"]!,
+      {
+        name: "Owned project",
+      },
+    );
     for (const [actor, role, projectId] of [
       [admin, "administrator", project.id],
       [extraActors["Bearer researcher"]!, "researcher", project.id],
@@ -700,9 +706,19 @@ describe("project paid-service policy API", () => {
             (service) => ({ service, forYou: "not_for_viewers" }),
           ),
         },
+        {
+          projectId: owned.id,
+          name: owned.name,
+          role: "owner",
+          services: [
+            { service: "transcription", forYou: "approval_required" },
+            { service: "translation", forYou: "not_set_up" },
+            { service: "narration", forYou: "allowed" },
+          ],
+        },
       ]),
     );
-    expect(account.json()).toHaveLength(2);
+    expect(account.json()).toHaveLength(3);
     for (const [service, payload] of [
       ["unknown", { policy: "off", expectedVersion: 0 }],
       ["translation", { policy: "unknown", expectedVersion: 1 }],

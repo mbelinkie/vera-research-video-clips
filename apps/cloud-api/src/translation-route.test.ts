@@ -12,6 +12,7 @@ import type {
 } from "@research-video/contracts";
 import type { TranslationRequest } from "@research-video/providers";
 
+import { HttpClaimedTranslationClient } from "../../worker/src/translation-cloud.ts";
 import { createCloudApi } from "./app.ts";
 
 const actor: AuthenticatedActor = {
@@ -215,6 +216,42 @@ describe("claimed transcription translation route", () => {
       expect(beginProviderOperation).toHaveBeenCalledTimes(
         state === "off" ? 1 : 0,
       );
+      if (state === "off") {
+        // Cross the actual worker HTTP boundary using Fastify injection, with
+        // no listener, real credentials, provider traffic or external data.
+        const worker = new HttpClaimedTranslationClient({
+          baseUrl: "https://fixture.invalid",
+          authorization: "Bearer fixture",
+          fetcher: async (url, init) => {
+            const response = await app.inject({
+              method: "POST",
+              url: new URL(String(url)).pathname,
+              headers: {
+                authorization: "Bearer fixture",
+                "content-type": "application/json",
+              },
+              payload: String(init?.body),
+            });
+            return new Response(response.body, { status: response.statusCode });
+          },
+        });
+        await expect(
+          worker.translate({
+            jobId,
+            attempt: 1,
+            consent,
+            uploadId,
+            sourceArtifact,
+            targetLanguage: "en",
+          }),
+        ).rejects.toMatchObject({
+          code: "paid_service_not_allowed",
+          retryable: false,
+          message:
+            "This project does not allow this paid service for your role.",
+        });
+        expect(translate).not.toHaveBeenCalled();
+      }
       await app.close();
     },
   );
