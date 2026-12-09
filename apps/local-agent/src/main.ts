@@ -78,6 +78,7 @@ import {
 } from "./artifact-locators.ts";
 import { PlatformArtifactLauncher } from "./artifact-launcher.ts";
 import { LocalClipLibraryService } from "./clip-library.ts";
+import { createLocalClipOriginalChecker } from "./local-files.ts";
 import {
   ClipLibraryExportOperationService,
   createFileSystemStorageCapacityProvider,
@@ -321,7 +322,18 @@ const exportStorageCapacity =
 const exportStorageGuard = createPostAcquisitionExportStorageGuard(
   exportStorageCapacity,
 );
+const fileCatalogOrigin = process.env.DESKTOP_FILE_CATALOG_ORIGIN;
+const localFileCatalog =
+  isDesktopRuntime && fileCatalogOrigin
+    ? {
+        cloudOrigin: fileCatalogOrigin,
+        locations: new LocalFileLocations(database),
+      }
+    : undefined;
 const clipLibraryExports = new ClipLibraryExportOperationService({
+  ...(localFileCatalog && {
+    checkLocalClipOriginal: createLocalClipOriginalChecker(localFileCatalog),
+  }),
   getClip: ({ projectId, clipId, authorization }) =>
     callCloudClipCandidate(projectId, clipId, authorization),
   previewSettings: async ({
@@ -479,20 +491,17 @@ const localSpeech =
 const audioTranscriber = localSpeech
   ? createLibraryAudioTranscriber(localSpeech)
   : undefined;
-const fileCatalogOrigin = process.env.DESKTOP_FILE_CATALOG_ORIGIN;
 app = createLocalAgent({
-  ...(isDesktopRuntime &&
-    fileCatalogOrigin && {
-      localFiles: {
-        cloudOrigin: fileCatalogOrigin,
-        locations: new LocalFileLocations(database),
-        tools: { ffmpeg: ffmpegPath, ffprobe: ffprobePath },
-        ...(audioTranscriber && {
-          transcribe: audioTranscriber,
-          transcribeReference: audioTranscriber.reference,
-        }),
-      },
-    }),
+  ...(localFileCatalog && {
+    localFiles: {
+      ...localFileCatalog,
+      tools: { ffmpeg: ffmpegPath, ffprobe: ffprobePath },
+      ...(audioTranscriber && {
+        transcribe: audioTranscriber,
+        transcribeReference: audioTranscriber.reference,
+      }),
+    },
+  }),
   audioSpeech: {
     cloudOrigin: cloudApiUrl,
     ...(audioTranscriber && { transcribe: audioTranscriber }),
