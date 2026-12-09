@@ -753,8 +753,12 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await expect(text).toContainText("This fixture has accurate word timing");
     const tools = page.locator('[data-f="tools"]');
     await expect(tools).toHaveCount(0);
+    // The first Shift+arrow selects the caret's word; the second extends.
     await text.press("Shift+ArrowRight");
-    await expect(tools.getByLabel("Selected text")).toHaveText("This fixture");
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "\u201CThis fixture\u201D",
+    );
     await page
       .getByRole("textbox", { name: "Topics" })
       .fill("Capture proof, Native English");

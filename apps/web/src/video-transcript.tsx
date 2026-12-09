@@ -19,6 +19,7 @@ import type { RailClip } from "./lifted/video-rail-list-values.ts";
 import { LiftedVideoTranscript } from "./lifted/video-transcript.generated.tsx";
 import {
   caretAfter,
+  shiftSelection,
   initialTranscript,
   seekTarget,
   videoTranscriptValues,
@@ -304,14 +305,23 @@ function TranscriptColumn({
           play(s.caret);
           return;
         }
-        const caret = caretAfter(event.key, s.caret, text.W.length);
+        const shifted = event.shiftKey
+          ? shiftSelection(
+              event.key,
+              s.caret,
+              keyboardAnchor.current,
+              text.W.length,
+            )
+          : undefined;
+        const caret =
+          shifted?.caret ?? caretAfter(event.key, s.caret, text.W.length);
         if (caret === undefined) return;
         event.preventDefault();
         event.stopPropagation();
         if (!text.W[caret]) return;
-        if (event.shiftKey) {
-          keyboardAnchor.current ??= s.caret;
-          select(keyboardAnchor.current, caret);
+        if (shifted) {
+          keyboardAnchor.current = shifted.anchor;
+          select(shifted.anchor, caret);
         } else keyboardAnchor.current = undefined;
         patch({ caret });
         scrollTo(caret, true);

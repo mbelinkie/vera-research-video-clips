@@ -70,7 +70,10 @@ method decision is RS-DF-03 (#251). The second is
 `research.source.video.head` (RS-DF-13, #256): the video source view's head
 (Back, title, length, Why added) from Capture Frame r13, measured in the r14
 review page's own Desktop frames (`#F1280`, and the compact `#F1024`), with a
-route that opens the Why added note. A locked region fails the gate on any
+route that opens the Why added note. `research.source.video.capture-tools`
+(RS-DF-14, #257) is the video's New clip tools from Capture Frame r13, in the
+same frames, with the first transcript word selected by the design's own
+Shift+ArrowRight on both sides. A locked region fails the gate on any
 different pixel or structure difference.
 
 `research.library.row` (r14 `app`, the book quote Q-0011 "A street tree is

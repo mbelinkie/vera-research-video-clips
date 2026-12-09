@@ -1292,7 +1292,7 @@
     {
       "id": "research.source.video.capture-tools",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",

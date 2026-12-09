@@ -322,7 +322,7 @@ export function VideoTransport({
   const pointTo = (event: SyntheticEvent) => {
     const control = (event.target as Element).closest?.(
       capture
-        ? NOT_WIRED
+        ? NOT_WIRED + ', [data-f="tools"] [data-f="copy"]'
         : NOT_WIRED + ', [data-f="markin"], [data-f="markout"]',
     );
     const frame = rail.current?.getBoundingClientRect();

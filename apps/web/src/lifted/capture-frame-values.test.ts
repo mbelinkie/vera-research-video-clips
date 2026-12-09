@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
 import {
+  captureExcerpt,
   captureFrameValues,
   captureTopics,
+  captureWordHint,
   completeCaptureRange,
   formatCaptureTime,
   parseCaptureTime,
@@ -31,7 +33,7 @@ const selected: CaptureFrameData = {
   compact: false,
   inText: "0:00.0",
   outText: "0:05.125",
-  excerpt: "Actual selected words",
+  excerpt: "“Actual selected words”",
   inHint: "starts at “Actual”",
   outHint: "ends after “words”",
   needsDescription: false,
@@ -218,5 +220,40 @@ describe("capture tools real draft props", () => {
     expect(act.preview).toHaveBeenCalledOnce();
     expect(act.copy).toHaveBeenCalledOnce();
     expect(act.clear).toHaveBeenCalledOnce();
+  });
+});
+
+describe("capture tools word hints and excerpt (r13 wordHint, exText)", () => {
+  const W = [
+    { t: "We", n: "we", s: 14, e: 14.3 },
+    { t: "started", n: "started", s: 14.3, e: 14.8 },
+    { t: "No speech · 6 s", n: "", s: 14.8, e: 21, gap: true as const },
+    { t: "Then", n: "then", s: 21, e: 21.4 },
+  ];
+  const text = { W, VSENT: [], WC: [], wordTimed: true };
+
+  it("names the word a bound starts at, ends after or falls inside", () => {
+    expect(captureWordHint(text, undefined, "in")).toBe("\u00a0");
+    expect(captureWordHint(text, 14_000, "in")).toBe("starts at “We”");
+    expect(captureWordHint(text, 14_300, "out")).toBe("ends after “We”");
+    expect(captureWordHint(text, 14_340, "out")).toBe("ends after “We”");
+    expect(captureWordHint(text, 14_500, "in")).toBe("inside “started”");
+    expect(captureWordHint(text, 18_000, "out")).toBe(
+      "in the no-speech stretch",
+    );
+    expect(captureWordHint(text, 30_000, "out")).toBe("between words");
+  });
+
+  it("never claims a word for caption-timed text", () => {
+    expect(captureWordHint({ ...text, wordTimed: false }, 14_000, "in")).toBe(
+      "\u00a0",
+    );
+  });
+
+  it("quotes the selected words as the design's excerpt", () => {
+    expect(captureExcerpt("We")).toBe("“We”");
+    expect(captureExcerpt("  We started ")).toBe("“We started”");
+    expect(captureExcerpt("")).toBe("");
+    expect(captureExcerpt(undefined)).toBe("");
   });
 });

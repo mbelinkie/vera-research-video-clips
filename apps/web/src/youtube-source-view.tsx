@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -16,6 +17,8 @@ import {
 import { normalizeYouTubeUrl } from "@research-video/providers";
 
 import {
+  captureExcerpt,
+  captureWordHint,
   completeCaptureRange,
   formatCaptureTime,
   parseCaptureTime,
@@ -28,6 +31,7 @@ import {
 } from "./capture-frame-tools.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import type { RailClip } from "./lifted/video-rail-list-values.ts";
+import { transcriptText } from "./lifted/video-transcript-values.ts";
 import { researchRequest } from "./research-library-data.ts";
 import { VideoTransport } from "./video-transport.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
@@ -287,6 +291,10 @@ function ScopedYouTubeSourceView({
     setDraft(draftFromSelection(selection));
   };
   const { marks, inText, outText } = draft;
+  const captureWords = useMemo(
+    () => (captureTranscript ? transcriptText(captureTranscript) : undefined),
+    [captureTranscript],
+  );
   const range = completeCaptureRange(marks, actualDuration);
   const fieldError =
     (["in", "out"] as const)
@@ -338,7 +346,9 @@ function ScopedYouTubeSourceView({
           compact,
           inText,
           outText,
-          excerpt: draft.selection?.text ?? "",
+          excerpt: captureExcerpt(draft.selection?.text),
+          inHint: captureWordHint(captureWords, marks.inMs, "in"),
+          outHint: captureWordHint(captureWords, marks.outMs, "out"),
           fieldError,
           previewing,
         }}
@@ -387,8 +397,8 @@ function ScopedYouTubeSourceView({
             else if (range && !previewRef.current?.(range))
               setCaptureNotice("The YouTube player is unavailable.");
           },
-          copy: () =>
-            setCaptureNotice("Copy with citation is not available yet."),
+          // Not wired yet: the rail says so on hover or focus.
+          copy: () => {},
         }}
       />
       {captureNotice && <p role="status">{captureNotice}</p>}

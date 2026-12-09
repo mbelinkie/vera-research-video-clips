@@ -276,6 +276,22 @@ export function caretAfter(key: string, caret: number, count: number) {
   );
 }
 
+/** A Shift+arrow selection (the design's `textKey`, line 275): the first
+ * press, with no anchor yet, selects the caret's own word; later presses move
+ * the caret and extend from the anchor. */
+export function shiftSelection(
+  key: string,
+  caret: number,
+  anchor: number | undefined,
+  count: number,
+) {
+  const next = caretAfter(key, caret, count);
+  if (next === undefined) return undefined;
+  return anchor === undefined
+    ? { anchor: caret, caret }
+    : { anchor, caret: next };
+}
+
 /** Search matches (the design's `M`, line 323): whole words, last one a prefix. */
 export function searchMatches(W: readonly Word[], q: string) {
   const qn = q.trim() ? design.toks(q).map(norm).filter(Boolean) : [];

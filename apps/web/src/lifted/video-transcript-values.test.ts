@@ -4,6 +4,7 @@ import type { NormalizedTranscript } from "@research-video/contracts";
 
 import {
   caretAfter,
+  shiftSelection,
   selectionFromCaptureWords,
   captureHighlight,
   initialTranscript,
@@ -184,6 +185,23 @@ describe("active word and seek target", () => {
     expect(caretAfter("ArrowLeft", 0, 8)).toBe(0);
     expect(caretAfter("ArrowRight", 7, 8)).toBe(7);
     expect(caretAfter("Enter", 3, 8)).toBeUndefined();
+  });
+
+  it("selects the caret's word on the first Shift+arrow, then extends", () => {
+    // The design's textKey: without an anchor the caret stays and is selected.
+    expect(shiftSelection("ArrowRight", 0, undefined, 8)).toEqual({
+      anchor: 0,
+      caret: 0,
+    });
+    expect(shiftSelection("ArrowRight", 0, 0, 8)).toEqual({
+      anchor: 0,
+      caret: 1,
+    });
+    expect(shiftSelection("ArrowLeft", 3, 5, 8)).toEqual({
+      anchor: 5,
+      caret: 2,
+    });
+    expect(shiftSelection("Enter", 3, undefined, 8)).toBeUndefined();
   });
 
   it("lists the words a clip covers", () => {

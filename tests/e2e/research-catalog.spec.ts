@@ -3054,11 +3054,17 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => seeks(page)).toEqual([14.6, 14.9]);
     await expect(text).toBeFocused();
-    // Extend backwards from cover, avoiding the synthetic gap endpoint.
+    // Select cover, then extend backwards, avoiding the synthetic gap endpoint.
     await page.keyboard.press("Shift+ArrowLeft");
     const tools = page.locator('[data-f="tools"]');
     await expect(tools).toBeVisible();
-    await expect(tools.getByLabel("Selected text")).toHaveText(/canopy cover/i);
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "\u201Ccover\u201D",
+    );
+    await page.keyboard.press("Shift+ArrowLeft");
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "\u201Ccanopy cover\u201D",
+    );
     await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
       "0:14.6",
     );
@@ -3111,14 +3117,30 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(tools).toHaveCount(0);
       await expect(text).toContainText("We measured canopy cover");
       await text.focus();
+      // As the design's textKey: the first Shift+arrow selects the caret's
+      // own word, the next extends the selection.
       await text.press("Shift+ArrowRight");
-      await expect(tools.getByLabel("Selected text")).toHaveText(
-        /We measured/i,
-      );
+      const excerpt = tools.getByLabel("Selected text");
+      await expect(excerpt).toHaveText("\u201CWe\u201D");
       const input = tools.getByRole("textbox", { name: /^In time/ });
       const output = tools.getByRole("textbox", { name: /^Out time/ });
       await expect(input).toHaveValue("0:14.0");
+      await expect(output).toHaveValue("0:14.25");
+      await expect(tools).toContainText("starts at \u201CWe\u201D");
+      await expect(tools).toContainText("ends after \u201CWe\u201D");
+      await text.press("Shift+ArrowRight");
+      await expect(excerpt).toHaveText("\u201CWe measured\u201D");
       await expect(output).toHaveValue("0:14.55");
+      await expect(tools).toContainText("ends after \u201Cmeasured\u201D");
+      // Copy with citation is not wired yet: it says so on hover and focus.
+      const copy = tools.getByRole("button", { name: "Copy with citation" });
+      await copy.hover();
+      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await page.mouse.move(0, 0);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await copy.focus();
+      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await text.focus();
       await output.fill("0:14.0");
       await output.press("Enter");
       await expect(

@@ -1,6 +1,7 @@
 /** Video capture tools: real draft values, with styles lifted from r13. */
 import type { LiftedCaptureFrameToolsProps } from "./capture-frame-tools.generated.tsx";
 import { liftedCode } from "./capture-frame-tools-code.generated.ts";
+import type { TranscriptText } from "./video-transcript-values.ts";
 
 export type CaptureMarks = Readonly<{
   inMs?: number | undefined;
@@ -59,6 +60,37 @@ export function captureTopics(value: string): string[] {
     .split(/[,\n]/u)
     .map((tag) => tag.trim())
     .filter(Boolean);
+}
+
+/** The word a bound sits on (the design's `wordHint`, r13 line 353). Caption
+ * timing is per line, never per word, so it names no word. */
+export function captureWordHint(
+  text: TranscriptText | undefined,
+  ms: number | undefined,
+  bound: CaptureBound,
+): string {
+  if (ms === undefined || !text?.wordTimed) return "\u00a0";
+  const t = ms / 1_000;
+  const isIn = bound === "in";
+  const VW = text.W;
+  const on = VW.findIndex(
+    (w) => !w.gap && Math.abs((isIn ? w.s : w.e) - t) < 0.06,
+  );
+  if (on >= 0)
+    return (
+      (isIn ? "starts at \u201C" : "ends after \u201C") + VW[on]!.t + "\u201D"
+    );
+  const ins = VW.findIndex((w) => !w.gap && t > w.s && t < w.e);
+  if (ins >= 0) return "inside \u201C" + VW[ins]!.t + "\u201D";
+  return VW.some((w) => w.gap && t >= w.s - 0.05 && t <= w.e + 0.05)
+    ? "in the no-speech stretch"
+    : "between words";
+}
+
+/** The selected words as the design's excerpt shows them (`exText`). */
+export function captureExcerpt(text: string | undefined): string {
+  const words = text?.trim();
+  return words ? "\u201C" + words + "\u201D" : "";
 }
 
 export type CaptureFrameData = {
