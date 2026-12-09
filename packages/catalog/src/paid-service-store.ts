@@ -17,25 +17,9 @@ import { CatalogConflictError } from "./catalog-errors.ts";
 import { LanguageServiceControlPlane } from "./language-services.ts";
 import {
   decidePaidUse,
+  lockPaidServiceMembership,
   DEFAULT_PAID_SERVICE_POLICIES,
 } from "./paid-service-policy.ts";
-
-/** Call inside a transaction. Match project governance's project-before-member
- * lock order. The project lock also serializes first saves and paid starts. */
-export async function lockPaidServiceMembership(
-  database: CloudDatabase,
-  projectId: string,
-  accountId: string,
-): Promise<ProjectRole | undefined> {
-  await database.query("SELECT id FROM projects WHERE id = $1 FOR UPDATE", [
-    projectId,
-  ]);
-  const membership = await database.query<{ role: ProjectRole }>(
-    "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 FOR SHARE",
-    [projectId, accountId],
-  );
-  return membership.rows[0]?.role;
-}
 
 /** Internal store: callers authenticate and check membership before reads.
  * All queries share the caller's transaction and connection. */

@@ -45,6 +45,8 @@ import {
   type CloudQueryRow,
 } from "@research-video/db-cloud";
 
+import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+
 export class LanguageServiceNotFoundError extends Error {
   readonly statusCode = 404;
   readonly code = "not_found";
@@ -85,6 +87,36 @@ export type LocalModelArtifactSource = {
   mirroredArtifactId: string;
   artifactSha256: string;
   artifactByteSize: number;
+};
+
+export function deterministicProviderOperationId(
+  jobId: string,
+  service: "translation" | "transcription",
+  providerId: string,
+) {
+  const hex = createHash("sha256")
+    .update(`${jobId}\0${service}\0${providerId}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+type ProviderOperationStart = {
+  operationId: string;
+  /** Trusted job identity, required to establish lineage of a legacy active row. */
+  jobId?: string;
+  projectId: string;
+  providerId: string;
+  service: "translation" | "transcription";
+  grantId: string;
+  attempt: number;
+  policySnapshot: unknown;
+  inputMode:
+    | "text_segments"
+    | "object_uri"
+    | "direct_upload"
+    | "byte_stream"
+    | "source_url";
 };
 
 type Row = CloudQueryRow;
@@ -856,46 +888,41 @@ export class LanguageServiceControlPlane {
     );
   }
 
-  async beginProviderOperation(input: {
-    operationId: string;
-    providerId: string;
-    service: "translation" | "transcription";
-    grantId: string;
-    attempt: number;
-    policySnapshot: unknown;
-    inputMode:
-      | "text_segments"
-      | "object_uri"
-      | "direct_upload"
-      | "byte_stream"
-      | "source_url";
-  }): Promise<void> {
+  async beginProviderOperation(input: ProviderOperationStart): Promise<void> {
+    await this.authorizeProviderOperation(input, true);
+  }
+
+  /** Capability lookup must not create a durable operation or attempt. */
+  async checkProviderOperation(input: ProviderOperationStart): Promise<void> {
+    await this.authorizeProviderOperation(input, false);
+  }
+
+  private async authorizeProviderOperation(
+    input: ProviderOperationStart,
+    start: boolean,
+  ): Promise<void> {
     await this.#database.transaction(async () => {
+      // Lock project before authority rows to serialize policy changes and new starts.
+      await this.#database.query(
+        "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
+        [input.projectId],
+      );
       const authority = await this.#database.query<Row>(
         `SELECT launch_grant.account_id, provider.configuration_revision,
-                provider.capability_revision
+                provider.capability_revision,
+                (launch_grant.revoked_at IS NULL AND launch_grant.expires_at > $4
+                  AND access.state = 'approved' AND provider.state = 'enabled') AS active
          FROM cloud_provider_launch_grants launch_grant
-         JOIN cloud_provider_access_requests access
-           ON access.id = launch_grant.access_request_id
+         JOIN cloud_provider_access_requests access ON access.id = launch_grant.access_request_id
          JOIN language_service_providers provider
            ON provider.id = launch_grant.provider_id AND provider.service = launch_grant.service
          WHERE launch_grant.id = $1 AND launch_grant.provider_id = $2 AND launch_grant.service = $3
-           AND (
-             (launch_grant.revoked_at IS NULL AND launch_grant.expires_at > $4
-              AND access.state = 'approved' AND provider.state = 'enabled')
-             OR EXISTS (
-               SELECT 1 FROM cloud_provider_operations existing
-               WHERE existing.id = $5 AND existing.provider_id = $2
-                 AND existing.service = $3
-                 AND existing.state IN ('staging', 'submitted', 'running')
-             )
-           )`,
+         FOR SHARE OF launch_grant, access, provider`,
         [
           input.grantId,
           input.providerId,
           input.service,
           this.now().toISOString(),
-          input.operationId,
         ],
       );
       const row = authority.rows[0];
@@ -903,44 +930,116 @@ export class LanguageServiceControlPlane {
         throw new LanguageServiceInvalidRequestError(
           "The provider launch authority is no longer active.",
         );
+      const accountId = String(row.account_id);
+      const readOperation = async () =>
+        (
+          await this.#database.query<Row>(
+            `SELECT project_id, account_id, provider_id, service, grant_id, policy_snapshot, input_mode, state
+         FROM cloud_provider_operations WHERE id = $1 FOR UPDATE`,
+            [input.operationId],
+          )
+        ).rows[0];
+      const existing = await readOperation();
+      // Legacy active rows have no project attribution. Reuse only when the
+      // same durable job and batch still establish the project and grant.
+      let legacyProjectMatches = false;
+      if (
+        existing?.project_id === null &&
+        ["staging", "submitted", "running"].includes(String(existing.state)) &&
+        input.jobId &&
+        input.operationId ===
+          (input.service === "transcription"
+            ? input.jobId
+            : deterministicProviderOperationId(
+                input.jobId,
+                input.service,
+                input.providerId,
+              ))
+      ) {
+        const lineage = await this.#database.query<Row>(
+          `SELECT job.id FROM jobs job
+           JOIN transcription_batches batch
+             ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
+           WHERE job.id = $1 AND job.kind = 'transcription'
+             AND job.project_id = $2 AND batch.created_by = $3
+             AND CASE WHEN $4 = 'transcription'
+               THEN batch.transcription_grant_id ELSE batch.translation_grant_id END = $5`,
+          [
+            input.jobId,
+            input.projectId,
+            accountId,
+            input.service,
+            input.grantId,
+          ],
+        );
+        legacyProjectMatches = Boolean(lineage.rows[0]);
+      }
+      const matches = (operation: Row) =>
+        (operation.project_id === input.projectId ||
+          (operation.project_id === null && legacyProjectMatches)) &&
+        operation.account_id === accountId &&
+        operation.provider_id === input.providerId &&
+        operation.service === input.service &&
+        operation.grant_id === input.grantId &&
+        operation.input_mode === input.inputMode &&
+        canonicalJson(json(operation.policy_snapshot)) ===
+          canonicalJson(input.policySnapshot);
+      const conflict = () =>
+        new LanguageServiceConflictError(
+          "The durable provider operation identity belongs to different work.",
+        );
+      if (existing && !matches(existing)) throw conflict();
+      const activeRetry =
+        existing &&
+        ["staging", "submitted", "running"].includes(String(existing.state));
+      if (!activeRetry) {
+        await requirePaidServiceAllowed(
+          this.#database,
+          input.projectId,
+          accountId,
+          input.service,
+        );
+        if (!row.active)
+          throw new LanguageServiceInvalidRequestError(
+            "The provider launch authority is no longer active.",
+          );
+        // A completed provider operation cannot be restarted with the same
+        // durable ID; only a verified publication receipt may replay its result.
+        if (existing)
+          throw new LanguageServiceConflictError(
+            "The provider operation is already terminal.",
+          );
+      }
+      if (!start) return;
       const now = this.now().toISOString();
       await this.#database.query(
         `INSERT INTO cloud_provider_operations
            (id, provider_id, service, account_id, grant_id, policy_snapshot,
             configuration_revision, capability_revision, input_mode, state,
-            cleanup_state, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10)
+            cleanup_state, created_at, updated_at, project_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11)
          ON CONFLICT (id) DO NOTHING`,
         [
           input.operationId,
           input.providerId,
           input.service,
-          row.account_id,
+          accountId,
           input.grantId,
           JSON.stringify(input.policySnapshot),
           row.configuration_revision,
           row.capability_revision,
           input.inputMode,
           now,
+          input.projectId,
         ],
       );
-      const operation = await this.#database.query<Row>(
-        `SELECT provider_id, service, grant_id, policy_snapshot
-         FROM cloud_provider_operations WHERE id = $1`,
-        [input.operationId],
-      );
+      const operation = await readOperation();
       if (
-        !operation.rows[0] ||
-        operation.rows[0].provider_id !== input.providerId ||
-        operation.rows[0].service !== input.service ||
-        operation.rows[0].grant_id !== input.grantId ||
-        canonicalJson(json(operation.rows[0].policy_snapshot)) !==
-          canonicalJson(input.policySnapshot)
-      ) {
-        throw new LanguageServiceConflictError(
-          "The durable provider operation identity belongs to different work.",
-        );
-      }
+        !operation ||
+        !matches(operation) ||
+        !["staging", "submitted", "running"].includes(String(operation.state))
+      )
+        throw conflict();
       await this.#database.query(
         `INSERT INTO cloud_provider_operation_attempts
            (operation_id, attempt, state, progress_percent, started_at)

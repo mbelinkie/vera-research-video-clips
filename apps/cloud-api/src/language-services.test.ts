@@ -275,23 +275,114 @@ describe("provider-neutral language-service API", () => {
       },
     });
 
-    const created = await app.inject({
+    const payload = {
+      inputs: ["M7lc1UVf-VE"],
+      sourcePolicy: "force-generate",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: "third-transcribe",
+        fallback: "local",
+      },
+    };
+    const preflight = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/videos/preflight`,
+        headers: { authorization: "Bearer user" },
+        payload,
+      });
+    const create = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/transcription-batches`,
+        headers: { authorization: "Bearer user" },
+        payload: { ...payload, name: "Cloud selected batch" },
+      });
+    for (const response of [await preflight(), await create()]) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json().error).toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "approval_required",
+      });
+    }
+    await catalog.updateProjectPaidService(user, project.id, "translation", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 0,
+    });
+    await catalog.updateProjectPaidService(user, project.id, "transcription", {
+      policy: "off",
+      expectedVersion: 0,
+    });
+    for (const response of [await preflight(), await create()]) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json().error).toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "off",
+      });
+    }
+    // Translation and transcription have independent switches, and all-Off
+    // does not affect a local-only request.
+    await app.inject({
+      method: "POST",
+      url: "/api/admin/language-service-providers/third-translate/state",
+      headers: { authorization: "Bearer admin" },
+      payload: {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: "enable-batch-translation",
+      },
+    });
+    await catalog.updateProjectPaidService(user, project.id, "translation", {
+      policy: "off",
+      expectedVersion: 1,
+    });
+    await catalog.updateProjectPaidService(user, project.id, "narration", {
+      policy: "off",
+      expectedVersion: 0,
+    });
+    const local = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/videos/preflight`,
+      headers: { authorization: "Bearer user" },
+      payload: { inputs: ["Fixture0001"] },
+    });
+    expect(local.statusCode).toBe(200);
+    const localCreated = await app.inject({
       method: "POST",
       url: `/api/projects/${project.id}/transcription-batches`,
       headers: { authorization: "Bearer user" },
-      payload: {
-        name: "Cloud selected batch",
-        inputs: ["M7lc1UVf-VE"],
-        sourcePolicy: "force-generate",
-        transcriptionExecutionPolicy: {
-          schemaVersion: 1,
-          execution: "cloud",
-          providerId: "third-transcribe",
-          fallback: "local",
-        },
-      },
+      payload: { name: "Free fixture", inputs: ["Fixture0001"] },
     });
-
+    expect(localCreated.statusCode).toBe(201);
+    await catalog.updateProjectPaidService(user, project.id, "transcription", {
+      policy: "producers",
+      expectedVersion: 1,
+    });
+    for (const endpoint of ["videos/preflight", "transcription-batches"]) {
+      const denied = await app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/${endpoint}`,
+        headers: { authorization: "Bearer user" },
+        payload: {
+          ...payload,
+          ...(endpoint === "transcription-batches"
+            ? { name: "Denied translation fixture" }
+            : {}),
+          translationConsent: {
+            provider: "third-translate",
+            disclosureVersion: 1,
+            transcriptTextTransferAccepted: true,
+          },
+        },
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().error).toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "off",
+      });
+    }
+    const created = await create();
     expect(created.statusCode).toBe(201);
     expect(created.json().batch.transcriptionExecutionPolicy).toEqual({
       schemaVersion: 1,

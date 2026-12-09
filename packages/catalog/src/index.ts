@@ -439,6 +439,8 @@ import {
   CatalogNotFoundError,
   CatalogConflictError,
 } from "./catalog-errors.ts";
+import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
 import { PaidServiceStore } from "./paid-service-store.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
@@ -2876,6 +2878,22 @@ export class SharedProjectCatalog {
       [actor.userId, writableOnly],
     );
     return result.rows.map(mapProjectSummary);
+  }
+
+  async requirePaidServiceAllowed(
+    actor: AuthenticatedActor,
+    projectId: string,
+    service: PaidService,
+  ): Promise<void> {
+    await this.requireRegistered(actor);
+    await this.transaction(() =>
+      requirePaidServiceAllowed(
+        this.database,
+        projectId,
+        actor.userId,
+        service,
+      ),
+    );
   }
 
   async getProjectPaidServices(
@@ -13795,45 +13813,35 @@ export class SharedProjectCatalog {
     return source;
   }
 
-  async requireActiveClaimedTranslationGrant(
+  async requireClaimedTranslationGrant(
     actor: AuthenticatedActor,
     jobId: string,
     attempt: number,
     providerId: string,
-    operationId?: string,
-  ): Promise<string> {
+  ): Promise<{ grantId: string; projectId: string }> {
     await this.requireActiveWorkerLease(actor, jobId, attempt);
     const result = await this.database.query<DbRow>(
-      `SELECT launch_grant.id
+      `SELECT launch_grant.id, batch.project_id
        FROM jobs job
        JOIN transcription_batches batch
-         ON batch.id = job.payload->>'batchId'
+         ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
        JOIN cloud_provider_launch_grants launch_grant
          ON launch_grant.id = batch.translation_grant_id
-       JOIN cloud_provider_access_requests access
-         ON access.id = launch_grant.access_request_id
-       JOIN language_service_providers provider
-         ON provider.id = launch_grant.provider_id AND provider.service = launch_grant.service
        WHERE job.id = $1 AND job.kind = 'transcription'
+         AND launch_grant.account_id = batch.created_by
          AND launch_grant.provider_id = $2 AND launch_grant.service = 'translation'
-         AND (
-           (launch_grant.revoked_at IS NULL AND launch_grant.expires_at > $3
-            AND access.state = 'approved' AND provider.state = 'enabled')
-           OR EXISTS (
-             SELECT 1 FROM cloud_provider_operations operation
-             WHERE operation.id = $4 AND operation.provider_id = $2
-               AND operation.service = 'translation'
-               AND operation.state IN ('staging', 'submitted', 'running')
-           )
-         )`,
-      [jobId, providerId, this.now().toISOString(), operationId ?? null],
+       `,
+      [jobId, providerId],
     );
     if (!result.rows[0]) {
       throw new AuthorizationError(
-        "The cloud translation launch grant is missing, expired, or revoked.",
+        "The claimed cloud translation launch grant is missing.",
       );
     }
-    return String(result.rows[0].id);
+    return {
+      grantId: String(result.rows[0].id),
+      projectId: String(result.rows[0].project_id),
+    };
   }
 
   async getClaimedTranscriptTranslationPublication(
