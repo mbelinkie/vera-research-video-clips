@@ -14459,7 +14459,9 @@ export class SharedProjectCatalog {
         transcript: display,
         anchor: {
           segmentId: selection.firstSegmentId,
-          ...(selection.firstTokenId ? { tokenId: selection.firstTokenId } : {}),
+          ...(selection.firstTokenId
+            ? { tokenId: selection.firstTokenId }
+            : {}),
         },
         focus: {
           segmentId: selection.lastSegmentId,
