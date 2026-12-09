@@ -363,6 +363,27 @@
       ]
     },
     {
+      "id": "library-view",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr)\">",
+      "component": "LiftedLibraryView",
+      "slots": { "libraryBody": "<div style=\"{{ bodyGrid }}\">" },
+      "code": [
+        { "name": "KPLURAL", "start": "const KPLURAL = " },
+        {
+          "name": "actStyle",
+          "start": "style: \"height:28px;padding:0 10px;border:0;border-left:",
+          "expression": "i, on"
+        },
+        {
+          "name": "libHiddenStyle",
+          "start": "libHiddenStyle: \"height:24px",
+          "expression": "s"
+        }
+      ]
+    },
+    {
       "id": "capture-frame-tools",
       "design": "research-r14",
       "file": "Capture Frame r13.dc.html",

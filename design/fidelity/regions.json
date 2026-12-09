@@ -938,6 +938,56 @@
       ]
     },
     {
+      "id": "research.library.toolbar",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": { "design": "research-r14", "entry": "app" },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": [
+          "div:has(> [role=\"group\"][aria-label=\"Show\"])",
+          "div:has(> [data-f=\"shown\"])"
+        ],
+        "setup": [
+          {
+            "action": "click",
+            "design": { "selector": "button[data-f=\"tab-library\"]" }
+          }
+        ]
+      },
+      "app": {
+        "state": "library",
+        "selector": [
+          "div:has(> [role=\"group\"][aria-label=\"Show\"])",
+          "div:has(> [data-f=\"shown\"])"
+        ]
+      },
+      "routes": [
+        {
+          "name": "focus Search",
+          "steps": [
+            {
+              "action": "focus",
+              "design": { "selector": "[data-f=\"search\"]" },
+              "app": { "selector": "[data-f=\"search\"]" }
+            }
+          ]
+        },
+        {
+          "name": "Kind: Stills",
+          "steps": [
+            {
+              "action": "press",
+              "key": "s",
+              "design": { "selector": "[data-f=\"kind\"]" },
+              "app": { "selector": "[data-f=\"kind\"]" }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "research.source.video.capture-tools",
       "kind": "region",
       "status": "pending",
