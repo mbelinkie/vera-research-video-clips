@@ -35,6 +35,10 @@ it("renders the guarded native picker, not the design's fixture choices", () => 
   expect(html).not.toContain('role="radiogroup"');
   expect(html).not.toContain("can’t play it");
   expect(html).not.toContain("File copy or preview");
+  expect(html).not.toContain(
+    "Registering originals by reference is unavailable in the pilot.",
+  );
+  expect(html).not.toContain("Checking selected file");
   expect(html).not.toContain('type="file"');
 });
 
