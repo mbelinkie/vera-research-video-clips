@@ -5,6 +5,11 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
 } from "@research-video/contracts";
+import {
+  offlineReceiptRead,
+  loadOfflineQuotes,
+} from "../offline-source-workspace.tsx";
+import type { ResearchRequest } from "../research-library-data.ts";
 import type { QuoteItem } from "../typed-quote-model.ts";
 import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
 import { LiftedSourceStatus } from "./source-status.generated.tsx";
@@ -93,6 +98,46 @@ describe("offline source lifts", () => {
     expect(pendingOfflineQuoteFocus(source, foreign)).toBeUndefined();
     expect(pendingOfflineQuoteFocus(source, otherProject)).toBeUndefined();
   });
+  it("retires only the same receipt at its version or newer", () => {
+    const receipt = quote({ version: 2 });
+    expect(offlineReceiptRead(source, [quote()], receipt)).toBe(false);
+    expect(
+      offlineReceiptRead(
+        source,
+        [quote({ version: 2, sourceId: crypto.randomUUID() })],
+        receipt,
+      ),
+    ).toBe(false);
+    expect(offlineReceiptRead(source, [quote({ version: 3 })], receipt)).toBe(
+      true,
+    );
+    expect(offlineReceiptRead(source, [], receipt)).toBe(false);
+  });
+
+  it("reads verified source-scoped quote pages and rejects a foreign receipt", async () => {
+    const firstPage = Array.from({ length: 100 }, () =>
+      quote({ id: crypto.randomUUID() }),
+    );
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(firstPage))
+      .mockResolvedValueOnce(Response.json([quote()]));
+    const signal = new AbortController().signal;
+    expect(await loadOfflineQuotes(request, source, signal)).toHaveLength(101);
+    expect(request.mock.calls[0]?.[0]).toContain(
+      `kind=quote&sourceId=${sourceId}&limit=100&offset=0`,
+    );
+    expect(request.mock.calls[1]?.[0]).toContain("offset=100");
+    const foreign = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(
+        Response.json([quote({ projectId: crypto.randomUUID() })]),
+      );
+    await expect(loadOfflineQuotes(foreign, source, signal)).rejects.toThrow(
+      "selected project or source",
+    );
+  });
+
   it("preserves exact text, real identity and location, and distinguishes speaker from catalog author", () => {
     const item = quote({
       content: {

@@ -171,6 +171,9 @@ describe("Add source controller", () => {
     await expect(saveAddTyped(input)).resolves.toMatchObject({
       id: itemId,
       sourceId,
+      projectId,
+      version: 1,
+      content: { text: item.content.text },
     });
     expect(input.onSource).toHaveBeenCalledExactlyOnceWith(sourceId);
     expect(request.mock.calls.map(([path]) => path)).toEqual([
@@ -234,6 +237,20 @@ describe("Add source controller", () => {
       saveAddTyped({ ...options(cancelled), signal: abort.signal }),
     ).resolves.toBeUndefined();
     expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not return a late quote receipt after cancellation", async () => {
+    const abort = new AbortController();
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(source))
+      .mockImplementationOnce(async () => {
+        abort.abort();
+        return Response.json(item);
+      });
+    await expect(
+      saveAddTyped({ ...options(request), signal: abort.signal }),
+    ).resolves.toBeUndefined();
   });
 
   it("rejects mismatched quote responses and preserves the verified source on quote failure", async () => {

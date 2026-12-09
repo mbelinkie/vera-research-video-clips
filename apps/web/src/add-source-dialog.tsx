@@ -26,6 +26,7 @@ import {
   createTypedQuoteRequest,
   emptyTypedQuoteDraft,
   type OfflineSourceDraft,
+  type QuoteItem,
   type TypedQuoteDraft,
 } from "./typed-quote-model.ts";
 import {
@@ -227,7 +228,7 @@ export function AddSourceDialog({
   onSearchCandidatesSelected?(urls: string[]): void;
   onClose(): void;
   onLaunch(action: AddAction, url: string): void;
-  onSaved(id?: string): void;
+  onSaved(id?: string, quote?: QuoteItem): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<AddKind>("link");
@@ -354,7 +355,7 @@ export function AddSourceDialog({
             ?.querySelector<HTMLElement>('[data-f="addt-text"]')
             ?.focus(),
         );
-      } else onSaved(item.sourceId);
+      } else onSaved(item.sourceId, item);
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(

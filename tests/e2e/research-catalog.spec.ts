@@ -64,6 +64,8 @@ async function research(
     sessionUserId?: string;
     localVideo?: boolean;
     localImage?: boolean;
+    delayOfflineRead?: boolean;
+    offlineReadFailures?: number;
   } = {},
 ) {
   const sessionUserId = options.sessionUserId ?? userId;
@@ -208,6 +210,9 @@ async function research(
   const audioHash = createHash("sha256").update(audio).digest("hex");
   const sourceQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
+  const addedSources: unknown[] = [];
+  let delayedOfflineRead = false;
+  const offlineReadCount = { value: 0 };
   const markReadRequests: string[] = [];
   const replies: { sourceId: string; id: string; body: string }[] = [];
   const counts: Record<string, { total: number; unread: number }> = {
@@ -269,7 +274,41 @@ async function research(
           .slice(offset, offset + limit),
       });
     }
-    if (path === "/items" && method === "GET")
+    if (path === "/sources" && method === "POST") {
+      const draft = req.postDataJSON();
+      addedSources.push(draft);
+      const saved = LibrarySourceSchema.parse({
+        ...draft,
+        id: id(950 + addedSources.length),
+        projectId,
+        version: 1,
+      });
+      sources.unshift(saved);
+      return route.fulfill({ json: saved, status: 201 });
+    }
+    if (path === "/items" && method === "GET") {
+      if (
+        sourceId &&
+        sources.some(
+          (source) => source.id === sourceId && source.kind === "offline",
+        )
+      ) {
+        offlineReadCount.value++;
+        if (offlineReadCount.value <= (options.offlineReadFailures ?? 0))
+          return route.fulfill({ status: 503, json: {} });
+      }
+      if (
+        options.delayOfflineRead &&
+        sourceId === id(951) &&
+        !delayedOfflineRead
+      ) {
+        delayedOfflineRead = true;
+        return route.fulfill({
+          json: items.filter(
+            (item) => item.sourceId === sourceId && item.id !== id(352),
+          ),
+        });
+      }
       return route.fulfill({
         json: items
           .filter(
@@ -282,6 +321,7 @@ async function research(
           )
           .slice(offset, offset + limit),
       });
+    }
     if ((options.speech || options.localAudio) && path === `/audio/${audioId}`)
       return route.fulfill({
         json: {
@@ -324,7 +364,12 @@ async function research(
       const item = LibraryItemSchema.parse({
         kind: draft.kind,
         id: id(
-          draft.kind === "audio" || draft.kind === "clip"
+          draft.kind === "audio" ||
+            draft.kind === "clip" ||
+            sources.some(
+              (source) =>
+                source.id === draft.sourceId && source.kind === "offline",
+            )
             ? 350 + sent.length
             : 350,
         ),
@@ -438,7 +483,16 @@ async function research(
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
-  return { sent, sources, items, replies, markReadRequests, sourceQueries };
+  return {
+    sent,
+    sources,
+    items,
+    replies,
+    markReadRequests,
+    sourceQueries,
+    addedSources,
+    offlineReadCount,
+  };
 }
 
 test("a second member plays a shared audio preview without the original", async ({
@@ -1603,6 +1657,114 @@ for (const viewport of [
     expect(writes).toEqual([]);
   });
 }
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`Typed Add keeps one source and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sent, addedSources, items, offlineReadCount } = await research(
+      page,
+      {
+        delayOfflineRead: true,
+      },
+    );
+    await page.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    const book = viewport.width === 1024;
+    if (book) await dialog.getByRole("radio", { name: "Book" }).click();
+    const title = dialog.getByLabel(
+      book ? "Book title · required" : "Article title · required",
+    );
+    const quote = dialog.getByLabel("Quote · required");
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    const more = dialog.getByRole("button", { name: "Save and add another" });
+    await expect(save).toBeDisabled();
+    await expect(more).toBeDisabled();
+    await title.fill("Offline fixture title");
+    await dialog
+      .getByLabel(book ? "Author" : "Byline", { exact: true })
+      .fill("Separate author");
+    await quote.fill("Same exact quotation\nSecond line.");
+    await more.click();
+    await expect(quote).toBeFocused();
+    await expect(quote).toHaveValue("");
+    await expect(title).not.toBeEditable();
+    await expect(title).toHaveValue("Offline fixture title");
+    await quote.fill("Same exact quotation\nSecond line.");
+    await save.click();
+    await expect(dialog).toBeHidden();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "Offline fixture title" }),
+    ).toBeVisible();
+    await expect(workspace.getByText("Typed · no media")).toBeVisible();
+    const row = workspace.locator(`[data-lq="${id(352)}"]`);
+    await expect(row).toBeFocused();
+    await expect(row.locator("p")).toHaveText(
+      "Same exact quotation\nSecond line.",
+    );
+    await expect(workspace.locator(`[data-lq="${id(351)}"]`)).toBeVisible();
+    expect(addedSources).toHaveLength(1);
+    expect(addedSources[0]).toMatchObject({
+      kind: "offline",
+      details: { subtype: book ? "book" : "print_article" },
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ sourceId: id(951) });
+    expect(sent[1]).toMatchObject({ sourceId: id(951) });
+    expect(items.filter((item) => item.sourceId === id(951))).toHaveLength(2);
+    // A catalog poll must not steal focus after the receipt has been consumed.
+    const type = workspace.getByRole("button", { name: "Type a quote" });
+    await type.focus();
+    await expect
+      .poll(() => offlineReadCount.value, { timeout: 8_000 })
+      .toBeGreaterThan(1);
+    await expect(type).toBeFocused();
+    await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    await page
+      .getByRole("button", { name: "Offline fixture title", exact: true })
+      .click();
+    await expect(row).toBeVisible();
+    await expect(row).not.toBeFocused();
+  });
+}
+
+test("offline source quote read failures are visible and retryable", async ({
+  page,
+}) => {
+  await research(page, { offlineReadFailures: 1 });
+  await page
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const alert = workspace.getByRole("alert");
+  await expect(alert).toContainText(
+    "Research could not complete this request.",
+  );
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
+  await expect(alert).toHaveCount(0);
+});
+
+test("offline source viewers see the status without a write action", async ({
+  page,
+}) => {
+  await research(page, { reader: true });
+  await page
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByText("Typed · no media")).toBeVisible();
+  await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Type a quote" }),
+  ).toHaveCount(0);
+});
 
 test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   page,

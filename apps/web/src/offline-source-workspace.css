@@ -1,0 +1,19 @@
+.offline-source-workspace [data-offline-unavailable] {
+  position: relative;
+}
+.offline-source-workspace [data-offline-unavailable]:is(:hover, :focus)::after {
+  content: "Not available yet";
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 0;
+  background: #1c2028;
+  color: #e7e4dd;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  padding: 5px 8px;
+  white-space: nowrap;
+  font:
+    12px/1.4 Inter,
+    sans-serif;
+}
