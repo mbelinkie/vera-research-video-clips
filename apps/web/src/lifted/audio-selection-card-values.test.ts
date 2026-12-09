@@ -119,17 +119,14 @@ describe("lifted audio selection card values", () => {
     { startMs: 0.5, endMs: 100 },
     { startMs: 0, endMs: Infinity },
   ])("reports invalid range without clamping or fabricating %j", (range) => {
-    expect(
-      audioSelectionCardValues({
-        ...base,
-        range,
-        transcript: "ready",
-        excerpt: "stale",
-      }),
-    ).toMatchObject({
-      rangeLabel: "No valid range",
-      transcriptLabel: "Transcript ready",
+    const values = audioSelectionCardValues({
+      ...base,
+      range,
+      transcript: "ready",
+      excerpt: "stale",
     });
+    expect(values.rangeLabel).toBe("No valid range");
+    expect(values.transcriptLabel).toBe("Transcript ready");
   });
 
   it.each([undefined, 0, -1, NaN, Infinity, 12000.5])(

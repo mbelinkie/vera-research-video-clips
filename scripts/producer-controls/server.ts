@@ -286,6 +286,17 @@ export async function startControls(options: {
           return json(res, 409, {
             message: `Wait for “${operation.label}” to finish.`,
           });
+        if (
+          action === "export-project" &&
+          input.input !== undefined &&
+          (input.input === null ||
+            typeof input.input !== "object" ||
+            Array.isArray(input.input) ||
+            Object.keys(input.input).length !== 0)
+        )
+          return json(res, 400, {
+            message: "Choose the project and folder in the Mac dialogs.",
+          });
         const params =
           input.input && typeof input.input === "object"
             ? (input.input as Record<string, unknown>)
