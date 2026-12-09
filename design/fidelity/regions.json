@@ -1354,6 +1354,26 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.source.audio.selection",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "#card-audio",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": []
+      },
+      "app": null
     }
   ]
 }
