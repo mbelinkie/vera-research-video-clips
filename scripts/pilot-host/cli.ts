@@ -8,7 +8,7 @@
 import { execFile, spawn } from "node:child_process";
 import { access, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -33,6 +33,11 @@ import {
   runBackup,
   runRestoreDrill,
 } from "./operations.ts";
+import {
+  exportProject,
+  listExportProjects,
+  projectExportId,
+} from "./project-export.ts";
 import { renderTunnelConfig } from "./tunnel.ts";
 import {
   activeRelease,
@@ -482,6 +487,20 @@ async function check() {
   return failed === 0 ? 0 : 1;
 }
 
+export function parseProjectExportArgs(args: string[]): [string, string] {
+  if (args.length !== 2)
+    throw new Error(
+      "Usage: npm run pilot -- export-project PROJECT_UUID /absolute/parent",
+    );
+  const projectId = projectExportId(args[0]!);
+  const destination = args[1]!;
+  if (!isAbsolute(destination) || /[\u0000-\u001f\u007f]/u.test(destination))
+    throw new Error(
+      "Choose an absolute export parent directory without control characters",
+    );
+  return [projectId, destination];
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((arg) => arg.startsWith("--")));
@@ -490,6 +509,43 @@ export async function main(argv: string[]): Promise<number> {
       return runApi();
     case "run-tunnel":
       return runTunnel();
+    case "list-projects": {
+      if (rest.length !== 0)
+        throw new Error("Usage: npm run pilot -- list-projects");
+      const { settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
+      try {
+        const projects = await listExportProjects(settings);
+        process.stdout.write(`${JSON.stringify(projects, null, 2)}\n`);
+      } catch {
+        throw new Error("Could not read the pilot project list.");
+      }
+      return 0;
+    }
+    case "export-project": {
+      const [projectId, destination] = parseProjectExportArgs(rest);
+      const { settings } = await loadEnv();
+      await assertNoPendingUpdate(settings.home);
+      try {
+        const { folder, counts } = await exportProject(
+          settings,
+          projectId,
+          destination,
+        );
+        const summary = Object.entries(counts)
+          .map(([key, count]) => `${key}: ${count}`)
+          .join(", ");
+        process.stdout.write(
+          `Unencrypted project export complete at ${JSON.stringify(folder)}. ${summary}.\n`,
+        );
+      } catch {
+        // Database and object-store failures can contain private paths or keys.
+        throw new Error(
+          "Project export failed. Check the project, destination, pilot database and retained pictures. Only folders with COMPLETE are finished.",
+        );
+      }
+      return 0;
+    }
     case "backup": {
       const { settings } = await loadEnv();
       await assertNoPendingUpdate(settings.home);
@@ -610,7 +666,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover]|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|update [--recover]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }
