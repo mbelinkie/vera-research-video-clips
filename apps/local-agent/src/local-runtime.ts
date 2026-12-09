@@ -38,12 +38,21 @@ export class LocalRuntimeOperationConflictError extends Error {
   }
 }
 
+export class WorkingFilesBusyError extends Error {
+  readonly code = "working_files_busy";
+  readonly statusCode = 409;
+  constructor() {
+    super("Working files are busy. Try again when local work is idle.");
+  }
+}
+
 export class LocalRuntimeCoordinator {
   readonly #readEvidence: () => LocalRuntimeQuiescenceEvidence;
   readonly #now: () => Date;
   readonly #active = new Map<string, RuntimeOperation>();
   #activeChildProcessCount = 0;
   #draining = false;
+  #clearingWorkingFiles = false;
   #drainCorrelationId: string | undefined;
 
   constructor(
@@ -111,10 +120,32 @@ export class LocalRuntimeCoordinator {
     });
   }
 
+  beginWorkingFilesClear(): { finish(): void } {
+    const status = this.getQuiescence();
+    if (
+      this.#clearingWorkingFiles ||
+      status.activeOperationCount > 0 ||
+      status.activeChildProcessCount > 0
+    )
+      throw new WorkingFilesBusyError();
+    const operation = this.beginOperation("runtime");
+    this.#clearingWorkingFiles = true;
+    let finished = false;
+    return {
+      finish: () => {
+        if (finished) return;
+        finished = true;
+        operation.finish();
+        this.#clearingWorkingFiles = false;
+      },
+    };
+  }
+
   beginOperation(
     operation: LocalOperationClass,
     options: { allowDuringDrain?: boolean; exclusiveKey?: string } = {},
   ): { correlation: LocalOperationCorrelation; finish(): void } {
+    if (this.#clearingWorkingFiles) throw new WorkingFilesBusyError();
     if (this.#draining && !options.allowDuringDrain) {
       throw new LocalRuntimeDrainingError();
     }

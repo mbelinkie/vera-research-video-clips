@@ -16,6 +16,8 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
   deriveReadinessReport,
   ThisComputerStatusSchema,
+  ClearWorkingFilesResponseSchema,
+  type ClearWorkingFilesResponse,
   type ThisComputerFolderStatus,
   type ThisComputerStatus,
   type ComponentHealth,
@@ -37,6 +39,7 @@ import {
 
 import {
   measureWorkingFiles,
+  clearWorkingFiles,
   WorkingFilesUnavailableError,
   type WorkingFilesRoot,
 } from "./working-files.ts";
@@ -184,7 +187,8 @@ export class LocalDesktopSetupService {
     private readonly dependencies: {
       commandRunner?: MediaCommandRunner;
       statfs?: DesktopSetupStatfs;
-      workingFilesRoot?: WorkingFilesRoot;
+      workingFilesRoot?: WorkingFilesRoot | undefined;
+      invalidateWorkingFiles?: () => void;
       now?: () => Date;
       measuredOperationBytes?: (target: "output_root" | "cache_root") => number;
       recommendedRoots?: () => {
@@ -604,6 +608,18 @@ export class LocalDesktopSetupService {
       },
       skippedSteps,
       hasSkippedSteps: skippedSteps.length > 0,
+    });
+  }
+
+  /** Caller holds the runtime's exclusive working-files operation. */
+  async clearWorkingFiles(): Promise<ClearWorkingFilesResponse> {
+    const { workingFilesRoot, invalidateWorkingFiles } = this.dependencies;
+    if (!workingFilesRoot || !invalidateWorkingFiles)
+      throw new WorkingFilesUnavailableError();
+    clearWorkingFiles(workingFilesRoot, invalidateWorkingFiles);
+    return ClearWorkingFilesResponseSchema.parse({
+      clearedAt: (this.dependencies.now ?? (() => new Date()))().toISOString(),
+      status: await this.getThisComputerStatus(),
     });
   }
 

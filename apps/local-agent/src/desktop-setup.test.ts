@@ -7,6 +7,7 @@ import {
   realpathSync,
   renameSync,
   readFileSync,
+  readdirSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -18,6 +19,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   LocalDesktopSetupRepository,
+  clearVerifiedTranscriptCache,
+  LocalTranscriptCacheAuthorizationRepository,
   openLocalDatabase,
   runLocalMigrations,
 } from "@research-video/db-local";
@@ -33,6 +36,7 @@ import {
 
 import {
   captureWorkingFilesRoot,
+  clearWorkingFiles,
   measureWorkingFiles,
   WorkingFilesUnavailableError,
 } from "./working-files.ts";
@@ -74,6 +78,7 @@ function fixture(
     root,
     workingFiles,
     workingFilesRoot,
+    database,
     repository,
     service: new LocalDesktopSetupService(repository, {
       ...(options.runner ? { commandRunner: options.runner } : {}),
@@ -94,6 +99,7 @@ function fixture(
         : {}),
       now,
       workingFilesRoot,
+      invalidateWorkingFiles: () => clearVerifiedTranscriptCache(database),
     }),
   };
 }
@@ -863,5 +869,108 @@ describe("bounded working-files measurement", () => {
     expect(() => measureWorkingFiles(captured)).toThrow(
       WorkingFilesUnavailableError,
     );
+  });
+});
+
+describe("confirmed working-files maintenance", () => {
+  it("clears only the captured cache children and returns fresh path-free status", async () => {
+    const { root, workingFiles, service, database } = fixture();
+    const nested = join(workingFiles, "nested");
+    mkdirSync(nested);
+    writeFileSync(join(nested, "copy"), "abc");
+    writeFileSync(join(root, "outside"), "keep");
+    symlinkSync(root, join(nested, "outside-dir"));
+    symlinkSync(join(root, "outside"), join(workingFiles, "outside-file"));
+    const newlySelected = join(root, "new-cache");
+    mkdirSync(newlySelected);
+    writeFileSync(join(newlySelected, "keep"), "safe");
+    await service.selectRoot({
+      target: "cache_root",
+      absolutePath: newlySelected,
+    });
+    const inode = statSync(workingFiles).ino;
+    database
+      .prepare(
+        `INSERT INTO verified_transcript_cache
+      (project_id, video_id, transcript_version_id, manifest_sha256, cache_path, sync_state, server_version, verified_at)
+      VALUES ('project', 'video', 'version', ?, ?, 'verified', 1, ?)`,
+      )
+      .run("a".repeat(64), nested, now().toISOString());
+    const grant = {
+      projectId: "project",
+      catalogVideoId: "video",
+      transcriptVersionId: "version",
+      authorizationScopeSha256: "b".repeat(64),
+    };
+    const grants = new LocalTranscriptCacheAuthorizationRepository(
+      database,
+      now,
+    );
+    grants.authorize(grant);
+    expect(grants.hasAuthorization(grant)).toBe(true);
+    const response = await service.clearWorkingFiles();
+    expect(grants.hasAuthorization(grant)).toBe(false);
+    expect(
+      database
+        .prepare("SELECT count(*) AS count FROM verified_transcript_cache")
+        .get(),
+    ).toEqual({ count: 0 });
+    expect(response.clearedAt).toBe(now().toISOString());
+    expect(response.status.workingFiles).toEqual({
+      bytes: 0,
+      bytesIsLowerBound: false,
+      willBeRemade: ["offline_transcript_copies"],
+    });
+    expect(JSON.stringify(response)).not.toContain(root);
+    expect(readdirSync(workingFiles)).toEqual([]);
+    expect(statSync(workingFiles).ino).toBe(inode);
+    expect(readFileSync(join(root, "outside"), "utf8")).toBe("keep");
+    expect(readFileSync(join(newlySelected, "keep"), "utf8")).toBe("safe");
+    await expect(service.clearWorkingFiles()).resolves.toMatchObject({
+      status: { workingFiles: { bytes: 0 } },
+    });
+    database.close();
+  });
+
+  it("rejects replaced roots before invalidation and never follows symlinks", () => {
+    const { root, workingFiles, workingFilesRoot, database } = fixture();
+    const invalidate = vi.fn();
+    const old = join(root, "old-cache");
+    renameSync(workingFiles, old);
+    writeFileSync(join(old, "keep"), "safe");
+    symlinkSync(old, workingFiles);
+    expect(() => clearWorkingFiles(workingFilesRoot, invalidate)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(readFileSync(join(old, "keep"), "utf8")).toBe("safe");
+    database.close();
+  });
+
+  it("does not touch bytes if database invalidation fails; reports incomplete traversal as failure", () => {
+    const { workingFiles, workingFilesRoot, database } = fixture();
+    const file = join(workingFiles, "copy");
+    writeFileSync(file, "abc");
+    expect(() =>
+      clearWorkingFiles(workingFilesRoot, () => {
+        throw new Error("private detail");
+      }),
+    ).toThrow(WorkingFilesUnavailableError);
+    expect(readFileSync(file, "utf8")).toBe("abc");
+    let deep = workingFiles;
+    for (let i = 0; i < 65; i++) {
+      deep = join(deep, "d");
+      mkdirSync(deep);
+    }
+    const invalidate = vi.fn();
+    expect(() => clearWorkingFiles(workingFilesRoot, invalidate)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    expect(invalidate).toHaveBeenCalledOnce();
+    // Removing the synthetic obstacle permits retry without restoring authority.
+    rmSync(join(workingFiles, "d"), { recursive: true });
+    clearWorkingFiles(workingFilesRoot, invalidate);
+    expect(readdirSync(workingFiles)).toEqual([]);
+    database.close();
   });
 });

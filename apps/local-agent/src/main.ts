@@ -37,6 +37,7 @@ import {
   LocalClipLibraryCacheRepository,
   LocalExportWorkerIdentityRepository,
   LocalDesktopSetupRepository,
+  clearVerifiedTranscriptCache,
   LocalProjectBookmarkRepository,
   LocalTranscriptIndex,
   openLocalDatabase,
@@ -93,6 +94,10 @@ import {
 import { LocalLoggedExportSourceGroupCoordinator } from "./shared-source-group.ts";
 import { LocalRuntimeCoordinator } from "./local-runtime.ts";
 import { LocalDesktopSetupService } from "./desktop-setup.ts";
+import {
+  captureWorkingFilesRoot,
+  type WorkingFilesRoot,
+} from "./working-files.ts";
 import { CloudDerivedTranslationClient } from "./derived-translation-client.ts";
 import { createPreferredLocalTranslationResolver } from "./preferred-local-translation.ts";
 import { LocalExportSupervisor } from "./export-supervisor.ts";
@@ -140,7 +145,12 @@ const bookmarkOutbox = new BookmarkOutboxService(
 );
 let exportSupervisor: LocalExportSupervisor | undefined;
 const desktopSetupRepository = new LocalDesktopSetupRepository(database);
+let workingFilesRoot: WorkingFilesRoot | undefined;
 const desktopSetup = new LocalDesktopSetupService(desktopSetupRepository, {
+  get workingFilesRoot() {
+    return workingFilesRoot;
+  },
+  invalidateWorkingFiles: () => clearVerifiedTranscriptCache(database),
   measuredOperationBytes: (target) =>
     target === "output_root" ? measurePendingExportOutputBytes(exportQueue) : 0,
   exportWorkerStatus: () => {
@@ -200,11 +210,18 @@ const ytDlpPath =
 const managedExportRoot = trustedDesktopConfig.outputRoot
   ? join(trustedDesktopConfig.outputRoot, "Research Video Clips Exports")
   : join(config.dataDir, "exports");
-const transcriptCacheRoot = trustedDesktopConfig.cacheRoot
+let transcriptCacheRoot = trustedDesktopConfig.cacheRoot
   ? join(trustedDesktopConfig.cacheRoot, "Research Video Clips Cache")
   : join(config.dataDir, "transcript-cache");
 await mkdir(managedExportRoot, { recursive: true });
 await mkdir(transcriptCacheRoot, { recursive: true });
+try {
+  workingFilesRoot = captureWorkingFilesRoot(transcriptCacheRoot);
+  transcriptCacheRoot = workingFilesRoot.canonicalPath;
+} catch {
+  // Unsafe/replaced cache roots must not become eligible for destructive maintenance.
+  // Preserve startup behavior; the new status/clear endpoints fail closed.
+}
 const runtime = new LocalRuntimeCoordinator(() =>
   exportQueue.getRuntimeQuiescenceEvidence(),
 );

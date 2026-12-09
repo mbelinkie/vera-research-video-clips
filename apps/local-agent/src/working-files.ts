@@ -1,10 +1,20 @@
-import { lstatSync, opendirSync, realpathSync, type Dir } from "node:fs";
+import {
+  lstatSync,
+  opendirSync,
+  realpathSync,
+  rmdirSync,
+  unlinkSync,
+  type Dir,
+} from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 const MaximumEntries = 200_000;
 const MaximumOpenDirectories = 64;
 
 export class WorkingFilesUnavailableError extends Error {
+  readonly code = "working_files_unavailable";
+  readonly statusCode = 503;
+
   constructor() {
     super("Working-files storage is unavailable.");
   }
@@ -171,6 +181,75 @@ export function measureWorkingFiles(
         frame.dir.closeSync();
       } catch {
         /* continue closing remaining handles */
+      }
+    }
+  }
+}
+
+/** Invalidate authority before unlinking any bytes. The root itself is retained.
+ * Synchronous traversal excludes other local-agent operations; external filesystem
+ * renames cannot be made atomic with Node path APIs. Fail closed on observed changes.
+ */
+export function clearWorkingFiles(
+  root: WorkingFilesRoot,
+  invalidate: () => void,
+): void {
+  const stack: { dir: Dir; path: string; identity: string }[] = [];
+  try {
+    const path = checkedWorkingFilesRoot(root);
+    invalidate();
+    if (path === undefined) return;
+    const check = (directory: string, identity: string) => {
+      if (checkedWorkingFilesRoot(root) !== path)
+        throw new WorkingFilesUnavailableError();
+      const stat = lstatSync(directory);
+      if (
+        !stat.isDirectory() ||
+        stat.isSymbolicLink() ||
+        directoryIdentity(stat) !== identity ||
+        realpathSync(directory) !== directory
+      )
+        throw new WorkingFilesUnavailableError();
+    };
+    const push = (directory: string, identity: string) => {
+      if (stack.length === MaximumOpenDirectories)
+        throw new WorkingFilesUnavailableError();
+      check(directory, identity);
+      stack.push({ dir: opendirSync(directory), path: directory, identity });
+      check(directory, identity);
+    };
+    push(path, root.identity);
+    while (stack.length) {
+      const frame = stack[stack.length - 1]!;
+      check(frame.path, frame.identity);
+      const entry = frame.dir.readSync();
+      if (!entry) {
+        frame.dir.closeSync();
+        stack.pop();
+        check(frame.path, frame.identity);
+        if (frame.path !== path) rmdirSync(frame.path);
+        continue;
+      }
+      const child = join(frame.path, entry.name);
+      const stat = lstatSync(child);
+      if (stat.isDirectory() && !stat.isSymbolicLink()) {
+        push(child, directoryIdentity(stat));
+      } else {
+        check(frame.path, frame.identity);
+        unlinkSync(child);
+      }
+    }
+    const measured = measureWorkingFiles(root, 0);
+    if (measured.bytesIsLowerBound || checkedWorkingFilesRoot(root) !== path)
+      throw new WorkingFilesUnavailableError();
+  } catch {
+    throw new WorkingFilesUnavailableError();
+  } finally {
+    for (const frame of stack.reverse()) {
+      try {
+        frame.dir.closeSync();
+      } catch {
+        /* close remaining handles */
       }
     }
   }
