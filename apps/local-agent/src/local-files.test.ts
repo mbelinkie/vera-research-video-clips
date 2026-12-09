@@ -61,7 +61,10 @@ import {
 import { createLocalAgent } from "./app.ts";
 import { openOriginal, pickedLocation } from "./local-file-original.ts";
 import * as originals from "./local-file-original.ts";
-import { checkLocalClipOriginal } from "./local-files.ts";
+import {
+  checkLocalClipOriginal,
+  createLocalClipOriginalChecker,
+} from "./local-files.ts";
 
 const tools = {
   ffmpeg: process.env.FFMPEG_PATH ?? "ffmpeg",
@@ -852,6 +855,103 @@ describe("files registered by reference", () => {
         expectNoOriginal,
       };
     }
+
+    it("binds the export classifier to the authenticated profile, not the clip creator or bearer contents", async () => {
+      const f = fixture();
+      const profileId = randomUUID();
+      const input = {
+        projectId: f.input.projectId,
+        clipId: f.input.clipId,
+        authorization: f.dependencies.authorization,
+      };
+      const classify = createLocalClipOriginalChecker(f.dependencies);
+      const path = join(root, `profile-${input.clipId}.mp4`);
+      await writeFile(path, f.bytes);
+      const location = await pickedLocation(path);
+      const key = {
+        userId: profileId,
+        projectId: input.projectId,
+        sourceId: f.item.sourceId,
+      };
+      expect(f.locations.save({ ...key, userId: owner }, location)).toBe(true);
+      expect(f.locations.save({ ...key, userId: viewer }, location)).toBe(true);
+      f.resolve.mockImplementation(f.realResolve);
+
+      f.reply({ id: profileId });
+      f.reply(f.item);
+      f.reply(f.source);
+      expect(await classify(input)).toBe("relink_required");
+      expect(f.get).toHaveBeenCalledExactlyOnceWith(key);
+      f.expectReads(["/api/session/profile", f.itemPath, f.sourcePath]);
+
+      f.fetch.mockClear();
+      f.get.mockClear();
+      expect(f.locations.save(key, location)).toBe(true);
+      f.reply({ id: profileId });
+      f.reply(f.item);
+      f.reply(f.source);
+      expect(await classify(input)).toBe("available");
+      expect(f.get).toHaveBeenCalledExactlyOnceWith(key);
+      f.expectReads(["/api/session/profile", f.itemPath, f.sourcePath]);
+    });
+
+    it("maps a catalog item 404 to not_local after profile authentication", async () => {
+      const f = fixture();
+      f.reply({ id: viewer });
+      f.fail(404);
+      expect(
+        await createLocalClipOriginalChecker(f.dependencies)({
+          projectId: f.input.projectId,
+          clipId: f.input.clipId,
+          authorization: f.dependencies.authorization,
+        }),
+      ).toBe("not_local");
+      f.expectNoOriginal(["/api/session/profile", f.itemPath]);
+    });
+
+    it.each([401, 403, 404, 503])(
+      "refuses profile HTTP %i before catalog or original reads",
+      async (status) => {
+        const f = fixture();
+        f.fail(status);
+        await expect(
+          createLocalClipOriginalChecker(f.dependencies)({
+            projectId: f.input.projectId,
+            clipId: f.input.clipId,
+            authorization: f.dependencies.authorization,
+          }),
+        ).rejects.toMatchObject({ statusCode: status });
+        f.expectNoOriginal(["/api/session/profile"]);
+      },
+    );
+
+    it.each([{}, { id: "invalid" }])(
+      "refuses malformed profile %j before catalog or original reads",
+      async (profile) => {
+        const f = fixture();
+        f.reply(profile);
+        await expect(
+          createLocalClipOriginalChecker(f.dependencies)({
+            projectId: f.input.projectId,
+            clipId: f.input.clipId,
+            authorization: f.dependencies.authorization,
+          }),
+        ).rejects.toMatchObject({ name: "ZodError" });
+        f.expectNoOriginal(["/api/session/profile"]);
+      },
+    );
+
+    it("refuses missing authorization before any profile, catalog or original read", async () => {
+      const f = fixture();
+      await expect(
+        createLocalClipOriginalChecker(f.dependencies)({
+          projectId: f.input.projectId,
+          clipId: f.input.clipId,
+          authorization: "",
+        }),
+      ).rejects.toMatchObject({ statusCode: 401 });
+      f.expectNoOriginal([]);
+    });
 
     it("returns not_local for a schema-valid nonclip without reading its source", async () => {
       const f = fixture();

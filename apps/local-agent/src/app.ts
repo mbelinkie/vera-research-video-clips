@@ -193,6 +193,8 @@ import {
   type LocalFileDependencies,
 } from "./local-files.ts";
 
+import { LocalOriginalRelinkMessage } from "./export-storage-preflight.ts";
+
 export interface LocalAgentDependencies {
   localFiles?: LocalFileDependencies;
   audioSpeech?: { cloudOrigin: string; transcribe?: LibraryAudioTranscriber };
@@ -2468,6 +2470,9 @@ function localFailureMessage(
   operation?: ReturnType<typeof localOperationClass>,
   message?: string,
 ): string {
+  if (candidateCode === "local_original_relink_required") {
+    return LocalOriginalRelinkMessage;
+  }
   if (candidateCode === "offline_transcript_not_authorized") {
     return "Reconnect to verify project access before reviewing this cached transcript.";
   }
@@ -2517,6 +2522,7 @@ const SafeLocalMessageCodes = new Set([
 ]);
 
 const SafeLocalErrorCodes = new Set([
+  "local_original_relink_required",
   "local_file_action_failed",
   "local_file_relink_required",
   "artifact_identity_mismatch",
