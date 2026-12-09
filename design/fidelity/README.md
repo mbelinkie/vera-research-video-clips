@@ -82,6 +82,26 @@ lifted too (RS-DF-19, #262) and stays `pending`: the catalog has no short item
 codes ("Q-0011") yet, and the row's sub-pixel page offset differs until the
 frame above it matches the design. Both are listed for the Producer in #262.
 
+The six Add a source regions with an app side (RS-DF-12, #255:
+`research.add.link`, `research.add.typed`, and the whole-overlay
+`research.add.{link,typed}.{1280,1024}`) are measured and stay `pending`.
+The dialog matches structurally (0 structure differences), but every pixel
+that differs comes from outside it, measured on 2026-12-09:
+
+- **The frame behind the modal.** The whole-overlay regions include the r14
+  app frame under the 70% backdrop, and the r14 top bar draws over the top
+  65 px of the 760 px Typed dialog. The app does not have that frame yet
+  (RS-DF-10, #253), and r14's top bar is superseded by shell r1.
+- **The review page's sub-pixel offset.** The r14 review page puts `#F1280`
+  and `#F1024` at y = 938.265625 and 1760.265625, so the dialog lands at a different
+  fraction of a pixel than in a real 1280×800 or 1024×768 window. Borders
+  snap to whole pixels from page coordinates, so the Link field, the Cancel
+  and Add source buttons and some text rows land one row apart.
+- **The four rounded corners**, where the backdrop shows the frame behind.
+
+Each is listed for the Producer in the RS-DF-12 PR; none is in
+`exceptions.json`.
+
 There are also three overview regions, all `pending`:
 
 | Region                            | Design                               | App                         |
