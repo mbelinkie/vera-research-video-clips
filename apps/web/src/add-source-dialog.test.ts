@@ -166,7 +166,9 @@ describe("Add source controller", () => {
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json(source))
       .mockResolvedValueOnce(Response.json(item))
-      .mockResolvedValueOnce(Response.json(item));
+      .mockImplementation(async (path) =>
+        Response.json(path.endsWith("/sources") ? source : item),
+      );
     const input = options(request);
     await expect(saveAddTyped(input)).resolves.toMatchObject({
       id: itemId,
@@ -206,7 +208,9 @@ describe("Add source controller", () => {
   });
 
   it("refuses writes without permission or after cancellation; validates both bodies before any POST", async () => {
-    const request = vi.fn<ResearchRequest>();
+    const request = vi.fn<ResearchRequest>(async (path) =>
+      Response.json(path.endsWith("/sources") ? source : item),
+    );
     const input = options(request);
     await saveAddTyped({ ...input, canWrite: false });
     const abort = new AbortController();

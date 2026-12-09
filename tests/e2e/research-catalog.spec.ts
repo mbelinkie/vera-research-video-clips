@@ -322,6 +322,29 @@ async function research(
           .slice(offset, offset + limit),
       });
     }
+    const offlineItem = /^\/items\/([^/]+)$/u.exec(path);
+    if (offlineItem) {
+      const item = items.find((record) => record.id === offlineItem[1]);
+      if (
+        item?.kind === "quote" &&
+        sources.some(
+          (source) => source.id === item.sourceId && source.kind === "offline",
+        )
+      ) {
+        if (method === "GET") return route.fulfill({ json: item });
+        if (method === "PATCH") {
+          const body = req.postDataJSON();
+          expect(body.expectedVersion).toBe(item.version);
+          const updated = LibraryItemSchema.parse({
+            ...item,
+            ...body,
+            version: item.version + 1,
+          });
+          items[items.indexOf(item)] = updated;
+          return route.fulfill({ json: updated });
+        }
+      }
+    }
     if ((options.speech || options.localAudio) && path === `/audio/${audioId}`)
       return route.fulfill({
         json: {
@@ -1690,6 +1713,10 @@ for (const viewport of [
       .getByLabel(book ? "Author" : "Byline", { exact: true })
       .fill("Separate author");
     await quote.fill("Same exact quotation\nSecond line.");
+    await dialog.getByLabel("Quoted person · optional").fill("Witness One");
+    await dialog.getByLabel("Location", { exact: true }).fill("12");
+    await expect(save).toBeEnabled();
+    await expect(more).toBeEnabled();
     await more.click();
     await expect(quote).toBeFocused();
     await expect(quote).toHaveValue("");
@@ -1715,8 +1742,27 @@ for (const viewport of [
       details: { subtype: book ? "book" : "print_article" },
     });
     expect(sent).toHaveLength(2);
-    expect(sent[0]).toMatchObject({ sourceId: id(951) });
-    expect(sent[1]).toMatchObject({ sourceId: id(951) });
+    expect(sent[0]).toMatchObject({
+      sourceId: id(951),
+      content: { speaker: "Witness One", location: "12" },
+      idempotencyKey: expect.any(String),
+    });
+    expect(sent[1]).toMatchObject({
+      sourceId: id(951),
+      idempotencyKey: expect.any(String),
+    });
+    expect(sent[0]).not.toMatchObject({
+      idempotencyKey: (sent[1] as { idempotencyKey: string }).idempotencyKey,
+    });
+    await expect(workspace.getByText("— Witness One")).toBeVisible();
+    expect(
+      await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
     expect(items.filter((item) => item.sourceId === id(951))).toHaveLength(2);
     // A catalog poll must not steal focus after the receipt has been consumed.
     const type = workspace.getByRole("button", { name: "Type a quote" });
@@ -1731,6 +1777,25 @@ for (const viewport of [
       .click();
     await expect(row).toBeVisible();
     await expect(row).not.toBeFocused();
+
+    // The lifted status and row actions still use the existing versioned editor.
+    await workspace.getByRole("button", { name: "Type a quote" }).click();
+    const editor = workspace.getByRole("region", { name: "Typed quotes" });
+    await editor.getByLabel("Quote text *").fill("A third exact quote");
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    const third = workspace.locator(`[data-lq="${id(353)}"]`);
+    await expect(third).toBeFocused();
+    await expect(third.getByText("A third exact quote")).toBeVisible();
+    await third.getByRole("button", { name: "Add quoted person" }).click();
+    await editor.getByLabel("Speaker name").fill("Corrected witness");
+    await editor.getByRole("button", { name: "Save changes" }).click();
+    await expect(third).toBeFocused();
+    await expect(third.getByText("— Corrected witness")).toBeVisible();
+    expect(items.filter((item) => item.sourceId === id(951))).toHaveLength(3);
+    expect(items.find((item) => item.id === id(353))?.version).toBe(2);
+    console.log(
+      `RS-DF-16 synthetic live-app acceptance ${viewport.width}x${viewport.height}: exact receipt focus, same-source reuse, editor create/update, no horizontal overflow`,
+    );
   });
 }
 
