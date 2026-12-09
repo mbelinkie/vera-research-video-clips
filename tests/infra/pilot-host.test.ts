@@ -638,7 +638,13 @@ describe("backup retry", () => {
       throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
     });
     const sendNotification = vi.fn(async () => {});
+    const reportMonitor = vi.fn(async () => {
+      expect(
+        JSON.parse(await readFile(state, "utf8")).lastFailure.message,
+      ).toContain("ECONNREFUSED");
+    });
     const waitForRetry = vi.fn(async () => {
+      expect(reportMonitor).not.toHaveBeenCalled();
       await expect(stat(state)).rejects.toMatchObject({ code: "ENOENT" });
       const lock = join(settings.home, "state", "backup.lock");
       await expect(stat(lock)).resolves.toBeDefined();
@@ -653,8 +659,10 @@ describe("backup retry", () => {
         runBackup(settings, now, {
           waitForRetry,
           sendNotification,
+          reportMonitor,
         }),
       ).rejects.toThrow("Pilot API drain status unreachable (ECONNREFUSED)");
+      expect(reportMonitor).toHaveBeenCalledTimes(1);
       expect(probe).toHaveBeenCalledTimes(2);
       expect(waitForRetry).toHaveBeenCalledExactlyOnceWith(180_000);
       expect(sendNotification).toHaveBeenCalledExactlyOnceWith(
@@ -682,10 +690,19 @@ describe("backup retry", () => {
     const sendNotification = vi.fn(async () => {});
     const waitForRetry = vi.fn(async () => {});
     try {
+      const reportMonitor = vi.fn(async () => {
+        throw new Error("monitor unavailable");
+      });
       const result = await runBackup(settings, now, {
         waitForRetry,
         sendNotification,
+        reportMonitor,
       });
+      expect(reportMonitor).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          lastSuccess: expect.objectContaining({ at: now.toISOString() }),
+        }),
+      );
       expect(snapshot).toHaveBeenCalledTimes(2);
       expect(waitForRetry).toHaveBeenCalledTimes(1);
       expect(sendNotification).not.toHaveBeenCalled();

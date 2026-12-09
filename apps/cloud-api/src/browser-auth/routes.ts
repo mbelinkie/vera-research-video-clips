@@ -243,7 +243,8 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           throw invalidCallback();
         }
       });
-      app.get("/api/session", async (request) => {
+      app.get("/api/session", async (request, reply) => {
+        reply.header("cache-control", "no-store");
         // Background status checks must not turn an idle session into an immortal one.
         const session = await sessions.get(cookieId(request), false);
         if (!session) return { authenticated: false, registered: false };

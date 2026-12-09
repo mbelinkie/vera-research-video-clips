@@ -46,6 +46,16 @@ import {
   runBackup,
   runRestoreDrill,
 } from "./operations.ts";
+import { KeepAwake, powerSource } from "./keep-awake.ts";
+import { Monitor, recordReachability } from "./monitor.ts";
+import {
+  databaseHealthy,
+  HEARTBEAT_PERIOD_MS,
+  keepAwakeWanted,
+  positiveReachability,
+  protectedResponse,
+  tunnelReady,
+} from "./reachability.ts";
 import { renderTunnelConfig } from "./tunnel.ts";
 import {
   activeRelease,
@@ -116,6 +126,7 @@ async function supervise(options: {
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
   permitted?: () => Promise<boolean>;
+  sidecar?: (pid: number | undefined, signal: AbortSignal) => Promise<void>;
 }): Promise<number> {
   const { log } = options;
   await log.write(
@@ -133,9 +144,11 @@ async function supervise(options: {
   let childExited = false;
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   let unhealthy = false;
+  const controller = new AbortController();
   const stop = () => {
     if (stopping || childExited) return;
     stopping = true;
+    controller.abort();
     child.kill("SIGTERM");
     // Clean shutdown gets 30s (launchd ExitTimeOut is 40s) before SIGKILL.
     forceStop = setTimeout(() => child.kill("SIGKILL"), 30_000);
@@ -144,18 +157,27 @@ async function supervise(options: {
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
   let failures = 0;
+  let checkingHealth = false;
   const watchdog = options.healthy
     ? setInterval(() => {
-        void options.healthy!().then((ok) => {
-          failures = ok ? 0 : failures + 1;
-          if (failures >= 3 && !stopping) {
-            unhealthy = true;
-            void log.write(
-              `[${new Date().toISOString()}] ${options.name}: health check failed 3 times; stopping\n`,
-            );
-            stop();
-          }
-        });
+        if (checkingHealth || stopping || childExited) return;
+        checkingHealth = true;
+        void options.healthy!()
+          .catch(() => false)
+          .then((ok) => {
+            if (stopping || childExited) return;
+            failures = ok ? 0 : failures + 1;
+            if (failures >= 3) {
+              unhealthy = true;
+              void log.write(
+                `[${new Date().toISOString()}] ${options.name}: health check failed 3 times; stopping\n`,
+              );
+              stop();
+            }
+          })
+          .finally(() => {
+            checkingHealth = false;
+          });
       }, 20_000)
     : undefined;
   // Durable consent is checked independently of the origin watchdog. A
@@ -174,6 +196,9 @@ async function supervise(options: {
           });
       }, 1000)
     : undefined;
+  const sidecar = options
+    .sidecar?.(child.pid, controller.signal)
+    .catch(() => undefined);
   const code = await new Promise<number>((done) => {
     child.once("error", () => done(1));
     child.once("exit", (exitCode, signal) =>
@@ -181,9 +206,11 @@ async function supervise(options: {
     );
   });
   childExited = true;
+  controller.abort();
   if (forceStop) clearTimeout(forceStop);
   if (watchdog) clearInterval(watchdog);
   if (consent) clearInterval(consent);
+  await sidecar;
   process.removeListener("SIGTERM", stop);
   process.removeListener("SIGINT", stop);
   await log.write(
@@ -205,6 +232,9 @@ async function runApi(): Promise<number> {
   if (!(await permitted())) return 1;
   const childEnv = childEnvFrom(env);
   const release = await readReleaseCommit(repoRoot);
+  // Monitoring credentials belong only to this private supervisor, not the API.
+  for (const key of Object.keys(childEnv))
+    if (key.startsWith("PILOT_MONITOR_")) delete childEnv[key];
   delete childEnv.PILOT_RELEASE_COMMIT;
   if (release) childEnv.PILOT_RELEASE_COMMIT = release;
   childEnv.PILOT_RELEASE_PENDING_FILE = pendingReleasePath(repoRoot);
@@ -319,6 +349,91 @@ async function runTunnel(): Promise<number> {
     log,
     healthy: isOrigin,
     permitted,
+    sidecar: async (pid, signal) => {
+      const assertion = new KeepAwake(pid);
+      const monitor = new Monitor(settings.home, settings.monitor);
+      let nextHeartbeat = 0;
+      const release = () => assertion.stop();
+      signal.addEventListener("abort", release, { once: true });
+      try {
+        while (!signal.aborted) {
+          const [allowed, ready, power] = await Promise.all([
+            permitted(),
+            tunnelReady(settings.metricsPort),
+            powerSource(),
+          ]);
+          assertion.reconcile(
+            !signal.aborted &&
+              keepAwakeWanted({
+                accessWanted: allowed,
+                tunnelRunning: Boolean(pid),
+                tunnelReady: ready,
+                power,
+              }),
+          );
+          if (signal.aborted) break;
+          if (Date.now() >= nextHeartbeat) {
+            nextHeartbeat = Date.now() + HEARTBEAT_PERIOD_MS;
+            const [
+              exactOrigin,
+              operatorDatabaseHealthy,
+              publicProtectedResponse,
+            ] =
+              allowed && ready && pid
+                ? await Promise.all([
+                    isOrigin(),
+                    databaseHealthy(settings.operatorPort),
+                    protectedResponse(
+                      settings.publicOrigin,
+                      settings.monitor?.access,
+                      fetch,
+                      signal,
+                    ),
+                  ])
+                : [false, false, false];
+            const positive =
+              !signal.aborted &&
+              positiveReachability({
+                accessWanted: allowed && (await permitted()),
+                exactOrigin,
+                operatorDatabaseHealthy,
+                tunnelRunning: Boolean(pid),
+                tunnelReady: ready && (await tunnelReady(settings.metricsPort)),
+                publicProtectedResponse,
+              });
+            if (!signal.aborted) {
+              await recordReachability(settings.home, {
+                at: new Date().toISOString(),
+                positive,
+                assertion: assertion.active,
+              }).catch(() => undefined);
+              if (positive && !signal.aborted && (await permitted()))
+                await monitor.ping(signal).catch(() => false);
+            }
+          }
+          // Serialized checks; no overlapping requests or late assertion.
+          if (!signal.aborted)
+            await new Promise<void>((done) => {
+              const finish = () => {
+                clearTimeout(timer);
+                signal.removeEventListener("abort", finish);
+                done();
+              };
+              const timer = setTimeout(finish, 5000);
+              signal.addEventListener("abort", finish, { once: true });
+              if (signal.aborted) finish();
+            });
+        }
+      } finally {
+        assertion.stop();
+        signal.removeEventListener("abort", release);
+        await recordReachability(settings.home, {
+          at: new Date().toISOString(),
+          positive: false,
+          assertion: false,
+        }).catch(() => undefined);
+      }
+    },
   });
 }
 
@@ -678,14 +793,38 @@ export async function main(argv: string[]): Promise<number> {
     case "stop": {
       const { env, settings } = await loadEnv();
       await withAccessLock(settings.home, async () => {
-        await changeAccess(settings.home, accessLaunchd, command, () =>
-          exactOrigin(env),
-        );
+        let changed = false;
+        try {
+          await changeAccess(settings.home, accessLaunchd, command, () =>
+            exactOrigin(env),
+          );
+          changed = true;
+        } finally {
+          const intent = await readAccessIntent(settings.home);
+          const action =
+            command === "connect" && changed && intent.intent.tunnel
+              ? "resume"
+              : (command === "disconnect" || command === "stop") &&
+                  !intent.intent.tunnel
+                ? "pause"
+                : undefined;
+          if (action && settings.monitor?.reach) {
+            const ok = await new Monitor(settings.home, settings.monitor)
+              .access(action)
+              .catch(() => false);
+            if (!ok)
+              process.stderr.write(
+                "External monitor could not confirm " +
+                  action +
+                  "; check its dashboard manually.\n",
+              );
+          }
+        }
       });
       process.stdout.write(
         {
           connect:
-            "Tunnel started: invited friends can reach Research while this Mac is awake.\n",
+            "Tunnel requested: check status for observed reachability.\n",
           disconnect:
             "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
           start:

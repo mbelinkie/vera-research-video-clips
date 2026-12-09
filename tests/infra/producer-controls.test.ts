@@ -64,7 +64,7 @@ describe("overview answers the Producer's three questions", () => {
     "first-run": [/Remote access is off/u, "open-filevault"],
     "recovery-needed": [/Remote access is off/u, "test-recovery"],
     ready: [/Remote access is off/u, "open-access"],
-    "access-on": [/Invited testers can connect/u, "pause-access"],
+    "access-on": [/Protected public check passed/u, "pause-access"],
     paused: [/Remote access is off/u, "open-access"],
     "wrong-sign-in": [/something needs fixing/u, "open-cognito"],
     "backup-stale": [/something needs fixing/u, "choose-backup-folder"],
@@ -84,6 +84,36 @@ describe("overview answers the Producer's three questions", () => {
         "Remote access",
       ]);
     });
+
+  it("distinguishes expected access from the observed tunnel and monitor", () => {
+    const s = readySnapshot(now);
+    s.service.expectedRemote = "open";
+    s.service.remoteLoaded = false;
+    s.service.remoteConnected = false;
+    s.service.reachableByFriends = false;
+    expect(overview(s, now).headline).toContain("expected open");
+    expect(overview(s, now).secondary).toContain("pause-access");
+    s.service.remoteLoaded = true;
+    s.service.remoteConnected = true;
+    s.service.monitoring = {
+      configuration: "configured",
+      backupConfigured: true,
+      publicProof: false,
+      assertion: "unverified",
+      accessReport: "failed",
+      reachAction: "resume",
+    };
+    const o = overview(s, now);
+    expect(o.headline).toContain("public reachability is unverified");
+    expect(o.areas.find((a) => a.id === "remote")?.text).toContain(
+      "not acknowledged",
+    );
+    expect(o.areas.find((a) => a.id === "mac")?.text).toContain(
+      "log in at this Mac",
+    );
+    s.service.expectedRemote = "closed";
+    expect(overview(s, now).primary?.action).toBe("pause-access");
+  });
 
   it("labels an untested backup exactly as the brief does", () => {
     const o = overview(scenario("recovery-needed", now), now);
