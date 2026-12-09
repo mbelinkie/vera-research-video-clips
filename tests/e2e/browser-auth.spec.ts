@@ -831,65 +831,114 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
   }
 });
 
-test("host admin can publish a global notice; dismissal stays scoped to the member and revision", async ({
-  browser,
-}) => {
-  const a = await browser.newContext({ ignoreHTTPSErrors: true });
-  const b = await browser.newContext({ ignoreHTTPSErrors: true });
-  try {
-    const alice = await signIn(a, "alice");
-    const bob = await signIn(b, "bob");
-    await expect(
-      bob.getByRole("button", { name: "Account options" }),
-    ).toHaveCount(0);
-    const open = async () => {
-      await alice.getByRole("button", { name: "Account options" }).click();
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`host admin can publish a global notice; dismissal stays scoped to the member and revision (${viewport.width}×${viewport.height})`, async ({
+    browser,
+  }, testInfo) => {
+    const a = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+    const b = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+    try {
+      const alice = await signIn(a, "alice");
+      const bob = await signIn(b, "bob");
+      await expect(
+        bob.getByRole("button", { name: "Account options" }),
+      ).toHaveCount(0);
+      const open = async () => {
+        await alice.getByRole("button", { name: "Account options" }).click();
+        await alice
+          .getByRole("button", { name: /Planned downtime notice/ })
+          .click();
+      };
+      await open();
+      await expect(alice.getByLabel("Message")).toBeFocused();
+      const dialog = alice.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      await expect(dialog).toHaveCSS("background-color", "rgb(23, 26, 32)");
+      await expect(dialog).toHaveCSS("border-top-color", "rgb(42, 47, 56)");
+      await expect(dialog).toHaveCSS("width", "480px");
+      await expect(
+        dialog.getByRole("button", { name: "Show notice" }),
+      ).toHaveCSS("background-color", "rgb(196, 155, 80)");
+      const rect = await dialog.boundingBox();
+      expect(rect).not.toBeNull();
+      expect(rect!.x).toBeGreaterThanOrEqual(0);
+      expect(rect!.x + rect!.width).toBeLessThanOrEqual(viewport.width);
+      expect(rect!.y + rect!.height).toBeLessThanOrEqual(viewport.height);
+      await alice.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        alice.getByRole("button", { name: "Account options" }),
+      ).toBeFocused();
+      await open();
+      await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(
+        alice.getByRole("alert").filter({ hasText: "Write the message" }),
+      ).toBeVisible();
+      const until = new Date(Date.now() + 3600000).toISOString();
       await alice
-        .getByRole("button", { name: /Planned downtime notice/ })
-        .click();
-    };
-    await open();
-    await expect(alice.getByLabel("Message")).toBeFocused();
-    await alice.getByRole("button", { name: "Show notice" }).click();
-    await expect(
-      alice.getByRole("alert").filter({ hasText: "Write the message" }),
-    ).toBeVisible();
-    const until = new Date(Date.now() + 3600000).toISOString();
-    await alice
-      .getByLabel("Message")
-      .fill("VERA will be offline Thursday 2–4 pm");
-    await alice.getByLabel("Show until").fill(until);
-    await alice.getByRole("button", { name: "Show notice" }).click();
-    await expect(
-      alice.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
-    ).toBeVisible();
-    await bob.reload();
-    await expect(
-      bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
-    ).toBeVisible();
-    await bob.getByRole("button", { name: "Dismiss", exact: true }).click();
-    await bob.reload();
-    await expect(
-      bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
-    ).toHaveCount(0);
-    await expect(
-      alice.getByRole("button", { name: "Dismiss", exact: true }),
-    ).toBeVisible();
-    await open();
-    await alice.getByLabel("Message").fill("Updated downtime");
-    await alice.getByRole("button", { name: "Show notice" }).click();
-    await bob.reload();
-    await expect(
-      bob.getByText("Updated downtime", { exact: true }),
-    ).toBeVisible();
-    await open();
-    await alice.getByRole("button", { name: "Remove notice" }).click();
-    await bob.reload();
-    await expect(
-      bob.getByText("Updated downtime", { exact: true }),
-    ).toHaveCount(0);
-  } finally {
-    await a.close();
-    await b.close();
-  }
-});
+        .getByLabel("Message")
+        .fill("VERA will be offline Thursday 2–4 pm");
+      await alice.getByLabel("Show until").fill(until);
+      await testInfo.attach("r2-notice-setting", {
+        body: await dialog.screenshot(),
+        contentType: "image/png",
+      });
+      await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(
+        alice.getByText("VERA will be offline Thursday 2–4 pm", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await bob.reload();
+      await expect(
+        bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
+      ).toBeVisible();
+      const strip = bob.locator("[data-downtime='1']");
+      await expect(strip).toHaveCSS("background-color", "rgb(38, 33, 23)");
+      await expect(strip).toHaveCSS("border-bottom-color", "rgb(58, 48, 22)");
+      await expect(strip).toHaveCSS("color", "rgb(244, 225, 185)");
+      await expect(strip).toHaveCSS("font-size", "12.5px");
+      await expect(strip.getByRole("button", { name: "Dismiss" })).toHaveCSS(
+        "height",
+        "26px",
+      );
+      const stripRect = await strip.boundingBox();
+      expect(stripRect).not.toBeNull();
+      expect(stripRect!.x + stripRect!.width).toBeLessThanOrEqual(
+        viewport.width,
+      );
+      await testInfo.attach("r2-notice-banner", {
+        body: await strip.screenshot(),
+        contentType: "image/png",
+      });
+      await bob.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await bob.reload();
+      await expect(
+        bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        alice.getByRole("button", { name: "Dismiss", exact: true }),
+      ).toBeVisible();
+      await open();
+      await alice.getByLabel("Message").fill("Updated downtime");
+      await alice.getByRole("button", { name: "Show notice" }).click();
+      await bob.reload();
+      await expect(
+        bob.getByText("Updated downtime", { exact: true }),
+      ).toBeVisible();
+      await open();
+      await alice.getByRole("button", { name: "Remove notice" }).click();
+      await bob.reload();
+      await expect(
+        bob.getByText("Updated downtime", { exact: true }),
+      ).toHaveCount(0);
+    } finally {
+      await a.close();
+      await b.close();
+    }
+  });
+}

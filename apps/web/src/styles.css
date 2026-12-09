@@ -4065,6 +4065,7 @@ h1 {
     sans-serif;
 }
 .planned-downtime-dialog {
+  box-sizing: border-box;
   position: fixed;
   top: 96px;
   margin: 0 auto;
@@ -4144,6 +4145,8 @@ h1 {
   cursor: pointer;
 }
 .planned-downtime-actions .dt-remove {
+  padding: 0 10px;
+  font-size: 12px;
   border-color: #c98a8a;
   background: #2a1a1c;
   color: #f6d4d4;
