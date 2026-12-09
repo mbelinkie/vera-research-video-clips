@@ -110,6 +110,9 @@ export const ProjectVisibilitySchema = z.enum([
   "open_to_join",
 ]);
 
+export const UserHandleValidationMessage =
+  "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.";
+
 export function normalizeUserHandle(value: string): string {
   const normalized = value
     .trim()
@@ -117,9 +120,7 @@ export function normalizeUserHandle(value: string): string {
     .normalize("NFKC")
     .toLocaleLowerCase("en-US");
   if (!/^[a-z][a-z0-9_]{2,31}$/u.test(normalized)) {
-    throw new Error(
-      "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.",
-    );
+    throw new Error(UserHandleValidationMessage);
   }
   return normalized;
 }
@@ -798,9 +799,23 @@ export const UserSchema = z.object({
   updatedAt: UtcTimestampSchema,
 });
 
-export const UpdatePreferredLanguageRequestSchema = z.object({
-  preferredLanguage: LanguageTagSchema,
+export const SessionProfileSchema = UserSchema.extend({
+  platformAdministrator: z.boolean(),
 });
+
+export const UpdateSessionProfileRequestSchema = z
+  .strictObject({
+    displayName: z.string().trim().min(1).max(160).optional(),
+    handle: UserHandleSchema.optional(),
+    preferredLanguage: LanguageTagSchema.optional(),
+  })
+  .refine(
+    (input) =>
+      input.displayName !== undefined ||
+      input.handle !== undefined ||
+      input.preferredLanguage !== undefined,
+    "At least one profile field is required.",
+  );
 
 export const RegisterUserRequestSchema = z.strictObject({
   displayName: z.string().trim().min(1).max(160),
@@ -9030,8 +9045,9 @@ export type PlatformCapabilityGuard = z.infer<
   typeof PlatformCapabilityGuardSchema
 >;
 export type User = z.infer<typeof UserSchema>;
-export type UpdatePreferredLanguageRequest = z.infer<
-  typeof UpdatePreferredLanguageRequestSchema
+export type SessionProfile = z.infer<typeof SessionProfileSchema>;
+export type UpdateSessionProfileRequest = z.infer<
+  typeof UpdateSessionProfileRequestSchema
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type ProjectMemberSummary = z.infer<typeof ProjectMemberSummarySchema>;
