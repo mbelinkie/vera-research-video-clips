@@ -1239,6 +1239,15 @@ describe("project Library API", () => {
       ).statusCode,
     ).toBe(204);
 
+    const editor = await register("Concurrent editor");
+    expect(
+      (
+        await request("POST", `${base}/members`, {
+          userId: editor.id,
+          role: "editor",
+        })
+      ).statusCode,
+    ).toBe(204);
     let offlineId = "";
     const sourceDetails = {
       youtube: { durationMs: 3_000 },
@@ -1275,7 +1284,10 @@ describe("project Library API", () => {
 
       const changed = { title: confirmed(`Revised ${kind}`) };
       expect(
-        await read("PATCH", url, { expectedVersion: 1, bibliography: changed }),
+        await editor.read("PATCH", url, {
+          expectedVersion: 1,
+          bibliography: changed,
+        }),
       ).toMatchObject({ bibliography: changed, version: 2 });
       if (kind === "offline") {
         expect(
@@ -1294,10 +1306,16 @@ describe("project Library API", () => {
           ).statusCode,
         ).toBe(409);
       }
-      expect(
-        (await request("PATCH", url, { expectedVersion: 1, bibliography }))
-          .statusCode,
-      ).toBe(409);
+      const stale = await request("PATCH", url, {
+        expectedVersion: 1,
+        bibliography,
+      });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.body).toContain("Concurrent editor");
+      expect(await read("GET", url)).toMatchObject({
+        bibliography: changed,
+        version: 2,
+      });
       const listed = await read<VersionedRecord[]>(
         "GET",
         `${base}/sources?kind=${kind}&q=REVISED`,
@@ -1349,7 +1367,7 @@ describe("project Library API", () => {
 
       const revisedContent = { ...content, title: "Revised title" };
       expect(
-        await read("PATCH", url, {
+        await editor.read("PATCH", url, {
           expectedVersion: 1,
           content: revisedContent,
           notes: "Revised usage",
@@ -1378,10 +1396,18 @@ describe("project Library API", () => {
           ).statusCode,
         ).toBe(409);
       }
-      expect(
-        (await request("PATCH", url, { expectedVersion: 1, notes: "Stale" }))
-          .statusCode,
-      ).toBe(409);
+      const stale = await request("PATCH", url, {
+        expectedVersion: 1,
+        notes: "Stale",
+        topics: ["Losing topic"],
+      });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.body).toContain("Concurrent editor");
+      expect(await read("GET", url)).toMatchObject({
+        notes: "Revised usage",
+        topics: ["Theme"],
+        version: 2,
+      });
       const query = new URLSearchParams({
         kind,
         topic: "Theme",
@@ -1807,7 +1833,38 @@ describe("project Library API", () => {
       notes: "Original notes",
       version: savedClip.version,
     });
-    const fromLegacy = await read("PATCH", clipUrl, {
+    const fallback = await request("PATCH", itemUrl, {
+      expectedVersion: item.version - 1,
+      notes: "Stale historical edit",
+    });
+    expect(fallback.statusCode).toBe(409);
+    expect(fallback.body).not.toContain("Changed by");
+    const secondEditor = await register("Second clip editor");
+    expect(
+      (
+        await request("POST", `${base}/members`, {
+          userId: secondEditor.id,
+          role: "editor",
+        })
+      ).statusCode,
+    ).toBe(204);
+    const beforeReplay = await database.query(
+      "SELECT version FROM library_sources WHERE project_id=$1 AND id=$2",
+      [project.id, videoId],
+    );
+    const crossActor = await secondEditor.request(
+      "POST",
+      `${base}/clips`,
+      input,
+    );
+    expect(crossActor.statusCode).toBe(409);
+    expect(
+      await database.query(
+        "SELECT version FROM library_sources WHERE project_id=$1 AND id=$2",
+        [project.id, videoId],
+      ),
+    ).toEqual(beforeReplay);
+    const fromLegacy = await secondEditor.read("PATCH", clipUrl, {
       expectedVersion: item.version,
       notes: "Edited in legacy",
       tags: ["Legacy edit"],
@@ -1818,14 +1875,17 @@ describe("project Library API", () => {
       topics: ["Legacy edit"],
       version: fromLegacy.version,
     });
-    expect(
-      (
-        await request("PATCH", itemUrl, {
-          expectedVersion: item.version,
-          notes: "Stale edit",
-        })
-      ).statusCode,
-    ).toBe(409);
+    const staleLibrary = await request("PATCH", itemUrl, {
+      expectedVersion: item.version,
+      notes: "Stale edit",
+      topics: ["Losing topic"],
+    });
+    expect(staleLibrary.statusCode).toBe(409);
+    expect(staleLibrary.body).toContain("Second clip editor");
+    expect(await read("GET", itemUrl)).toMatchObject({
+      notes: "Edited in legacy",
+      topics: ["Legacy edit"],
+    });
     expect(
       (
         await request("PATCH", itemUrl, {
@@ -1847,14 +1907,28 @@ describe("project Library API", () => {
       version: fromLibrary.version,
       updatedAt: expect.any(String),
     });
-    expect(
-      (
-        await request("PATCH", clipUrl, {
-          expectedVersion: fromLegacy.version,
-          notes: "Stale from legacy",
-          tags: ["Stale from legacy"],
-        })
-      ).statusCode,
-    ).toBe(409);
+    const staleLegacy = await secondEditor.request("PATCH", clipUrl, {
+      expectedVersion: fromLegacy.version,
+      notes: "Stale from legacy",
+      tags: ["Stale from legacy"],
+    });
+    expect(staleLegacy.statusCode).toBe(409);
+    expect(staleLegacy.body).toContain("legacy-owner");
+    // A non-editorial version change must not attribute the system change to the prior writer.
+    await database.query(
+      "UPDATE clip_candidates SET version=version+1 WHERE id=$1",
+      [legacy.id],
+    );
+    const systemStale = await secondEditor.request("PATCH", clipUrl, {
+      expectedVersion: fromLibrary.version,
+      notes: "Stale after system update",
+      tags: [],
+    });
+    expect(systemStale.statusCode).toBe(409);
+    expect(systemStale.body).not.toContain("Changed by");
+    expect(await read("GET", itemUrl)).toMatchObject({
+      notes: "Edited in Library",
+      topics: ["Library edit"],
+    });
   });
 });

@@ -255,6 +255,75 @@ describe("browser extension project capture ingress", () => {
     expect(item.json().content.highlight).toEqual(input.quote.highlight);
   });
 
+  it("refuses a repair that would replace an edited highlight without adding assets", async () => {
+    const owner = await register("repair original");
+    const editor = await register("repair editor");
+    const projectId = await createProject(owner);
+    const base = `/api/projects/${projectId}`;
+    expect(
+      (
+        await cloud.inject({
+          method: "POST",
+          url: base + "/members",
+          headers: auth(owner),
+          payload: { userId: editor, role: "editor" },
+        })
+      ).statusCode,
+    ).toBe(204);
+    const input = captureBody(crypto.randomUUID());
+    const post = (payload: object) =>
+      cloud.inject({
+        method: "POST",
+        url: base + "/extension-captures",
+        headers: auth(owner),
+        payload,
+      });
+    const original = await post({
+      ...input,
+      passage: undefined,
+      quote: { text: input.quote.text },
+    });
+    expect(original.statusCode, original.body).toBe(201);
+    const receipt = original.json();
+    const itemUrl = base + "/items/" + receipt.itemId;
+    const changedHighlight = {
+      rectangles: [{ x: 0, y: 0, width: 0.25, height: 1 }],
+    };
+    const edit = await cloud.inject({
+      method: "PATCH",
+      url: itemUrl,
+      headers: auth(editor),
+      payload: {
+        expectedVersion: 1,
+        content: { ...input.quote, highlight: changedHighlight },
+      },
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
+    const assetsBefore = await database.query(
+      "SELECT * FROM extension_capture_assets WHERE capture_id=$1 ORDER BY role",
+      [receipt.captureId],
+    );
+    const repair = await post({
+      ...input,
+      requestId: crypto.randomUUID(),
+      repairCaptureId: receipt.captureId,
+    });
+    expect(repair.statusCode, repair.body).toBe(409);
+    expect(repair.body).toContain("repair editor");
+    expect(
+      await database.query(
+        "SELECT * FROM extension_capture_assets WHERE capture_id=$1 ORDER BY role",
+        [receipt.captureId],
+      ),
+    ).toEqual(assetsBefore);
+    const item = await cloud.inject({
+      method: "GET",
+      url: itemUrl,
+      headers: auth(owner),
+    });
+    expect(item.json()).toEqual(edit.json());
+  });
+
   it("keeps page/audio captures itemless, reuses page sources, and denies outsiders", async () => {
     const owner = await register("page owner");
     const outsider = await register("page outsider");

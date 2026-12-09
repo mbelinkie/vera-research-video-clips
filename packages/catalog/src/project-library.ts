@@ -78,6 +78,7 @@ import {
 import {
   CatalogConflictError,
   CatalogNotFoundError,
+  editorialConflict,
 } from "./catalog-errors.ts";
 import {
   readLibrarySource,
@@ -766,6 +767,14 @@ export class ProjectLibrary {
       const newUrl = input.bibliography?.url;
       if (newUrl !== undefined) await lockSourceIdentity(tx, projectId);
       const current = await readLibrarySource(tx, projectId, id);
+      if (current.version !== input.expectedVersion)
+        throw await editorialConflict(
+          tx,
+          "library_sources",
+          projectId,
+          id,
+          "Reload the updated source before saving edits.",
+        );
       if (current.kind === "web_page" && newUrl) {
         const identity = articleIdentity(newUrl.value);
         const oldUrl = current.bibliography.url?.value;
@@ -821,7 +830,7 @@ export class ProjectLibrary {
           WHEN $6 THEN COALESCE(hidden_at,$7::timestamptz) END,
         hidden_by=CASE WHEN $6::boolean IS NULL THEN hidden_by
           WHEN $6 THEN COALESCE(hidden_by,$8::uuid) END,
-        version=version+1
+        version=version+1, editorial_actor_id=$8, editorial_version=version+1
         WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
         [
           projectId,
@@ -835,7 +844,11 @@ export class ProjectLibrary {
         ],
       );
       if (!saved.rows.length)
-        throw new CatalogConflictError(
+        throw await editorialConflict(
+          tx,
+          "library_sources",
+          projectId,
+          id,
           "Reload the updated source before saving edits.",
         );
       return readLibrarySource(tx, projectId, id);
@@ -1364,6 +1377,36 @@ export class ProjectLibrary {
           if (rasters[role]) missing[role] = rasters[role];
         }
         if (!Object.keys(missing).length) return current;
+        // Lock the actual quote before adding a passage. A repair may fill an
+        // absent highlight, but cannot replace an editorially changed one.
+        if (original.item_id && input.kind === "quote") {
+          const locked = await tx.query<{
+            text: string;
+            incompatible: boolean;
+          }>(
+            `SELECT content->>'text' AS text,
+               (content ? 'highlight' AND content->'highlight' IS DISTINCT FROM $3::jsonb) AS incompatible
+             FROM library_items WHERE project_id=$1 AND id=$2 FOR UPDATE`,
+            [
+              projectId,
+              original.item_id,
+              JSON.stringify(input.quote.highlight ?? null),
+            ],
+          );
+          const quote = locked.rows[0];
+          if (
+            !quote ||
+            quote.text !== input.quote.text ||
+            (missing.passage && quote.incompatible)
+          )
+            throw await editorialConflict(
+              tx,
+              "library_items",
+              projectId,
+              original.item_id,
+              "The saved quote or highlight changed. Reload before repairing the passage.",
+            );
+        }
         const refs = await keepExtensionCaptureAssets(
           this.store,
           projectId,
@@ -1388,12 +1431,13 @@ export class ProjectLibrary {
           input.quote.highlight
         ) {
           await tx.query(
-            `UPDATE library_items SET content=jsonb_set(content,'{highlight}',$3::jsonb), version=version+1,updated_at=$4 WHERE project_id=$1 AND id=$2`,
+            `UPDATE library_items SET content=jsonb_set(content,'{highlight}',$3::jsonb), version=version+1,updated_at=$4,editorial_actor_id=$5,editorial_version=version+1 WHERE project_id=$1 AND id=$2 AND NOT (content ? 'highlight')`,
             [
               projectId,
               original.item_id,
               JSON.stringify(input.quote.highlight),
               this.now().toISOString(),
+              actor.userId,
             ],
           );
         }
@@ -1646,12 +1690,20 @@ export class ProjectLibrary {
   ) {
     return this.write(actor, projectId, async (tx) => {
       const { item, legacy } = await readLibraryItemRow(tx, projectId, id);
+      if (item.version !== input.expectedVersion)
+        throw await editorialConflict(
+          tx,
+          legacy ? "clip_candidates" : "library_items",
+          projectId,
+          id,
+          "Reload the updated item before saving edits.",
+        );
       if ("latestDisplayText" in input) {
         if (item.kind !== "quote")
           throw new CatalogConflictError("Only quotes have display text.");
         const { rows } = await tx.query(
           `UPDATE library_items SET content=jsonb_set(content,'{latestDisplayText}',to_jsonb($4::text)),
-             version=version+1,updated_at=$5
+             version=version+1,updated_at=$5,editorial_actor_id=$6,editorial_version=version+1
            WHERE project_id=$1 AND id=$2 AND version=$3 AND kind='quote' RETURNING id`,
           [
             projectId,
@@ -1659,10 +1711,15 @@ export class ProjectLibrary {
             input.expectedVersion,
             input.latestDisplayText,
             this.now().toISOString(),
+            actor.userId,
           ],
         );
         if (!rows.length)
-          throw new CatalogConflictError(
+          throw await editorialConflict(
+            tx,
+            "library_items",
+            projectId,
+            id,
             "Reload the updated item before saving edits.",
           );
         return (await readLibraryItemRow(tx, projectId, id)).item;
@@ -1713,7 +1770,7 @@ export class ProjectLibrary {
           );
         saved = await tx.query(
           `UPDATE clip_candidates SET library_title=$4,library_speaker=$5,notes=COALESCE($6,notes),
-          version=version+1,updated_at=$7 WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
+          version=version+1,updated_at=$7,editorial_actor_id=$8,editorial_version=version+1 WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
           [
             projectId,
             id,
@@ -1722,11 +1779,12 @@ export class ProjectLibrary {
             after.speaker ?? null,
             input.notes ?? null,
             now,
+            actor.userId,
           ],
         );
       } else {
         saved = await tx.query(
-          `UPDATE library_items SET content=$4,notes=COALESCE($5,notes),version=version+1,updated_at=$6
+          `UPDATE library_items SET content=$4,notes=COALESCE($5,notes),version=version+1,updated_at=$6,editorial_actor_id=$7,editorial_version=version+1
           WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
           [
             projectId,
@@ -1735,11 +1793,16 @@ export class ProjectLibrary {
             JSON.stringify(updated.content),
             input.notes ?? null,
             now,
+            actor.userId,
           ],
         );
       }
       if (!saved.rows.length)
-        throw new CatalogConflictError(
+        throw await editorialConflict(
+          tx,
+          legacy ? "clip_candidates" : "library_items",
+          projectId,
+          id,
           "Reload the updated item before saving edits.",
         );
       if (input.topics) {
@@ -1789,7 +1852,11 @@ export class ProjectLibrary {
         [projectId, id, expectedVersion],
       );
       if (!rows.length)
-        throw new CatalogConflictError(
+        throw await editorialConflict(
+          tx,
+          "library_items",
+          projectId,
+          id,
           "Reload the updated quote before deleting it.",
         );
     });

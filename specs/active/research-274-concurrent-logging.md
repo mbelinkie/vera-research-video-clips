@@ -60,3 +60,11 @@ Additional SQL boundary: 0053 library_video_changed trigger increments source ve
 ## Verification
 
 Phase 1 focused receipt/status cases exercise the bare schema via LibrarySourceSchema, two actors using the same key spelling with different titles, canonical query scope, old-key replays after URL correction, changed-payload refusal and local importer status. Full gate, real browser acceptance, and guard mutations deferred to final phase. No claim of passing checks until terminal evidence is recorded.
+
+## Phase 2 backend guard updates
+
+- Source bibliography/details/hide, item content/notes/topics/display text, quote deletion refusal, and both legacy clip update entry points now use version-bound editorial actor attribution (0069). Old rows and non-editorial version increments deliberately give the generic reload response, not a guessed editor. Authorization precedes the conflict lookup; a losing CAS never changes topic links.
+- Why edits carry the independently read `expectedReasonVersion`; the paired extension lookup supplies `reasonVersion`. The existing project lock, source row lock, reason CAS and submission receipt share a transaction. Existing reason/clear history starts at revision 1; empty untouched rows start at 0. New reason writes without a revision are refused; historical exact receipts retain their original fingerprint. Unchanged Why is a no-op after the revision check. Distinct Moments append independent receipts; replay does not append.
+- Legacy clip command replay checks project/key/actor/source/fingerprint before provider metadata upserts, including same-key requests across members. Retain historical null-hash compatibility only for the same actor and source.
+- Extension repair takes a quote row lock before publishing a missing passage; incompatible existing highlights or changed quote text are refused, and the repair fills only an absent highlight. Existing receipt replay remains unchanged.
+- Phase 3 still owns browser comparison/reload UX, including explicit review of a refused extension Why draft; this phase pins the draft revision and forwards named refusal without silently rebasing. Real PostgreSQL/browser proof and mutation checks remain pending final verification.

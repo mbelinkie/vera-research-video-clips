@@ -228,6 +228,7 @@ describe("cloud migrations", () => {
           "0066_library_local_file_assets",
           "0067_library_source_hidden",
           "0068_library_video_link_clock",
+          "0069_concurrent_editor_attribution",
         ]);
         expect(
           (
@@ -356,6 +357,7 @@ describe("cloud migrations", () => {
       "0066_library_local_file_assets",
       "0067_library_source_hidden",
       "0068_library_video_link_clock",
+      "0069_concurrent_editor_attribution",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(

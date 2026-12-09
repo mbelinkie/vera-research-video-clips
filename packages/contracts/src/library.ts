@@ -722,6 +722,7 @@ export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("general"),
     reason: TextSchema.trim().max(200).optional(),
+    expectedReasonVersion: z.int().nonnegative().optional(),
   }),
   z.strictObject({
     kind: z.literal("moment"),

@@ -29,7 +29,7 @@ let activeProjectId = "";
 let reasonRevision = 0;
 const reasonDrafts = new Map();
 const reasonDirty = new Map();
-const reasonHydration = new Map();
+const reasonVersions = new Map();
 const intentRequestIds = new Map();
 const noteDrafts = new Map();
 let prefillGeneration = 0;
@@ -59,12 +59,13 @@ function freshRequestId() {
 
 function syncYouTubeSubmit() {
   if (draft?.kind !== "youtube") return;
-  reason.disabled = note.disabled = !projects.value;
+  reason.disabled = !projects.value || !reasonVersions.has(projects.value);
+  note.disabled = !projects.value;
   byId("submit").disabled =
     !projects.value ||
     (time.checked
       ? !Number.isSafeInteger(sampledPlayheadMs)
-      : reasonHydration.get(projects.value) === "pending");
+      : !reasonVersions.has(projects.value));
 }
 
 function youtubeMode(isMoment) {
@@ -94,11 +95,8 @@ async function prefillYouTubeReason(projectId) {
   if (!projectId || !draft || draft.kind !== "youtube") return;
   const generation = ++prefillGeneration;
   const revision = reasonRevision;
-  if (reasonDirty.get(projectId)) {
-    reasonHydration.set(projectId, "dirty");
-    return;
-  }
-  reasonHydration.set(projectId, "pending");
+  if (reasonDirty.get(projectId)) return;
+  reasonVersions.delete(projectId);
   syncYouTubeSubmit();
   try {
     const result = await gateway(
@@ -115,12 +113,17 @@ async function prefillYouTubeReason(projectId) {
       reasonDirty.get(projectId)
     )
       return;
+    if (
+      !Number.isSafeInteger(result?.reasonVersion) ||
+      result.reasonVersion < 0
+    )
+      throw new Error("The saved Why revision is unavailable.");
+    reasonVersions.set(projectId, result.reasonVersion);
     const text =
       typeof result?.reason?.text === "string" ? result.reason.text : "";
     reasonDrafts.set(projectId, text);
     reason.value = text;
     reasonRevision++;
-    reasonHydration.set(projectId, "ready");
   } catch (error) {
     if (
       !complete &&
@@ -129,10 +132,9 @@ async function prefillYouTubeReason(projectId) {
       reasonRevision === revision &&
       !reasonDirty.get(projectId)
     ) {
-      reasonHydration.set(projectId, "failed");
       status.textContent =
         (error instanceof Error ? error.message : "") +
-        " Refresh projects to try again, or edit the reason explicitly.";
+        " Refresh projects to try again before editing Why.";
       byId("retry").hidden = false;
     }
   } finally {
@@ -196,7 +198,6 @@ reason.oninput = () => {
   if (activeProjectId) {
     reasonDrafts.set(activeProjectId, reason.value);
     reasonDirty.set(activeProjectId, true);
-    reasonHydration.set(activeProjectId, "dirty");
     syncYouTubeSubmit();
   }
 };
@@ -337,7 +338,10 @@ byId("save").onsubmit = async (event) => {
           }
         : {
             kind: "general",
-            ...(reasonDirty.get(projectId) && { reason: reason.value.trim() }),
+            ...(reasonDirty.get(projectId) && {
+              reason: reason.value.trim(),
+              expectedReasonVersion: reasonVersions.get(projectId),
+            }),
           };
       if (
         details.kind === "moment" &&
@@ -349,13 +353,9 @@ byId("save").onsubmit = async (event) => {
           "Time unavailable. Save the video without a timecode, or try again from the source tab.",
         );
       }
-      if (
-        details.kind === "general" &&
-        !reasonDirty.get(projectId) &&
-        reasonHydration.get(projectId) !== "ready"
-      )
+      if (details.kind === "general" && !reasonVersions.has(projectId))
         throw new Error(
-          "The saved reason is not loaded yet. Retry the lookup or edit the reason explicitly.",
+          "The saved Why is not loaded yet. Retry the lookup before editing.",
         );
       const intent = JSON.stringify({ projectId, url: draft.url, details });
       if (!intentRequestIds.has(intent))
@@ -422,7 +422,6 @@ byId("save").onsubmit = async (event) => {
       if (body.youtubeDetails.kind === "general") {
         reasonDrafts.set(projectId, reason.value);
         reasonDirty.set(projectId, false);
-        reasonHydration.set(projectId, "ready");
       }
       const link = byId("open-source");
       if (link && receipt.sourcePath) {
