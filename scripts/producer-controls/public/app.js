@@ -504,6 +504,7 @@ function renderOverview() {
         { class: "actions" },
         button("back-up-now", { key: "o" }),
         button("test-recovery", { key: "o" }),
+        button("export-project", { key: "o" }),
         data.snapshot.service.apiRunning
           ? button("stop-research", { key: "o", class: "danger" })
           : button("start-research", { key: "o" }),
@@ -524,6 +525,11 @@ function renderOverview() {
           },
           "Copy diagnostic summary",
         ),
+      ),
+      h(
+        "p",
+        { class: "hint" },
+        "Project exports are unencrypted. Choose a private folder.",
       ),
       h(
         "p",

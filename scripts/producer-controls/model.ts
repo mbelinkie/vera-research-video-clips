@@ -124,6 +124,7 @@ export const ACTIONS = {
   "stop-research": { label: "Stop Research", changesExposure: true },
   "open-access": { label: "Open access for testing", changesExposure: true },
   "pause-access": { label: "Pause access", changesExposure: true },
+  "export-project": { label: "Export project", changesExposure: false },
   "back-up-now": { label: "Back up now", changesExposure: false },
   "test-recovery": { label: "Test recovery", changesExposure: false },
   "build-website": { label: "Build website", changesExposure: false },
