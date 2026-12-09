@@ -2985,6 +2985,19 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(detail.locator('[data-f="pv-bar"]')).toContainText(
       "0:01.0 · Out 0:02.0",
     );
+    // A real catalog refresh replaces the item object without changing its
+    // saved range. Playback must keep using the same live player.
+    const clip = items[0];
+    if (clip?.kind !== "clip") throw new Error("Expected clip fixture");
+    items[0] = LibraryItemSchema.parse({
+      ...clip,
+      content: { ...clip.content, text: "A clip excerpt refreshed" },
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(
+      rows.filter({ hasText: "A clip excerpt refreshed" }),
+    ).toBeVisible();
+    await expect(pause).toBeFocused();
     await setPlayerTime(2.1);
     const play = detail.getByRole("button", { name: /^Play this clip/ });
     await expect(play).toBeFocused();
