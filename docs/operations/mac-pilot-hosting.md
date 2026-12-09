@@ -56,7 +56,7 @@ Open **VERA Producer Controls** from Applications (a helper runs
 `npm run controls -- install-app` once). It runs on this Mac only, keeps
 working when the website or tunnel is down, and drives the commands below:
 guided setup, status, Open/Pause access, backups, recovery tests, a restore
-test with membership comparison, and the #48 acceptance walkthrough. See
+test with membership comparison, portable project export, and the #48 acceptance walkthrough. See
 [Research #107](../../specs/completed/research-107-producer-controls.md).
 `npm run controls -- --demo` shows the same screens with example data.
 
@@ -75,12 +75,47 @@ command line or log.
 | `connect`                              | Starts the tunnel (refuses unless the pilot API is running). Invited friends can reach Research while the Mac is awake.                                                                                             |
 | `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                         |
 | `stop` / `start`                       | Stops tunnel and API / starts the API (local only; friends still need `connect`).                                                                                                                                   |
+| `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                               |
+| `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                             |
 | `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                          |
 | `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                      |
 | `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                       |
 | `install [--load\|--dry-run]`          | Writes the four LaunchAgents; `--load` starts the API and schedules backup and drill, **not** the tunnel.                                                                                                           |
 | `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                             |
 | `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                       |
+
+## Portable project export (#272)
+
+In Producer Controls, choose **Other controls → Export project**, select one
+project (the UUID distinguishes duplicate names), and choose an existing parent
+folder in the Mac dialog. Cancel either dialog to write nothing. The demo
+only describes the operation and never writes an export. In Terminal:
+
+```sh
+npm run pilot -- list-projects
+npm run pilot -- export-project 12345678-1234-4234-8234-123456789abc "/Users/me/Documents/Research Exports"
+```
+
+Replace the example UUID and directory with your own. This is a **private,
+unencrypted** export: it can contain research notes, quotes and images. Choose a
+private destination outside the pilot data, object store and backup folders.
+It does not pause saves, change settings or replace encrypted backups. Each
+export uses a separate dated directory, even when repeated.
+
+Open `sources.csv` and `library.csv` in Numbers or Excel (UTF-8); the former
+has one row per source, including hidden and empty sources, and the latter
+one per unfiltered Library item (clips, quotes, stills and audio metadata).
+Times are integer milliseconds. `pictures.csv` indexes original kept stills
+and page pictures under `pictures/` with relative paths, IDs and checksums.
+`README.txt` records the snapshot and counts; the command and Controls also
+report counts. Compare total items and per-kind counts to the unfiltered
+Library, not a filtered view. Video/audio media and import are not included.
+
+Only a directory with a `COMPLETE` marker is finished. If export fails, check
+the selected project, destination, database and retained pictures, then retry
+explicitly. An interrupted export without the marker is not usable; after the
+operation ends, remove only that incomplete export directory if desired. No
+existing export is overwritten.
 
 ## Update the durable Mac install
 
