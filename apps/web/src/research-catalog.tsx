@@ -982,9 +982,12 @@ function LibraryDetail({
     target.focus();
     focusAfter.current = "";
   }, [playback.state]);
+  // As the Video source view keeps its player box when the YouTube player
+  // cannot load (RS-DF-13b), Play shows; pressing it then says so.
+  const failed = playback.state !== "idle" && status === "error";
   const shown: DetailPlayback = !lifted
     ? { state: "none" }
-    : !videoId || status === "error"
+    : !videoId || failed || playback.state === "unavailable"
       ? {
           state: "unavailable",
           reason:
@@ -1001,6 +1004,11 @@ function LibraryDetail({
     playback: shown,
     onCopy: (text) => void navigator.clipboard?.writeText(text).catch(() => {}),
     onPlay: (startMs) => {
+      if (status === "error") {
+        focusAfter.current = '[data-f="title"]';
+        return setPlayback({ state: "unavailable", reason: "" });
+      }
+      // Until the player is ready, Play waits (as the rail's Play does).
       const handle = player.current;
       if (!handle?.seekTo(startMs) || !handle.play()) return;
       focusAfter.current = '[data-f="pv-stop"]';

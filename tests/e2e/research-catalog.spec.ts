@@ -2844,16 +2844,14 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(rows.last()).toBeFocused();
   });
 
-  test("fills the frame at 1024 wide and goes back to Library", async ({
+  test("fills the frame at 1024 wide, says when a clip cannot play and goes back to Library", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await research(page);
+    // The YouTube player API cannot load.
     await page.route("https://www.youtube.com/iframe_api", (route) =>
-      route.fulfill({
-        contentType: "application/javascript",
-        body: youtubeApiStub,
-      }),
+      route.abort(),
     );
     await page
       .getByRole("navigation", { name: "Research", exact: true })
@@ -2867,6 +2865,17 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       detail.getByRole("heading", { name: "Clip details" }),
     ).toBeFocused();
     await expect(list).toBeHidden();
+    // The design's player box stays until Play, which then says why not.
+    await expect(
+      detail.locator('.library-detail-embed[data-player-state="error"]'),
+    ).toBeAttached();
+    await detail.getByRole("button", { name: /^Play this clip/ }).click();
+    await expect(detail).toContainText(
+      "Playback unavailableThis clip’s video can’t play here. The excerpt, range and citation are kept.",
+    );
+    await expect(detail.getByRole("button", { name: /^Play/ })).toHaveCount(0);
+    await expect(detail.getByRole("heading", { level: 2 })).toBeFocused();
+    await expect(detail.locator("dl")).toContainText("In0:00.0Out0:02.0");
     await expect(
       detail.getByRole("button", { name: "Close detail" }),
     ).toHaveCount(0);
