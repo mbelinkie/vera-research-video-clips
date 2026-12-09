@@ -17,6 +17,9 @@ export default defineConfig({
     // file workers prevents migration/FFmpeg contention from turning the
     // existing per-test timeout into a machine-load race as the schema grows.
     maxWorkers: 4,
-    testTimeout: 15_000,
+    // The Mac's shared validation slot is much slower than CI and sets
+    // VERA_TEST_TIMEOUT_MS (2 minutes) for its own runs only. CI never sets it,
+    // so the 15 s limit still catches real slowdowns there.
+    testTimeout: Number(process.env.VERA_TEST_TIMEOUT_MS) || 15_000,
   },
 });

@@ -1436,6 +1436,46 @@
       "app": null
     },
     {
+      "id": "research.local-files.add",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [role=\"radiogroup\"][aria-label=\"Choose a file on this Mac (fixture)\"]",
+          "1024x768": "#F1024 [role=\"radiogroup\"][aria-label=\"Choose a file on this Mac (fixture)\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-file\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-file\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
+    },
+    {
       "id": "research.source.audio.selection",
       "kind": "region",
       "status": "pending",

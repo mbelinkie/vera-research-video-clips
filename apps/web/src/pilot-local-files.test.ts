@@ -25,15 +25,24 @@ it.each(["pilot", "desktop"] as const)(
     const { LocalOriginalStatus, localFilesUnavailableInPilot } =
       await import("./local-file-player.tsx");
     expect(localFilesUnavailableInPilot()).toBe(pilot);
+    const launch = vi.fn();
+    const picker = createElement(AddSourceActions, {
+      kind: "file",
+      pilot: localFilesUnavailableInPilot(),
+      canWrite: true,
+      busy: false,
+      launch,
+    });
+    const { LiftedLocalFileAdd } =
+      await import("./lifted/local-file-add.generated.tsx");
+    const { localFileAddValues } =
+      await import("./lifted/local-file-add-values.ts");
     const intake = renderToStaticMarkup(
-      createElement(AddSourceActions, {
-        kind: "file",
-        pilot: localFilesUnavailableInPilot(),
-        canWrite: true,
-        busy: false,
-        launch: vi.fn(),
-      }),
+      pilot
+        ? picker
+        : createElement(LiftedLocalFileAdd, localFileAddValues(picker)),
     );
+    expect(launch).not.toHaveBeenCalled();
     const original = renderToStaticMarkup(
       createElement(LocalOriginalStatus, {
         canWrite: true,
@@ -51,6 +60,7 @@ it.each(["pilot", "desktop"] as const)(
     );
 
     if (pilot) {
+      expect(intake).not.toContain("Choose a file on this Mac");
       expect(intake).not.toContain("File from this Mac");
       expect(intake).toContain("File copy or preview");
       expect(intake).toContain(
@@ -61,6 +71,8 @@ it.each(["pilot", "desktop"] as const)(
         "Relinking originals is unavailable in the pilot.",
       );
     } else {
+      expect(intake).toContain("Choose a file on this Mac");
+      expect(intake).toContain("available shared previews");
       expect(intake).toContain("File from this Mac");
       expect(original).toContain(">Relink</button>");
     }
