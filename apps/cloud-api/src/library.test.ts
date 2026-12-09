@@ -1502,13 +1502,39 @@ describe("project Library API", () => {
 
   it("shares YouTube source identity and transcript-backed clips with the legacy API", async () => {
     const { database, register } = await createMigratedFixture();
-    const { read } = await register("shared-library-owner");
+    const { read, request } = await register("shared-library-owner");
+    const colleague = await register("second clip logger");
     const project = await read("POST", "/api/projects", {
       name: "Shared YouTube Library",
     });
     const base = `/api/projects/${project.id}`;
+    expect(
+      (
+        await request("POST", `${base}/members`, {
+          userId: colleague.id,
+          role: "researcher",
+        })
+      ).statusCode,
+    ).toBe(204);
     const clipInput = clipFixture("library-fixture:legacy-clip");
-    await read("POST", `${base}/clips`, clipInput);
+    const first = await read("POST", `${base}/clips`, clipInput);
+    expect(await read("POST", `${base}/clips`, clipInput)).toMatchObject({
+      id: first.id,
+    });
+    const otherActor = await colleague.request(
+      "POST",
+      `${base}/clips`,
+      clipInput,
+    );
+    expect(otherActor.statusCode).toBe(409);
+    const changedClip = await request("POST", `${base}/clips`, {
+      ...clipInput,
+      notes: "Different notes",
+    });
+    expect(changedClip.statusCode).toBe(409);
+    expect(await read("GET", `${base}/clips/${first.id}`)).toMatchObject({
+      notes: clipInput.notes,
+    });
     const sourcesBefore = await read<VersionedRecord[]>(
       "GET",
       `${base}/sources`,

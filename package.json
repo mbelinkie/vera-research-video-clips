@@ -49,6 +49,8 @@
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate",
     "test:aws:s3": "vitest run tests/integration/shared-transcript-store.aws.test.ts",
     "test:e2e": "playwright test",
+    "test:research-274:native": "node scripts/verify-research-274-native.mjs",
+    "test:research-274:mutations": "node scripts/verify-research-274-mutations.mjs",
     "test:fixture:foreign-30s": "vitest run apps/local-agent/src/export-run-once.test.ts -t \"30-second foreign-language fixture\"",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
