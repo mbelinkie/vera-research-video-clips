@@ -1696,7 +1696,7 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await quoteRow.click();
   // The detail opens beside the list; focus stays on the row (r14, docked).
   await expect(
-    library.getByRole("heading", { name: "Quote details" }),
+    library.getByRole("heading", { level: 2, name: "Quote", exact: true }),
   ).toBeVisible();
   await expect(quoteRow).toBeFocused();
   await library.getByRole("button", { name: "Open source" }).click();
@@ -2115,7 +2115,7 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
     name: "Library item detail",
   });
   await expect(
-    detail.getByRole("heading", { name: "Clip details" }),
+    detail.getByRole("heading", { level: 2, name: "Clip", exact: true }),
   ).toBeVisible();
   await expect(rows.first()).toBeFocused();
   await detail.getByRole("button", { name: "Close detail" }).click();
@@ -2744,7 +2744,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     // beside the list, focus stays on the row (r14).
     await rows.filter({ hasText: "A clip excerpt" }).click();
     await expect(
-      detail.getByRole("heading", { name: "Clip details" }),
+      detail.getByRole("heading", { level: 2, name: "Clip", exact: true }),
     ).toBeVisible();
     await expect(rows.filter({ hasText: "A clip excerpt" })).toBeFocused();
     await expect(detail).toContainText("1 of 4");
@@ -2786,14 +2786,10 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     // Next and Previous step through the list.
     await detail.getByRole("button", { name: "Next ›" }).click();
     await expect(detail).toContainText("2 of 4");
-    await expect(detail.getByRole("heading", { level: 2 })).toHaveText(
-      "Audio details",
-    );
+    await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Audio");
     await expect(detail.locator("dl")).toContainText("In0:00.0Out0:01.0");
     await detail.getByRole("button", { name: "‹ Previous" }).click();
-    await expect(detail.getByRole("heading", { level: 2 })).toHaveText(
-      "Clip details",
-    );
+    await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Clip");
 
     // The ⋯ menu needs Hide and Delete: as designed, with a hint, inert.
     const menu = detail.getByRole("button", { name: "Actions for this clip" });
@@ -2816,7 +2812,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await still.focus();
     await page.keyboard.press("Enter");
     await expect(
-      detail.getByRole("heading", { name: "Still details" }),
+      detail.getByRole("heading", { level: 2, name: "Still", exact: true }),
     ).toBeVisible();
     await expect(still).toBeFocused();
     await expect(
@@ -2833,15 +2829,13 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     // With the detail open, the arrows carry it along the list (r14).
     await page.keyboard.press("Enter");
     await page.keyboard.press("ArrowUp");
-    await expect(detail.getByRole("heading", { level: 2 })).toHaveText(
-      "Audio details",
-    );
+    await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Audio");
     await expect(rows.nth(1)).toBeFocused();
 
     // A quote: its text, location and quoted person; Edit is not wired yet.
     await page.keyboard.press("End");
     await expect(
-      detail.getByRole("heading", { name: "Quote details" }),
+      detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
     ).toBeVisible();
     await expect(rows.last()).toBeFocused();
     await expect(detail).toContainText("Shade is infrastructure.");
@@ -2878,7 +2872,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await clip.click();
     const detail = page.getByRole("region", { name: "Library item detail" });
     await expect(
-      detail.getByRole("heading", { name: "Clip details" }),
+      detail.getByRole("heading", { level: 2, name: "Clip", exact: true }),
     ).toBeFocused();
     await expect(list).toBeHidden();
     // The design's player box stays until Play, which then says why not.

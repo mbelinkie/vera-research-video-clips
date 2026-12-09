@@ -107,7 +107,7 @@ describe("Library detail values (r14 detail panel)", () => {
       menuAttr: "false",
     });
     expect(values.d).toMatchObject({
-      id: "Clip details",
+      id: "Clip",
       kindName: "Clip",
       textShown:
         "“The block with the tree canopy ran eleven degrees cooler than the block without it,”",
@@ -203,7 +203,7 @@ describe("Library detail values (r14 detail panel)", () => {
     );
     expect(values).toMatchObject({ noPrev: false, noNext: true });
     expect(values.d).toMatchObject({
-      id: "Quote details",
+      id: "Quote",
       textShown: "Shade is infrastructure.",
       isQuote: true,
       qpReading: true,
@@ -240,7 +240,7 @@ describe("Library detail values (r14 detail panel)", () => {
       }),
     ).d;
     expect(d).toMatchObject({
-      id: "Still details",
+      id: "Still",
       hasImg: true,
       img: "blob:still",
       alt: "Thermal map, Fairmount block, July.png",

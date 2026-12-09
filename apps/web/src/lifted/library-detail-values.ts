@@ -170,8 +170,9 @@ export function liftedLibraryDetailValues(
     menuAttr: "false",
     menuAria: `Actions for this ${kindName.toLowerCase()}`,
     d: {
-      // The catalog has no short item codes (the design's "RC-0131") yet.
-      id: `${kindName} details`,
+      // The catalog has no short item codes (the design's "RC-0131") yet:
+      // the heading names the kind, short enough to keep the header's row.
+      id: kindName,
       kindName,
       tagStyle: code.tagStyle(code.famOf(item.kind)),
       isHid: false,
