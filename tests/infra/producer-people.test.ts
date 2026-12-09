@@ -1,9 +1,12 @@
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import {
   peopleBinding,
   ProviderPeoplePort,
+  requestPeopleCatalog,
   type PeopleTransport,
 } from "../../scripts/producer-controls/people-providers.ts";
 import {
@@ -704,6 +707,40 @@ describe("roster reconciliation", () => {
 });
 
 describe("private People adapters", () => {
+  it("reads bounded JSON from the local catalog and classifies failed replies", async () => {
+    let status = 200;
+    let body = JSON.stringify([{ name: "Synthetic project" }]);
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(body);
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("No port");
+      const call = () =>
+        requestPeopleCatalog(address.port, "a".repeat(64), {
+          action: "projects",
+        });
+      await expect(call()).resolves.toEqual([{ name: "Synthetic project" }]);
+      status = 409;
+      await expect(call()).rejects.toMatchObject({ reason: "conflict" });
+      status = 403;
+      await expect(call()).rejects.toMatchObject({ reason: "protected" });
+      status = 200;
+      body = "not JSON";
+      await expect(call()).rejects.toMatchObject({ reason: "unverified" });
+      body = JSON.stringify("x".repeat(2 * 1024 * 1024));
+      await expect(call()).rejects.toMatchObject({ reason: "unverified" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Pilot";
   const producerSub = "00000000-0000-4000-8000-000000000002";
   const guestSub = "00000000-0000-4000-8000-000000000003";

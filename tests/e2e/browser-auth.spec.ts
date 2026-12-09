@@ -6,6 +6,7 @@ import {
 
 import { peopleFixture } from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
+import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
 
 type FakeCode = "alice" | "bob" | "carol" | keyof typeof peopleFixture.subjects;
@@ -754,6 +755,9 @@ test("RS280 browser People panel confirms partial retry, removal and reinvite", 
     await expect(row).toContainText("Consistent");
     await expect(row).toContainText("viewer");
     await page.getByRole("tab", { name: "Activity" }).click();
+    await expect(
+      page.getByRole("tabpanel", { name: "Activity" }),
+    ).toBeVisible();
     await expect(page.getByText("partial@example.test")).toHaveCount(0);
   } finally {
     await context.close();
@@ -790,29 +794,21 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
       action: "inspect" | "grant" | "remove",
       revision?: string,
     ) => {
-      const response = await fetch(
-        `http://127.0.0.1:${peopleFixture.operatorPort}/__operator/people`,
+      return (await requestPeopleCatalog(
+        peopleFixture.operatorPort,
+        peopleFixture.operatorToken,
         {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-vera-people-token": peopleFixture.operatorToken,
-          },
-          body: JSON.stringify({
-            action,
-            projectId,
-            subject,
-            issuer: peopleFixture.issuer,
-            publicOrigin: peopleFixture.publicOrigin,
-            audience: peopleFixture.audience,
-            ...(revision === undefined
-              ? {}
-              : { expectedRevision: revision, role: "researcher" }),
-          }),
+          action,
+          projectId,
+          subject,
+          issuer: peopleFixture.issuer,
+          publicOrigin: peopleFixture.publicOrigin,
+          audience: peopleFixture.audience,
+          ...(revision === undefined
+            ? {}
+            : { expectedRevision: revision, role: "researcher" }),
         },
-      );
-      expect(response.status).toBe(200);
-      return (await response.json()) as {
+      )) as {
         revision: string;
         generation: number;
         disabled: boolean;

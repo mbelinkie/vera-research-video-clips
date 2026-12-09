@@ -136,6 +136,7 @@ function ask({ title, text, yes }) {
   return new Promise((done) => {
     const finish = (value) => {
       dialog.close();
+      document.getElementById("confirm-text").textContent = "";
       done(value);
     };
     yesButton.onclick = () => finish(true);

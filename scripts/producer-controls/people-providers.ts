@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -297,6 +298,60 @@ async function responseJson(response: Response): Promise<unknown> {
     await reader.cancel().catch(() => {});
   }
 }
+
+/** Dedicated server-to-server client for the configured loopback operator. */
+export async function requestPeopleCatalog(
+  port: number,
+  operatorToken: string,
+  input: JsonObject,
+): Promise<unknown> {
+  try {
+    const body = JSON.stringify(input);
+    return await new Promise<unknown>((resolve, reject) => {
+      const req = request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: "/__operator/people",
+          method: "POST",
+          signal: AbortSignal.timeout(15000),
+          headers: {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(body),
+            "x-vera-people-token": operatorToken,
+          },
+        },
+        (response) => {
+          void (async () => {
+            try {
+              if (response.statusCode === 403) return refusal("protected");
+              if (response.statusCode === 409) return refusal("conflict");
+              if (response.statusCode !== 200) return refusal();
+              const chunks: Buffer[] = [];
+              let size = 0;
+              for await (const chunk of response) {
+                const bytes = Buffer.from(chunk);
+                size += bytes.length;
+                if (size > 2 * 1024 * 1024) return refusal();
+                chunks.push(bytes);
+              }
+              resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            } catch (error) {
+              reject(error);
+            } finally {
+              response.destroy();
+            }
+          })();
+        },
+      );
+      req.on("error", reject);
+      req.end(body);
+    });
+  } catch (error) {
+    if (error instanceof PeoplePortRefusal) throw error;
+    return refusal();
+  }
+}
 /** Only explicitly configured private credentials, never tunnel credentials or
  * browser cookies. AWS CLI reads an existing named profile. Its JSON input is
  * in an owner-private ephemeral file, not process arguments or stderr. */
@@ -401,32 +456,12 @@ export async function localPeopleTransport(
       }
     },
     async catalog(input) {
-      try {
-        const response = await fetch(
-          "http://127.0.0.1:" + port + "/__operator/people",
-          {
-            method: "POST",
-            redirect: "error",
-            signal: AbortSignal.timeout(15000),
-            headers: {
-              "content-type": "application/json",
-              "x-vera-people-token": operatorToken,
-            },
-            body: JSON.stringify({
-              ...input,
-              issuer: binding.issuer,
-              publicOrigin: binding.publicOrigin,
-              audience: binding.audience,
-            }),
-          },
-        );
-        if (response.status === 403) return refusal("protected");
-        if (response.status === 409) return refusal("conflict");
-        return await responseJson(response);
-      } catch (e) {
-        if (e instanceof PeoplePortRefusal) throw e;
-        return refusal();
-      }
+      return requestPeopleCatalog(port, operatorToken, {
+        ...input,
+        issuer: binding.issuer,
+        publicOrigin: binding.publicOrigin,
+        audience: binding.audience,
+      });
     },
   };
 }
