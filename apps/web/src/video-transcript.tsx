@@ -19,6 +19,7 @@ import type { RailClip } from "./lifted/video-rail-list-values.ts";
 import { LiftedVideoTranscript } from "./lifted/video-transcript.generated.tsx";
 import {
   caretAfter,
+  shiftSelection,
   initialTranscript,
   seekTarget,
   videoTranscriptValues,
@@ -30,12 +31,21 @@ import {
   type TranscriptText,
 } from "./lifted/video-transcript-values.ts";
 
+import type { CaptureMarks } from "./lifted/capture-frame-values.ts";
+import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
+import type { TranscriptSelection } from "@research-video/contracts";
+
 const { pillStyle } = statusCode() as { pillStyle(pill: string): string };
 // Research App r14 line 634: the pill's warn and err colours.
 const WARN = "border:1px solid #6b5a2c;background:#211c10;color:#e8cf95";
 const ERR = "border:1px solid #724342;background:#1a1213;color:#f0c9c5";
 
-const UNWIRED = "Selecting words is not available yet.";
+type CaptureActions = {
+  marks: CaptureMarks;
+  durationMs: number | undefined;
+  select(selection: TranscriptSelection): void;
+  clear(): void;
+};
 
 export function VideoTranscript({
   load,
@@ -45,6 +55,7 @@ export function VideoTranscript({
   ph,
   playing,
   onSeek,
+  capture,
 }: {
   load: TranscriptLoad;
   keywords: readonly string[];
@@ -55,6 +66,7 @@ export function VideoTranscript({
   playing: boolean;
   /** Play from a time, in milliseconds. */
   onSeek(ms: number): void;
+  capture?: CaptureActions | undefined;
 }) {
   if (load.state !== "ready") {
     const status =
@@ -96,6 +108,8 @@ export function VideoTranscript({
   return (
     <TranscriptColumn
       text={load.text}
+      transcript={load.transcript}
+      capture={capture}
       keywords={keywords}
       clips={clips}
       userId={userId}
@@ -108,20 +122,24 @@ export function VideoTranscript({
 
 function TranscriptColumn({
   text,
+  transcript,
   keywords,
   clips,
   userId,
   ph,
   playing,
   onSeek,
+  capture,
 }: {
   text: TranscriptText;
+  transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
   ph: number;
   playing: boolean;
   onSeek(ms: number): void;
+  capture?: CaptureActions | undefined;
 }) {
   const [s, setS] = useState<TranscriptState>(initialTranscript);
   const [said, setSaid] = useState("");
@@ -130,6 +148,11 @@ function TranscriptColumn({
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
     undefined,
   );
+  const keyboardAnchor = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (capture?.marks.inMs === undefined && capture?.marks.outMs === undefined)
+      keyboardAnchor.current = undefined;
+  }, [capture?.marks.inMs, capture?.marks.outMs]);
   const timers = useRef<number[]>([]);
   const patch = (next: Partial<TranscriptState>) =>
     setS((current) => ({ ...current, ...next }));
@@ -180,6 +203,24 @@ function TranscriptColumn({
     onSeek(ms);
   };
 
+  const select = (anchor: number, focus: number) => {
+    if (!capture) return;
+    try {
+      const selection = selectionFromCaptureWords(
+        transcript,
+        text,
+        anchor,
+        focus,
+        capture.durationMs,
+      );
+      if (!selection) return say("Choose transcript words with valid timing.");
+      capture.select(selection);
+      say(`Selected ${selection.text}`);
+    } catch {
+      say("The transcript selection is unavailable.");
+    }
+  };
+
   // The view follows the playing word, as the design's tick does.
   const playW = playing ? wordAtTime(text, ph) : -1;
   useEffect(() => {
@@ -196,12 +237,20 @@ function TranscriptColumn({
       )
         d.moved = true;
     };
-    const up = () => {
+    const up = (event: globalThis.MouseEvent) => {
       const d = drag.current;
       if (!d) return;
       drag.current = undefined;
-      // Selecting words logs clips, which arrives with Capture Frame (RS#257).
-      if (d.moved) return say(UNWIRED);
+      if (d.moved) {
+        const c = charAt(event.clientX, event.clientY);
+        if (c === undefined) return;
+        const focus = wordAt(text.WC, text.W, c).i;
+        keyboardAnchor.current = d.anchor;
+        patch({ caret: focus });
+        select(d.anchor, focus);
+        return;
+      }
+      keyboardAnchor.current = undefined;
       patch({ caret: d.anchor });
       play(d.anchor);
     };
@@ -220,7 +269,7 @@ function TranscriptColumn({
   );
 
   const values = videoTranscriptValues(
-    { text, keywords, clips, userId, ph, playing },
+    { text, keywords, clips, userId, ph, playing, marks: capture?.marks },
     s,
     {
       textRef,
@@ -243,17 +292,37 @@ function TranscriptColumn({
         };
       },
       textKey: (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === "Escape" && capture) {
+          event.preventDefault();
+          event.stopPropagation();
+          keyboardAnchor.current = undefined;
+          capture.clear();
+          return;
+        }
         const word = text.W[s.caret];
         if ((event.key === "Enter" || event.key === " ") && word) {
           event.preventDefault();
           play(s.caret);
           return;
         }
-        const caret = caretAfter(event.key, s.caret, text.W.length);
+        const shifted = event.shiftKey
+          ? shiftSelection(
+              event.key,
+              s.caret,
+              keyboardAnchor.current,
+              text.W.length,
+            )
+          : undefined;
+        const caret =
+          shifted?.caret ?? caretAfter(event.key, s.caret, text.W.length);
         if (caret === undefined) return;
         event.preventDefault();
         event.stopPropagation();
-        if (event.shiftKey) return say(UNWIRED);
+        if (!text.W[caret]) return;
+        if (shifted) {
+          keyboardAnchor.current = shifted.anchor;
+          select(shifted.anchor, caret);
+        } else keyboardAnchor.current = undefined;
         patch({ caret });
         scrollTo(caret, true);
         say(wordSay(text.W[caret]!));

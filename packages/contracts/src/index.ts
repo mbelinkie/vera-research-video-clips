@@ -3120,6 +3120,22 @@ export const ClipVideoSnapshotSchema = z.object({
   sourceLanguage: LanguageTagSchema.optional(),
 });
 
+/** Builds the legacy YouTube clip video snapshot from provider-neutral input so
+ * new modules need not name the legacy identity field themselves. */
+export function youTubeClipVideoSnapshot(input: {
+  providerMediaId: string;
+  canonicalUrl: string;
+  title: string;
+  sourceLanguage?: string;
+}): z.infer<typeof ClipVideoSnapshotSchema> {
+  return ClipVideoSnapshotSchema.parse({
+    youtubeVideoId: input.providerMediaId,
+    canonicalUrl: input.canonicalUrl,
+    title: input.title,
+    ...(input.sourceLanguage ? { sourceLanguage: input.sourceLanguage } : {}),
+  });
+}
+
 export const ClipLanguageSnapshotSchema = z.object({
   role: z.enum(["native", "english", "preferred"]),
   language: LanguageTagSchema,
