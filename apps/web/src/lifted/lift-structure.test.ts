@@ -24,6 +24,7 @@ import { LiftedAddSourceWhy } from "./add-source-why.generated.tsx";
 import { LiftedAddSource } from "./add-source.generated.tsx";
 import { LiftedCaptureFrame } from "./capture-frame.generated.tsx";
 import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
+import { LiftedLocalFileAdd } from "./local-file-add.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
@@ -120,6 +121,51 @@ test("capture-frame-tools matches only the conditional tools subtree", async () 
       createElement(LiftedCaptureFrameTools, {
         ...props,
         showForm: false,
+      } as never),
+    ),
+  ).toBe("");
+});
+
+test("local-file-add lifts the desktop panel with operational semantics and a picker slot", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find((entry) => entry.id === "local-file-add");
+  if (!region) throw new Error("no local-file-add region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const lifted = liftRegion(html, region);
+  const props = {
+    ...sampleValues(lifted.shape),
+    picker: createElement("lift-slot", { name: "picker" }),
+  };
+  // designStructure does not apply fills; transform only the declared, unique
+  // literals in the locked design before comparing canonical structure.
+  let filled = html;
+  for (const [literal, replacement] of Object.entries(region.fills ?? {})) {
+    if (typeof replacement !== "string")
+      throw new Error(`invalid fill ${literal}`);
+    expect(filled.split(literal)).toHaveLength(2);
+    filled = filled.replace(literal, replacement);
+  }
+  const expected = designStructure(filled, region);
+  expect(expected.length).toBe(10);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedLocalFileAdd, props as never),
+  );
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain(
+    'role="group" aria-label="Choose a file on this Mac"',
+  );
+  expect(markup).toContain('<lift-slot name="picker"');
+  expect(markup).not.toContain('role="radio"');
+  expect(
+    renderToStaticMarkup(
+      createElement(LiftedLocalFileAdd, {
+        ...props,
+        addIsFileDesk: false,
       } as never),
     ),
   ).toBe("");
