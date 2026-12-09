@@ -4588,8 +4588,13 @@ describe("cloud API", () => {
     expect((await read()).json()).toEqual(initial);
     expect((await read(viewer.headers)).json()).toEqual(initial);
     expect((await read(outsider.headers)).statusCode).toBe(403);
-    expect((await app.inject({ method: "GET", url: settings })).statusCode).toBe(401);
-    expect((await app.inject({ method: "PATCH", url: settings, payload: off })).statusCode).toBe(401);
+    expect(
+      (await app.inject({ method: "GET", url: settings })).statusCode,
+    ).toBe(401);
+    expect(
+      (await app.inject({ method: "PATCH", url: settings, payload: off }))
+        .statusCode,
+    ).toBe(401);
     expect((await patch(off, editor.headers)).statusCode).toBe(403);
     expect((await patch(off, researcher.headers)).statusCode).toBe(403);
     expect((await patch(off, viewer.headers)).statusCode).toBe(403);
