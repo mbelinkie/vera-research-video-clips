@@ -12508,7 +12508,7 @@ describe("local video transcript excerpt authority", () => {
           [project.id, source.id],
         )
       ).rows,
-    ).toEqual([{ added_by: actor.userId, create_actor_id: null }]);
+    ).toEqual([{ added_by: actor.userId, create_actor_id: actor.userId }]);
     const publish = () =>
       catalog.library.publishLocalVideoTranscript(
         actor,
