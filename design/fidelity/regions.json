@@ -1354,6 +1354,86 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.stills.detail",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
+          "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: detail-still\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: detail-still\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "research.stills.library",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [role=\"listbox\"]",
+          "1024x768": "#F1024 [role=\"listbox\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: library-stills\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: library-stills\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
     }
   ]
 }
