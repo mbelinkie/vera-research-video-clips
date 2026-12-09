@@ -155,6 +155,7 @@ export function TypedQuotesWorkspace({
   );
   const [editLoading, setEditLoading] = useState(false);
   const [editConflict, setEditConflict] = useState(false);
+  const [reviewQuote, setReviewQuote] = useState<QuoteItem>();
   const [sourcePicture, setSourcePicture] = useState<File>();
   const [quotePicture, setQuotePicture] = useState<File>();
   const [pictureRefresh, setPictureRefresh] = useState(0);
@@ -423,6 +424,7 @@ export function TypedQuotesWorkspace({
     editRequest.current?.abort();
     setEditLoading(false);
     setEditConflict(false);
+    setReviewQuote(undefined);
     setEditingItem(undefined);
     setQuoteDraft(emptyTypedQuoteDraft());
     setTopicsText("");
@@ -431,7 +433,7 @@ export function TypedQuotesWorkspace({
     quoteIntentKey.current = crypto.randomUUID();
   }
 
-  async function editQuote(item: QuoteItem) {
+  async function editQuote(item: QuoteItem, reviewOnly = false) {
     if (saveRequest.current || savedPendingPictures.current || !selectedSource)
       return;
     editRequest.current?.abort();
@@ -463,6 +465,11 @@ export function TypedQuotesWorkspace({
         context.current.csrfToken !== expected.csrfToken
       )
         return;
+      if (reviewOnly) {
+        setReviewQuote(fresh);
+        return;
+      }
+      setReviewQuote(undefined);
       const draft = typedQuoteDraftFromItem(fresh);
       setEditingItem(fresh);
       setQuoteDraft(draft);
@@ -504,6 +511,7 @@ export function TypedQuotesWorkspace({
     pendingAddAnother.current = false;
     onSaved?.(item, continueAdding);
     setEditConflict(false);
+    setReviewQuote(undefined);
     setEditingItem(undefined);
     setMessage(
       skippedPictures
@@ -631,10 +639,16 @@ export function TypedQuotesWorkspace({
           auth,
         );
         if (response.status === 409) {
+          const refusal = await apiFailure(
+            response,
+            "This quote was changed elsewhere.",
+          );
           if (isCurrent()) {
+            setReviewQuote(undefined);
             setEditConflict(true);
             setError(
-              "This quote was changed elsewhere. Reload its latest version before editing again; your draft has not been overwritten.",
+              refusal.message +
+                " Reload its latest version before editing again; your draft has not been overwritten.",
             );
           }
           return;
@@ -1151,13 +1165,53 @@ export function TypedQuotesWorkspace({
               </p>
             )}
             {editConflict && editingItem && (
-              <button
-                type="button"
-                onClick={() => void editQuote(editingItem)}
-                disabled={editLoading || saving}
-              >
-                Reload latest quote (discard current edits)
-              </button>
+              <div aria-label="Quote conflict review">
+                <button
+                  type="button"
+                  onClick={() => void editQuote(editingItem, true)}
+                  disabled={editLoading || saving}
+                >
+                  Reload latest quote
+                </button>
+                {reviewQuote && (
+                  <>
+                    <h4>Saved quote (your draft is unchanged)</h4>
+                    <dl>
+                      {Object.entries(typedQuoteDraftFromItem(reviewQuote)).map(
+                        ([field, value]) => (
+                          <div key={field}>
+                            <dt>{field}</dt>
+                            <dd>
+                              {Array.isArray(value)
+                                ? value.join(", ")
+                                : value || "(empty)"}
+                            </dd>
+                          </div>
+                        ),
+                      )}
+                    </dl>
+                    <button
+                      type="button"
+                      disabled={editLoading || saving}
+                      onClick={() => {
+                        setEditingItem(reviewQuote);
+                        setEditConflict(false);
+                        setReviewQuote(undefined);
+                        setError(undefined);
+                      }}
+                    >
+                      Keep my draft and edit reviewed version
+                    </button>
+                    <button
+                      type="button"
+                      disabled={editLoading || saving}
+                      onClick={() => void editQuote(editingItem)}
+                    >
+                      Discard my draft and reload
+                    </button>
+                  </>
+                )}
+              </div>
             )}
             <div className="typed-quotes-actions">
               <button

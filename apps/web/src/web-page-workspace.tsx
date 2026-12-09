@@ -309,7 +309,16 @@ export function WebPageWorkspace({
                         value={topics}
                         placeholder="Comma-separated Topics"
                         disabled={busy}
-                        onChange={(event) => setTopics(event.target.value)}
+                        onChange={(event) => {
+                          setTopics(event.target.value);
+                          setPending(
+                            (current) =>
+                              current && {
+                                ...current,
+                                key: crypto.randomUUID(),
+                              },
+                          );
+                        }}
                       />
                     </label>
                     <label>
@@ -317,7 +326,16 @@ export function WebPageWorkspace({
                       <textarea
                         value={notes}
                         disabled={busy}
-                        onChange={(event) => setNotes(event.target.value)}
+                        onChange={(event) => {
+                          setNotes(event.target.value);
+                          setPending(
+                            (current) =>
+                              current && {
+                                ...current,
+                                key: crypto.randomUUID(),
+                              },
+                          );
+                        }}
                       />
                     </label>
                     <button type="submit" disabled={busy}>
@@ -520,6 +538,8 @@ export function CitationEditor({
     Partial<Record<keyof typeof fields, string>>
   >({});
   const [version, setVersion] = useState(source.version);
+  const [conflict, setConflict] = useState(false);
+  const [review, setReview] = useState<LibrarySource>();
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -532,7 +552,8 @@ export function CitationEditor({
   }
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!canWrite || write.current || !Object.keys(draft).length) return;
+    if (!canWrite || write.current || conflict || !Object.keys(draft).length)
+      return;
     const bibliography = Object.fromEntries(
       Object.entries(draft).map(([field, input]) => {
         const value = input.trim();
@@ -591,15 +612,42 @@ export function CitationEditor({
           );
           if (controller.signal.aborted) return;
           onSourceChange(latest);
-          setVersion(latest.version);
+          setReview(latest);
         } catch {
           if (controller.signal.aborted) return;
         }
+        setConflict(true);
         setError(
-          "The source changed while you were editing. Review the current fields before saving again.",
+          caught.message +
+            " Your citation draft is retained. Review the saved fields before retrying.",
         );
       } else
         setError(researchError(caught, "The citation could not be saved."));
+    } finally {
+      write.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  async function reloadCitation() {
+    if (write.current) return;
+    const controller = new AbortController();
+    write.current = controller;
+    setBusy(true);
+    try {
+      const latest = verifySource(
+        await readResearch(request, path, LibrarySourceSchema, {
+          signal: controller.signal,
+        }),
+        source.projectId,
+        source.id,
+      );
+      if (!controller.signal.aborted) {
+        onSourceChange(latest);
+        setReview(latest);
+      }
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setError(researchError(caught, "Could not reload citation."));
     } finally {
       write.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -632,6 +680,11 @@ export function CitationEditor({
                 />
               )}
             </label>
+            {conflict && review && draft[field] !== undefined && (
+              <p>
+                Saved {fields[field]}: {fieldText(review, field) || "(empty)"}
+              </p>
+            )}
             {draft[field] === undefined && state && (
               <small>
                 {state === "automatic" ? "Found automatically" : "Confirmed"}
@@ -652,11 +705,39 @@ export function CitationEditor({
         );
       })}
       {canWrite && (
-        <button type="submit" disabled={busy || !Object.keys(draft).length}>
+        <button
+          type="submit"
+          disabled={busy || conflict || !Object.keys(draft).length}
+        >
           Save citation
         </button>
       )}
       {error && <p role="alert">{error}</p>}
+      {conflict && canWrite && (
+        <div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void reloadCitation()}
+          >
+            Reload saved citation
+          </button>
+          {review && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setVersion(review.version);
+                setConflict(false);
+                setReview(undefined);
+                setError(undefined);
+              }}
+            >
+              Keep my draft and edit reviewed version
+            </button>
+          )}
+        </div>
+      )}
       {message && <p role="status">{message}</p>}
     </form>
   );

@@ -498,6 +498,7 @@ export function ResearchCatalog({
       setRetry((value) => value + 1);
     } catch (caught) {
       setUndoSource(undefined);
+      setRetry((value) => value + 1);
       setNote(
         researchError(
           caught,

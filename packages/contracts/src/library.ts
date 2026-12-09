@@ -161,6 +161,7 @@ export const ImportWebPageRequestSchema = z.discriminatedUnion("mode", [
   z.strictObject({
     mode: z.literal("public_url"),
     url: WebUrlSchema,
+    idempotencyKey: IdempotencyKeySchema.optional(),
   }),
   z.strictObject({
     mode: z.literal("extension"),

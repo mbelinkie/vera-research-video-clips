@@ -30,6 +30,7 @@ import {
   type LocalClipLibraryPage,
 } from "@research-video/contracts";
 import { apiFetch } from "./api-client.ts";
+import { saveIntent, type SaveIntent } from "./save-intent.ts";
 
 type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 
@@ -68,12 +69,16 @@ export function ClipQueue({
   const [completedFilter, setCompletedFilter] = useState("any");
   const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [editingClipId, setEditingClipId] = useState<string>();
+  const [editBaseline, setEditBaseline] = useState<ClipCandidate>();
+  const [editRefused, setEditRefused] = useState(false);
+  const [reviewClip, setReviewClip] = useState<ClipCandidate>();
   const [notes, setNotes] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [commentsByClip, setCommentsByClip] = useState<
     Map<string, ClipComment[]>
   >(() => new Map());
   const [notificationClip, setNotificationClip] = useState<ClipCandidate>();
+  const commentIntents = useRef(new Map<string, SaveIntent>());
   const [commentDrafts, setCommentDrafts] = useState<Map<string, string>>(
     () => new Map(),
   );
@@ -81,6 +86,8 @@ export function ClipQueue({
     Map<string, string>
   >(() => new Map());
   const [editingCommentId, setEditingCommentId] = useState<string>();
+  const [commentBaseline, setCommentBaseline] = useState<ClipComment>();
+  const commentEditIntent = useRef<SaveIntent | undefined>(undefined);
   const [commentEditDraft, setCommentEditDraft] = useState("");
   const [commentEditAnchorDraft, setCommentEditAnchorDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -298,6 +305,7 @@ export function ClipQueue({
     setResolutions(new Map());
     setCommentsByClip(new Map());
     setNotificationClip(undefined);
+    commentIntents.current.clear();
     setCommentDrafts(new Map());
     setCommentAnchorDrafts(new Map());
     setEditingCommentId(undefined);
@@ -446,12 +454,39 @@ export function ClipQueue({
       return;
     }
     setEditingClipId(clip.id);
+    setEditBaseline(clip);
+    setEditRefused(false);
+    setReviewClip(undefined);
     setNotes(clip.notes);
     setTagsText(clip.tags.join(", "));
     setMessage("");
   }
 
+  async function reloadEdit(clip: ClipCandidate) {
+    setBusy(true);
+    try {
+      const latest = ClipCandidateSchema.parse(
+        await request(`/api/projects/${projectId}/clips/${clip.id}`),
+      );
+      if (latest.projectId !== projectId || latest.id !== clip.id)
+        throw new Error("Reloaded clip did not match this project.");
+      setReviewClip(latest);
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to reload clip.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveEdit(clip: ClipCandidate) {
+    if (
+      editBaseline?.id !== clip.id ||
+      editBaseline.projectId !== projectId ||
+      editRefused
+    )
+      return;
     if (page?.freshness !== "fresh") return;
     setBusy(true);
     try {
@@ -462,7 +497,11 @@ export function ClipQueue({
       const updated = ClipCandidateSchema.parse(
         await request(`/api/projects/${projectId}/clips/${clip.id}`, {
           method: "PATCH",
-          body: JSON.stringify({ expectedVersion: clip.version, notes, tags }),
+          body: JSON.stringify({
+            expectedVersion: editBaseline.version,
+            notes,
+            tags,
+          }),
         }),
       );
       setEntries((current) =>
@@ -480,6 +519,8 @@ export function ClipQueue({
         "Clip description and Topics saved. Refresh to update the cache.",
       );
     } catch (error) {
+      setEditRefused(true);
+      setReviewClip(undefined);
       setMessage(
         error instanceof Error
           ? `${error.message} Refresh before retrying; this edit is not replayed offline.`
@@ -908,6 +949,13 @@ export function ClipQueue({
     const body = commentDrafts.get(clipId)?.trim();
     if (!body || page?.freshness !== "fresh") return;
     const sourceTimeSeconds = Number(commentAnchorDrafts.get(clipId));
+    const intent = saveIntent(commentIntents.current.get(clipId), [
+      projectId,
+      clipId,
+      body,
+      sourceTimeSeconds,
+    ]);
+    commentIntents.current.set(clipId, intent);
     setBusy(true);
     try {
       const response = await apiFetch(
@@ -916,7 +964,7 @@ export function ClipQueue({
         {
           method: "POST",
           body: JSON.stringify({
-            idempotencyKey: `vera-comment:${clipId}:${crypto.randomUUID()}`,
+            idempotencyKey: `vera-comment:${clipId}:${intent.key}`,
             body,
             ...(Number.isFinite(sourceTimeSeconds) && sourceTimeSeconds >= 0
               ? { sourceTimeMs: Math.round(sourceTimeSeconds * 1_000) }
@@ -929,6 +977,7 @@ export function ClipQueue({
         await response.json(),
       );
       if (result.state === "queued") {
+        commentIntents.current.delete(clipId);
         setCommentDrafts((current) => new Map(current).set(clipId, ""));
         setCommentAnchorDrafts((current) => new Map(current).set(clipId, ""));
         setMessage(
@@ -943,8 +992,14 @@ export function ClipQueue({
         return;
       }
       const comment = ClipCommentSchema.parse(result.comment);
+      commentIntents.current.delete(clipId);
       setCommentsByClip((current) =>
-        new Map(current).set(clipId, [...(current.get(clipId) ?? []), comment]),
+        new Map(current).set(clipId, [
+          ...(current.get(clipId) ?? []).filter(
+            (existing) => existing.id !== comment.id,
+          ),
+          comment,
+        ]),
       );
       setCommentDrafts((current) => new Map(current).set(clipId, ""));
       setCommentAnchorDrafts((current) => new Map(current).set(clipId, ""));
@@ -981,8 +1036,17 @@ export function ClipQueue({
   }
 
   async function updateComment(clipId: string, comment: ClipComment) {
-    if (!commentEditDraft.trim()) return;
+    if (!commentEditDraft.trim() || commentBaseline?.id !== comment.id) return;
     const sourceTimeSeconds = Number(commentEditAnchorDraft);
+    const intent = saveIntent(commentEditIntent.current, [
+      projectId,
+      clipId,
+      comment.id,
+      commentBaseline.version,
+      commentEditDraft.trim(),
+      commentEditAnchorDraft,
+    ]);
+    commentEditIntent.current = intent;
     setBusy(true);
     try {
       const response = await apiFetch(
@@ -991,8 +1055,8 @@ export function ClipQueue({
         {
           method: "PATCH",
           body: JSON.stringify({
-            idempotencyKey: `vera-comment-edit:${comment.id}:${crypto.randomUUID()}`,
-            expectedVersion: comment.version,
+            idempotencyKey: `vera-comment-edit:${comment.id}:${intent.key}`,
+            expectedVersion: commentBaseline.version,
             body: commentEditDraft.trim(),
             sourceTimeMs:
               commentEditAnchorDraft.trim() &&
@@ -1720,6 +1784,7 @@ export function ClipQueue({
                         aria-label={`Notes for ${clip.video.title}`}
                         rows={3}
                         value={notes}
+                        disabled={busy}
                         onChange={(event) => setNotes(event.target.value)}
                       />
                     </label>
@@ -1729,13 +1794,47 @@ export function ClipQueue({
                         aria-label={`Topics for ${clip.video.title}`}
                         list="project-topic-suggestions"
                         value={tagsText}
+                        disabled={busy}
                         onChange={(event) => setTagsText(event.target.value)}
                       />
                     </label>
+                    {editRefused && (
+                      <div aria-label="Clip conflict review">
+                        <p>Your notes and Topics are retained.</p>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void reloadEdit(clip)}
+                        >
+                          Reload latest clip
+                        </button>
+                        {reviewClip?.id === clip.id && (
+                          <>
+                            <p>Saved notes: {reviewClip.notes || "(empty)"}</p>
+                            <p>
+                              Saved Topics:{" "}
+                              {reviewClip.tags.join(", ") || "(empty)"}
+                            </p>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditBaseline(reviewClip);
+                                setEditRefused(false);
+                                setReviewClip(undefined);
+                                setMessage("");
+                              }}
+                            >
+                              Keep my draft and edit reviewed version
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                     <div className="action-row">
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || editRefused}
                         onClick={() => void saveEdit(clip)}
                       >
                         Save clip
@@ -1821,10 +1920,39 @@ export function ClipQueue({
                                     }
                                   />
                                 </label>
+                                {commentBaseline?.id === comment.id &&
+                                  commentBaseline.version !==
+                                    comment.version && (
+                                    <div aria-label="Comment conflict review">
+                                      <p>Saved comment: {comment.body}</p>
+                                      <p>
+                                        Saved source time:{" "}
+                                        {comment.sourceTimeMs === undefined
+                                          ? "(none)"
+                                          : String(
+                                              comment.sourceTimeMs / 1000,
+                                            ) + " seconds"}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setCommentBaseline(comment);
+                                          commentEditIntent.current = undefined;
+                                        }}
+                                      >
+                                        Keep my draft and edit reviewed version
+                                      </button>
+                                    </div>
+                                  )}
                                 <div className="action-row">
                                   <button
                                     type="button"
-                                    disabled={busy}
+                                    disabled={
+                                      busy ||
+                                      commentBaseline?.version !==
+                                        comment.version
+                                    }
                                     onClick={() =>
                                       void updateComment(clip.id, comment)
                                     }
@@ -1874,6 +2002,8 @@ export function ClipQueue({
                                   disabled={busy}
                                   onClick={() => {
                                     setEditingCommentId(comment.id);
+                                    setCommentBaseline(comment);
+                                    commentEditIntent.current = undefined;
                                     setCommentEditDraft(comment.body);
                                     setCommentEditAnchorDraft(
                                       comment.sourceTimeMs === undefined
@@ -1905,6 +2035,7 @@ export function ClipQueue({
                       Add comment
                       <textarea
                         value={commentDrafts.get(clip.id) ?? ""}
+                        disabled={busy}
                         onChange={(event) =>
                           setCommentDrafts((current) =>
                             new Map(current).set(clip.id, event.target.value),
@@ -1920,6 +2051,7 @@ export function ClipQueue({
                         min="0"
                         step="0.001"
                         value={commentAnchorDrafts.get(clip.id) ?? ""}
+                        disabled={busy}
                         onChange={(event) =>
                           setCommentAnchorDrafts((current) =>
                             new Map(current).set(clip.id, event.target.value),

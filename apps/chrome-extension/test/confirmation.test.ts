@@ -17,6 +17,7 @@ type FakeElement = {
   onsubmit?: (event: { preventDefault(): void }) => Promise<void>;
   onchange?: () => void;
   oninput?: () => void;
+  onclick?: () => void | Promise<void>;
 };
 
 function element(): FakeElement {
@@ -38,6 +39,7 @@ async function runConfirmation(
   options: {
     draft?: Record<string, unknown>;
     sourceReason?: string | null;
+    reviewedReason?: string;
     delayReason?: Promise<void>;
     captureResponses?: Array<unknown | Error>;
   } = {},
@@ -56,19 +58,24 @@ async function runConfirmation(
     return elements.get(id)!;
   };
   let captureIndex = 0;
+  let lookupIndex = 0;
   const gateway = vi.fn(
     async (_origin: string, path: string, body: unknown) => {
       if (path === "projects") return [{ id: "project", name: "Editorial" }];
       if (path.endsWith("/youtube-source")) {
         await options.delayReason;
+        const reviewed =
+          lookupIndex++ > 0 && options.reviewedReason !== undefined;
         return {
           sourceId: "source-id",
-          reasonVersion: options.sourceReason === null ? 0 : 1,
+          reasonVersion: reviewed ? 2 : options.sourceReason === null ? 0 : 1,
           reason:
             options.sourceReason === null
               ? null
               : {
-                  text: options.sourceReason ?? "Compare this video.",
+                  text: reviewed
+                    ? options.reviewedReason
+                    : (options.sourceReason ?? "Compare this video."),
                   updatedBy: "member-id",
                   updatedByName: "Researcher",
                   updatedAt: "2026-11-20T00:00:00.000Z",
@@ -330,12 +337,12 @@ it("keeps the request ID for an unchanged retry and refreshes it after intent ch
   );
 });
 
-it("retains a refused Why draft and its original revision on retry", async () => {
+it("retains a refused Why draft and requires explicit review before retry", async () => {
   const fixture = await runConfirmation({
     captureResponses: [
       new Error("Why changed by Bob; reload to see it before saving."),
-      new Error("Why changed by Bob"),
     ],
+    reviewedReason: "Bob’s saved Why",
   });
   fixture.byId("reason").value = "My draft";
   fixture.byId("reason").oninput!();
@@ -343,7 +350,21 @@ it("retains a refused Why draft and its original revision on retry", async () =>
   expect(fixture.byId("reason").value).toBe("My draft");
   expect(fixture.byId("status").textContent).toContain("Bob");
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
-  expect(fixture.captures[1]).toEqual(fixture.captures[0]);
+  expect(fixture.captures).toHaveLength(1);
+  expect(fixture.byId("submit").disabled).toBe(true);
+  await fixture.byId("why-reload").onclick!();
+  expect(fixture.byId("why-saved").textContent).toContain("Bob’s saved Why");
+  expect(fixture.byId("reason").value).toBe("My draft");
+  expect(fixture.byId("submit").disabled).toBe(true);
+  await fixture.byId("why-accept").onclick!();
+  expect(fixture.byId("submit").disabled).toBe(false);
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[1]).toMatchObject({
+    youtubeDetails: { reason: "My draft", expectedReasonVersion: 2 },
+  });
+  expect((fixture.captures[1] as { requestId: string }).requestId).not.toBe(
+    fixture.requestId,
+  );
   expect(fixture.captures[0]).toMatchObject({
     youtubeDetails: {
       kind: "general",

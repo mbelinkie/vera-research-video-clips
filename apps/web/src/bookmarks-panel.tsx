@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiErrorSchema,
   LocalProjectBookmarkPageSchema,
@@ -8,6 +8,7 @@ import {
   type ProjectRole,
 } from "@research-video/contracts";
 import { apiFetch } from "./api-client.ts";
+import { saveIntent, type SaveIntent } from "./save-intent.ts";
 
 export function BookmarksPanel(props: {
   authorization: string;
@@ -24,6 +25,9 @@ export function BookmarksPanel(props: {
   const [freshness, setFreshness] = useState<"fresh" | "stale">("fresh");
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
+  const createIntent = useRef<SaveIntent | undefined>(undefined);
+  const creating = useRef(false);
+  const [createBusy, setCreateBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [wholeProject, setWholeProject] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -82,8 +86,22 @@ export function BookmarksPanel(props: {
     wholeProject,
   ]);
   useEffect(() => void load(), [load]);
+  useEffect(() => {
+    createIntent.current = undefined;
+  }, [props.projectId, props.authorization]);
 
   async function create() {
+    if (creating.current) return;
+    creating.current = true;
+    setCreateBusy(true);
+    const intent = saveIntent(createIntent.current, [
+      props.projectId,
+      props.videoId,
+      Math.max(0, Math.round(props.currentMs)),
+      title.trim(),
+      note.trim(),
+    ]);
+    createIntent.current = intent;
     try {
       const result = OfflineProjectBookmarkMutationResultSchema.parse(
         await request(`/api/projects/${props.projectId}/bookmarks`, {
@@ -93,11 +111,12 @@ export function BookmarksPanel(props: {
             sourceTimeMs: Math.max(0, Math.round(props.currentMs)),
             ...(title.trim() ? { title: title.trim() } : {}),
             ...(note.trim() ? { note: note.trim() } : {}),
-            idempotencyKey: `bookmark-create:${crypto.randomUUID()}`,
+            idempotencyKey: `bookmark-create:${intent.key}`,
           }),
         }),
       );
       if (result.state !== "conflict") {
+        createIntent.current = undefined;
         setTitle("");
         setNote("");
       }
@@ -113,6 +132,9 @@ export function BookmarksPanel(props: {
       setMessage(
         error instanceof Error ? error.message : "Unable to save bookmark.",
       );
+    } finally {
+      creating.current = false;
+      setCreateBusy(false);
     }
   }
 
@@ -177,6 +199,7 @@ export function BookmarksPanel(props: {
         aria-label="Bookmark title"
         maxLength={120}
         value={title}
+        disabled={createBusy}
         placeholder="Optional title"
         onChange={(e) => setTitle(e.target.value)}
       />
@@ -184,12 +207,13 @@ export function BookmarksPanel(props: {
         aria-label="Bookmark note"
         maxLength={4000}
         value={note}
+        disabled={createBusy}
         placeholder="Optional searchable note"
         onChange={(e) => setNote(e.target.value)}
       />
       <button
         type="button"
-        disabled={!props.videoId}
+        disabled={!props.videoId || createBusy}
         onClick={() => void create()}
       >
         Bookmark current time

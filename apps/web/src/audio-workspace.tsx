@@ -307,6 +307,12 @@ export function AudioWorkspace({
   const [range, setRange] = useState<Selection>();
   const [name, setName] = useState("");
   const [role, setRole] = useState<AudioRole | "">();
+  const [sourceRoleDraft, setSourceRoleDraft] = useState<{
+    value: AudioRole | "";
+    baseline: LibrarySource;
+  }>();
+  const [sourceRoleReview, setSourceRoleReview] = useState<LibrarySource>();
+  const [sourceRoleConflict, setSourceRoleConflict] = useState(false);
   const [topics, setTopics] = useState("");
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
@@ -437,6 +443,66 @@ export function AudioWorkspace({
       write.current = null;
       if (!controller.signal.aborted) setBusy(undefined);
     }
+  }
+
+  function saveSourceRole(value: AudioRole | "", baseline: LibrarySource) {
+    if (write.current) return;
+    setSourceRoleDraft({ value, baseline });
+    void mutate("role", async (signal) => {
+      try {
+        const updated = verifySource(
+          await readResearch(
+            request,
+            `${project}/sources/${id}`,
+            LibrarySourceSchema,
+            {
+              ...jsonWrite("PATCH", {
+                expectedVersion: baseline.version,
+                details: { ...baseline.details, role: value || undefined },
+              }),
+              signal,
+            },
+          ),
+          projectId,
+          id,
+        );
+        if (!signal.aborted) {
+          onSourceChange(updated);
+          setSourceRoleDraft(undefined);
+          setSourceRoleConflict(false);
+          setSourceRoleReview(undefined);
+        }
+      } catch (caught) {
+        if (
+          !signal.aborted &&
+          caught instanceof ResearchRequestError &&
+          caught.status === 409
+        ) {
+          setSourceRoleConflict(true);
+          setSourceRoleReview(undefined);
+        }
+        throw caught;
+      }
+    });
+  }
+
+  function reloadSourceRole() {
+    void mutate("role", async (signal) => {
+      const latest = verifySource(
+        await readResearch(
+          request,
+          `${project}/sources/${id}`,
+          LibrarySourceSchema,
+          { signal, cache: "no-store" },
+        ),
+        projectId,
+        id,
+      );
+      if (!signal.aborted) {
+        onSourceChange(latest);
+        setSourceRoleReview(latest);
+      }
+    });
   }
 
   function transcribe() {
@@ -644,35 +710,76 @@ export function AudioWorkspace({
             </>
           )}
           {canWrite && (
-            <RoleField
-              label="Source role"
-              value={sourceRole ?? ""}
-              disabled={Boolean(busy)}
-              onChange={(value) => {
-                void mutate("role", async (signal) => {
-                  const updated = verifySource(
-                    await readResearch(
-                      request,
-                      `${project}/sources/${id}`,
-                      LibrarySourceSchema,
-                      {
-                        ...jsonWrite("PATCH", {
-                          expectedVersion: source.version,
-                          details: {
-                            ...source.details,
-                            role: value || undefined,
-                          },
-                        }),
-                        signal,
-                      },
-                    ),
-                    projectId,
-                    id,
-                  );
-                  if (!signal.aborted) onSourceChange(updated);
-                });
-              }}
-            />
+            <>
+              <RoleField
+                label="Source role"
+                value={sourceRoleDraft?.value ?? sourceRole ?? ""}
+                disabled={Boolean(busy) || Boolean(sourceRoleDraft)}
+                onChange={(value) => saveSourceRole(value, source)}
+              />
+              {sourceRoleDraft && (
+                <div aria-label="Source role draft">
+                  <p>Your role choice has not been confirmed.</p>
+                  {sourceRoleConflict ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={Boolean(busy)}
+                        onClick={reloadSourceRole}
+                      >
+                        Reload saved role
+                      </button>
+                      {sourceRoleReview && (
+                        <>
+                          <p>
+                            Saved role:{" "}
+                            {("role" in sourceRoleReview.details &&
+                              sourceRoleReview.details.role) ||
+                              "(none)"}
+                          </p>
+                          <button
+                            type="button"
+                            disabled={Boolean(busy)}
+                            onClick={() =>
+                              saveSourceRole(
+                                sourceRoleDraft.value,
+                                sourceRoleReview,
+                              )
+                            }
+                          >
+                            Apply my choice to reviewed version
+                          </button>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() =>
+                        saveSourceRole(
+                          sourceRoleDraft.value,
+                          sourceRoleDraft.baseline,
+                        )
+                      }
+                    >
+                      Retry source role
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => {
+                      setSourceRoleDraft(undefined);
+                      setSourceRoleReview(undefined);
+                      setSourceRoleConflict(false);
+                    }}
+                  >
+                    Discard role draft
+                  </button>
+                </div>
+              )}
+            </>
           )}
           {(sourceRole === "speech" || transcript.data) && (
             <section aria-label="Speech transcript" className="audio-speech">

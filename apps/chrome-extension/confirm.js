@@ -30,6 +30,8 @@ let reasonRevision = 0;
 const reasonDrafts = new Map();
 const reasonDirty = new Map();
 const reasonVersions = new Map();
+const reasonConflicts = new Set();
+let reviewedWhy;
 const intentRequestIds = new Map();
 const noteDrafts = new Map();
 let prefillGeneration = 0;
@@ -60,12 +62,15 @@ function freshRequestId() {
 function syncYouTubeSubmit() {
   if (draft?.kind !== "youtube") return;
   reason.disabled = !projects.value || !reasonVersions.has(projects.value);
+  byId("why-review").hidden =
+    time.checked || !reasonConflicts.has(projects.value);
   note.disabled = !projects.value;
   byId("submit").disabled =
     !projects.value ||
     (time.checked
       ? !Number.isSafeInteger(sampledPlayheadMs)
-      : !reasonVersions.has(projects.value));
+      : !reasonVersions.has(projects.value) ||
+        reasonConflicts.has(projects.value));
 }
 
 function youtubeMode(isMoment) {
@@ -85,6 +90,9 @@ function rememberProjectDraft() {
 }
 
 function setProjectDraft(projectId) {
+  reviewedWhy = undefined;
+  byId("why-accept").hidden = true;
+  byId("why-saved").textContent = "";
   activeProjectId = projectId;
   reason.value = reasonDrafts.get(projectId) ?? "";
   note.value = noteDrafts.get(projectId) ?? "";
@@ -307,6 +315,47 @@ async function load() {
   }
 }
 
+byId("why-reload").onclick = async () => {
+  const projectId = projects.value;
+  if (busy || !reasonConflicts.has(projectId)) return;
+  reviewedWhy = undefined;
+  byId("why-accept").hidden = true;
+  try {
+    const latest = await gateway(
+      paired.origin,
+      "projects/" + encodeURIComponent(projectId) + "/youtube-source",
+      { url: draft.url },
+      paired.key,
+    );
+    if (
+      projects.value !== projectId ||
+      complete ||
+      !reasonConflicts.has(projectId)
+    )
+      return;
+    if (
+      !Number.isSafeInteger(latest?.reasonVersion) ||
+      latest.reasonVersion < 0
+    )
+      throw new Error("Saved Why revision unavailable.");
+    reviewedWhy = { projectId, version: latest.reasonVersion };
+    byId("why-saved").textContent =
+      "Saved Why: " + (latest.reason?.text || "(empty)");
+    byId("why-accept").hidden = false;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+};
+byId("why-accept").onclick = () => {
+  if (busy || reviewedWhy?.projectId !== projects.value) return;
+  reasonVersions.set(projects.value, reviewedWhy.version);
+  reasonConflicts.delete(projects.value);
+  reviewedWhy = undefined;
+  byId("why-accept").hidden = true;
+  status.textContent =
+    "Your Why draft is retained. Save to apply it to the reviewed version.";
+  syncYouTubeSubmit();
+};
 byId("retry").onclick = () => void load();
 byId("save").onsubmit = async (event) => {
   event.preventDefault();
@@ -353,7 +402,10 @@ byId("save").onsubmit = async (event) => {
           "Time unavailable. Save the video without a timecode, or try again from the source tab.",
         );
       }
-      if (details.kind === "general" && !reasonVersions.has(projectId))
+      if (
+        details.kind === "general" &&
+        (!reasonVersions.has(projectId) || reasonConflicts.has(projectId))
+      )
         throw new Error(
           "The saved Why is not loaded yet. Retry the lookup before editing.",
         );
@@ -451,7 +503,18 @@ byId("save").onsubmit = async (event) => {
       setTimeout(() => window.close(), 900);
   } catch (error) {
     status.textContent = error.message;
-    byId("retry").hidden = false;
+    if (
+      draft?.kind === "youtube" &&
+      !time.checked &&
+      (error.message.startsWith("Why changed by ") ||
+        error.message === "Reload the saved Why before editing it.")
+    ) {
+      reasonConflicts.add(projectId);
+      reviewedWhy = undefined;
+      byId("why-accept").hidden = true;
+      byId("why-saved").textContent = "";
+      syncYouTubeSubmit();
+    } else byId("retry").hidden = false;
   } finally {
     busy = false;
     byId("cancel").disabled = false;

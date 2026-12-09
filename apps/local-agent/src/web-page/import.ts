@@ -148,6 +148,7 @@ export async function buildWebPageSource(
   const failed = (reason: FailureReason) => ({
     kind: "web_page" as const,
     bibliography: {},
+    ...(input.idempotencyKey && { idempotencyKey: input.idempotencyKey }),
     details: sourceDetails(submittedUrl, { status: "failed", reason }),
   });
   if (!submittedUrl) return failed("blocked");
@@ -203,7 +204,7 @@ export async function buildWebPageSource(
     kind: "web_page",
     bibliography: extracted.bibliography,
     details: sourceDetails(submittedUrl, extracted.extraction),
-    ...(input.mode === "extension" && { idempotencyKey: input.idempotencyKey }),
+    ...(input.idempotencyKey && { idempotencyKey: input.idempotencyKey }),
   });
 }
 
