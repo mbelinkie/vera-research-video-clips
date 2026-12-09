@@ -808,6 +808,12 @@ describe("status report", () => {
   });
 
   describe("Producer Controls launcher", () => {
+    // The fixture deliberately has no saved access intent or monitor settings.
+    const unconfiguredHostWarnings = [
+      "Saved access intent is missing or invalid; login restoration stays closed.",
+      "External reachability monitoring is not configured correctly.",
+      "External backup monitoring is not configured.",
+    ];
     const statusWith = async (repoPath: string | undefined) => {
       const root = await newRoot();
       await mkdir(join(root, "objects"));
@@ -836,6 +842,7 @@ describe("status report", () => {
         expect.stringContaining(
           "/Users/p/vera-research-video-clips/.worktrees/107-producer-controls",
         ),
+        ...unconfiguredHostWarnings,
       ]);
       expect(status.warnings[0]).toContain("npm run controls -- install-app");
       // A warning, not a failure: the runbook reinstalls the app only after
@@ -846,13 +853,13 @@ describe("status report", () => {
       expect(text).toContain("npm run controls -- install-app");
     });
 
-    it("stays quiet on the durable checkout or when the app is not installed", async () => {
+    it("adds no launcher warning on the durable checkout or when the app is not installed", async () => {
       for (const repoPath of [
         "/Users/p/vera-research-video-clips",
         undefined,
       ]) {
         const status = await statusWith(repoPath);
-        expect(status.warnings).toEqual([]);
+        expect(status.warnings).toEqual(unconfiguredHostWarnings);
         expect(formatStatus(status)).not.toContain("Producer Controls");
       }
     });
