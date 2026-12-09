@@ -1,4 +1,19 @@
-import { expect, test, type BrowserContext } from "@playwright/test";
+import { createHash, randomUUID } from "node:crypto";
+import { createPostgresDatabase } from "@research-video/db-cloud";
+import {
+  reconcileLedger,
+  seededRandom,
+  type LedgerRecord,
+  type LedgerEvent,
+} from "./concurrency-ledger.ts";
+import {
+  expect,
+  test,
+  request as playwrightRequest,
+  type BrowserContext,
+  type Browser,
+  type Page,
+} from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
   type CreateHostedClipCandidateRequest,
@@ -697,4 +712,1396 @@ test("hosted translated publication logging uses native, English and preferred e
     }).catch(() => undefined);
     await context.close();
   }
+});
+
+// The ordinary auth walkthrough can use PGlite. This acceptance group cannot.
+// All member writes below go through the production HTTPS API (no mocked routes).
+type Actor = {
+  name: FakeCode;
+  context: BrowserContext;
+  page: Page;
+  id: string;
+};
+type SharedSource = {
+  id: string;
+  version: number;
+  kind: string;
+  bibliography: { title?: { value: string } };
+  hidden?: boolean;
+};
+type SharedItem = {
+  id: string;
+  version: number;
+  kind: string;
+  sourceId: string;
+  notes: string;
+  topics: string[];
+  content: Record<string, unknown>;
+  createdBy: string;
+};
+type SharedComment = { id: string; authorName: string; body: string };
+type Reply = { status: number; body: unknown };
+const confirmed274 = (value: string) => ({ value, state: "confirmed" });
+const sourceRecord = (r: SharedSource): LedgerRecord => ({
+  kind: "source",
+  id: r.id,
+  version: r.version,
+  value: JSON.stringify([
+    r.kind,
+    r.bibliography.title?.value ?? "",
+    r.hidden ?? false,
+  ]),
+});
+const itemRecord = (r: SharedItem): LedgerRecord => ({
+  kind: "item",
+  id: r.id,
+  version: r.version,
+  value: JSON.stringify([r.kind, r.sourceId, r.notes, r.content, r.createdBy]),
+  topics: r.topics,
+});
+const commentRecord = (r: SharedComment): LedgerRecord => ({
+  kind: "comment",
+  id: r.id,
+  version: 1,
+  value: JSON.stringify([r.authorName, r.body]),
+});
+async function browserWrite(
+  actor: Actor,
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<Reply> {
+  const csrf = (await session(actor.context)).csrfToken;
+  return actor.page.evaluate(
+    async ({ path, method, body, csrf }) => {
+      const response = await fetch(path, {
+        method,
+        headers: { "content-type": "application/json", "x-vera-csrf": csrf },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const raw = await response.text();
+      return { status: response.status, body: raw ? JSON.parse(raw) : null };
+    },
+    { path, method, body, csrf },
+  );
+}
+function accepted<T>(reply: Reply, status: number): T {
+  expect(reply.status, JSON.stringify(reply.body)).toBe(status);
+  return reply.body as T;
+}
+async function sharedProject(browser: Browser, count = 2) {
+  const actors: Actor[] = [];
+  try {
+    // Open the independent login contexts sequentially; only the logging writes race.
+    for (const name of (["alice", "bob", "carol"] as const).slice(0, count)) {
+      const context = await browser.newContext({
+        baseURL: "https://127.0.0.1:43177",
+        ignoreHTTPSErrors: true,
+      });
+      const page = await signIn(context, name);
+      actors.push({
+        name,
+        context,
+        page,
+        id: (await session(context)).user!.id,
+      });
+    }
+    const name = "Concurrency " + randomUUID();
+    const project = accepted<{ id: string }>(
+      await browserWrite(actors[0]!, "/cloud-api/api/projects", "POST", {
+        name,
+      }),
+      201,
+    );
+    const root = "/cloud-api/api/projects/" + project.id;
+    for (const actor of actors.slice(1)) {
+      accepted(
+        await browserWrite(actors[0]!, root + "/members/by-email", "POST", {
+          email: actor.name + "@example.test",
+          role: "editor",
+        }),
+        204,
+      );
+    }
+    for (const actor of actors) {
+      await actor.page
+        .getByRole("button", { name: "Refresh projects" })
+        .click();
+      await actor.page.getByLabel("Target project").selectOption(project.id);
+    }
+    return {
+      actors,
+      root,
+      id: project.id,
+      name,
+      close: () => Promise.all(actors.map((a) => a.context.close())),
+    };
+  } catch (error) {
+    await Promise.all(actors.map((a) => a.context.close()));
+    throw error;
+  }
+}
+async function createSource274(
+  actor: Actor,
+  root: string,
+  kind: string,
+  title: string,
+  key = randomUUID(),
+) {
+  return accepted<SharedSource>(
+    await browserWrite(actor, root + "/sources", "POST", {
+      kind,
+      idempotencyKey: key,
+      bibliography: { title: confirmed274(title) },
+    }),
+    201,
+  );
+}
+/** Publish a bounded synthetic PCM preview via the real file import route. */
+async function createAudio274(actor: Actor, root: string, title: string) {
+  const durationMs = 1000;
+  const size = durationMs * 16;
+  const bytes = Buffer.alloc(44 + size);
+  bytes.write("RIFF", 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24);
+  bytes.writeUInt32LE(16000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(size, 40);
+  bytes.writeInt16LE(100, 44);
+  const input = {
+    title,
+    role: "ambience",
+    idempotencyKey: randomUUID(),
+    durationMs,
+    peaks: Array(256).fill(0.01),
+    originalSha256: createHash("sha256").update(bytes).digest("hex"),
+    previewBase64: bytes.toString("base64"),
+  };
+  const result = accepted<SharedSource>(
+    await browserWrite(actor, root + "/audio/from-file", "POST", input),
+    201,
+  );
+  expect(
+    accepted<SharedSource>(
+      await browserWrite(actor, root + "/audio/from-file", "POST", input),
+      201,
+    ),
+  ).toEqual(result);
+  expect(
+    (
+      await browserWrite(actor, root + "/audio/from-file", "POST", {
+        ...input,
+        title: "changed",
+      })
+    ).status,
+  ).toBe(409);
+  return result;
+}
+async function publishStill274(
+  actor: Actor,
+  root: string,
+  title: string,
+  key: string,
+) {
+  const csrf = (await session(actor.context)).csrfToken;
+  return actor.page.evaluate(
+    async ({ path, title, key, csrf }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 8;
+      canvas.height = 8;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#aabbcc";
+      context.fillRect(0, 0, 8, 8);
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob(
+          (blob) =>
+            blob ? resolve(blob) : reject(Error("PNG fixture failed")),
+          "image/png",
+        ),
+      );
+      const form = new FormData();
+      form.append(
+        "metadata",
+        JSON.stringify({
+          title,
+          idempotencyKey: key,
+          topics: ["shared", title],
+        }),
+      );
+      form.append("image", blob, "synthetic.png");
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "x-vera-csrf": csrf },
+        body: form,
+        signal: AbortSignal.timeout(15_000),
+      });
+      return { status: response.status, body: await response.json() };
+    },
+    { path: root + "/stills/from-file", title, key, csrf },
+  );
+}
+
+async function paged<T>(actor: Actor, path: string) {
+  const result: T[] = [];
+  for (let offset = 0; offset <= 100_000; offset += 100) {
+    const page = accepted<T[]>(
+      await browserWrite(actor, path + "?limit=100&offset=" + offset),
+      200,
+    );
+    result.push(...page);
+    if (page.length < 100) return result;
+  }
+  throw Error("Pagination bound exceeded");
+}
+async function discussion(actor: Actor, path: string) {
+  const result: SharedComment[] = [];
+  for (let offset = 0; offset <= 100_000; offset += 50) {
+    const page = accepted<{ comments: SharedComment[]; more: boolean }>(
+      await browserWrite(actor, path + "?offset=" + offset),
+      200,
+    );
+    result.push(...page.comments);
+    if (!page.more) return result;
+  }
+  throw Error("Discussion pagination bound exceeded");
+}
+function itemIntent(
+  kind: string,
+  sourceId: string,
+  marker: string,
+  key: string,
+) {
+  return {
+    kind,
+    sourceId,
+    idempotencyKey: key,
+    notes: marker,
+    topics: ["shared", marker],
+    content:
+      kind === "quote"
+        ? { text: marker }
+        : kind === "still"
+          ? { title: marker }
+          : kind === "audio"
+            ? { title: marker, startMs: 100, endMs: 500, role: "ambience" }
+            : { text: marker, startMs: 100, endMs: 500 },
+  };
+}
+async function assertRace(
+  a: Actor,
+  b: Actor,
+  path: string,
+  version: number,
+  patch: (marker: string) => Record<string, unknown>,
+) {
+  const outcomes = await Promise.all(
+    [a, b].map((actor) =>
+      browserWrite(actor, path, "PATCH", {
+        expectedVersion: version,
+        ...patch(actor.name),
+      }),
+    ),
+  );
+  const winner = outcomes.findIndex((r) => r.status === 200);
+  expect(winner).toBeGreaterThanOrEqual(0);
+  const loser = 1 - winner;
+  expect(outcomes[loser]!.status, JSON.stringify(outcomes[loser]!.body)).toBe(
+    409,
+  );
+  expect(JSON.stringify(outcomes[loser]!.body)).toContain([a, b][winner]!.name);
+  const saved = accepted<{ version: number }>(await browserWrite(a, path), 200);
+  expect(saved.version).toBe(version + 1);
+  expect(saved).toEqual(outcomes[winner]!.body);
+  return { winner: [a, b][winner]!, saved };
+}
+
+test.describe("Research #274 native PostgreSQL", () => {
+  test.describe.configure({ timeout: 120_000 });
+  test.skip(
+    process.env.VERA274_NATIVE !== "1",
+    "Explicit native PostgreSQL acceptance only",
+  );
+  test.beforeEach(() => {
+    expect(
+      process.env.VERA48_TEST_PG_URL,
+      "Disposable native PostgreSQL is mandatory",
+    ).toBeTruthy();
+  });
+  test("canonical source reuse, distinct source creates, bibliography and hide CAS", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const inputs = [a, b].map((actor) => ({
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: {
+          title: confirmed274(actor.name),
+          url: confirmed274("https://fixture.example.test/same"),
+        },
+      }));
+      const replies = await Promise.all(
+        [a, b].map((actor, i) =>
+          browserWrite(actor, p.root + "/sources", "POST", inputs[i]),
+        ),
+      );
+      expect(replies.map((r) => r.status).sort()).toEqual([200, 201]);
+      const winner = replies.findIndex((r) => r.status === 201);
+      const source = replies[winner]!.body as SharedSource;
+      expect(source.bibliography.title?.value).toBe([a, b][winner]!.name);
+      expect(replies[1 - winner]!.body).toEqual(source);
+      const replay = await browserWrite(
+        [a, b][1 - winner]!,
+        p.root + "/sources",
+        "POST",
+        inputs[1 - winner],
+      );
+      expect(replay).toEqual(replies[1 - winner]);
+      const distinct = await Promise.all(
+        [a, b].map((actor) =>
+          createSource274(actor, p.root, "offline", actor.name),
+        ),
+      );
+      expect(new Set(distinct.map((r) => r.id)).size).toBe(2);
+      const path = p.root + "/sources/" + source.id;
+      const edit = await assertRace(a, b, path, source.version, (marker) => ({
+        bibliography: { title: confirmed274(marker + " edited") },
+      }));
+      const hidden = accepted<SharedSource>(
+        await browserWrite(a, path, "PATCH", {
+          expectedVersion: edit.saved.version,
+          hidden: true,
+        }),
+        200,
+      );
+      expect(hidden.hidden).toBe(true);
+      expect(
+        (
+          await browserWrite(b, path, "PATCH", {
+            expectedVersion: hidden.version,
+            hidden: false,
+          })
+        ).status,
+      ).toBe(403);
+      const stale = await browserWrite(a, path, "PATCH", {
+        expectedVersion: edit.saved.version,
+        hidden: false,
+      });
+      expect(stale.status).toBe(409);
+      expect(JSON.stringify(stale.body)).toContain("alice");
+      const restored = accepted<SharedSource>(
+        await browserWrite(a, path, "PATCH", {
+          expectedVersion: hidden.version,
+          hidden: false,
+        }),
+        200,
+      );
+      expect(restored.hidden).not.toBe(true);
+      expect(await paged<SharedSource>(b, p.root + "/sources")).toHaveLength(3);
+    } finally {
+      await p.close();
+    }
+  });
+  for (const kind of ["quote", "still", "audio", "clip"]) {
+    test(
+      kind + " concurrent adds, exact replay, notes and Topics CAS",
+      async ({ browser }) => {
+        const p = await sharedProject(browser);
+        try {
+          const [a, b] = p.actors as [Actor, Actor];
+          const source = await createSource274(
+            a,
+            p.root,
+            kind === "audio"
+              ? "audio"
+              : kind === "clip"
+                ? "local_video"
+                : kind === "still"
+                  ? "image"
+                  : "offline",
+            "Synthetic " + kind,
+          );
+          const key = randomUUID();
+          const intents = [a, b].map((actor) =>
+            itemIntent(kind, source.id, actor.name, key),
+          );
+          const replies = await Promise.all(
+            [a, b].map((actor, i) =>
+              browserWrite(actor, p.root + "/items", "POST", intents[i]),
+            ),
+          );
+          const items = replies.map((r) => accepted<SharedItem>(r, 201));
+          expect(items[0]!.id).not.toBe(items[1]!.id);
+          for (const [i, actor] of [a, b].entries()) {
+            expect(items[i]).toMatchObject({
+              createdBy: actor.id,
+              notes: actor.name,
+              topics: expect.arrayContaining(["shared", actor.name]),
+            });
+            expect(
+              accepted<SharedItem>(
+                await browserWrite(
+                  actor,
+                  p.root + "/items",
+                  "POST",
+                  intents[i],
+                ),
+                201,
+              ),
+            ).toEqual(items[i]);
+          }
+          expect(
+            (
+              await browserWrite(a, p.root + "/items", "POST", {
+                ...intents[0],
+                notes: "changed payload",
+              })
+            ).status,
+          ).toBe(409);
+          const path = p.root + "/items/" + items[0]!.id;
+          const edit = await assertRace(
+            a,
+            b,
+            path,
+            items[0]!.version,
+            (marker) => ({
+              notes: marker + " edited",
+              topics: [marker + " topic"],
+            }),
+          );
+          expect(edit.saved).toMatchObject({
+            notes: edit.winner.name + " edited",
+            topics: [edit.winner.name + " topic"],
+          });
+          const all = await paged<SharedItem>(b, p.root + "/items");
+          expect(all).toHaveLength(2);
+          expect(all.find((r) => r.id === items[1]!.id)).toEqual(items[1]);
+          if (kind === "quote") {
+            expect(
+              (
+                await browserWrite(b, path, "DELETE", {
+                  expectedVersion: items[0]!.version,
+                })
+              ).status,
+            ).toBe(409);
+            expect(accepted(await browserWrite(a, path, "GET"), 200)).toEqual(
+              edit.saved,
+            );
+          }
+        } finally {
+          await p.close();
+        }
+      },
+    );
+  }
+  test("same hosted transcript range is logged twice through two browser UIs", async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const { videoId } = await json<{ videoId: string }>(
+        await api(
+          a.context,
+          "/__fixture/projects/" + p.id + "/transcript",
+          "POST",
+        ),
+      );
+      await Promise.all(
+        [a, b].map((actor) => openPublishedTranscript(actor.page, videoId)),
+      );
+      await Promise.all(
+        [a, b].map((actor) => selectTranscriptRange(actor.page)),
+      );
+      const responses = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/clips/hosted") &&
+              r.request().method() === "POST",
+          );
+          await actor.page
+            .getByRole("button", { name: "Queue / log only" })
+            .click();
+          return response;
+        }),
+      );
+      for (const response of responses) expect(response.status()).toBe(201);
+      const clips = await paged<SharedItem>(a, p.root + "/items");
+      expect(clips).toHaveLength(2);
+      expect(clips.map((r) => r.createdBy).sort()).toEqual([a.id, b.id].sort());
+      expect(clips[0]!.content).toEqual(clips[1]!.content);
+      const path = p.root + "/items/" + clips[0]!.id;
+      await assertRace(a, b, path, clips[0]!.version, (marker) => ({
+        notes: marker + " edit",
+        topics: [marker],
+      }));
+      const clip = accepted<{ version: number }>(
+        await browserWrite(a, p.root + "/clips/" + clips[0]!.id),
+        200,
+      );
+      const oldPath = p.root + "/clips/" + clips[0]!.id;
+      const replies = await Promise.all(
+        [a, b].map((actor) =>
+          browserWrite(actor, oldPath, "PATCH", {
+            expectedVersion: clip.version,
+            notes: actor.name + " legacy",
+            tags: [actor.name],
+          }),
+        ),
+      );
+      expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
+      const winner = replies.findIndex((r) => r.status === 200);
+      expect(JSON.stringify(replies[1 - winner]!.body)).toContain(
+        [a, b][winner]!.name,
+      );
+      expect(accepted(await browserWrite(a, oldPath), 200)).toEqual(
+        replies[winner]!.body,
+      );
+      const commentPath = oldPath + "/comments";
+      const commentInputs = [a, b].map((actor) => ({
+        idempotencyKey: randomUUID(),
+        body: actor.name + " clip comment",
+      }));
+      const comments = await Promise.all(
+        [a, b].map((actor, i) =>
+          browserWrite(actor, commentPath, "POST", commentInputs[i]),
+        ),
+      );
+      const records = comments.map((r) =>
+        accepted<{ id: string; version: number }>(r, 201),
+      );
+      expect(records[0]!.id).not.toBe(records[1]!.id);
+      expect(
+        accepted(
+          await browserWrite(a, commentPath, "POST", commentInputs[0]),
+          201,
+        ),
+      ).toEqual(records[0]);
+      const comment = commentPath + "/" + records[0]!.id;
+      const edits = await Promise.all(
+        ["first", "second"].map((body) =>
+          browserWrite(a, comment, "PATCH", {
+            idempotencyKey: randomUUID(),
+            expectedVersion: records[0]!.version,
+            body,
+          }),
+        ),
+      );
+      expect(edits.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(accepted(await browserWrite(b, comment), 200)).toEqual(
+        edits.find((r) => r.status === 200)!.body,
+      );
+    } finally {
+      await p.close();
+    }
+  });
+  test("discussion comments append independently and reject conflicting identity", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const source = await createSource274(a, p.root, "web_page", "Discussion");
+      const path = p.root + "/sources/" + source.id + "/discussion";
+      const intents = [a, b].map((actor) => ({
+        id: randomUUID(),
+        body: actor.name + " comment",
+      }));
+      const replies = await Promise.all(
+        [a, b].map((actor, i) => browserWrite(actor, path, "POST", intents[i])),
+      );
+      replies.forEach((r, i) =>
+        expect(accepted(r, 201)).toEqual({ id: intents[i]!.id }),
+      );
+      expect(
+        accepted(await browserWrite(a, path, "POST", intents[0]), 201),
+      ).toEqual(replies[0]!.body);
+      expect((await browserWrite(b, path, "POST", intents[0])).status).toBe(
+        409,
+      );
+      expect(await discussion(b, path)).toEqual(
+        expect.arrayContaining(
+          intents.map((i, n) =>
+            expect.objectContaining({ ...i, authorName: [a, b][n]!.name }),
+          ),
+        ),
+      );
+      expect(await discussion(a, path)).toHaveLength(2);
+    } finally {
+      await p.close();
+    }
+  });
+  test("web source reuse opens shared page and retains URL; citation refusal keeps draft", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const url = "https://fixture.example.test/shared-page";
+      await Promise.all(
+        [a, b].map(async (actor) => {
+          await actor.page
+            .getByRole("button", { name: "Sources", exact: true })
+            .click();
+          await actor.page
+            .getByRole("button", { name: "+ Add source" })
+            .click();
+          const dialog = actor.page.getByRole("dialog", {
+            name: "Add a source",
+          });
+          await dialog.getByLabel("Link", { exact: true }).fill(url);
+          await dialog
+            .getByRole("button", { name: "Add source", exact: true })
+            .click();
+          await expect(actor.page.getByLabel("Web page URL")).toHaveValue(url);
+        }),
+      );
+      const responses = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/sources") && r.request().method() === "POST",
+          );
+          await actor.page
+            .getByRole("button", { name: "Add web page" })
+            .click();
+          return response;
+        }),
+      );
+      expect(responses.map((r) => r.status()).sort()).toEqual([200, 201]);
+      const loser = responses.findIndex((r) => r.status() === 200);
+      await expect(
+        [a, b][loser]!.page.getByLabel("Your submitted URL"),
+      ).toHaveValue(url);
+      await expect(
+        [a, b][loser]!.page.getByText(/This page is already in the project/),
+      ).toBeVisible();
+      const sources = await paged<SharedSource>(a, p.root + "/sources");
+      expect(sources).toHaveLength(1);
+      for (const actor of [a, b]) {
+        await actor.page
+          .getByRole("button", { name: "Details & citation" })
+          .click();
+        await actor.page
+          .locator(".research-citation")
+          .getByLabel("Title", { exact: true })
+          .fill(actor.name + " draft");
+      }
+      const edits = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/sources/" + sources[0]!.id) &&
+              r.request().method() === "PATCH",
+          );
+          await actor.page
+            .getByRole("button", { name: "Save citation" })
+            .click();
+          return response;
+        }),
+      );
+      expect(edits.map((r) => r.status()).sort()).toEqual([200, 409]);
+      const failed = edits.findIndex((r) => r.status() === 409);
+      const losingActor = [a, b][failed]!;
+      const draft = losingActor.page
+        .locator(".research-citation")
+        .getByLabel("Title", { exact: true });
+      await expect(draft).toHaveValue(losingActor.name + " draft");
+      await losingActor.page
+        .getByRole("button", { name: "Reload saved citation" })
+        .click();
+      await expect(
+        losingActor.page.getByText(
+          "Saved Title: " + [a, b][1 - failed]!.name + " draft",
+        ),
+      ).toBeVisible();
+      await expect(draft).toHaveValue(losingActor.name + " draft");
+      await losingActor.page
+        .getByRole("button", {
+          name: "Keep my draft and edit reviewed version",
+        })
+        .click();
+      await losingActor.page
+        .getByRole("button", { name: "Save citation" })
+        .click();
+      await expect
+        .poll(
+          async () =>
+            accepted<SharedSource>(
+              await browserWrite(a, p.root + "/sources/" + sources[0]!.id),
+              200,
+            ).bibliography.title?.value,
+        )
+        .toBe(losingActor.name + " draft");
+    } finally {
+      await p.close();
+    }
+  });
+  test("real still file publications and audio selection metadata preserve distinct saves", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const key = randomUUID();
+      const replies = await Promise.all(
+        [a, b].map((actor) => publishStill274(actor, p.root, actor.name, key)),
+      );
+      const items = replies.map((reply) => accepted<SharedItem>(reply, 201));
+      expect(items[0]!.id).not.toBe(items[1]!.id);
+      expect(
+        accepted(await publishStill274(a, p.root, a.name, key), 201),
+      ).toEqual(items[0]);
+      expect((await publishStill274(a, p.root, "changed", key)).status).toBe(
+        409,
+      );
+      for (const [i, actor] of [a, b].entries()) {
+        expect(items[i]).toMatchObject({
+          kind: "still",
+          createdBy: actor.id,
+          content: { title: actor.name },
+          topics: expect.arrayContaining(["shared", actor.name]),
+        });
+      }
+      const audio = await createAudio274(a, p.root, "Shared PCM");
+      const path = p.root + "/sources/" + audio.id;
+      await assertRace(a, b, path, audio.version, (marker) => ({
+        details: {
+          durationMs: 1000,
+          role: marker === "alice" ? "music" : "speech",
+        },
+      }));
+      const selections = await Promise.all(
+        [a, b].map((actor) =>
+          browserWrite(
+            actor,
+            p.root + "/items",
+            "POST",
+            itemIntent("audio", audio.id, actor.name, randomUUID()),
+          ),
+        ),
+      );
+      for (const [i, reply] of selections.entries())
+        expect(accepted(reply, 201)).toMatchObject({
+          kind: "audio",
+          createdBy: [a, b][i]!.id,
+          sourceId: audio.id,
+          content: { startMs: 100, endMs: 500 },
+        });
+      expect(await paged<SharedItem>(a, p.root + "/items")).toHaveLength(4);
+    } finally {
+      await p.close();
+    }
+  });
+  test("ordinary typed quote Save and concurrent edit refusal preserve the actual browser draft", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const source = await createSource274(
+        a,
+        p.root,
+        "web_page",
+        "Quote source",
+      );
+      for (const actor of [a, b]) {
+        await actor.page.goto("/?projectId=" + p.id + "&sourceId=" + source.id);
+        await expect(
+          actor.page.getByRole("button", { name: "New quote", exact: true }),
+        ).toBeVisible();
+      }
+      await a.page
+        .getByRole("button", { name: "New quote", exact: true })
+        .click();
+      await a.page.getByLabel("Quote text").fill("Original quoted words");
+      await a.page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        a.page.getByRole("button", {
+          name: "Original quoted words",
+          exact: true,
+        }),
+      ).toBeVisible();
+      const [quote] = await paged<SharedItem>(a, p.root + "/items");
+      expect(quote?.content.text).toBe("Original quoted words");
+      await b.page.reload();
+      for (const actor of [a, b]) {
+        await actor.page
+          .getByRole("button", { name: "Original quoted words", exact: true })
+          .click();
+        await actor.page
+          .getByRole("button", { name: "Edit selected quote" })
+          .click();
+        await actor.page
+          .getByLabel("Quote text")
+          .fill(actor.name + " revised words");
+      }
+      const responses = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/items/" + quote!.id) &&
+              r.request().method() === "PATCH",
+          );
+          await actor.page
+            .getByRole("button", { name: "Save changes" })
+            .click();
+          return response;
+        }),
+      );
+      expect(responses.map((r) => r.status()).sort()).toEqual([200, 409]);
+      const failed = responses.findIndex((r) => r.status() === 409);
+      const loser = [a, b][failed]!;
+      await expect(loser.page.getByLabel("Quote text")).toHaveValue(
+        loser.name + " revised words",
+      );
+      await expect(
+        loser.page.getByRole("button", { name: "Save changes" }),
+      ).toBeDisabled();
+      await loser.page
+        .getByRole("button", { name: "Reload latest quote" })
+        .click();
+      await expect(
+        loser.page.getByText("Saved quote (your draft is unchanged)"),
+      ).toBeVisible();
+      await expect(loser.page.getByLabel("Quote text")).toHaveValue(
+        loser.name + " revised words",
+      );
+      await loser.page
+        .getByRole("button", {
+          name: "Keep my draft and edit reviewed version",
+        })
+        .click();
+      await loser.page.getByRole("button", { name: "Save changes" }).click();
+      await expect
+        .poll(
+          async () =>
+            accepted<SharedItem>(
+              await browserWrite(a, p.root + "/items/" + quote!.id),
+              200,
+            ).content.text,
+        )
+        .toBe(loser.name + " revised words");
+      expect(await paged<SharedItem>(b, p.root + "/items")).toHaveLength(1);
+    } finally {
+      await p.close();
+    }
+  });
+  test("paired extension Why CAS and independent same-time Moments", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    const clients = await Promise.all(
+      p.actors.map(() =>
+        playwrightRequest.newContext({
+          baseURL: "https://127.0.0.1:43177",
+          ignoreHTTPSErrors: true,
+        }),
+      ),
+    );
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const keys = p.actors.map(
+        () =>
+          randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", ""),
+      );
+      const origin = "chrome-extension://" + "a".repeat(32);
+      const headers = (i: number) => ({
+        origin,
+        "x-vera-capture-key": keys[i]!,
+      });
+      for (const [i, actor] of p.actors.entries()) {
+        const pair = await clients[i]!.post("/cloud-api/extension/v1/pair", {
+          headers: { origin },
+          data: {
+            digest: createHash("sha256").update(keys[i]!, "hex").digest("hex"),
+          },
+        });
+        expect(pair.status()).toBe(200);
+        accepted(
+          await browserWrite(
+            actor,
+            "/cloud-api/api/extension-connections",
+            "POST",
+            await pair.json(),
+          ),
+          200,
+        );
+      }
+      const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+      const path = "/cloud-api/extension/v1/projects/" + p.id;
+      const submit = (i: number, body: unknown) =>
+        clients[i]!.post(path + "/captures", {
+          headers: headers(i),
+          data: body,
+          timeout: 15_000,
+        });
+      const lookup = async (i: number) => {
+        const result = await clients[i]!.post(path + "/youtube-source", {
+          headers: headers(i),
+          data: { url },
+        });
+        expect(result.status()).toBe(200);
+        return result.json() as Promise<{
+          sourceId: string | null;
+          reasonVersion: number;
+        }>;
+      };
+      expect(await lookup(0)).toMatchObject({ reasonVersion: 0 });
+      expect(await lookup(1)).toMatchObject({ reasonVersion: 0 });
+      const inputs = [a, b].map((actor) => ({
+        kind: "youtube",
+        requestId: randomUUID(),
+        url,
+        youtubeDetails: {
+          kind: "general",
+          reason: actor.name + " why",
+          expectedReasonVersion: 0,
+        },
+      }));
+      const replies = await Promise.all(
+        inputs.map((body, i) => submit(i, body)),
+      );
+      expect(replies.map((r) => r.status()).sort()).toEqual([201, 409]);
+      const winner = replies.findIndex((r) => r.status() === 201);
+      expect(await replies[1 - winner]!.text()).toContain([a, b][winner]!.name);
+      const current = await lookup(0);
+      expect(current.reasonVersion).toBe(1);
+      const moments = [a, b].map((actor) => ({
+        kind: "youtube",
+        requestId: randomUUID(),
+        url,
+        youtubeDetails: {
+          kind: "moment",
+          timecodeMs: 1234,
+          note: actor.name + " moment",
+        },
+      }));
+      const momentReplies = await Promise.all(
+        moments.map((body, i) => submit(i, body)),
+      );
+      for (const r of momentReplies) expect(r.status()).toBe(201);
+      expect((await submit(0, moments[0])).status()).toBe(201);
+      expect(
+        (
+          await submit(0, {
+            ...moments[0],
+            youtubeDetails: {
+              ...moments[0]!.youtubeDetails,
+              note: "different",
+            },
+          })
+        ).status(),
+      ).toBe(409);
+      const details = accepted<{
+        reason: { text: string };
+        moments: unknown[];
+      }>(
+        await browserWrite(
+          b,
+          p.root + "/sources/" + current.sourceId + "/youtube-details",
+        ),
+        200,
+      );
+      expect(details.reason.text).toBe([a, b][winner]!.name + " why");
+      expect(details.moments).toHaveLength(2);
+      expect(details.moments).toEqual(
+        expect.arrayContaining(
+          [a, b].map((actor) =>
+            expect.objectContaining({
+              timecodeMs: 1234,
+              note: actor.name + " moment",
+              authorId: actor.id,
+            }),
+          ),
+        ),
+      );
+    } finally {
+      await Promise.all(clients.map((client) => client.dispose()));
+      await p.close();
+    }
+  });
+  test("three actor seeded 600-second logging ledger reconciles fresh API and SQL", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(780_000);
+    const p = await sharedProject(browser, 3);
+    const seed = 274;
+    const events: LedgerEvent[] = [];
+    let started = 0;
+    try {
+      const [a, b, c] = p.actors as [Actor, Actor, Actor];
+      const sources = await Promise.all(
+        ["web_page", "offline", "image", "audio", "local_video"].map((kind) =>
+          kind === "audio"
+            ? createAudio274(a, p.root, "Baseline audio")
+            : createSource274(a, p.root, kind, "Baseline " + kind),
+        ),
+      );
+      const discussionPath =
+        p.root + "/sources/" + sources[0]!.id + "/discussion";
+      const canonicalURL = "https://fixture.example.test/soak-reuse";
+      const reuseSource = accepted<SharedSource>(
+        await browserWrite(a, p.root + "/sources", "POST", {
+          kind: "web_page",
+          idempotencyKey: randomUUID(),
+          bibliography: {
+            title: confirmed274("Canonical baseline"),
+            url: confirmed274(canonicalURL),
+          },
+        }),
+        201,
+      );
+      const kinds = ["quote", "still", "audio", "clip"];
+      const baselines = await Promise.all(
+        kinds.map(async (kind, i) =>
+          accepted<SharedItem>(
+            await browserWrite(
+              a,
+              p.root + "/items",
+              "POST",
+              itemIntent(
+                kind,
+                sources[i + 1]!.id,
+                "baseline " + kind,
+                randomUUID(),
+              ),
+            ),
+            201,
+          ),
+        ),
+      );
+      const baseline = [
+        ...sources.map(sourceRecord),
+        sourceRecord(reuseSource),
+        ...baselines.map(itemRecord),
+      ];
+      const random = seededRandom(seed);
+      const add = async (actor: Actor, index: number, kindIndex: number) => {
+        const intent = actor.name + "-" + index;
+        const at = Date.now();
+        if (kindIndex === 4) {
+          const r = accepted<SharedSource>(
+            await browserWrite(actor, p.root + "/sources", "POST", {
+              kind: "offline",
+              idempotencyKey: intent,
+              bibliography: { title: confirmed274(intent) },
+            }),
+            201,
+          );
+          expect(r.bibliography.title?.value).toBe(intent);
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "created",
+            status: 201,
+            record: sourceRecord(r),
+            request: {
+              kind: "offline",
+              idempotencyKey: intent,
+              bibliography: { title: confirmed274(intent) },
+            },
+          });
+        } else if (kindIndex === 5) {
+          const id = randomUUID();
+          expect(
+            accepted(
+              await browserWrite(actor, discussionPath, "POST", {
+                id,
+                body: intent,
+              }),
+              201,
+            ),
+          ).toEqual({ id });
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "created",
+            status: 201,
+            record: commentRecord({ id, authorName: actor.name, body: intent }),
+            request: { id, body: intent },
+          });
+        } else {
+          const body = itemIntent(
+            kinds[kindIndex]!,
+            sources[kindIndex + 1]!.id,
+            intent,
+            intent,
+          );
+          const writes = await Promise.all(
+            Array.from({ length: index % 7 === 0 ? 2 : 1 }, () =>
+              browserWrite(actor, p.root + "/items", "POST", body),
+            ),
+          );
+          const r = accepted<SharedItem>(writes[0]!, 201);
+          expect(r).toMatchObject({
+            notes: intent,
+            createdBy: actor.id,
+            content: body.content,
+            topics: expect.arrayContaining(body.topics),
+          });
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "created",
+            status: 201,
+            record: itemRecord(r),
+            request: body,
+          });
+          if (index % 7 === 0) {
+            const replay = accepted<SharedItem>(writes[1]!, 201);
+            expect(replay).toEqual(r);
+            events.push({
+              actor: actor.name,
+              intent,
+              at: Date.now(),
+              outcome: "replayed",
+              status: 201,
+              record: itemRecord(replay),
+              request: body,
+            });
+            const refused = await browserWrite(
+              actor,
+              p.root + "/items",
+              "POST",
+              { ...body, notes: "different" },
+            );
+            expect(refused.status).toBe(409);
+            events.push({
+              actor: actor.name,
+              intent: intent + " changed",
+              at: Date.now(),
+              outcome: "refused",
+              status: 409,
+              reason: JSON.stringify(refused.body),
+              request: { ...body, notes: "different" },
+            });
+          }
+        }
+      };
+      const edit = async (actor: Actor, index: number, target: SharedItem) => {
+        const intent = actor.name + "-edit-" + index;
+        const at = Date.now();
+        const response = await browserWrite(
+          actor,
+          p.root + "/items/" + target.id,
+          "PATCH",
+          {
+            expectedVersion: target.version,
+            notes: intent,
+            topics: ["edited", intent],
+          },
+        );
+        if (response.status === 409) {
+          expect(JSON.stringify(response.body)).toMatch(/changed|reload/i);
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "refused",
+            status: 409,
+            expectedVersion: target.version,
+            request: {
+              id: target.id,
+              notes: intent,
+              topics: ["edited", intent],
+            },
+            reason: JSON.stringify(response.body),
+          });
+        } else {
+          const record = accepted<SharedItem>(response, 200);
+          expect(record).toMatchObject({
+            id: target.id,
+            notes: intent,
+            topics: expect.arrayContaining(["edited", intent]),
+            version: target.version + 1,
+          });
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "updated",
+            status: 200,
+            expectedVersion: target.version,
+            request: {
+              id: target.id,
+              notes: intent,
+              topics: ["edited", intent],
+            },
+            record: itemRecord(record),
+          });
+        }
+      };
+      started = Date.now();
+      let round = 0;
+      // At least one of every add kind is guaranteed, then seeded mixed adds and
+      // edits. Every fifth round deliberately pins all actors to the same version.
+      while (Date.now() - started < 600_000) {
+        if (round >= 2 && round % 11 === 0) {
+          await Promise.all(
+            [a, b, c].map(async (actor) => {
+              const intent = actor.name + "-reuse-" + round;
+              const request = {
+                kind: "web_page",
+                idempotencyKey: intent,
+                bibliography: {
+                  title: confirmed274(intent),
+                  url: confirmed274(canonicalURL),
+                },
+              };
+              const record = accepted<SharedSource>(
+                await browserWrite(actor, p.root + "/sources", "POST", request),
+                200,
+              );
+              expect(record.id).toBe(reuseSource.id);
+              expect(record.bibliography.title?.value).toBe(
+                "Canonical baseline",
+              );
+              events.push({
+                actor: actor.name,
+                intent,
+                at: Date.now(),
+                outcome: "reused",
+                status: 200,
+                request,
+                record: sourceRecord(record),
+              });
+            }),
+          );
+        } else if (round >= 2 && round % 13 === 0) {
+          const target = accepted<SharedSource>(
+            await browserWrite(a, p.root + "/sources/" + sources[1]!.id),
+            200,
+          );
+          const results = await Promise.all(
+            [a, b, c].map(async (actor) => {
+              const intent = actor.name + "-citation-" + round;
+              const request = {
+                expectedVersion: target.version,
+                bibliography: { title: confirmed274(intent) },
+              };
+              const reply = await browserWrite(
+                actor,
+                p.root + "/sources/" + target.id,
+                "PATCH",
+                request,
+              );
+              if (reply.status === 409) {
+                expect(JSON.stringify(reply.body)).toMatch(/changed|reload/i);
+                events.push({
+                  actor: actor.name,
+                  intent,
+                  at: Date.now(),
+                  outcome: "refused",
+                  status: 409,
+                  expectedVersion: target.version,
+                  request,
+                  reason: JSON.stringify(reply.body),
+                });
+              } else {
+                const record = accepted<SharedSource>(reply, 200);
+                expect(record.bibliography.title?.value).toBe(intent);
+                events.push({
+                  actor: actor.name,
+                  intent,
+                  at: Date.now(),
+                  outcome: "updated",
+                  status: 200,
+                  expectedVersion: target.version,
+                  request,
+                  record: sourceRecord(record),
+                });
+              }
+              return reply.status;
+            }),
+          );
+          expect(results.sort()).toEqual([200, 409, 409]);
+        } else if (round >= 2 && round % 5 === 0) {
+          const target = accepted<SharedItem>(
+            await browserWrite(
+              a,
+              p.root + "/items/" + baselines[Math.floor(random() * 4)]!.id,
+            ),
+            200,
+          );
+          const before = events.length;
+          await Promise.all(
+            [a, b, c].map((actor) => edit(actor, round, target)),
+          );
+          expect(
+            events
+              .slice(before)
+              .map((event) => event.outcome)
+              .sort(),
+          ).toEqual(["refused", "refused", "updated"]);
+        } else {
+          await Promise.all(
+            [a, b, c].map((actor, i) =>
+              add(
+                actor,
+                round,
+                round < 2 ? round * 3 + i : Math.floor(random() * 6),
+              ),
+            ),
+          );
+        }
+        round++;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      const duration = Date.now() - started;
+      expect(duration).toBeGreaterThanOrEqual(600_000);
+      const actual = [
+        ...(await paged<SharedSource>(c, p.root + "/sources")).map(
+          sourceRecord,
+        ),
+        ...(await paged<SharedItem>(c, p.root + "/items")).map(itemRecord),
+        ...(await discussion(c, discussionPath)).map(commentRecord),
+      ];
+      const reconciled = reconcileLedger(baseline, events, actual);
+      // Independent SQL enumeration: actual native rows, including legacy clips.
+      const db = createPostgresDatabase(process.env.VERA48_TEST_PG_URL!);
+      try {
+        const { rows } = await db.query<{ kind: string; id: string }>(
+          `SELECT 'source' AS kind,id::text FROM library_sources WHERE project_id=$1
+          UNION ALL SELECT 'item',id::text FROM library_items WHERE project_id=$1
+          UNION ALL SELECT 'item',id::text FROM clip_candidates WHERE project_id=$1
+          UNION ALL SELECT 'comment',id::text FROM source_discussion_comments WHERE project_id=$1`,
+          [p.id],
+        );
+        expect(rows.map((r) => r.kind + ":" + r.id).sort()).toEqual(
+          actual.map((r) => r.kind + ":" + r.id).sort(),
+        );
+      } finally {
+        await db.close();
+      }
+      await info.attach("reconciliation", {
+        body: JSON.stringify({ seed, duration, round, ...reconciled }),
+        contentType: "application/json",
+      });
+    } finally {
+      await info.attach("concurrency-ledger", {
+        body: JSON.stringify(
+          { seed, started, ended: Date.now(), events },
+          null,
+          2,
+        ),
+        contentType: "application/json",
+      });
+      await p.close();
+    }
+  });
 });
