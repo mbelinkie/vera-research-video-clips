@@ -828,6 +828,7 @@ for (const viewport of [
                   throw new Error(
                     "This file does not match the registered original.",
                   );
+                if (relinks === 2) return { ...source, id: userId };
                 linked = true;
               } else {
                 registrations++;
@@ -904,6 +905,10 @@ for (const viewport of [
       return panel;
     };
     const panel = await openFile();
+    await test.info().attach("desktop-file-add", {
+      body: await dialog.screenshot(),
+      contentType: "image/png",
+    });
     expect(await picks()).toEqual([]);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     expect(await picks()).toEqual([]);
@@ -944,6 +949,16 @@ for (const viewport of [
     await expect(page.getByText("Relink required on this Mac")).toBeVisible();
     await page.getByRole("button", { name: "Relink", exact: true }).click();
     await expect(
+      page.getByRole("alert").filter({
+        hasText: "Source does not belong to the selected project or workspace",
+      }),
+    ).toBeVisible();
+    await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+    await expect(
+      page.getByLabel("Shared video preview", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Relink", exact: true }).click();
+    await expect(
       page.getByText("Original available on this Mac"),
     ).toBeVisible();
     const player = page.getByLabel("Original video", { exact: true });
@@ -959,6 +974,7 @@ for (const viewport of [
       { projectId },
       { projectId },
       { projectId },
+      { projectId, sourceId: localVideoId },
       { projectId, sourceId: localVideoId },
       { projectId, sourceId: localVideoId },
     ]);
