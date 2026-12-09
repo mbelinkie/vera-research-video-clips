@@ -454,6 +454,196 @@ describe("Clip Library export storage preflight", () => {
   });
 });
 
+describe("local original classification on candidate lookup failure", () => {
+  const expectedError = {
+    statusCode: 409,
+    code: "local_original_relink_required",
+    message:
+      "The original video file for this clip can't be found on this Mac. Relink it, then export again.",
+  };
+
+  function fixture() {
+    const projectId = randomUUID();
+    const candidate = clip(projectId, "source-a", 1);
+    candidate.id = "00000000-0000-4000-8000-000000000002";
+    const authorization = "Bearer test";
+    const lookup = { projectId, clipId: candidate.id, authorization };
+    const input = {
+      projectId,
+      authorization,
+      request: {
+        clipIds: [candidate.id],
+        settingsSelection: {
+          base: "application_default" as const,
+          overrides: {},
+        },
+      },
+    };
+    const error = Object.assign(new Error("candidate not found"), {
+      statusCode: 404,
+    });
+    const getClip = vi.fn(
+      async (_lookup: typeof lookup): Promise<ClipCandidate> => {
+        throw error;
+      },
+    );
+    const checkLocalClipOriginal = vi.fn(
+      async (
+        _lookup: typeof lookup,
+      ): Promise<"not_local" | "available" | "relink_required"> =>
+        "relink_required",
+    );
+    const deps = {
+      getClip,
+      previewSettings: vi.fn(async () => preview("foreign")),
+      estimateSourceBytes: vi.fn(async () => undefined),
+      capacity: {
+        availableBytes: vi.fn(async () => Number.MAX_SAFE_INTEGER),
+        activeCheckpointReserveBytes: vi.fn(async () => 0),
+      },
+      createIndividual: vi.fn(async () => {
+        throw new Error("unexpected individual creation");
+      }),
+      createBatch: vi.fn(async () => {
+        throw new Error("unexpected batch creation");
+      }),
+      createReexport: vi.fn(async () => {
+        throw new Error("unexpected reexport creation");
+      }),
+    };
+    const service = new ClipLibraryExportOperationService({
+      ...deps,
+      checkLocalClipOriginal,
+    });
+    function expectNoLaterWork() {
+      expect(deps.previewSettings).not.toHaveBeenCalled();
+      expect(deps.estimateSourceBytes).not.toHaveBeenCalled();
+      expect(deps.capacity.availableBytes).not.toHaveBeenCalled();
+      expect(deps.capacity.activeCheckpointReserveBytes).not.toHaveBeenCalled();
+      expect(deps.createIndividual).not.toHaveBeenCalled();
+      expect(deps.createBatch).not.toHaveBeenCalled();
+      expect(deps.createReexport).not.toHaveBeenCalled();
+    }
+    return {
+      candidate,
+      input,
+      lookup,
+      error,
+      getClip,
+      checkLocalClipOriginal,
+      deps,
+      service,
+      expectNoLaterWork,
+    };
+  }
+
+  it("reports the fixed relink error for a missing original", async () => {
+    const f = fixture();
+    const result = f.service.prepare(f.input);
+    await expect(result).rejects.toBeInstanceOf(
+      ClipLibraryExportOperationError,
+    );
+    await expect(result).rejects.toMatchObject(expectedError);
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    f.expectNoLaterWork();
+  });
+
+  it.each(["not_local", "available"] as const)(
+    "preserves the original 404 identity when the classifier returns %s",
+    async (classification) => {
+      const f = fixture();
+      f.checkLocalClipOriginal.mockResolvedValue(classification);
+      await expect(f.service.prepare(f.input)).rejects.toBe(f.error);
+      expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(
+        f.lookup,
+      );
+      f.expectNoLaterWork();
+    },
+  );
+
+  it.each([401, 403, 503, "404", undefined])(
+    "does not classify candidate failures with status %s",
+    async (statusCode) => {
+      const f = fixture();
+      const failure = Object.assign(new Error("candidate not found"), {
+        statusCode,
+      });
+      f.getClip.mockRejectedValue(failure);
+      await expect(f.service.prepare(f.input)).rejects.toBe(failure);
+      expect(f.checkLocalClipOriginal).not.toHaveBeenCalled();
+      f.expectNoLaterWork();
+    },
+  );
+
+  it("preserves the original 404 without a configured classifier", async () => {
+    const f = fixture();
+    const service = new ClipLibraryExportOperationService(f.deps);
+    await expect(service.prepare(f.input)).rejects.toBe(f.error);
+    f.expectNoLaterWork();
+  });
+
+  it("propagates classifier failure without converting it to relink", async () => {
+    const f = fixture();
+    const failure = Object.assign(new Error("classifier denied"), {
+      statusCode: 403,
+    });
+    f.checkLocalClipOriginal.mockRejectedValue(failure);
+    await expect(f.service.prepare(f.input)).rejects.toBe(failure);
+    f.expectNoLaterWork();
+  });
+
+  it("never classifies a valid candidate", async () => {
+    const f = fixture();
+    f.getClip.mockResolvedValue(f.candidate);
+    const result = await f.service.prepare(f.input);
+    expect(result.items).toHaveLength(1);
+    expect(f.checkLocalClipOriginal).not.toHaveBeenCalled();
+    expect(f.deps.previewSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks every selected candidate before any later preflight work", async () => {
+    const f = fixture();
+    const valid = clip(f.input.projectId, "source-b", 2);
+    valid.id = "00000000-0000-4000-8000-000000000001";
+    f.getClip.mockImplementation(async ({ clipId }) => {
+      if (clipId === valid.id) return valid;
+      throw f.error;
+    });
+    await expect(
+      f.service.prepare({
+        ...f.input,
+        request: { ...f.input.request, clipIds: [f.candidate.id, valid.id] },
+      }),
+    ).rejects.toMatchObject(expectedError);
+    expect(f.getClip.mock.calls).toEqual([
+      [{ ...f.lookup, clipId: valid.id }],
+      [f.lookup],
+    ]);
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    f.expectNoLaterWork();
+  });
+
+  it("refuses submission when a previously valid candidate now needs relink", async () => {
+    const f = fixture();
+    f.getClip.mockResolvedValueOnce(f.candidate);
+    const preflight = await f.service.prepare(f.input);
+    vi.clearAllMocks();
+    await expect(
+      f.service.submit({
+        ...f.input,
+        request: {
+          ...f.input.request,
+          expectedPreflightFingerprint: preflight.preflightFingerprint,
+          confirmUnknownSourceSizes: true,
+          sourceRights: rightsFor([f.candidate]),
+        },
+      }),
+    ).rejects.toMatchObject(expectedError);
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    f.expectNoLaterWork();
+  });
+});
+
 function rightsFor(clips: readonly ClipCandidate[]) {
   return clips.map((candidate) => ({
     clipId: candidate.id,
