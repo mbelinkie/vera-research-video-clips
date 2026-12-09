@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { keepStillAssets } from "../../packages/catalog/src/library-still-assets.ts";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import {
@@ -8,7 +13,11 @@ import {
   originalExtension,
   projectExportCsv,
 } from "../../scripts/pilot-host/project-export-csv.ts";
-import { readProjectLibrary } from "../../scripts/pilot-host/project-export.ts";
+import {
+  copyProjectPictures,
+  exportParent,
+  readProjectLibrary,
+} from "../../scripts/pilot-host/project-export.ts";
 
 const uuid = (n: number) =>
   `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -492,5 +501,151 @@ describe("canonical project snapshot reader", () => {
         projectId,
       ),
     ).rejects.toThrow("source/project mismatch");
+  });
+});
+
+describe("portable picture inventory", () => {
+  it("distinguishes an absent still manifest from a declared but broken one", async () => {
+    const snapshot = await readProjectLibrary(
+      fakeSnapshot([source(10)], items).db,
+      projectId,
+    );
+    const store = new MemoryTranscriptObjectStore();
+    const db = (declared: string[]): Pick<SqlDatabase, "query"> => ({
+      async query<Row extends Record<string, unknown>>(
+        sql: string,
+        params?: unknown[],
+      ) {
+        expect(params?.[0]).toBe(projectId);
+        const rows = sql.startsWith("SELECT DISTINCT item_id")
+          ? declared.map((item_id) => ({ item_id }))
+          : [];
+        return { rows: rows as unknown as Row[] };
+      },
+    });
+    const write = vi.fn(async () => {});
+    const empty = await copyProjectPictures(db([]), store, snapshot, write);
+    expect(empty.stillStatus.get(items[2]!.id)).toBe("no-kept-copy");
+    expect(empty.pictures).toEqual([]);
+    await expect(
+      copyProjectPictures(db([items[2]!.id]), store, snapshot, write),
+    ).rejects.toThrow("no kept copy");
+    await expect(
+      copyProjectPictures(db([items[0]!.id]), store, snapshot, write),
+    ).rejects.toThrow("Invalid kept still owner");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("copies only the pinned original bytes and refuses a corrupt kept object", async () => {
+    const snapshot = await readProjectLibrary(
+      fakeSnapshot([source(10)], items).db,
+      projectId,
+    );
+    const store = new MemoryTranscriptObjectStore();
+    const image = (bytes: number[]) => ({
+      bytes: Uint8Array.from(bytes),
+      mimeType: "image/png" as const,
+      width: 1,
+      height: 1,
+    });
+    const original = image([1, 2, 3]);
+    const references = await keepStillAssets(store, projectId, items[2]!.id, {
+      original,
+      display: image([4, 5]),
+      thumbnail: image([6]),
+    });
+    const originalRef = references.find((ref) => ref.role === "original")!;
+    const provenance = { kind: "file", inputSha256: originalRef.asset.sha256 };
+    const db: Pick<SqlDatabase, "query"> = {
+      async query<Row extends Record<string, unknown>>(
+        sql: string,
+        params?: unknown[],
+      ) {
+        expect(params?.[0]).toBe(projectId);
+        const rows = sql.startsWith("SELECT DISTINCT item_id")
+          ? [{ item_id: items[2]!.id }]
+          : sql.includes("FROM library_still_assets a")
+            ? references.map((ref) => ({
+                role: ref.role,
+                key: ref.key,
+                ...ref.asset,
+                provenance: ref.role === "original" ? provenance : null,
+              }))
+            : [];
+        return { rows: rows as unknown as Row[] };
+      },
+    };
+    const write = vi.fn(async (_path: string, _bytes: Uint8Array) => {});
+    const get = vi.spyOn(store, "get");
+    const result = await copyProjectPictures(db, store, snapshot, write);
+    expect(result.stillStatus.get(items[2]!.id)).toBe("kept");
+    expect(result.pictures).toEqual([
+      expect.objectContaining({
+        ownerKind: "still",
+        ownerId: items[2]!.id,
+        sourceId: uuid(10),
+        itemId: items[2]!.id,
+        sha256: originalRef.asset.sha256,
+        provenance: JSON.stringify(provenance),
+        byteCount: 3,
+      }),
+    ]);
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      `pictures/still-${items[2]!.id}-original.png`,
+      original.bytes,
+    );
+    expect(get).toHaveBeenCalledExactlyOnceWith(
+      originalRef.key,
+      originalRef.asset.versionId,
+    );
+    get.mockResolvedValueOnce({
+      ...originalRef.asset,
+      key: originalRef.key,
+      contentType: "image/png",
+      bytes: Uint8Array.from([3, 2, 1]),
+    });
+    await expect(
+      copyProjectPictures(db, store, snapshot, write),
+    ).rejects.toThrow("could not be verified");
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects unsafe parent paths, including symlink aliases and nonexistent protected descendants", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-export-parent-"));
+    try {
+      const home = join(root, "home");
+      const objects = join(root, "objects");
+      const destination = join(root, "backup");
+      await mkdir(home);
+      await mkdir(objects);
+      await mkdir(destination);
+      const alias = join(root, "alias");
+      await symlink(home, alias);
+      const settings = {
+        pgUrl: "unused",
+        home,
+        objectRoot: objects,
+        destination,
+      };
+      for (const path of [home, objects, destination, alias])
+        await expect(exportParent(settings, path)).rejects.toThrow(
+          "outside pilot data",
+        );
+      await expect(exportParent(settings, "relative")).rejects.toThrow(
+        "absolute",
+      );
+      await expect(
+        exportParent(settings, join(root, "missing")),
+      ).rejects.toThrow();
+      expect((await exportParent(settings, root)).parent).toBe(
+        await realpath(root),
+      );
+      const future = { ...settings, destination: join(alias, "future") };
+      expect((await exportParent(future, root)).protectedPaths).toContain(
+        join(await realpath(home), "future"),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
