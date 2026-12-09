@@ -63,6 +63,9 @@ import {
   DesktopApiRequestSchema,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopStatusSchema,
+  ThisComputerStatusSchema,
+  ClearWorkingFilesRequestSchema,
+  ClearWorkingFilesResponseSchema,
   ComponentHealthSchema,
   ReadinessReportSchema,
   RecommendedSetupPlanSchema,
@@ -4608,3 +4611,81 @@ function successResultContractFixture() {
     ],
   };
 }
+
+describe("this-computer status and clear contracts", () => {
+  const status = {
+    schemaVersion: 1,
+    folders: [
+      {
+        target: "cache_root",
+        state: "low",
+        freeBytes: 0,
+        displayName: "Cache",
+      },
+      { target: "output_root", state: "not_set", freeBytes: null },
+    ],
+    workingFiles: {
+      bytes: 0,
+      bytesIsLowerBound: false,
+      willBeRemade: ["offline_transcript_copies"],
+    },
+    skippedSteps: ["output_root"],
+    hasSkippedSteps: true,
+  };
+  it("accepts zero capacity and explicit unknown capacity, plus strict confirmation", () => {
+    expect(ThisComputerStatusSchema.parse(status)).toEqual(status);
+    expect(ClearWorkingFilesRequestSchema.parse({ confirm: true })).toEqual({
+      confirm: true,
+    });
+    expect(
+      ClearWorkingFilesResponseSchema.safeParse({
+        clearedAt: "2026-08-23T12:00:00.000Z",
+        status,
+      }).success,
+    ).toBe(true);
+    for (const body of [
+      {},
+      { confirm: false },
+      { confirm: true, path: "/tmp/elsewhere" },
+    ])
+      expect(ClearWorkingFilesRequestSchema.safeParse(body).success).toBe(
+        false,
+      );
+  });
+  it("rejects invalid or path-bearing status, duplicate targets and inconsistent skipped steps", () => {
+    const [cache, output] = status.folders;
+    for (const candidate of [
+      { ...status, path: "/secret" },
+      { ...status, folders: [cache, cache] },
+      { ...status, folders: [cache] },
+      { ...status, folders: [{ ...cache, path: "/secret" }, output] },
+      {
+        ...status,
+        folders: [{ ...cache, displayName: "/secret/cache" }, output],
+      },
+      { ...status, folders: [{ ...cache, freeBytes: null }, output] },
+      { ...status, folders: [cache, { ...output, freeBytes: 0 }] },
+      { ...status, folders: [{ ...cache, freeBytes: -1 }, output] },
+      {
+        ...status,
+        workingFiles: {
+          ...status.workingFiles,
+          bytes: Number.MAX_SAFE_INTEGER + 1,
+        },
+      },
+      { ...status, workingFiles: { ...status.workingFiles, willBeRemade: [] } },
+      { ...status, workingFiles: { ...status.workingFiles, path: "/secret" } },
+      { ...status, skippedSteps: ["output_root", "output_root"] },
+      { ...status, skippedSteps: ["unrecognized"] },
+      { ...status, hasSkippedSteps: false },
+    ])
+      expect(ThisComputerStatusSchema.safeParse(candidate).success).toBe(false);
+    expect(
+      ClearWorkingFilesResponseSchema.safeParse({
+        clearedAt: "2026-08-23T12:00:00.000Z",
+        status,
+        path: "/secret",
+      }).success,
+    ).toBe(false);
+  });
+});

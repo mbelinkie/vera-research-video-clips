@@ -420,6 +420,75 @@ export const ComponentKindSchema = z.enum([
   "whisper_cli",
   "whisper_model",
 ]);
+const ComputerByteCountSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER);
+export const ThisComputerFolderStatusSchema = z
+  .strictObject({
+    target: z.enum(["cache_root", "output_root"]),
+    displayName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(160)
+      .regex(/^[^/\\]+$/)
+      .optional(),
+    state: z.enum(["ready", "low", "unavailable", "not_set"]),
+    freeBytes: ComputerByteCountSchema.nullable(),
+  })
+  .refine(
+    (folder) =>
+      (folder.state === "ready" || folder.state === "low") ===
+      (folder.freeBytes !== null),
+  );
+export const ThisComputerStatusSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    folders: z.array(ThisComputerFolderStatusSchema).length(2),
+    workingFiles: z.strictObject({
+      bytes: ComputerByteCountSchema,
+      bytesIsLowerBound: z.boolean(),
+      willBeRemade: z.tuple([z.literal("offline_transcript_copies")]),
+    }),
+    skippedSteps: z.array(ComponentKindSchema).max(21),
+    hasSkippedSteps: z.boolean(),
+  })
+  .superRefine((status, ctx) => {
+    if (new Set(status.folders.map((folder) => folder.target)).size !== 2)
+      ctx.addIssue({
+        code: "custom",
+        path: ["folders"],
+        message: "Each folder target must appear once.",
+      });
+    if (
+      new Set(status.skippedSteps).size !== status.skippedSteps.length ||
+      status.hasSkippedSteps !== status.skippedSteps.length > 0
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["skippedSteps"],
+        message: "Inconsistent skipped steps.",
+      });
+  });
+export const ClearWorkingFilesRequestSchema = z.strictObject({
+  confirm: z.literal(true),
+});
+export const ClearWorkingFilesResponseSchema = z.strictObject({
+  clearedAt: UtcTimestampSchema,
+  status: ThisComputerStatusSchema,
+});
+export type ThisComputerFolderStatus = z.infer<
+  typeof ThisComputerFolderStatusSchema
+>;
+export type ThisComputerStatus = z.infer<typeof ThisComputerStatusSchema>;
+export type ClearWorkingFilesRequest = z.infer<
+  typeof ClearWorkingFilesRequestSchema
+>;
+export type ClearWorkingFilesResponse = z.infer<
+  typeof ClearWorkingFilesResponseSchema
+>;
 export const ComponentHealthStateSchema = z.enum([
   "ready",
   "blocked",
