@@ -104,7 +104,13 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
           params?: readonly unknown[],
         ) => {
           const result = await firstCloud.query<Row>(sql, params);
-          if (sql.startsWith("SELECT 1 FROM users WHERE id =")) {
+          // addMember checks the acting account before opening its transaction.
+          // Pause at the target lookup, which follows the project FOR UPDATE,
+          // rather than at that earlier, unrelated account query.
+          if (
+            sql === "SELECT id FROM users WHERE id = $1" &&
+            params?.[0] === target.userId
+          ) {
             reached();
             await held;
           }
