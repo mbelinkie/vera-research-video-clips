@@ -3919,7 +3919,8 @@ h1 {
 
 /* The Library toolbar (r14 rows 1-2, RS-DF-19b) is the design's markup: the
    old frame's control styles must not reach it, and the design runtime keeps
-   the browser's content-box sizing. The body below keeps the app's styles. */
+   the browser's default sizing (content-box, but border-box for controls).
+   The body below keeps the app's styles. */
 .research-library-view {
   position: relative;
   background: #0f1116;
@@ -3933,7 +3934,10 @@ h1 {
   all: revert;
 }
 .research-library-view > :first-child > :nth-child(-n + 2),
-.research-library-view > :first-child > :nth-child(-n + 2) * {
+.research-library-view
+  > :first-child
+  > :nth-child(-n + 2)
+  :not(button, select, input) {
   box-sizing: content-box;
 }
 .research-library-more {
