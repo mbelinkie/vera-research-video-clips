@@ -4555,6 +4555,7 @@ describe("cloud API", () => {
     };
     const owner = await user("owner");
     const administrator = await user("administrator");
+    const editor = await user("editor");
     const researcher = await user("researcher");
     const viewer = await user("viewer");
     const outsider = await user("outsider");
@@ -4566,6 +4567,7 @@ describe("cloud API", () => {
     });
     for (const [member, role] of [
       [administrator, "administrator"],
+      [editor, "editor"],
       [researcher, "researcher"],
       [viewer, "viewer"],
     ] as const) {
@@ -4586,6 +4588,9 @@ describe("cloud API", () => {
     expect((await read()).json()).toEqual(initial);
     expect((await read(viewer.headers)).json()).toEqual(initial);
     expect((await read(outsider.headers)).statusCode).toBe(403);
+    expect((await app.inject({ method: "GET", url: settings })).statusCode).toBe(401);
+    expect((await app.inject({ method: "PATCH", url: settings, payload: off })).statusCode).toBe(401);
+    expect((await patch(off, editor.headers)).statusCode).toBe(403);
     expect((await patch(off, researcher.headers)).statusCode).toBe(403);
     expect((await patch(off, viewer.headers)).statusCode).toBe(403);
     expect((await patch(off, outsider.headers)).statusCode).toBe(403);
