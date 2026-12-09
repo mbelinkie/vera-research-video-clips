@@ -479,6 +479,25 @@
           "expression": "video"
         }
       ]
+    },
+    {
+      "id": "offline-source-quotes",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ other.hasLogged }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedOfflineSourceQuotes",
+      "code": [
+        {
+          "name": "whoStyle",
+          "start": "whoStyle: \"font:\" + (it.who",
+          "expression": "it"
+        },
+        {
+          "name": "rowStyle",
+          "start": "style: \"display:grid;gap:6px;padding:12px 14px;border:1px solid \"",
+          "expression": "s, it"
+        }
+      ]
     }
   ]
 }

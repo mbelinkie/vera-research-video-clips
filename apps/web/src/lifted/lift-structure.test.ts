@@ -25,6 +25,7 @@ import { LiftedAddSource } from "./add-source.generated.tsx";
 import { LiftedCaptureFrame } from "./capture-frame.generated.tsx";
 import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
+import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
   "research-app": LiftedResearchApp as unknown as ComponentType<
@@ -123,4 +124,27 @@ test("capture-frame-tools matches only the conditional tools subtree", async () 
       } as never),
     ),
   ).toBe("");
+});
+
+test("offline quote list matches the complete conditional design subtree", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "offline-source-quotes",
+  );
+  if (!region) throw new Error("no offline-source-quotes region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const props = sampleValues(liftRegion(html, region).shape);
+  const expected = designStructure(html, region);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedOfflineSourceQuotes, props as never),
+  );
+  expect(expected.length).toBeGreaterThan(20);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain('data-f="other-logged"');
+  expect(markup).toContain('tabindex="-1"');
 });

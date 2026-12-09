@@ -1354,6 +1354,166 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.source.offline.status",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 div:has(> [data-f=\"other-pill\"])",
+          "1024x768": "#F1024 div:has(> [data-f=\"other-pill\"])"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "research.source.offline.quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"other-logged\"]",
+          "1024x768": "#F1024 [data-f=\"other-logged\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
     }
   ]
 }
