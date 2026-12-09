@@ -4,6 +4,9 @@ import type { NormalizedTranscript } from "@research-video/contracts";
 
 import {
   caretAfter,
+  shiftSelection,
+  selectionFromCaptureWords,
+  captureHighlight,
   initialTranscript,
   norm,
   searchMatches,
@@ -81,6 +84,7 @@ function values(
     playing?: boolean;
     q?: string;
     userId?: string;
+    marks?: import("./capture-frame-values.ts").CaptureMarks;
   } = {},
 ) {
   const jump = vi.fn();
@@ -101,6 +105,7 @@ function values(
       userId: overrides.userId,
       ph: overrides.ph ?? 0,
       playing: overrides.playing ?? false,
+      marks: overrides.marks,
     },
     { ...initialTranscript, q: overrides.q ?? "" },
     {
@@ -182,6 +187,23 @@ describe("active word and seek target", () => {
     expect(caretAfter("Enter", 3, 8)).toBeUndefined();
   });
 
+  it("selects the caret's word on the first Shift+arrow, then extends", () => {
+    // The design's textKey: without an anchor the caret stays and is selected.
+    expect(shiftSelection("ArrowRight", 0, undefined, 8)).toEqual({
+      anchor: 0,
+      caret: 0,
+    });
+    expect(shiftSelection("ArrowRight", 0, 0, 8)).toEqual({
+      anchor: 0,
+      caret: 1,
+    });
+    expect(shiftSelection("ArrowLeft", 3, 5, 8)).toEqual({
+      anchor: 5,
+      caret: 2,
+    });
+    expect(shiftSelection("Enter", 3, undefined, 8)).toBeUndefined();
+  });
+
   it("lists the words a clip covers", () => {
     const text = transcriptText(wordTimed());
     expect(wordsIn(text.W, 14, 14.55)).toEqual([0, 1]);
@@ -250,5 +272,93 @@ describe("lifted values", () => {
     expect(jump).toHaveBeenCalledWith([2, 2], { mi: 0 }, "Match 1 of 1");
     expect(values({ q: "zebra" }).props.matchLabel).toBe("None");
     expect(values({ q: "zebra" }).props.noMatches).toBe(true);
+  });
+});
+
+function canonicalFixture(
+  original: NormalizedTranscript,
+): NormalizedTranscript {
+  const id = (n: number) =>
+    `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const trackId = id(1);
+  const segments = original.segments.map((seg, i) => ({
+    ...seg,
+    id: id(i + 2),
+    trackId,
+  }));
+  return {
+    ...original,
+    track: { ...original.track, id: trackId, source: "fixture" },
+    segments,
+    tokens: original.tokens.map((token, i) => ({
+      ...token,
+      id: id(i + 100),
+      segmentId:
+        segments[
+          original.segments.findIndex((seg) => seg.id === token.segmentId)
+        ]!.id,
+    })),
+  };
+}
+
+describe("capture selection", () => {
+  it("uses exact token IDs in either direction, not display word text or gap timing", () => {
+    const raw = canonicalFixture(wordTimed());
+    raw.tokens[1]!.text = "measured measured";
+    const text = transcriptText(raw);
+    const forward = selectionFromCaptureWords(raw, text, 1, 3, 40000);
+    expect(forward).toMatchObject({
+      firstTokenId: raw.tokens[1]!.id,
+      lastTokenId: raw.tokens[2]!.id,
+      transcriptStartMs: 14300,
+      transcriptEndMs: 14850,
+      timingPrecision: "word",
+      text: "measured measured canopy",
+    });
+    expect(selectionFromCaptureWords(raw, text, 3, 1, 40000)).toEqual(forward);
+    expect(text.W[1]!.boundary).toEqual(text.W[2]!.boundary);
+    expect(selectionFromCaptureWords(raw, text, 5, 3, 40000)).toBeUndefined();
+    expect(selectionFromCaptureWords(raw, text, 1, 3, 14400)).toBeUndefined();
+  });
+  it("uses cue IDs and refuses to invent word timing in mixed data", () => {
+    const raw = canonicalFixture(cueTimed());
+    const selected = selectionFromCaptureWords(raw, transcriptText(raw), 2, 1);
+    expect(selected).toMatchObject({
+      firstSegmentId: raw.segments[0]!.id,
+      lastSegmentId: raw.segments[0]!.id,
+      transcriptStartMs: 2000,
+      transcriptEndMs: 6000,
+      timingPrecision: "cue",
+    });
+    expect(selected?.firstTokenId).toBeUndefined();
+    const mixed = canonicalFixture(wordTimed());
+    delete mixed.tokens[5]!.startMs;
+    delete mixed.tokens[5]!.endMs;
+    const text = transcriptText(mixed);
+    expect(text.wordTimed).toBe(false);
+    expect(selectionFromCaptureWords(mixed, text, 1, 6)).toMatchObject({
+      timingPrecision: "cue",
+      transcriptStartMs: 14000,
+      transcriptEndMs: 37000,
+    });
+  });
+  it("shows only a complete selection highlight and retains the default", () => {
+    const text = transcriptText(wordTimed());
+    expect(captureHighlight(text.W, { inMs: 14000 })).toBeNull();
+    expect(captureHighlight(text.W, { inMs: 15000, outMs: 14000 })).toBeNull();
+    expect(captureHighlight(text.W, { inMs: 20000, outMs: 30000 })).toBeNull();
+    expect(captureHighlight(text.W, { inMs: 14300, outMs: 14850 })).toEqual([
+      1, 2,
+    ]);
+    expect(
+      values()
+        .props.chunks.flatMap((c) => c.runs)
+        .some((r) => r.st.includes("#b9d3f5")),
+    ).toBe(false);
+    expect(
+      values({ marks: { inMs: 14300, outMs: 14850 } })
+        .props.chunks.flatMap((c) => c.runs)
+        .some((r) => r.st.includes("#b9d3f5")),
+    ).toBe(true);
   });
 });

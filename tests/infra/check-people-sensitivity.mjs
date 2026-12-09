@@ -170,6 +170,25 @@ async function test(file, name, expectFailure) {
         failed.length !== 0)
   ) {
     process.stderr.write(result.stdout + result.stderr);
+    console.error(
+      JSON.stringify(
+        {
+          expectedFailure: expectFailure,
+          exitCode: result.status,
+          relevant: relevant.map(({ fullName, status, failureMessages }) => ({
+            fullName,
+            status,
+            failureMessages,
+          })),
+          failed: failed.map(({ fullName, failureMessages }) => ({
+            fullName,
+            failureMessages,
+          })),
+        },
+        null,
+        2,
+      ),
+    );
     throw new Error("Unexpected sensitivity result for " + name);
   }
 }

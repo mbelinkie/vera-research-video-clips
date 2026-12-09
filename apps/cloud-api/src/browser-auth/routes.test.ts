@@ -1165,9 +1165,13 @@ it("rejects an untouched stale cookie after catalog revoke and regrant", async (
     });
   const granted = await change("grant", initial.revision);
   const guest = await login("bob");
-  await expect(change("remove", initial.revision)).rejects.toMatchObject({
-    statusCode: 409,
-  });
+  // Report an explicit assertion failure if the stale write succeeds, rather
+  // than a rejected-promise matcher diagnostic that varies by test runner.
+  const staleOutcome = await change("remove", initial.revision).then(
+    () => ({ statusCode: 200 }),
+    (error: unknown) => error,
+  );
+  expect(staleOutcome).toMatchObject({ statusCode: 409 });
   const removed = await change("remove", granted.revision);
   await change("grant", removed.revision);
   // No request or explicit session-store invalidation occurred during the

@@ -23,6 +23,7 @@ import { LiftedAddSourceWebFile } from "./add-source-web-file.generated.tsx";
 import { LiftedAddSourceWhy } from "./add-source-why.generated.tsx";
 import { LiftedAddSource } from "./add-source.generated.tsx";
 import { LiftedCaptureFrame } from "./capture-frame.generated.tsx";
+import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
@@ -88,4 +89,38 @@ describe("lifted regions match the design's page structure", async () => {
       expect(markupStructure(markup)).toEqual(expected);
     });
   }
+});
+
+test("capture-frame-tools matches only the conditional tools subtree", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "capture-frame-tools",
+  );
+  if (!region) throw new Error("no capture-frame-tools region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const lifted = liftRegion(html, region);
+  const props = sampleValues(lifted.shape);
+  const expected = designStructure(html, region);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedCaptureFrameTools, props as never),
+  );
+  expect(expected.length).toBeGreaterThan(20);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain('data-f="tools"');
+  expect(markup).toContain('data-f="logrow"');
+  expect(markup).not.toContain('data-f="list"');
+  expect(markup).not.toContain('data-f="scrub"');
+  expect(
+    renderToStaticMarkup(
+      createElement(LiftedCaptureFrameTools, {
+        ...props,
+        showForm: false,
+      } as never),
+    ),
+  ).toBe("");
 });

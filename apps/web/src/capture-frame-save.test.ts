@@ -1,0 +1,308 @@
+import { describe, expect, it, vi } from "vitest";
+import { deriveTranscriptSelection } from "@research-video/transcript";
+import type {
+  NormalizedTranscript,
+  LibraryItem,
+} from "@research-video/contracts";
+import {
+  CaptureSaveSession,
+  captureSaveCommand,
+  type CaptureSaveInput,
+} from "./capture-frame-save.ts";
+import type { ResearchRequest } from "./research-library-data.ts";
+
+const projectId = "11111111-1111-4111-8111-111111111111";
+const sourceId = "22222222-2222-4222-8222-222222222222";
+const userId = "33333333-3333-4333-8333-333333333333";
+const trackId = "44444444-4444-4444-8444-444444444444";
+const segmentId = "55555555-5555-4555-8555-555555555555";
+const itemId = "66666666-6666-4666-8666-666666666666";
+const otherId = "77777777-7777-4777-8777-777777777777";
+const timestamp = "2026-01-01T00:00:00.000Z";
+const videoId = "Rf7pT2vNc8E";
+const url = "https://www.youtube.com/watch?v=" + videoId;
+const transcript: NormalizedTranscript = {
+  track: {
+    id: trackId,
+    videoId,
+    language: "en",
+    kind: "english",
+    source: "fixture",
+    provider: "fixture",
+    timingPrecision: "cue",
+    schemaVersion: 1,
+    contentSha256: "0".repeat(64),
+    version: 1,
+  },
+  segments: [
+    {
+      id: segmentId,
+      trackId,
+      ordinal: 0,
+      startMs: 1000,
+      endMs: 2000,
+      text: "Real fixture words",
+    },
+  ],
+  tokens: [],
+};
+const selection = deriveTranscriptSelection({
+  transcript,
+  anchor: { segmentId },
+  focus: { segmentId },
+});
+const input: CaptureSaveInput = {
+  projectId,
+  sourceId,
+  userId,
+  canWrite: true,
+  providerMediaId: videoId,
+  details: { sourceId, url, title: "Fixture video" },
+  transcript,
+  marks: { inMs: 1000, outMs: 2000 },
+  durationMs: 5000,
+  inText: "1",
+  outText: "2",
+  selection,
+  speech: undefined,
+  attach: false,
+  attestation: undefined,
+  description: "Context",
+  topics: " trees, , streets\nheat ",
+};
+const item: LibraryItem = {
+  id: itemId,
+  projectId,
+  sourceId,
+  createdBy: userId,
+  version: 1,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  kind: "clip",
+  content: { startMs: 1000, endMs: 2000, text: "Real fixture words" },
+  notes: "Context",
+  topics: ["trees", "streets", "heat"],
+};
+function response(value: unknown = item, status = 201) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("capture log command", () => {
+  it("uses the exact canonical range, evidence, source and Topics", () => {
+    const command = captureSaveCommand(input, "capture:test");
+    expect(command).toMatchObject({
+      kind: "clip",
+      sourceId,
+      clip: {
+        idempotencyKey: "capture:test",
+        video: {
+          youtubeVideoId: videoId,
+          canonicalUrl: url,
+          title: "Fixture video",
+        },
+        selection,
+        languageEvidence: {
+          native: { trackId, text: "Real fixture words" },
+          english: { trackId, text: "Real fixture words" },
+        },
+        notes: "Context",
+        tags: ["trees", "streets", "heat"],
+      },
+    });
+  });
+  it("refuses changed or translated evidence, cross-source data and invalid fields", () => {
+    for (const override of [
+      { selection: { ...selection, transcriptVersion: 2 } },
+      { selection: { ...selection, text: "wrong" } },
+      {
+        transcript: {
+          ...transcript,
+          track: { ...transcript.track, sourceTrackId: otherId },
+        },
+      },
+      { providerMediaId: "abcdefghijk" },
+      { details: { ...input.details!, sourceId: otherId } },
+      { outText: "1" },
+      { durationMs: 1500 },
+      { marks: { inMs: 2000, outMs: 1000 } },
+    ])
+      expect(() =>
+        captureSaveCommand({ ...input, ...override }, "capture:test"),
+      ).toThrow();
+  });
+  it("does not infer speech and requires real overlap or explicit context", () => {
+    const manual = { ...input, selection: undefined, description: "" };
+    expect(() => captureSaveCommand(manual, "capture:test")).toThrow(
+      /speech status/,
+    );
+    expect(() =>
+      captureSaveCommand({ ...manual, speech: "speech" }, "capture:test"),
+    ).toThrow(/context|describe/);
+    const command = captureSaveCommand(
+      { ...manual, speech: "speech", attach: true },
+      "capture:test",
+    );
+    expect(command.clip.selection).toMatchObject({
+      selectionType: "player_time_range",
+      origin: "manual_player",
+      speechStatus: "speech",
+      transcriptAttachment: { trackId, text: "Real fixture words" },
+    });
+    expect(command.clip.languageEvidence).toBeDefined();
+    expect(() =>
+      captureSaveCommand(
+        {
+          ...manual,
+          speech: "speech",
+          attach: true,
+          marks: { inMs: 3000, outMs: 4000 },
+          inText: "3",
+          outText: "4",
+        },
+        "capture:test",
+      ),
+    ).toThrow(/overlaps/);
+    expect(() =>
+      captureSaveCommand(
+        { ...manual, speech: "transcript_unavailable" },
+        "capture:test",
+      ),
+    ).toThrow(/description|comment/);
+    const unavailable = captureSaveCommand(
+      { ...manual, speech: "transcript_unavailable", description: "A diagram" },
+      "capture:test",
+    );
+    expect(unavailable.clip.languageEvidence).toBeUndefined();
+    const attestation = {
+      schemaVersion: 1 as const,
+      actor: { id: userId, handle: "fixture", displayName: "Fixture Member" },
+      attestedAt: timestamp,
+    };
+    expect(() =>
+      captureSaveCommand(
+        { ...manual, speech: "no_speech", description: "A diagram" },
+        "capture:test",
+      ),
+    ).toThrow(/attest/);
+    expect(
+      captureSaveCommand(
+        {
+          ...manual,
+          speech: "no_speech",
+          description: "A diagram",
+          attestation,
+        },
+        "capture:test",
+      ).clip.selection,
+    ).toMatchObject({
+      speechStatus: "no_speech",
+      noSpeechAttestation: attestation,
+    });
+  });
+});
+
+describe("capture save session", () => {
+  it("makes no write for viewers, invalid selections, or missing evidence", async () => {
+    const request = vi.fn<ResearchRequest>();
+    const session = new CaptureSaveSession(() => "capture:1");
+    for (const override of [
+      { canWrite: false },
+      { outText: "" },
+      { transcript: undefined },
+      { userId: undefined },
+    ])
+      expect(
+        await session.save({ ...input, ...override }, request),
+      ).toMatchObject({ state: "refused" });
+    expect(request).not.toHaveBeenCalled();
+  });
+  it("returns the actual scoped item receipt and suppresses duplicate submissions", async () => {
+    let finish!: (value: Response) => void;
+    const request = vi.fn<ResearchRequest>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const session = new CaptureSaveSession(() => "capture:1");
+    const pending = session.save(input, request);
+    expect(await session.save(input, request)).toEqual({ state: "ignored" });
+    finish(response());
+    expect(await pending).toEqual({ state: "saved", item });
+    expect(await session.save(input, request)).toEqual({ state: "ignored" });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0]).toBe(
+      "/api/projects/" + projectId + "/items",
+    );
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual(
+      captureSaveCommand(input, "capture:1"),
+    );
+  });
+  it("retries an uncertain outcome with identical payload and key, refusing a changed draft", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(response());
+    const session = new CaptureSaveSession(() => "capture:1");
+    expect(await session.save(input, request)).toMatchObject({
+      state: "refused",
+    });
+    expect(session.locked).toBe(true);
+    expect(
+      await session.save({ ...input, topics: "changed" }, request),
+    ).toMatchObject({
+      state: "refused",
+      message: expect.stringMatching(/previous save/),
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await session.save(input, request)).toEqual({
+      state: "saved",
+      item,
+    });
+    expect(request.mock.calls[0]?.[1]?.body).toEqual(
+      request.mock.calls[1]?.[1]?.body,
+    );
+    expect(session.locked).toBe(false);
+  });
+  it("allows correction after a definitive refusal and never confirms mismatched receipts", async () => {
+    const keys = vi
+      .fn()
+      .mockReturnValueOnce("capture:1")
+      .mockReturnValueOnce("capture:2");
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(response({}, 403))
+      .mockResolvedValueOnce(response({ ...item, sourceId: otherId }));
+    const session = new CaptureSaveSession(keys);
+    expect(await session.save(input, request)).toMatchObject({
+      state: "refused",
+    });
+    expect(session.locked).toBe(false);
+    expect(
+      await session.save({ ...input, topics: "corrected" }, request),
+    ).toMatchObject({ state: "refused" });
+    expect(session.locked).toBe(true);
+    expect(
+      JSON.parse(String(request.mock.calls[1]?.[1]?.body)).clip.idempotencyKey,
+    ).toBe("capture:2");
+  });
+  it("ignores a late response when the source scope closes, even if the fake request ignores abort", async () => {
+    let finish!: (value: Response) => void;
+    const request = vi.fn<ResearchRequest>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const session = new CaptureSaveSession(() => "capture:1");
+    const pending = session.save(input, request);
+    session.close();
+    expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    finish(response());
+    expect(await pending).toEqual({ state: "ignored" });
+    expect(await session.save(input, request)).toEqual({ state: "ignored" });
+  });
+});

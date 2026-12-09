@@ -865,3 +865,135 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
     await Promise.all(contexts.map((context) => context.close()));
   }
 });
+
+test("Capture Frame logs a scoped native-English clip and refreshes the rail", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Capture Frame acceptance",
+      }),
+    );
+    const projectId = project.id;
+    const { videoId, sourceId } = await json<{
+      videoId: string;
+      sourceId: string;
+    }>(
+      await api(context, `/__fixture/projects/${projectId}/transcript`, "POST"),
+    );
+    // Publishing the fixture links its catalog video to the Library via
+    // library_link_project_video. Read that real source, not a duplicate POST.
+    const source = await json<{ id: string }>(
+      await api(
+        context,
+        `/cloud-api/api/projects/${projectId}/sources/${sourceId}`,
+      ),
+    );
+    expect(source).toMatchObject({
+      id: sourceId,
+      projectId,
+      kind: "youtube",
+      sourceIdentity: { provider: "youtube", providerMediaId: videoId },
+      bibliography: { title: { value: "Synthetic browser transcript" } },
+      details: { durationMs: 600_000, sourceLanguage: "en" },
+    });
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(projectId);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .getByRole("button", { name: "Sources" })
+      .click();
+    await page
+      .getByRole("button", {
+        name: "Synthetic browser transcript",
+        exact: true,
+      })
+      .click();
+    const text = page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ });
+    await expect(text).toContainText("This fixture has accurate word timing");
+    const tools = page.locator('[data-f="tools"]');
+    await expect(tools).toHaveCount(0);
+    // The first Shift+arrow selects the caret's word; the second extends.
+    await text.press("Shift+ArrowRight");
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "\u201CThis fixture\u201D",
+    );
+    await page
+      .getByRole("textbox", { name: "Topics" })
+      .fill("Capture proof, Native English");
+    const post = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname ===
+          `/cloud-api/api/projects/${projectId}/items`,
+    );
+    await tools.getByRole("button", { name: /Log clip/ }).click();
+    const response = await post;
+    expect(response.status()).toBe(201);
+    expect(response.request().postDataJSON()).toMatchObject({
+      kind: "clip",
+      sourceId: source.id,
+      clip: {
+        tags: ["Capture proof", "Native English"],
+        selection: { transcriptStartMs: 0, transcriptEndMs: 750 },
+        languageEvidence: {
+          native: { role: "native" },
+          english: { role: "english" },
+        },
+      },
+    });
+    await expect(
+      page.getByText(
+        "Logged to Capture Frame acceptance. No export was requested.",
+      ),
+    ).toBeVisible();
+    await expect(tools).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Logged clips (1)" }),
+    ).toBeVisible();
+    const items = await json<
+      Array<{
+        sourceId: string;
+        topics: string[];
+        content: { startMs: number; endMs: number };
+      }>
+    >(
+      await api(
+        context,
+        `/cloud-api/api/projects/${projectId}/items?sourceId=${source.id}&kind=clip`,
+      ),
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      sourceId: source.id,
+      topics: ["Capture proof", "Native English"],
+      content: { startMs: 0, endMs: 750 },
+    });
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(projectId);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .getByRole("button", { name: "Sources" })
+      .click();
+    await page
+      .getByRole("button", {
+        name: "Synthetic browser transcript",
+        exact: true,
+      })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Logged clips (1)" }),
+    ).toBeVisible();
+    await expect(tools).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
