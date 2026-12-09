@@ -6,6 +6,7 @@ import {
   type NormalizedTranscript,
   type TranscriptSelection,
   type PlayerTimeRangeSelection,
+  youTubeClipVideoSnapshot,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
@@ -162,12 +163,12 @@ export function captureSaveCommand(
     sourceId: input.sourceId,
     clip: {
       idempotencyKey,
-      video: {
-        youtubeVideoId: video.videoId,
+      video: youTubeClipVideoSnapshot({
+        providerMediaId: video.videoId,
         canonicalUrl: video.canonicalUrl,
         title: details.title,
         ...(native ? { sourceLanguage: native.track.language } : {}),
-      },
+      }),
       selection,
       ...(native && evidence
         ? { languageEvidence: hostedClipLanguageEvidence(native, evidence) }
