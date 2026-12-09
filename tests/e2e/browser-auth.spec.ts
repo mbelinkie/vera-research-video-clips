@@ -1,4 +1,9 @@
-import { expect, test, type BrowserContext } from "@playwright/test";
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Locator,
+} from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
   type CreateHostedClipCandidateRequest,
@@ -831,6 +836,17 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
   }
 });
 
+// Optional locked reference is supplied by the isolated #279 acceptance
+// runner. Ordinary browser regressions still use the real hosted UI.
+async function noticeStyle(element: Locator, keys: string[]) {
+  return element.evaluate((el, names) => {
+    const css = getComputedStyle(el);
+    return Object.fromEntries(
+      names.map((key) => [key, css.getPropertyValue(key)]),
+    );
+  }, keys);
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -840,7 +856,29 @@ for (const viewport of [
   }, testInfo) => {
     const a = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
     const b = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+    const reference = process.env.VERA279_R2_REFERENCE
+      ? await browser.newContext({ viewport })
+      : undefined;
     try {
+      const ref = reference ? await reference.newPage() : undefined;
+      if (ref) {
+        await ref.route(/^https?:\/\//u, (route) => route.abort());
+        await ref.goto(process.env.VERA279_R2_REFERENCE!);
+        await ref
+          .locator("[data-harness]")
+          .getByRole("button", {
+            name: `${viewport.width} × ${viewport.height}`,
+            exact: true,
+          })
+          .click();
+        await ref
+          .locator("[data-harness]")
+          .getByRole("button", { name: "Sign-in", exact: true })
+          .click();
+        await ref
+          .locator("[data-hstate]")
+          .selectOption("signin-downtime-setting");
+      }
       const alice = await signIn(a, "alice");
       const bob = await signIn(b, "bob");
       await expect(
@@ -863,6 +901,29 @@ for (const viewport of [
       await expect(
         dialog.getByRole("button", { name: "Show notice" }),
       ).toHaveCSS("background-color", "rgb(196, 155, 80)");
+      if (ref) {
+        const design = ref.locator('[data-pop="dt"]');
+        await expect(design).toBeVisible();
+        const keys = [
+          "background-color",
+          "border-top-color",
+          "border-radius",
+          "width",
+          "padding-top",
+          "padding-left",
+        ];
+        const actual = await noticeStyle(dialog, keys);
+        const expected = await noticeStyle(design, keys);
+        console.log("r2 dialog style comparison", viewport, {
+          actual,
+          expected,
+        });
+        expect(actual).toEqual(expected);
+        await testInfo.attach("locked-r2-setting", {
+          body: await design.screenshot(),
+          contentType: "image/png",
+        });
+      }
       const rect = await dialog.boundingBox();
       expect(rect).not.toBeNull();
       expect(rect!.x).toBeGreaterThanOrEqual(0);
@@ -906,6 +967,35 @@ for (const viewport of [
         "height",
         "26px",
       );
+      if (ref) {
+        await ref
+          .locator("[data-hstate]")
+          .selectOption("signin-downtime-notice");
+        const design = ref.locator("[data-downtime='1']");
+        await expect(design).toBeVisible();
+        const keys = [
+          "background-color",
+          "border-bottom-color",
+          "color",
+          "font-size",
+          "font-weight",
+          "line-height",
+          "gap",
+          "padding-top",
+          "padding-left",
+        ];
+        const actual = await noticeStyle(strip, keys);
+        const expected = await noticeStyle(design, keys);
+        console.log("r2 banner style comparison", viewport, {
+          actual,
+          expected,
+        });
+        expect(actual).toEqual(expected);
+        await testInfo.attach("locked-r2-banner", {
+          body: await design.screenshot(),
+          contentType: "image/png",
+        });
+      }
       const stripRect = await strip.boundingBox();
       expect(stripRect).not.toBeNull();
       expect(stripRect!.x + stripRect!.width).toBeLessThanOrEqual(
@@ -939,6 +1029,7 @@ for (const viewport of [
     } finally {
       await a.close();
       await b.close();
+      await reference?.close();
     }
   });
 }

@@ -52,6 +52,7 @@ import {
   databaseHealthy,
   HEARTBEAT_PERIOD_MS,
   keepAwakeWanted,
+  pilotApiIsOrigin,
   positiveReachability,
   protectedResponse,
   tunnelReady,
@@ -272,33 +273,6 @@ async function runApi(): Promise<number> {
     });
   } finally {
     clearInterval(gateSweep);
-  }
-}
-
-/**
- * True only when the friends-only pilot API (not a development server) is
- * the one answering on this Mac: its loopback operator port is up and reports
- * the expected public origin.
- */
-async function pilotApiIsOrigin(
-  operatorPort: number,
-  publicOrigin: string,
-  publicPort: number,
-): Promise<boolean> {
-  try {
-    const response = await fetch(
-      `http://127.0.0.1:${operatorPort}/__operator/diagnostics`,
-      { signal: AbortSignal.timeout(2_000), redirect: "error" },
-    );
-    if (!response.ok) return false;
-    const body = (await response.json()) as {
-      publicOrigin?: unknown;
-      publicPort?: unknown;
-    };
-    // Same origin AND the same port the tunnel config points at.
-    return body.publicOrigin === publicOrigin && body.publicPort === publicPort;
-  } catch {
-    return false;
   }
 }
 

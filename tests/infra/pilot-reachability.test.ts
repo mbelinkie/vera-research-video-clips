@@ -10,6 +10,7 @@ import {
   HEARTBEAT_PERIOD_MS,
   keepAwakeWanted,
   latestBackupOutcome,
+  pilotApiIsOrigin,
   positiveReachability,
   protectedResponse,
   tunnelReady,
@@ -55,6 +56,43 @@ describe("reachability gates", () => {
     expect(positiveReachability(healthy)).toBe(true);
     for (const key of Object.keys(healthy) as (keyof typeof healthy)[])
       expect(positiveReachability({ ...healthy, [key]: false })).toBe(false);
+  });
+  it("requires the exact operator origin and port, without redirects", async () => {
+    const publicOrigin = "https://research.example.test";
+    const publicPort = 43211;
+    const reply = (body: object) => async () => Response.json(body);
+    expect(
+      await pilotApiIsOrigin(
+        43114,
+        publicOrigin,
+        publicPort,
+        reply({ publicOrigin, publicPort }),
+      ),
+    ).toBe(true);
+    expect(
+      await pilotApiIsOrigin(
+        43114,
+        publicOrigin,
+        publicPort,
+        reply({ publicOrigin: "https://other.example.test", publicPort }),
+      ),
+    ).toBe(false);
+    expect(
+      await pilotApiIsOrigin(
+        43114,
+        publicOrigin,
+        publicPort,
+        reply({ publicOrigin, publicPort: 43111 }),
+      ),
+    ).toBe(false);
+    expect(
+      await pilotApiIsOrigin(
+        43114,
+        publicOrigin,
+        publicPort,
+        async () => new Response("", { status: 302 }),
+      ),
+    ).toBe(false);
   });
   it("rejects redirects, HTML, cached JSON and a signed-in response; never follows a credential-bearing redirect", async () => {
     const auth = settings.access;
