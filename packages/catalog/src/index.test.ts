@@ -12500,6 +12500,15 @@ describe("local video transcript excerpt authority", () => {
       new Uint8Array([1]),
       new Uint8Array([2]),
     );
+    expect(source.addedBy).toBe(actor.userId);
+    expect(
+      (
+        await database.query(
+          "SELECT added_by,create_actor_id FROM library_sources WHERE project_id=$1 AND id=$2",
+          [project.id, source.id],
+        )
+      ).rows,
+    ).toEqual([{ added_by: actor.userId, create_actor_id: null }]);
     const publish = () =>
       catalog.library.publishLocalVideoTranscript(
         actor,
