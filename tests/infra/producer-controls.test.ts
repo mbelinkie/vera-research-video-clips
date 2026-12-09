@@ -2,8 +2,12 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  main as pilotMain,
+  parseProjectExportArgs,
+} from "../../scripts/pilot-host/cli.ts";
 import { parseEnvFile } from "../../scripts/pilot-host/files.ts";
 import {
   acceptanceComment,
@@ -26,6 +30,7 @@ import {
   type ScenarioId,
 } from "../../scripts/producer-controls/demo.ts";
 import {
+  chooseProjectExport,
   classifySettingsProblems,
   compareMemberships,
   completeSettings,
@@ -40,6 +45,7 @@ import {
   overview,
   scrub,
   setupSteps,
+  type ActionId,
   type Snapshot,
 } from "../../scripts/producer-controls/model.ts";
 import {
@@ -440,6 +446,141 @@ describe("settings file", () => {
   }, 30_000);
 });
 
+describe("portable project export controls", () => {
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "12345678-1234-4234-8234-123456789abd";
+  const projects = [
+    { id: first, name: 'Same "quoted" name\nend run' },
+    { id: second, name: 'Same "quoted" name\nend run' },
+  ];
+  const fixture = () => ({
+    list: vi.fn(async () => projects),
+    dialog:
+      vi.fn<(script: string, args?: string[]) => Promise<string | undefined>>(),
+    pilot: vi.fn(async (_args: string[], _timeout: number) => ({
+      ok: true,
+      message: "Exported.",
+    })),
+  });
+
+  it("parses only an explicit UUID and absolute parent, before reading settings", async () => {
+    expect(
+      parseProjectExportArgs([first.toUpperCase(), "/tmp/Export Folder"]),
+    ).toEqual([first, "/tmp/Export Folder"]);
+    for (const args of [
+      [],
+      [first],
+      ["not-a-uuid", "/tmp"],
+      [first, "relative"],
+      [first, "/tmp", "--extra"],
+      [first, "/tmp/\nnew"],
+      ["--all", "/tmp"],
+    ]) {
+      expect(() => parseProjectExportArgs(args)).toThrow();
+      await expect(pilotMain(["export-project", ...args])).rejects.toThrow();
+    }
+    await expect(pilotMain(["list-projects", "--all"])).rejects.toThrow(
+      "Usage",
+    );
+  });
+
+  it("passes names as native argv only, chooses exact duplicate-name UUID and bounds pilot execution", async () => {
+    const deps = fixture();
+    deps.dialog
+      .mockResolvedValueOnce("2")
+      .mockResolvedValueOnce("/tmp/Export Folder");
+    expect(await chooseProjectExport({}, deps)).toEqual({
+      ok: true,
+      message: "Exported.",
+    });
+    const [script, labels] = deps.dialog.mock.calls[0]!;
+    expect(script).not.toContain("Same");
+    expect(script).toContain("UNENCRYPTED");
+    expect(labels).toEqual(
+      projects.map(
+        ({ name, id }) => `Project: ${name.replace("\n", " ")} (${id})`,
+      ),
+    );
+    expect(deps.dialog.mock.calls[1]![0]).toContain("choose folder");
+    expect(deps.pilot).toHaveBeenCalledExactlyOnceWith(
+      ["export-project", second, "/tmp/Export Folder"],
+      30 * 60_000,
+    );
+  });
+
+  it("never calls pilot on cancellation, invalid selections, empty list or injected browser input", async () => {
+    for (const [selected, folder] of [
+      [undefined, undefined],
+      ["", undefined],
+      ["1", undefined],
+      ["3", "/tmp"],
+      ["1.0", "/tmp"],
+      ["1", "relative"],
+    ]) {
+      const deps = fixture();
+      deps.dialog.mockResolvedValueOnce(selected).mockResolvedValueOnce(folder);
+      expect((await chooseProjectExport({}, deps)).ok).toBe(false);
+      expect(deps.pilot).not.toHaveBeenCalled();
+      if (!selected || selected === "3" || selected === "1.0")
+        expect(deps.dialog).toHaveBeenCalledTimes(1);
+    }
+    const deps = fixture();
+    expect(
+      (
+        await chooseProjectExport(
+          { projectId: first, destination: "/tmp" },
+          deps,
+        )
+      ).ok,
+    ).toBe(false);
+    expect(deps.list).not.toHaveBeenCalled();
+    expect(deps.dialog).not.toHaveBeenCalled();
+    deps.list.mockResolvedValueOnce([]);
+    expect((await chooseProjectExport({}, deps)).message).toMatch(
+      /No projects/u,
+    );
+    expect(deps.dialog).not.toHaveBeenCalled();
+    deps.list.mockRejectedValueOnce(
+      new Error("postgres://secret@example.com/private"),
+    );
+    expect((await chooseProjectExport({}, deps)).message).not.toContain(
+      "secret",
+    );
+    expect(deps.pilot).not.toHaveBeenCalled();
+  });
+
+  it("demo never writes an export or changes settings and refuses supplied paths", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-export-demo-"));
+    roots.push(root);
+    const demo = new DemoProvider("ready");
+    const before = await demo.state();
+    const settings = (await demo.snapshot()).settings;
+    expect((await demo.act("export-project", {})).message).toContain(
+      "Demo writes no files",
+    );
+    expect(
+      (
+        await demo.act("export-project", {
+          projectId: first,
+          destination: join(root, "export"),
+        })
+      ).ok,
+    ).toBe(false);
+    await expect(stat(join(root, "export"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await demo.state()).toEqual(before);
+    expect((await demo.snapshot()).settings).toEqual(settings);
+    const live = new LiveProvider(join(root, "missing.env"));
+    expect(
+      (await live.act("export-project", { destination: root })).message,
+    ).toContain("Mac dialogs");
+    expect((await live.act("export-project", {})).message).toContain(
+      "Fix the settings",
+    );
+  });
+});
+
 describe("local-only server", () => {
   const call = (
     port: number,
@@ -553,6 +694,67 @@ describe("local-only server", () => {
         ).status,
       ).toBe(202);
     } finally {
+      await controls.close();
+    }
+  });
+
+  it("only accepts the local export action with no browser-selected path and serializes operations", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const provider = new DemoProvider("ready");
+    const act = vi
+      .spyOn(provider, "act")
+      .mockImplementation(async (action: ActionId, input) => {
+        await pending;
+        return {
+          ok: true,
+          message: `${action}: ${Object.keys(input).length} params`,
+        };
+      });
+    const controls = await startControls({
+      provider,
+      port: 0,
+      token: "e".repeat(32),
+    });
+    const post = (input: unknown, headers: Record<string, string> = {}) =>
+      call(controls.port, {
+        path: "/api/action",
+        method: "POST",
+        body: JSON.stringify({ action: "export-project", input }),
+        headers: {
+          "x-controls-token": "e".repeat(32),
+          "content-type": "application/json",
+          origin: `http://127.0.0.1:${controls.port}`,
+          ...headers,
+        },
+      });
+    try {
+      expect((await post({}, { "x-controls-token": "wrong" })).status).toBe(
+        403,
+      );
+      expect(
+        (await post({}, { origin: "https://elsewhere.invalid" })).status,
+      ).toBe(403);
+      expect((await post({}, { "x-forwarded-for": "1.2.3.4" })).status).toBe(
+        403,
+      );
+      expect((await post({}, { host: "elsewhere.invalid" })).status).toBe(421);
+      for (const input of [
+        { destination: "/tmp" },
+        { projectId: "anything" },
+        [],
+        null,
+        "path",
+      ])
+        expect((await post(input)).status).toBe(400);
+      expect(act).not.toHaveBeenCalled();
+      expect((await post({})).status).toBe(202);
+      expect(act).toHaveBeenCalledExactlyOnceWith("export-project", {});
+      expect((await post({})).status).toBe(409);
+    } finally {
+      finish();
       await controls.close();
     }
   });

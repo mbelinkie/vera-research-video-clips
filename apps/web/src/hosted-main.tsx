@@ -2018,6 +2018,11 @@ function App() {
         hideProjectPicker={Boolean(projects.length)}
       />
       <StillsWorkspace
+        canWrite={Boolean(
+          activeProject &&
+          (!("currentUserRole" in activeProject) ||
+            activeProject.currentUserRole !== "viewer"),
+        )}
         hidden={hideResearchTools}
         key={JSON.stringify([
           "stills",

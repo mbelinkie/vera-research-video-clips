@@ -25,9 +25,13 @@ import { LiftedAddSource } from "./add-source.generated.tsx";
 import { LiftedCaptureFrame } from "./capture-frame.generated.tsx";
 import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
 import { LiftedLocalFileAdd } from "./local-file-add.generated.tsx";
+import { LiftedStillDetail } from "./still-detail.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
+  "still-detail": LiftedStillDetail as unknown as ComponentType<
+    Record<string, unknown>
+  >,
   "research-app": LiftedResearchApp as unknown as ComponentType<
     Record<string, unknown>
   >,
