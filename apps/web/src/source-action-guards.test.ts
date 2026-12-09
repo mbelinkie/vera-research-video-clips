@@ -1,0 +1,102 @@
+import { describe, expect, it, vi } from "vitest";
+import { LibrarySourceSchema } from "@research-video/contracts";
+import {
+  canChangeHidden,
+  verifyDiscussionReceipt,
+  verifyHiddenReceipt,
+} from "./source-action-guards.ts";
+import { setSourceHidden } from "./research-library-data.ts";
+
+const scope = { projectId: "p1", canHide: true, active: true, visible: true };
+const source = { projectId: "p1" };
+
+describe("source action admission and receipts", () => {
+  it("admits only a current authorized idle view", () => {
+    expect(canChangeHidden(scope, source, false)).toBe(true);
+    expect(canChangeHidden({ ...scope, canHide: false }, source, false)).toBe(
+      false,
+    );
+    expect(canChangeHidden({ ...scope, active: false }, source, false)).toBe(
+      false,
+    );
+    expect(canChangeHidden({ ...scope, visible: false }, source, false)).toBe(
+      false,
+    );
+    expect(canChangeHidden(scope, { projectId: "p2" }, false)).toBe(false);
+    expect(canChangeHidden(scope, source, true)).toBe(false);
+  });
+
+  it("requires the requested visibility (legacy absence means visible)", () => {
+    const hidden = { hidden: true, version: 2 };
+    const visible = { hidden: false, version: 3 };
+    expect(verifyHiddenReceipt(hidden, true)).toBe(hidden);
+    expect(verifyHiddenReceipt(visible, false)).toBe(visible);
+    expect(verifyHiddenReceipt({ hidden: undefined }, false)).toEqual({
+      hidden: undefined,
+    });
+    expect(() => verifyHiddenReceipt(hidden, false)).toThrow();
+    expect(() => verifyHiddenReceipt(visible, true)).toThrow();
+    expect(() => verifyHiddenReceipt({ hidden: undefined }, true)).toThrow();
+  });
+
+  it("requires the exact submitted comment id", () => {
+    expect(() =>
+      verifyDiscussionReceipt("draft", { id: "draft" }),
+    ).not.toThrow();
+    expect(() => verifyDiscussionReceipt("draft", { id: "other" })).toThrow();
+  });
+
+  const id = (n: number) =>
+    `019fbd01-1c70-72ea-8dbc-${String(n).padStart(12, "0")}`;
+  const original = LibrarySourceSchema.parse({
+    id: id(1),
+    projectId: id(2),
+    kind: "web_page",
+    version: 1,
+    bibliography: {},
+    details: {},
+  });
+  const saved = { ...original, hidden: true, version: 2 };
+
+  it("PATCHes the expected version and uses the returned version for Undo", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(saved))
+      .mockResolvedValueOnce(
+        Response.json({ ...saved, hidden: false, version: 3 }),
+      );
+    const signal = new AbortController().signal;
+    const receipt = await setSourceHidden(request, original, true, signal);
+    await setSourceHidden(request, receipt, false, signal);
+    expect(request).toHaveBeenNthCalledWith(
+      1,
+      `/api/projects/${original.projectId}/sources/${original.id}`,
+      expect.objectContaining({
+        method: "PATCH",
+        signal,
+        body: JSON.stringify({ expectedVersion: 1, hidden: true }),
+      }),
+      undefined,
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      expect.any(String),
+      expect.objectContaining({
+        body: JSON.stringify({ expectedVersion: 2, hidden: false }),
+      }),
+      undefined,
+    );
+  });
+
+  it.each([
+    { ...saved, id: id(3) },
+    { ...saved, projectId: id(3) },
+    { ...saved, hidden: false },
+    { ...saved, hidden: undefined },
+  ])("rejects a mismatched PATCH receipt %#", async (receipt) => {
+    const request = vi.fn().mockResolvedValue(Response.json(receipt));
+    await expect(
+      setSourceHidden(request, original, true, new AbortController().signal),
+    ).rejects.toThrow();
+  });
+});

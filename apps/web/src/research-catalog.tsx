@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -46,7 +47,10 @@ import {
   notAvailableControls,
   type LibraryFilters,
 } from "./lifted/library-view-values.ts";
-import { LiftedSourcesList } from "./lifted/sources-list.generated.tsx";
+import { LiftedSourcesListWithHideStatus } from "./lifted/sources-list-hide-status.generated.tsx";
+import { LiftedSourceHideStatus } from "./lifted/source-hide-status.generated.tsx";
+import { liftedSourceHideStatusValues } from "./lifted/source-hide-status-values.ts";
+import { canChangeHidden } from "./source-action-guards.ts";
 import {
   hideNote,
   kindQuery,
@@ -224,6 +228,17 @@ export function ResearchCatalog({
   const [undoSource, setUndoSource] = useState<LibrarySource>();
   const [addOpen, setAddOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState("");
+  const visibilityWrite = useRef<AbortController | null>(null);
+  // A permission, request or view change invalidates any pending acknowledgement.
+  useLayoutEffect(() => {
+    setNote("");
+    setUndoSource(undefined);
+    setFocusTarget("");
+    return () => {
+      visibilityWrite.current?.abort();
+      visibilityWrite.current = null;
+    };
+  }, [projectId, request, userId, canHide, active, visible, sources]);
   useEffect(() => {
     if (!active || !visible) setAddOpen(false);
   }, [active, visible, projectId, request]);
@@ -479,9 +494,25 @@ export function ResearchCatalog({
   }, [focusTarget, note, data]);
 
   async function toggleHidden(source: LibrarySource, undo = false) {
+    if (
+      !canChangeHidden(
+        { projectId, canHide, active: active && sources, visible },
+        source,
+        !!visibilityWrite.current,
+      )
+    )
+      return;
+    const controller = new AbortController();
+    visibilityWrite.current = controller;
     const hide = !source.hidden;
     try {
-      const saved = await setSourceHidden(request, source, hide);
+      const saved = await setSourceHidden(
+        request,
+        source,
+        hide,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       const title = sourceTitle(source);
       setNote(undo ? "" : hideNote(title, hide));
       setUndoSource(hide ? saved : undefined);
@@ -497,13 +528,17 @@ export function ResearchCatalog({
       );
       setRetry((value) => value + 1);
     } catch (caught) {
-      setUndoSource(undefined);
+      if (controller.signal.aborted) return;
+      if (!undo) setUndoSource(undefined);
       setNote(
         researchError(
           caught,
           hide ? "Could not hide the source." : "Could not show the source.",
         ),
       );
+    } finally {
+      if (visibilityWrite.current === controller)
+        visibilityWrite.current = null;
     }
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
@@ -598,7 +633,7 @@ export function ResearchCatalog({
           ref={viewRef}
           className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
         >
-          <LiftedSourcesList
+          <LiftedSourcesListWithHideStatus
             {...liftedSourcesListValues({
               sk,
               shown: sourceRows?.length ?? 0,
@@ -607,7 +642,7 @@ export function ResearchCatalog({
               filtered: sk !== "any" || !!filters.query || !!filters.topic,
               showHidden: listingHidden,
               note,
-              canUndo: !!undoSource,
+              canUndo: canHide && !!undoSource,
               wide,
               onKind: (value) => update("kind", value === "any" ? "" : value),
               onToggleHidden: () => {
@@ -622,6 +657,17 @@ export function ResearchCatalog({
                 if (undoSource) void toggleHidden(undoSource, true);
               },
             })}
+            hideStatus={
+              <LiftedSourceHideStatus
+                {...liftedSourceHideStatusValues({
+                  note,
+                  canUndo: canHide && !!undoSource,
+                  onUndo: () => {
+                    if (undoSource) void toggleHidden(undoSource, true);
+                  },
+                })}
+              />
+            }
             sListRef={listRef}
             sourceRows={
               error ? (
