@@ -35,6 +35,8 @@ import {
   useResearchRead,
 } from "./research-catalog.tsx";
 import { findExactQuoteSpan, readArticleSelection } from "./quote-spans.ts";
+import { LiftedWebPageArticle } from "./lifted/web-page-article.generated.tsx";
+import { webPageArticleValues } from "./lifted/web-page-article-values.ts";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 type Capture = z.infer<typeof CaptureReceiptSchema>;
@@ -49,6 +51,7 @@ export function WebPageWorkspace({
   onManualQuote,
   recentQuote,
   comments,
+  userId,
 }: {
   source: LibrarySource;
   request: ResearchRequest;
@@ -59,6 +62,7 @@ export function WebPageWorkspace({
   onManualQuote(quote?: Quote): void;
   recentQuote?: Quote | undefined;
   comments?: ReactNode;
+  userId?: string | undefined;
 }) {
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
@@ -70,12 +74,22 @@ export function WebPageWorkspace({
     selection: NonNullable<ReturnType<typeof readArticleSelection>>;
     key: string;
   }>();
+  const [speaker, setSpeaker] = useState("");
+  const [speakerTitle, setSpeakerTitle] = useState("");
   const [topics, setTopics] = useState("");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
-  const article = useRef<HTMLDivElement>(null);
+  const article = useRef<HTMLParagraphElement>(null);
+  // The generated reading paragraph is the sole canonical selection surface.
+  const articleRef = useCallback((node: HTMLParagraphElement | null) => {
+    article.current = node;
+    if (node) {
+      node.setAttribute("aria-label", "Clean article text");
+      node.tabIndex = 0;
+    }
+  }, []);
   const marked = useRef<HTMLElement>(null);
   const savedFocus = useRef<HTMLButtonElement>(null);
   const write = useResearchMutation();
@@ -98,7 +112,8 @@ export function WebPageWorkspace({
     [projectId, quotePage, request, sourceId],
   );
   const quotes = useResearchRead(loadQuotes, true, refresh + retry, true);
-  const pictureItemId = selectedQuote?.id;
+  const [topPicture, setTopPicture] = useState(false);
+  const pictureItemId = topPicture ? undefined : selectedQuote?.id;
   const loadPicture = useCallback(
     async (signal: AbortSignal) => {
       let passage: Capture | undefined;
@@ -157,12 +172,17 @@ export function WebPageWorkspace({
   }, [span?.start, span?.end, selectedQuote?.id, view]);
 
   useEffect(() => {
-    if (recentQuote) {
+    if (
+      recentQuote &&
+      recentQuote.projectId === projectId &&
+      recentQuote.sourceId === sourceId
+    ) {
       setSelectedQuote(recentQuote);
+      setTopPicture(false);
       setQuotePage(0);
       setFocusQuoteId(recentQuote.id);
     }
-  }, [recentQuote]);
+  }, [recentQuote, projectId, sourceId]);
 
   useEffect(() => {
     if (savedFocus.current && focusQuoteId) {
@@ -198,7 +218,11 @@ export function WebPageWorkspace({
     const body = CreateItemRequestSchema.safeParse({
       kind: "quote",
       sourceId,
-      content: pending.selection,
+      content: {
+        ...pending.selection,
+        ...(speaker.trim() ? { speaker: speaker.trim() } : {}),
+        ...(speakerTitle.trim() ? { speakerTitle: speakerTitle.trim() } : {}),
+      },
       notes,
       topics: topics
         .split(",")
@@ -223,13 +247,18 @@ export function WebPageWorkspace({
         projectId,
         sourceId,
       );
-      if (controller.signal.aborted || item.kind !== "quote") return;
+      if (controller.signal.aborted) return;
+      if (item.kind !== "quote")
+        throw new Error("The saved item is not a quote.");
       setSelectedQuote(item);
+      setTopPicture(false);
       setFocusQuoteId(item.id);
       setQuotePage(0);
       setPending(undefined);
       setTopics("");
       setNotes("");
+      setSpeaker("");
+      setSpeakerTitle("");
       window.getSelection()?.removeAllRanges();
       onLogged();
     } catch (caught) {
@@ -274,23 +303,17 @@ export function WebPageWorkspace({
           {view === "text" &&
             (text ? (
               <>
-                <div
-                  ref={article}
-                  className="research-article-text"
-                  aria-label="Clean article text"
-                  tabIndex={0}
-                >
-                  {span ? (
-                    <>
-                      {text.slice(0, span.start)}
-                      <mark ref={marked}>
-                        {text.slice(span.start, span.end)}
-                      </mark>
-                      {text.slice(span.end)}
-                    </>
-                  ) : (
-                    text
-                  )}
+                <div className="research-web-page-document">
+                  <LiftedWebPageArticle
+                    {...webPageArticleValues({
+                      source,
+                      quotes: quotes.data ?? [],
+                      selectedQuote,
+                      userId,
+                      articleRef,
+                      activeMarkRef: marked,
+                    })}
+                  />
                 </div>
                 {selectedQuote && !span && (
                   <p className="muted">
@@ -303,6 +326,24 @@ export function WebPageWorkspace({
                     onSubmit={(event) => void logQuote(event)}
                   >
                     <blockquote>{pending.selection.text}</blockquote>
+                    <label>
+                      Speaker{" "}
+                      <input
+                        value={speaker}
+                        disabled={busy}
+                        onChange={(event) => setSpeaker(event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Speaker title{" "}
+                      <input
+                        value={speakerTitle}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setSpeakerTitle(event.target.value)
+                        }
+                      />
+                    </label>
                     <label>
                       Topics{" "}
                       <input
@@ -331,6 +372,8 @@ export function WebPageWorkspace({
                         setPending(undefined);
                         setTopics("");
                         setNotes("");
+                        setSpeaker("");
+                        setSpeakerTitle("");
                         setError(undefined);
                       }}
                     >
@@ -349,6 +392,24 @@ export function WebPageWorkspace({
             ))}
           {view === "picture" && (
             <>
+              {selectedQuote && (
+                <nav aria-label="Picture views">
+                  <button
+                    type="button"
+                    aria-pressed={!topPicture}
+                    onClick={() => setTopPicture(false)}
+                  >
+                    Quote picture
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={topPicture}
+                    onClick={() => setTopPicture(true)}
+                  >
+                    Top picture
+                  </button>
+                </nav>
+              )}
               {picture.error && (
                 <p role="alert">
                   {picture.error}{" "}
@@ -443,6 +504,7 @@ export function WebPageWorkspace({
                   aria-pressed={selectedQuote?.id === quote.id}
                   onClick={() => {
                     setSelectedQuote(quote);
+                    setTopPicture(false);
                     if (view === "details") setView("text");
                   }}
                 >

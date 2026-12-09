@@ -491,7 +491,18 @@ export function ResearchProject({
               <button type="button" onClick={onCloseSource}>
                 Back to Sources
               </button>
-              <h2 ref={sourceHeading} tabIndex={-1}>
+              <h2
+                ref={sourceHeading}
+                tabIndex={-1}
+                className={
+                  source?.kind === "web_page" &&
+                  "extraction" in source.details &&
+                  source.details.extraction?.status === "ready" &&
+                  source.details.extraction.text
+                    ? "research-web-page-heading"
+                    : undefined
+                }
+              >
                 {source ? sourceTitle(source) : "Source workspace"}
               </h2>
               {source && (
@@ -520,6 +531,7 @@ export function ResearchProject({
               key={source.id}
               request={request}
               source={source}
+              userId={userId}
               canWrite={canWrite}
               refresh={refresh}
               onSourceChange={sourceChanged}

@@ -1631,6 +1631,40 @@ test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   await expect(dialog).toBeHidden();
 });
 
+async function selectArticlePassage(
+  text: import("@playwright/test").Locator,
+  quote: string,
+) {
+  await expect(text).toHaveJSProperty("textContent", articleText);
+  await text.evaluate((element, quote) => {
+    const canonical = element.textContent!;
+    const start = canonical.indexOf(quote);
+    if (start < 0) throw new Error("Passage is absent from the article");
+    const end = start + quote.length;
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let offset = 0;
+    let started = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = node.textContent!.length;
+      if (!started && start < offset + length) {
+        range.setStart(node, start - offset);
+        started = true;
+      }
+      if (started && end <= offset + length) {
+        range.setEnd(node, end - offset);
+        break;
+      }
+      offset += length;
+    }
+    if (range.toString() !== quote)
+      throw new Error("Native range is not exact");
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, quote);
+}
+
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
   page,
 }) => {
@@ -1644,16 +1678,7 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   const text = page.getByLabel("Clean article text");
   await expect(text).toContainText("Literal <strong>markup</strong>");
   const selected = "line.\nLiteral <strong>markup</strong>";
-  await text.evaluate((element, quote) => {
-    const node = element.firstChild!;
-    const start = node.textContent!.indexOf(quote);
-    const selection = window.getSelection()!;
-    const range = document.createRange();
-    range.setStart(node, start);
-    range.setEnd(node, start + quote.length);
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }, selected);
+  await selectArticlePassage(text, selected);
   await page.getByRole("button", { name: "Log quote", exact: true }).click();
   expect(sent).toEqual([
     expect.objectContaining({
@@ -1673,7 +1698,14 @@ test("logs the exact article selection, confirms citation fields, and opens the 
       .getByRole("complementary", { name: "Saved quotes" })
       .getByRole("button", { name: /Literal/ }),
   ).toBeFocused();
-  await expect(text.locator("mark")).toHaveText(selected);
+  await expect
+    .poll(() =>
+      text
+        .locator('mark[data-active-quote="true"]')
+        .allTextContents()
+        .then((parts) => parts.join("")),
+    )
+    .toBe(selected);
   await page.getByRole("button", { name: "Details & citation" }).click();
   await expect(page.getByText("Found automatically")).toBeVisible();
   await page.getByRole("button", { name: "Confirm title" }).click();
@@ -1717,16 +1749,7 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   const text = page.getByLabel("Clean article text");
   await expect(text).toContainText("Literal <strong>markup</strong>");
   async function selectPassage(quote: string) {
-    await text.evaluate((element, quote) => {
-      const node = element.firstChild!;
-      const start = node.textContent!.indexOf(quote);
-      const selection = window.getSelection()!;
-      const range = document.createRange();
-      range.setStart(node, start);
-      range.setEnd(node, start + quote.length);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }, quote);
+    await selectArticlePassage(text, quote);
     await expect(page.locator(".research-quote-form blockquote")).toHaveText(
       quote,
     );
@@ -1734,6 +1757,13 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   const topics = page.getByLabel("Topics", { exact: true });
   const note = page.getByRole("textbox", { name: "Note", exact: true });
   await selectPassage("Literal <strong>markup</strong>");
+  const speaker = page.getByRole("textbox", { name: "Speaker", exact: true });
+  const speakerTitle = page.getByRole("textbox", {
+    name: "Speaker title",
+    exact: true,
+  });
+  await speaker.fill("Cancelled speaker");
+  await speakerTitle.fill("Cancelled title");
   await topics.fill("Cancelled topic");
   await note.fill("Cancelled note");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1744,6 +1774,10 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await selectPassage(passage);
   await expect(topics).toHaveValue("");
   await expect(note).toHaveValue("");
+  await expect(speaker).toHaveValue("");
+  await expect(speakerTitle).toHaveValue("");
+  await speaker.fill("  Actual speaker  ");
+  await speakerTitle.fill("Actual title");
   await topics.fill("Intended topic, Second topic");
   await note.fill("Intended note");
   const log = page.getByRole("button", { name: "Log quote", exact: true });
@@ -1753,6 +1787,8 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   ).toBeVisible();
   await expect(topics).toHaveValue("Intended topic, Second topic");
   await expect(note).toHaveValue("Intended note");
+  await expect(speaker).toHaveValue("  Actual speaker  ");
+  await expect(speakerTitle).toHaveValue("Actual title");
   await expect(page.locator(".research-quote-form blockquote")).toHaveText(
     passage,
   );
@@ -1760,7 +1796,11 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
     expect.objectContaining({
       kind: "quote",
       sourceId: articleId,
-      content: expect.objectContaining({ text: passage }),
+      content: expect.objectContaining({
+        text: passage,
+        speaker: "Actual speaker",
+        speakerTitle: "Actual title",
+      }),
       topics: ["Intended topic", "Second topic"],
       notes: "Intended note",
       idempotencyKey: expect.any(String),
