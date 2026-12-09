@@ -3438,6 +3438,10 @@ h1 {
   margin-top: 12px;
 }
 
+.research-article-split--failed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .research-web-page-document {
   background: white;
   color: #2b2f36;

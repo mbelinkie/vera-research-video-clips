@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  webPageExtractionMessages,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -57,6 +58,7 @@ async function research(
   page: Page,
   options: {
     reader?: boolean;
+    failedArticle?: boolean;
     markReadFailures?: number;
     quoteSaveFailures?: number;
     speech?: boolean;
@@ -80,7 +82,11 @@ async function research(
       title: { value: "A fixture article", state: "automatic" },
       url: confirmed("https://example.org/article"),
     },
-    details: { extraction: { status: "ready", text: articleText } },
+    details: {
+      extraction: options.failedArticle
+        ? { status: "failed", reason: "blocked" }
+        : { status: "ready", text: articleText },
+    },
   });
   const video = LibrarySourceSchema.parse({
     projectId,
@@ -1815,6 +1821,162 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   expect(sent).toEqual([sent[0], sent[0]]);
   await expect(topics).toHaveCount(0);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test.describe(`web page source draft ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport });
+
+    test("ready article keeps exact text, selection and saved quote", async ({
+      page,
+    }) => {
+      const { sent } = await research(page);
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      const text = page.getByLabel("Clean article text");
+      await expect(text).toBeVisible();
+      const selected = "line.\nLiteral <strong>markup</strong>";
+      await selectArticlePassage(text, selected);
+      await page
+        .getByRole("button", { name: "Log quote", exact: true })
+        .click();
+      await expect(
+        page
+          .getByRole("complementary", { name: "Saved quotes" })
+          .getByRole("button", { name: /Literal/ }),
+      ).toBeFocused();
+      expect(sent).toEqual([
+        expect.objectContaining({
+          sourceId: articleId,
+          kind: "quote",
+          content: {
+            text: selected,
+            surroundingWords: {
+              before: "First  ",
+              after: " followed by a quote.\nEnd.",
+            },
+          },
+        }),
+      ]);
+      await expect
+        .poll(() =>
+          text
+            .locator('mark[data-active-quote="true"]')
+            .allTextContents()
+            .then((parts) => parts.join("")),
+        )
+        .toBe(selected);
+      await expect(text).toHaveJSProperty("textContent", articleText);
+    });
+
+    test("failed article keeps manual quote bound and no unsupported action writes", async ({
+      page,
+    }) => {
+      const { sent, sources } = await research(page, { failedArticle: true });
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+          writes.push(new URL(request.url()).pathname);
+      });
+      const title = page.getByRole("button", {
+        name: "A fixture article",
+        exact: true,
+      });
+      await title.click();
+      await expect(
+        page.getByText(webPageExtractionMessages.blocked),
+      ).toBeVisible();
+      await expect(page.getByLabel("Clean article text")).toHaveCount(0);
+      const retry = page.getByRole("button", { name: "Try reading it again" });
+      await expect(retry).toHaveAttribute("aria-disabled", "true");
+      await retry.focus();
+      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await retry.press("Enter");
+      const original = page.getByRole("button", { name: "Open original" });
+      await expect(original).toHaveAttribute("aria-disabled", "true");
+      await original.focus();
+      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await original.press("Enter");
+      expect(writes).toEqual([]);
+
+      await page.getByRole("button", { name: "Type a quote instead" }).click();
+      const editor = page.getByRole("region", { name: "Typed quotes" });
+      await expect(editor.getByLabel("Quote source")).toContainText(
+        "A fixture article",
+      );
+      await expect(
+        editor.getByRole("button", { name: "Change source" }),
+      ).toHaveCount(0);
+      const manual = "A manual quote from the blocked article.";
+      await editor.getByLabel("Quote text").fill(manual);
+      await editor.getByLabel("Speaker name").fill("Witness");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(editor).toHaveCount(0);
+      const logged = page.getByRole("region", { name: "Logged on this page" });
+      const card = logged.locator("[data-lq]");
+      await expect(card).toContainText(manual);
+      await expect(card).toContainText("Witness");
+      await expect(card).toBeFocused();
+      expect(sent).toEqual([
+        expect.objectContaining({
+          sourceId: articleId,
+          kind: "quote",
+          content: expect.objectContaining({
+            text: manual,
+            speaker: "Witness",
+          }),
+        }),
+      ]);
+      expect(writes).toEqual([`/cloud-api/api/projects/${projectId}/items`]);
+      expect(sources.filter((source) => source.id === articleId)).toHaveLength(
+        1,
+      );
+      await expect(page.getByLabel("Clean article text")).toHaveCount(0);
+
+      await page.getByRole("button", { name: "Details & citation" }).click();
+      await expect(
+        page.getByRole("button", { name: "Save citation" }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Text", exact: true }).click();
+      await page.getByRole("button", { name: /^Comments ·/ }).click();
+      const discussion = page.getByRole("dialog", { name: "Source comments" });
+      await expect(discussion.getByText("Already read")).toBeVisible();
+      await discussion.getByRole("button", { name: "Close comments" }).click();
+      await page.getByRole("button", { name: "Back to Sources" }).click();
+      await expect(title).toBeFocused();
+      await title.click();
+      await expect(logged.getByText(manual)).toBeVisible();
+      await expect(page.getByLabel("Clean article text")).toHaveCount(0);
+    });
+
+    test("viewer cannot open a manual quote editor", async ({ page }) => {
+      const { sent } = await research(page, {
+        reader: true,
+        failedArticle: true,
+      });
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await expect(
+        page.getByText(webPageExtractionMessages.blocked),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Type a quote instead" }),
+      ).toHaveCount(0);
+      await page.getByRole("button", { name: "Page picture" }).click();
+      await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
+        0,
+      );
+      await expect(
+        page.getByRole("region", { name: "Typed quotes" }),
+      ).toHaveCount(0);
+      expect(sent).toEqual([]);
+    });
+  });
+}
 
 test("shows read counts in the source workspace and retains the article reply draft", async ({
   page,

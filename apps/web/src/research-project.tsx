@@ -536,12 +536,19 @@ export function ResearchProject({
               refresh={refresh}
               onSourceChange={sourceChanged}
               onLogged={bump}
-              onManualQuote={(quote) =>
+              onManualQuote={(quote) => {
+                if (
+                  !canWrite ||
+                  (quote &&
+                    (quote.projectId !== projectId ||
+                      quote.sourceId !== source.id))
+                )
+                  return;
                 setManualQuote({
                   sourceId: source.id,
                   ...(quote ? { quote } : {}),
-                })
-              }
+                });
+              }}
               recentQuote={
                 recentQuote?.sourceId === source.id ? recentQuote : undefined
               }
@@ -685,7 +692,7 @@ export function ResearchProject({
                 )}
               </div>
             )}
-          {source && manualQuote?.sourceId === source.id && (
+          {canWrite && source && manualQuote?.sourceId === source.id && (
             <TypedQuotesWorkspace
               key={manualQuote.quote?.id ?? source.id}
               {...sharedIntake}
