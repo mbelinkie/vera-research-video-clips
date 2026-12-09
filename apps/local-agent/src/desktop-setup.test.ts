@@ -1059,6 +1059,16 @@ describe("confirmed working-files maintenance", () => {
     const old = join(root, "old-cache");
     renameSync(workingFiles, old);
     writeFileSync(join(old, "keep"), "safe");
+    mkdirSync(workingFiles);
+    writeFileSync(join(workingFiles, "replacement"), "safe");
+    expect(() => clearWorkingFiles(workingFilesRoot, invalidate)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(readFileSync(join(workingFiles, "replacement"), "utf8")).toBe(
+      "safe",
+    );
+    rmSync(workingFiles, { recursive: true });
     symlinkSync(old, workingFiles);
     expect(() => clearWorkingFiles(workingFilesRoot, invalidate)).toThrow(
       WorkingFilesUnavailableError,
