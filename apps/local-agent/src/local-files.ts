@@ -425,6 +425,37 @@ export async function checkLocalClipOriginal(
   return { kind: "available" };
 }
 
+/**
+ * Export preflight has a bearer but no trusted account ID. Resolve the
+ * profile with that same bearer before consulting any account-local locator.
+ */
+export function createLocalClipOriginalChecker(
+  dependencies: Omit<LocalClipOriginalDependencies, "authorization">,
+) {
+  return async (input: {
+    projectId: string;
+    clipId: string;
+    authorization: string;
+  }): Promise<LocalClipOriginalResult["kind"]> => {
+    const { projectId, clipId, authorization } = input;
+    const signal = new AbortController().signal;
+    const requestCloud = dependencies.fetch ?? globalThis.fetch;
+    const profile = await requestLocalFileCloud(
+      dependencies,
+      requestCloud,
+      authorization,
+      "/api/session/profile",
+      z.object({ id: z.uuid() }),
+      signal,
+    );
+    const result = await checkLocalClipOriginal(
+      { projectId, clipId, userId: profile.id, signal },
+      { ...dependencies, fetch: requestCloud, authorization },
+    );
+    return result.kind;
+  };
+}
+
 export function registerLocalFileRoutes(
   app: FastifyInstance,
   dependencies: LocalFileDependencies,

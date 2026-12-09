@@ -30,6 +30,9 @@ import { sha256Fingerprint } from "@research-video/export-settings";
 const OutputEstimatePolicyVersion = 1;
 const PackageOverheadBytes = 8 * 1024 * 1024;
 
+export const LocalOriginalRelinkMessage =
+  "The original video file for this clip can't be found on this Mac. Relink it, then export again.";
+
 export class ClipLibraryExportOperationError extends Error {
   constructor(
     message: string,
@@ -77,6 +80,11 @@ export class ClipLibraryExportOperationService {
         clipId: string;
         authorization: string;
       }): Promise<ClipCandidate>;
+      checkLocalClipOriginal?(input: {
+        projectId: string;
+        clipId: string;
+        authorization: string;
+      }): Promise<"not_local" | "available" | "relink_required">;
       previewSettings(input: {
         projectId: string;
         authorization: string;
@@ -264,15 +272,37 @@ export class ClipLibraryExportOperationService {
     const request = PrepareClipLibraryExportRequestSchema.parse(input.request);
     const clipIds = request.clipIds.toSorted();
     const clips = await Promise.all(
-      clipIds.map(async (clipId) =>
-        ClipCandidateSchema.parse(
-          await this.dependencies.getClip({
-            projectId: input.projectId,
-            clipId,
-            authorization: input.authorization,
-          }),
-        ),
-      ),
+      clipIds.map(async (clipId) => {
+        const lookup = {
+          projectId: input.projectId,
+          clipId,
+          authorization: input.authorization,
+        };
+        let candidate: ClipCandidate;
+        try {
+          candidate = await this.dependencies.getClip(lookup);
+        } catch (error) {
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "statusCode" in error &&
+            error.statusCode === 404 &&
+            this.dependencies.checkLocalClipOriginal
+          ) {
+            const result =
+              await this.dependencies.checkLocalClipOriginal(lookup);
+            if (result === "relink_required") {
+              throw new ClipLibraryExportOperationError(
+                LocalOriginalRelinkMessage,
+                "local_original_relink_required",
+                409,
+              );
+            }
+          }
+          throw error;
+        }
+        return ClipCandidateSchema.parse(candidate);
+      }),
     );
     if (clips.some((clip) => clip.projectId !== input.projectId)) {
       throw new ClipLibraryExportOperationError(
