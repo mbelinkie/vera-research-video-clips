@@ -1,3 +1,15 @@
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  peopleBinding,
+  ProviderPeoplePort,
+  type PeopleTransport,
+} from "../../scripts/producer-controls/people-providers.ts";
+import {
+  FilePeopleJournal,
+  MemoryPeopleJournal,
+} from "../../scripts/producer-controls/people-journal.ts";
 import { describe, expect, it } from "vitest";
 import {
   hasMismatch,
@@ -8,6 +20,7 @@ import {
   removeOrder,
   runPeopleSteps,
   storedInviteRole,
+  type Goal,
   type KnownLayer,
   type Layer,
   type PeopleJournal,
@@ -668,5 +681,421 @@ describe("roster reconciliation", () => {
       layers: { access: "unknown" },
       mismatch: true,
     });
+  });
+});
+
+describe("private People adapters", () => {
+  const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Pilot";
+  const producerSub = "00000000-0000-4000-8000-000000000002";
+  const guestSub = "00000000-0000-4000-8000-000000000003";
+  const projectId = target.projectId;
+  const producerSubject = "cognito:" + issuer + "#" + producerSub;
+  const guestSubject = "cognito:" + issuer + "#" + guestSub;
+  const guestId = "00000000-0000-4000-8000-000000000004";
+  const cfAccount = "a".repeat(32);
+  const app = "00000000-0000-4000-8000-000000000005";
+  const policyId = "00000000-0000-4000-8000-000000000006";
+  const awsAccount = "123456789012";
+  const env = {
+    COGNITO_ISSUER: issuer,
+    BROWSER_PUBLIC_ORIGIN: "https://pilot.example.test",
+    CF_ACCESS_AUD: "b".repeat(64),
+    PILOT_PEOPLE_PRODUCER_SUBJECT: producerSubject,
+    PILOT_PEOPLE_AWS_ACCOUNT: awsAccount,
+    PILOT_PEOPLE_CF_ACCOUNT: cfAccount,
+    PILOT_PEOPLE_CF_APP: app,
+    PILOT_PEOPLE_CF_POLICY: policyId,
+    PILOT_PEOPLE_SOLE_WRITER: "yes",
+  };
+  const producerEmail = "producer@example.test";
+  const guestEmail = target.email;
+  const account = (email: string, sub: string, username: string) => ({
+    Username: username,
+    Enabled: true,
+    UserStatus: "CONFIRMED",
+    UserLastModifiedDate: "2026-12-09T00:00:00Z",
+    Attributes: [
+      { Name: "sub", Value: sub },
+      { Name: "email", Value: email },
+    ],
+  });
+  function adapterFixture() {
+    const binding = peopleBinding(env);
+    const journal = new MemoryPeopleJournal();
+    const calls: string[] = [];
+    const writes: string[] = [];
+    let policy: Record<string, unknown> = {
+      id: policyId,
+      decision: "allow",
+      name: "Pilot",
+      precedence: 1,
+      include: [{ email: { email: producerEmail } }],
+      exclude: [],
+      require: [],
+      session_duration: "24h",
+      purpose_justification_required: false,
+    };
+    const producer = account(producerEmail, producerSub, "producer");
+    let guest: ReturnType<typeof account> | undefined;
+    let version = 0,
+      generation = 0,
+      disabled = false,
+      role: string | null = null;
+    let lastWrite: unknown;
+    const options = {
+      badAudience: false,
+      badAccount: false,
+      badPool: false,
+      alternate: false,
+      repeatToken: false,
+      failSignout: false,
+      failGrant: false,
+      otherMemberships: 0,
+      externalError: false,
+      unknownField: false,
+      mutatePolicy: false,
+    };
+    const state = () => ({
+      subject: guestSubject,
+      userId: generation || version ? guestId : null,
+      generation,
+      disabled,
+      role,
+      version: role ? version : null,
+      otherMemberships: options.otherMemberships,
+      protected: false,
+      pending: false,
+      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}`,
+    });
+    const transport: PeopleTransport = {
+      async cloudflare(method, path, payload) {
+        calls.push(method + " " + path);
+        if (options.externalError)
+          throw new Error("secret-token guest@example.test");
+        if (!path.includes("/policies"))
+          return {
+            success: true,
+            result: {
+              id: app,
+              aud: options.badAudience ? "incorrect" : env.CF_ACCESS_AUD,
+              domain: "pilot.example.test",
+              type: "self_hosted",
+              policies: [{ id: policyId }],
+            },
+          };
+        if (method === "PUT") {
+          writes.push("access");
+          lastWrite = structuredClone(payload);
+          policy = { id: policyId, ...(payload as object) };
+          if (options.mutatePolicy) policy.session_duration = "1h";
+          return { success: true, result: policy };
+        }
+        return {
+          success: true,
+          result: [
+            options.unknownField ? { ...policy, unrecognized: true } : policy,
+            ...(options.alternate ? [{ id: "other" }] : []),
+          ],
+          result_info: { page: 1, total_pages: 1 },
+        };
+      },
+      async aws(service, action, input) {
+        calls.push(action);
+        if (service === "sts")
+          return {
+            Account: options.badAccount ? "000000000000" : awsAccount,
+            Arn: "arn:aws:iam::" + awsAccount + ":user/operator",
+          };
+        expect(input.UserPoolId).toBe("us-east-1_Pilot");
+        if (action === "describe-user-pool")
+          return {
+            UserPool: {
+              Id: "us-east-1_Pilot",
+              Arn:
+                "arn:aws:cognito-idp:us-east-1:" +
+                awsAccount +
+                ":userpool/" +
+                (options.badPool ? "wrong" : "us-east-1_Pilot"),
+              AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+            },
+          };
+        if (action === "list-users") {
+          if (options.repeatToken)
+            return { Users: [], PaginationToken: "loop" };
+          if (!input.PaginationToken)
+            return { Users: [producer], PaginationToken: "next" };
+          expect(input.PaginationToken).toBe("next");
+          return { Users: guest ? [guest] : [] };
+        }
+        if (action === "admin-get-user") {
+          expect(input.Username).toBe(guest?.Username);
+          return { ...guest, UserAttributes: guest?.Attributes };
+        }
+        if (action === "admin-create-user") {
+          writes.push("create");
+          expect(input).toMatchObject({
+            Username: guestEmail,
+            ForceAliasCreation: false,
+            UserAttributes: [{ Name: "email", Value: guestEmail }],
+            DesiredDeliveryMediums: ["EMAIL"],
+          });
+          guest = {
+            ...account(guestEmail, guestSub, "immutable-guest"),
+            UserStatus: "FORCE_CHANGE_PASSWORD",
+          };
+          return { User: guest };
+        }
+        if (action === "admin-disable-user" || action === "admin-enable-user") {
+          expect(input.Username).toBe("immutable-guest");
+          writes.push(action === "admin-disable-user" ? "disable" : "enable");
+          guest = {
+            ...guest!,
+            Enabled: action === "admin-enable-user",
+            UserLastModifiedDate: "revision-" + writes.length,
+          };
+          return {};
+        }
+        if (action === "admin-user-global-sign-out") {
+          expect(input.Username).toBe("immutable-guest");
+          writes.push("signout");
+          if (options.failSignout) throw new Error("private-token");
+          return {};
+        }
+        throw new Error("unexpected call");
+      },
+      async catalog(input) {
+        calls.push("catalog:" + input.action);
+        if (input.action === "projects")
+          return [{ id: projectId, name: "Pilot" }];
+        expect(input.projectId).toBe(projectId);
+        if (input.action === "roster")
+          return [
+            {
+              subject: producerSubject,
+              identity: "owner",
+              role: "owner",
+              version: 1,
+            },
+            ...(role
+              ? [{ subject: guestSubject, identity: guestId, role, version }]
+              : []),
+          ];
+        expect(input.subject).toBe(guestSubject);
+        if (input.action === "inspect") return state();
+        expect(input.expectedRevision).toBe(state().revision);
+        if (input.action === "grant") {
+          if (options.failGrant) throw new Error("private-token");
+          writes.push("grant");
+          role = "viewer";
+          version++;
+          generation++;
+          disabled = false;
+        } else if (input.action === "remove") {
+          writes.push("remove");
+          role = null;
+          generation++;
+          disabled = true;
+        } else throw new Error("unexpected catalog action");
+        return state();
+      },
+    };
+    const t = {
+      ...target,
+      deployment: binding.deployment,
+      operationId: "00000000-0000-4000-8000-000000000007",
+    };
+    const port = (goal: Goal) =>
+      new ProviderPeoplePort(binding, transport, journal, goal);
+    return {
+      binding,
+      journal,
+      calls,
+      writes,
+      options,
+      port,
+      t,
+      policy: () => policy,
+      lastWrite: () => lastWrite,
+      setGuest: () => {
+        guest = {
+          ...account(guestEmail, guestSub, "immutable-guest"),
+          Enabled: false,
+        };
+      },
+    };
+  }
+  it("binds exact providers, paginates, preserves policy fields and removes in order", async () => {
+    const f = adapterFixture();
+    const invited = await runPeopleSteps(
+      f.port("invite"),
+      f.journal,
+      f.t,
+      "invite",
+    );
+    expect(invited.ok).toBe(true);
+    expect(f.writes).toEqual(["access", "create", "grant"]);
+    expect(f.lastWrite()).toMatchObject({
+      include: [
+        { email: { email: producerEmail } },
+        { email: { email: guestEmail } },
+      ],
+      name: "Pilot",
+      precedence: 1,
+      session_duration: "24h",
+      purpose_justification_required: false,
+    });
+    const listed = await f.port("invite").list(projectId);
+    expect(listed.rows.find((r) => r.email === guestEmail)).toMatchObject({
+      accountStatus: "pending-password",
+      membershipRole: "viewer",
+      mismatch: false,
+    });
+    const removal = {
+      ...f.t,
+      operationId: "00000000-0000-4000-8000-000000000008",
+    };
+    expect(
+      (await runPeopleSteps(f.port("remove"), f.journal, removal, "remove")).ok,
+    ).toBe(true);
+    expect(f.writes).toEqual([
+      "access",
+      "create",
+      "grant",
+      "remove",
+      "disable",
+      "signout",
+      "access",
+    ]);
+    expect(f.policy().include).toEqual([{ email: { email: producerEmail } }]);
+    const reinvite = {
+      ...f.t,
+      operationId: "00000000-0000-4000-8000-000000000009",
+    };
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, reinvite, "invite"))
+        .ok,
+    ).toBe(true);
+    expect(f.writes.slice(-3)).toEqual(["access", "enable", "grant"]);
+  });
+  it.each([
+    "badAudience",
+    "badAccount",
+    "badPool",
+    "alternate",
+    "repeatToken",
+    "unknownField",
+    "externalError",
+  ] as const)("refuses %s as unknown rather than missing", async (flag) => {
+    const f = adapterFixture();
+    f.options[flag] = true;
+    const result = await runPeopleSteps(
+      f.port("invite"),
+      f.journal,
+      f.t,
+      "invite",
+    );
+    expect(result).toMatchObject({ ok: false, reason: "unverified" });
+    expect(f.writes).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("secret-token");
+    const roster = await f.port("invite").list(projectId);
+    expect(Object.values(roster.complete)).toContain(false);
+  });
+  it("protects disabled untracked accounts and cross-project removal", async () => {
+    const f = adapterFixture();
+    f.setGuest();
+    expect(
+      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+    ).toMatchObject({ ok: false, reason: "protected" });
+    f.options.otherMemberships = 1;
+    expect(
+      await runPeopleSteps(f.port("remove"), f.journal, f.t, "remove"),
+    ).toMatchObject({ ok: false, reason: "protected" });
+    expect(f.writes).toEqual([]);
+  });
+  it("records failed sign-out as partial and retries only remaining work", async () => {
+    const f = adapterFixture();
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite")).ok,
+    ).toBe(true);
+    const t = { ...f.t, operationId: "00000000-0000-4000-8000-000000000008" };
+    f.options.failSignout = true;
+    expect(
+      await runPeopleSteps(f.port("remove"), f.journal, t, "remove"),
+    ).toMatchObject({
+      ok: false,
+      layer: "account",
+      record: {
+        steps: {
+          account: {
+            intermediate: { state: "absent", removalConfirmed: false },
+          },
+        },
+      },
+    });
+    f.options.failSignout = false;
+    expect(
+      (await runPeopleSteps(f.port("remove"), f.journal, t, "remove")).ok,
+    ).toBe(true);
+    expect(f.writes).toEqual([
+      "access",
+      "create",
+      "grant",
+      "remove",
+      "disable",
+      "signout",
+      "signout",
+      "access",
+    ]);
+  });
+  it("undo fences a confirmed new account even when its grant failed", async () => {
+    const f = adapterFixture();
+    f.options.failGrant = true;
+    expect(
+      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+    ).toMatchObject({ ok: false, layer: "membership" });
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite", "undo"))
+        .ok,
+    ).toBe(true);
+    expect(f.writes).toEqual([
+      "access",
+      "create",
+      "remove",
+      "disable",
+      "signout",
+      "access",
+    ]);
+  });
+  it("does not advance after a conflicting policy readback", async () => {
+    const f = adapterFixture();
+    f.options.mutatePolicy = true;
+    expect(
+      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+    ).toMatchObject({ ok: false, reason: "conflict" });
+    expect(f.writes).toEqual(["access"]);
+  });
+  it("keeps records private, durable, restartable and exclusive", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vera-people-test-"));
+    try {
+      const f = adapterFixture();
+      const file = new FilePeopleJournal(dir);
+      const result = await runPeopleSteps(
+        f.port("invite"),
+        file,
+        f.t,
+        "invite",
+      );
+      expect(result.ok).toBe(true);
+      const next = new FilePeopleJournal(dir);
+      expect((await next.load(f.t.operationId))?.status).toBe("complete");
+      expect((await stat(join(dir, "journal.json"))).mode & 0o777).toBe(0o600);
+      await file.exclusive(async () => {
+        await expect(next.exclusive(async () => {})).rejects.toThrow();
+      });
+      await writeFile(join(dir, "journal.json"), "{broken");
+      await expect(next.records()).rejects.toThrow("journal");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

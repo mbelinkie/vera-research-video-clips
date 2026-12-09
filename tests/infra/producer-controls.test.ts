@@ -557,6 +557,118 @@ describe("local-only server", () => {
     }
   });
 
+  it("keeps People private and uses explicit refresh and confirmation in demo", async () => {
+    const controls = await startControls({
+      provider: new DemoProvider(),
+      port: 0,
+      token: "p".repeat(32),
+    });
+    try {
+      const port = controls.port;
+      const auth = { "x-controls-token": "p".repeat(32) };
+      const origin = "http://127.0.0.1:" + port;
+      const post = (
+        input: unknown,
+        headers: Record<string, string> = { origin },
+      ) =>
+        call(port, {
+          path: "/api/people",
+          method: "POST",
+          headers: { ...auth, "content-type": "application/json", ...headers },
+          body: JSON.stringify(input),
+        });
+      expect((await call(port, { path: "/api/people" })).status).toBe(403);
+      expect(
+        (await post({ action: "refresh", projectId: null }, {})).status,
+      ).toBe(403);
+      expect(
+        (
+          await post(
+            { action: "refresh", projectId: null },
+            { origin: "http://localhost:" + port },
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await post(
+            { action: "refresh", projectId: null },
+            { origin, "cf-custom": "proxy" },
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await post(
+            { action: "refresh", projectId: null },
+            { origin, "x-forwarded-custom": "proxy" },
+          )
+        ).status,
+      ).toBe(403);
+      const initial = JSON.parse(
+        (await post({ action: "refresh", projectId: null })).body,
+      );
+      const projectId = initial.projects[0].id;
+      const checked = JSON.parse(
+        (await post({ action: "refresh", projectId })).body,
+      );
+      const email = "partial@example.test";
+      const input = {
+        action: "invite",
+        deployment: checked.deployment,
+        projectId,
+        email,
+        role: "viewer",
+      };
+      expect((await post(input)).status).toBe(409);
+      await post({ action: "refresh", projectId });
+      const partial = await post({ ...input, confirmed: true });
+      expect(partial.status).toBe(409);
+      const record = JSON.parse(partial.body).records[0];
+      expect(record.status).toBe("pending");
+      expect(
+        (
+          await post({
+            ...input,
+            action: "retry",
+            confirmed: true,
+            operationId: record.target.operationId,
+          })
+        ).status,
+      ).toBe(200);
+      const privateState = JSON.parse(
+        (await call(port, { path: "/api/people", headers: auth })).body,
+      );
+      expect(
+        privateState.roster.rows.find(
+          (r: { email: string }) => r.email === email,
+        ).layers,
+      ).toEqual({
+        access: "present",
+        account: "present",
+        membership: "present",
+      });
+      expect(
+        (await call(port, { path: "/api/state", headers: auth })).body,
+      ).not.toContain(email);
+      expect(
+        (await call(port, { path: "/api/diagnostics", headers: auth })).body,
+      ).not.toContain(email);
+      expect(
+        (
+          await post({
+            ...input,
+            action: "undo",
+            confirmed: true,
+            operationId: record.target.operationId,
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      await controls.close();
+    }
+  });
+
   it("the launcher only ever opens the loopback page", () => {
     const script = launcherScript({
       repoRoot: "/repo with space",

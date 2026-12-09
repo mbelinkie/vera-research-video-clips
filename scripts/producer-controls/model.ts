@@ -370,11 +370,11 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
       : "Confirm the invitation policy in Cloudflare and Cognito.",
     vera: "Keeps project permissions on the server: Owners share projects with people who already have a VERA account. Revoking access takes effect on the next request.",
     producer: [
-      "Pilot invitation: list each friend's email in the Cloudflare Access Allow policy. Anyone else is turned away before reaching VERA.",
-      "Account: the service administrator creates each friend's Cognito account. Public sign-up stays off.",
-      "Project sharing happens later, inside Research: an Owner adds an existing account as Editor or Viewer.",
+      "Use the People tab to refresh the three layers and invite a person into a shared project. Confirm the email, role and exact deployment.",
+      "Account: Producer Controls uses explicitly configured administrator credentials. Public sign-up stays off.",
+      "Project sharing: the selected project owner grants Editor, Researcher or Viewer. Editor currently has Researcher permissions.",
     ],
-    help: "Creating Cognito accounts is an administrator action in the AWS console.",
+    help: "If People cannot verify the configuration or a layer, stop and reconcile it before retrying. Existing manual consoles remain available.",
     actions: ["open-cloudflare", "open-cognito"],
     confirmations: [
       {

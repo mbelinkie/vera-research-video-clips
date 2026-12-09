@@ -256,7 +256,21 @@ const recordSchema = z.strictObject({
 });
 /** Validate persisted data before resuming, including invariants that a JSON
  * schema alone cannot check. Never overwrite an invalid record. */
-function validateRecord(
+// If this invite created/re-enabled an account but never established a
+// membership, undo still needs to durably fence the account in the catalog.
+// This is not removal of a pre-existing entitlement.
+function needsUndoFence(r: PeopleRecord, layer: Layer): boolean {
+  return (
+    layer === "membership" &&
+    r.goal === "invite" &&
+    r.baseline.membership.state === "absent" &&
+    !r.steps.membership?.confirmed &&
+    !!r.steps.account?.confirmed &&
+    r.steps.account.before.state === "absent" &&
+    !r.baseline.membership.removalConfirmed
+  );
+}
+export function validateRecord(
   value: unknown,
   target: SubjectTarget,
   goal: Goal,
@@ -282,10 +296,12 @@ function validateRecord(
       return fail("journal");
     if (
       u &&
-      (!s?.confirmed ||
+      ((!needsUndoFence(r, layer) &&
+        (!s?.confirmed ||
+          s.before.state !== "absent" ||
+          !same(u.before, s.confirmed))) ||
+        (needsUndoFence(r, layer) && !same(u.before, r.baseline[layer])) ||
         goal !== "invite" ||
-        s.before.state !== "absent" ||
-        !same(u.before, s.confirmed) ||
         u.desired !== "absent" ||
         (u.intermediate &&
           (u.intermediate.state !== "absent" ||
@@ -322,7 +338,11 @@ function validateRecord(
   incomplete = false;
   for (const layer of removeOrder) {
     const forward = r.steps[layer];
-    if (!forward?.confirmed || forward.before.state !== "absent") continue;
+    if (
+      !needsUndoFence(r, layer) &&
+      (!forward?.confirmed || forward.before.state !== "absent")
+    )
+      continue;
     const step = r.undo[layer];
     if (incomplete && step) return fail("journal");
     if (!step?.confirmed) incomplete = true;
@@ -465,6 +485,7 @@ export async function runPeopleSteps(
         // Never undo pre-existing entitlements or an unconfirmed attempt.
         if (
           mode === "undo" &&
+          !needsUndoFence(r, layer) &&
           (!forward?.confirmed || forward.before.state !== "absent")
         )
           continue;
