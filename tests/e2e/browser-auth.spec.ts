@@ -515,30 +515,28 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       }),
     );
     const projectId = project.id;
-    const { videoId } = await json<{ videoId: string }>(
+    const { videoId, sourceId } = await json<{
+      videoId: string;
+      sourceId: string;
+    }>(
       await api(context, `/__fixture/projects/${projectId}/transcript`, "POST"),
     );
+    // Publishing the fixture links its catalog video to the Library via
+    // library_link_project_video. Read that real source, not a duplicate POST.
     const source = await json<{ id: string }>(
       await api(
         context,
-        `/cloud-api/api/projects/${projectId}/sources`,
-        "POST",
-        {
-          kind: "youtube",
-          idempotencyKey: "capture-acceptance-source",
-          sourceIdentity: {
-            schemaVersion: 1,
-            provider: "youtube",
-            providerMediaId: videoId,
-            canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
-          },
-          bibliography: {
-            title: { value: "Capture fixture video", state: "confirmed" },
-          },
-          details: { durationMs: 600_000 },
-        },
+        `/cloud-api/api/projects/${projectId}/sources/${sourceId}`,
       ),
     );
+    expect(source).toMatchObject({
+      id: sourceId,
+      projectId,
+      kind: "youtube",
+      sourceIdentity: { provider: "youtube", providerMediaId: videoId },
+      bibliography: { title: { value: "Synthetic browser transcript" } },
+      details: { durationMs: 600_000, sourceLanguage: "en" },
+    });
     await page.route("https://www.youtube.com/**", (route) => route.abort());
     await page.reload();
     await page.getByLabel("Target project").selectOption(projectId);
@@ -547,7 +545,10 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       .getByRole("button", { name: "Sources" })
       .click();
     await page
-      .getByRole("button", { name: "Capture fixture video", exact: true })
+      .getByRole("button", {
+        name: "Synthetic browser transcript",
+        exact: true,
+      })
       .click();
     const text = page
       .getByRole("region", { name: "Transcript" })
@@ -615,7 +616,10 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       .getByRole("button", { name: "Sources" })
       .click();
     await page
-      .getByRole("button", { name: "Capture fixture video", exact: true })
+      .getByRole("button", {
+        name: "Synthetic browser transcript",
+        exact: true,
+      })
       .click();
     await expect(
       page.getByRole("heading", { name: "Logged clips (1)" }),

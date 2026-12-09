@@ -152,6 +152,8 @@ app.post<{ Params: { projectId: string } }>(
       youtubeVideoId,
       canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
       title: "Synthetic browser transcript",
+      durationMs: 600_000,
+      sourceLanguage: "en",
     });
     const grant = await catalog.createTranscriptUpload(actor, {
       projectId,
@@ -212,6 +214,7 @@ app.post<{ Params: { projectId: string } }>(
     });
     return {
       videoId: youtubeVideoId,
+      sourceId: video.id,
       transcriptUrl: published.downloads.find(
         (entry) => entry.type === "english-normalized",
       )!.downloadUrl,
