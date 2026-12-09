@@ -2546,3 +2546,241 @@ test("keeps the design's player placeholder when the YouTube player cannot load 
     page.getByRole("heading", { level: 2, name: "A fixture video" }),
   ).toBeFocused();
 });
+
+test.describe("video source transcript column (RS-DF-13d)", () => {
+  // As RS-DF-13b: the stubbed YouTube player loads only with CSP bypassed.
+  test.use({ bypassCSP: true });
+
+  const lines = [
+    { startMs: 14_000, text: "We measured canopy cover" },
+    { startMs: 36_000, text: "Heat island data" },
+  ];
+  /** A word-timed transcript: each word 0.3 s after the last. */
+  const transcript = {
+    transcriptVersionId: id(800),
+    transcript: {
+      track: {
+        id: id(801),
+        videoId: "M7lc1UVf-VE",
+        language: "en",
+        kind: "english",
+        source: "youtube-manual",
+        provider: "fixture",
+        timingPrecision: "word",
+        schemaVersion: 1,
+        contentSha256: "0".repeat(64),
+        version: 1,
+      },
+      segments: lines.map((line, index) => ({
+        id: id(810 + index),
+        trackId: id(801),
+        ordinal: index,
+        startMs: line.startMs,
+        endMs: line.startMs + 1_200,
+        text: line.text,
+      })),
+      tokens: lines.flatMap((line, index) =>
+        line.text.split(" ").map((text, k) => ({
+          id: id(820 + index * 10 + k),
+          segmentId: id(810 + index),
+          ordinal: index * 10 + k,
+          text,
+          startMs: line.startMs + k * 300,
+          endMs: line.startMs + k * 300 + 250,
+        })),
+      ),
+    },
+  };
+  const actor = { userId, handle: "fixture", displayName: "Fixture Owner" };
+  const keywords = {
+    projectId,
+    keywordSetVersion: 1,
+    keywords: ["Canopy", "Council"].map((label, index) => ({
+      id: id(860 + index),
+      projectId,
+      label,
+      enabled: true,
+      version: 1,
+      createdBy: actor,
+      createdAt: now,
+      updatedAt: now,
+      aliases: [
+        {
+          id: id(870 + index),
+          projectId,
+          keywordId: id(860 + index),
+          language: "en",
+          phrase: label,
+          normalizedPhrase: label.toLowerCase(),
+          enabled: true,
+          version: 1,
+          createdBy: actor,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    })),
+    suggestions: [],
+  };
+  async function openVideo(page: Page, withTranscript: boolean) {
+    await research(page);
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    if (withTranscript) {
+      await page.route("**/transcripts/english/M7lc1UVf-VE", (route) =>
+        route.fulfill({ json: transcript }),
+      );
+      await page.route(`**/projects/${projectId}/keywords`, (route) =>
+        route.fulfill({ json: keywords }),
+      );
+    }
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    return page.getByRole("region", { name: "Transcript" });
+  }
+  const seeks = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __veraSeekCalls: number[] }).__veraSeekCalls,
+    );
+  const focusOnBody = (page: Page) =>
+    page.evaluate(() => document.activeElement === document.body);
+
+  test("shows the transcript, plays from a chosen word and searches it", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    await expect(text).toContainText("We measured canopy cover");
+    // Chunked at the silence, with the design's times.
+    await expect(text).toContainText("0:14");
+    await expect(text).toContainText("No speech · 21 s");
+    await expect(text).toContainText("0:36");
+    // Keywords: a chip with its count, the one with no hits named, bold text.
+    await expect(
+      column.getByRole("button", { name: "Canopy, 1 mention. Jump to next" }),
+    ).toHaveText("Canopy1");
+    await expect(column.locator('[title^="No hits here"]')).toHaveAttribute(
+      "title",
+      "No hits here: Council",
+    );
+    const canopy = text.locator("[data-c]", { hasText: /^canopy$/ });
+    await expect(canopy).toHaveCSS("font-weight", "700");
+
+    // Hover a word, then click it: the player goes to that word's start.
+    await canopy.hover();
+    await canopy.click();
+    await expect.poll(() => seeks(page)).toEqual([14.6]);
+    // It plays from there.
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
+    const scrub = page
+      .getByRole("complementary", { name: "Player" })
+      .getByRole("slider", { name: "Seek" });
+    await expect(scrub).toHaveAttribute("aria-valuetext", "0:14.6 of 10:00");
+    // The text keeps focus, so the keyboard carries on from the word.
+    await expect(text).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14.9]);
+    await expect(text).toBeFocused();
+    // Selecting words is Capture Frame's (RS#257).
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(
+      column.getByRole("status").filter({ hasText: "not available yet" }),
+    ).toHaveCount(1);
+
+    // Search: whole words, the last a prefix; Enter steps through.
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect(search).toBeFocused();
+    await search.fill("zebra");
+    await expect(column.getByText("None")).toBeVisible();
+    await expect(
+      column.getByRole("button", { name: "Next match" }),
+    ).toBeDisabled();
+    await search.press("Escape");
+    await expect(search).toHaveValue("");
+
+    // A keyword chip jumps to its next mention and counts it.
+    const chip = column.getByRole("button", {
+      name: "Canopy, 1 mention. Jump to next",
+    });
+    await chip.click();
+    await expect(chip).toHaveText("Canopy1/1");
+    // The mention flashes amber, then fades (the playhead is on "cover").
+    await expect(canopy).toHaveCSS("background-color", "rgb(244, 225, 185)");
+    await expect(canopy).toHaveCSS("background-color", "rgba(0, 0, 0, 0)", {
+      timeout: 5_000,
+    });
+    await expect(chip).toBeFocused();
+    expect(await focusOnBody(page)).toBe(false);
+  });
+
+  test("shows Transcript unavailable and keeps the player and records", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, false);
+    await expect(column.locator('[data-f="other-pill"]')).toHaveText(
+      "Transcript unavailable",
+    );
+    await expect(column).toContainText(
+      "This project has no published English transcript for this video yet.",
+    );
+    await expect(column.getByRole("document")).toHaveCount(0);
+    // The player, Comments and Open transcript still work.
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .getByRole("slider", { name: "Seek" }),
+    ).toBeVisible();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("button", { name: /^Comments/ }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "A fixture video" }),
+    ).toBeFocused();
+  });
+
+  test("says when the video is unavailable, with no transcript column", async ({
+    page,
+  }) => {
+    await research(page);
+    await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+      route.fulfill({ status: 404, json: {} }),
+    );
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace.getByRole("alert")).toHaveText(
+      "This YouTube source is not available in the selected project.",
+    );
+    await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(
+      0,
+    );
+    await expect(
+      workspace.getByRole("button", { name: /^Comments/ }),
+    ).toBeVisible();
+    await expect(
+      workspace.getByRole("button", { name: "Open transcript and log clips" }),
+    ).toBeVisible();
+    expect(await focusOnBody(page)).toBe(false);
+  });
+});

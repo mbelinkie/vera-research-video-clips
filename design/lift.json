@@ -347,6 +347,20 @@
         "lgOf",
         "VSENT"
       ]
+    },
+    {
+      "id": "source-status",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"display:grid;gap:8px;justify-items:center;text-align:center;max-width:54ch\">",
+      "component": "LiftedSourceStatus",
+      "code": [
+        {
+          "name": "pillStyle",
+          "start": "pillStyle: \"padding:3px 10px;",
+          "expression": "pill"
+        }
+      ]
     }
   ]
 }

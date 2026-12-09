@@ -1,0 +1,288 @@
+/**
+ * The video source view's transcript column (RS-DF-13d, #256), lifted from
+ * Capture Frame r13 (video-transcript.generated.tsx): search, keyword chips and
+ * the project's published English transcript. Choosing a word plays from it
+ * through the rail's transport. Without a transcript the column shows the
+ * design's source status (Research App r14's pill and note).
+ */
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+
+import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
+import { liftedCode as statusCode } from "./lifted/source-status-code.generated.ts";
+import type { RailClip } from "./lifted/video-rail-list-values.ts";
+import { LiftedVideoTranscript } from "./lifted/video-transcript.generated.tsx";
+import {
+  caretAfter,
+  initialTranscript,
+  seekTarget,
+  videoTranscriptValues,
+  wordAt,
+  wordAtTime,
+  wordSay,
+  type TranscriptLoad,
+  type TranscriptState,
+  type TranscriptText,
+} from "./lifted/video-transcript-values.ts";
+
+const { pillStyle } = statusCode() as { pillStyle(pill: string): string };
+// Research App r14 line 634: the pill's warn and err colours.
+const WARN = "border:1px solid #6b5a2c;background:#211c10;color:#e8cf95";
+const ERR = "border:1px solid #724342;background:#1a1213;color:#f0c9c5";
+
+const UNWIRED = "Selecting words is not available yet.";
+
+export function VideoTranscript({
+  load,
+  keywords,
+  clips,
+  userId,
+  ph,
+  playing,
+  onSeek,
+}: {
+  load: TranscriptLoad;
+  keywords: readonly string[];
+  clips: readonly RailClip[] | undefined;
+  userId?: string | undefined;
+  /** The playhead in seconds, and whether the player is playing. */
+  ph: number;
+  playing: boolean;
+  /** Play from a time, in milliseconds. */
+  onSeek(ms: number): void;
+}) {
+  if (load.state !== "ready") {
+    const status =
+      load.state === "loading"
+        ? { pill: "Transcript loading", tone: WARN, body: "" }
+        : load.state === "unavailable"
+          ? {
+              pill: "Transcript unavailable",
+              tone: WARN,
+              body: "This project has no published English transcript for this video yet. You can still play it and use its logged clips and moments.",
+            }
+          : {
+              pill: "Transcript unavailable",
+              tone: ERR,
+              body: `${load.message} Reopen the source to try again.`,
+            };
+    return (
+      <section
+        className="video-source-frame video-transcript video-transcript--status"
+        aria-label="Transcript"
+        role={load.state === "loading" ? "status" : undefined}
+      >
+        <LiftedSourceStatus
+          other={{
+            pill: status.pill,
+            pillStyle: pillStyle(status.tone),
+            body: status.body,
+            canType: false,
+            failed: false,
+            typeLabel: "",
+          }}
+          oRetry={() => undefined}
+          oTyped={() => undefined}
+          oRetryNote=""
+        />
+      </section>
+    );
+  }
+  return (
+    <TranscriptColumn
+      text={load.text}
+      keywords={keywords}
+      clips={clips}
+      userId={userId}
+      ph={ph}
+      playing={playing}
+      onSeek={onSeek}
+    />
+  );
+}
+
+function TranscriptColumn({
+  text,
+  keywords,
+  clips,
+  userId,
+  ph,
+  playing,
+  onSeek,
+}: {
+  text: TranscriptText;
+  keywords: readonly string[];
+  clips: readonly RailClip[] | undefined;
+  userId?: string | undefined;
+  ph: number;
+  playing: boolean;
+  onSeek(ms: number): void;
+}) {
+  const [s, setS] = useState<TranscriptState>(initialTranscript);
+  const [said, setSaid] = useState("");
+  const textRef = useRef<HTMLDivElement>(null);
+  const scRef = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
+    undefined,
+  );
+  const timers = useRef<number[]>([]);
+  const patch = (next: Partial<TranscriptState>) =>
+    setS((current) => ({ ...current, ...next }));
+  const say = (message: string) => {
+    setSaid("");
+    window.setTimeout(() => setSaid(message), 20);
+  };
+
+  // The design's runEl and scrollTo (Capture Frame r13 lines 250, 276).
+  const scrollTo = (i: number, ifNeeded = false) => {
+    const sc = scRef.current;
+    const c = text.WC[i];
+    if (!sc || c === undefined) return;
+    let el: HTMLElement | null = null;
+    sc.querySelectorAll<HTMLElement>("[data-c]").forEach((run) => {
+      if (Number(run.dataset.c) <= c) el = run;
+    });
+    let top = 0;
+    let n: HTMLElement | null = el;
+    while (n && n !== sc) {
+      top += n.offsetTop;
+      n = n.offsetParent as HTMLElement | null;
+    }
+    if (!el) return;
+    if (
+      ifNeeded &&
+      top > sc.scrollTop + 40 &&
+      top < sc.scrollTop + sc.clientHeight - 60
+    )
+      return;
+    sc.scrollTop = Math.max(0, top - 110);
+  };
+  // The design's charAt (line 247): the text offset under the pointer.
+  const charAt = (x: number, y: number) => {
+    const range = document.caretRangeFromPoint?.(x, y);
+    if (!range) return undefined;
+    const node = range.startContainer;
+    const el = node.nodeType === 3 ? node.parentElement : (node as Element);
+    const run = el?.closest<HTMLElement>("[data-c]");
+    if (!run || !textRef.current?.contains(run)) return undefined;
+    return (
+      Number(run.dataset.c) + (node.nodeType === 3 ? range.startOffset : 0)
+    );
+  };
+  const play = (i: number) => {
+    const ms = seekTarget(text, i);
+    if (ms === undefined) return;
+    onSeek(ms);
+  };
+
+  // The view follows the playing word, as the design's tick does.
+  const playW = playing ? wordAtTime(text, ph) : -1;
+  useEffect(() => {
+    if (playW >= 0 && !drag.current) scrollTo(playW, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playW]);
+
+  useEffect(() => {
+    const move = (event: globalThis.MouseEvent) => {
+      const d = drag.current;
+      if (
+        d &&
+        Math.abs(event.clientX - d.x) + Math.abs(event.clientY - d.y) >= 4
+      )
+        d.moved = true;
+    };
+    const up = () => {
+      const d = drag.current;
+      if (!d) return;
+      drag.current = undefined;
+      // Selecting words logs clips, which arrives with Capture Frame (RS#257).
+      if (d.moved) return say(UNWIRED);
+      patch({ caret: d.anchor });
+      play(d.anchor);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+  });
+  // The flash timers end only with the column: a re-render must not cancel
+  // them, or the flash never fades.
+  useEffect(
+    () => () => timers.current.forEach((timer) => window.clearTimeout(timer)),
+    [],
+  );
+
+  const values = videoTranscriptValues(
+    { text, keywords, clips, userId, ph, playing },
+    s,
+    {
+      textRef,
+      scRef,
+      setQ: (event) => patch({ q: event.target.value, mi: 0 }),
+      searchKey: (event) => {
+        if (event.key === "Escape") patch({ q: "", mi: 0 });
+      },
+      textDown: (event: MouseEvent<HTMLDivElement>) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        textRef.current?.focus({ preventScroll: true });
+        const c = charAt(event.clientX, event.clientY);
+        if (c === undefined) return;
+        drag.current = {
+          anchor: wordAt(text.WC, text.W, c).i,
+          x: event.clientX,
+          y: event.clientY,
+          moved: false,
+        };
+      },
+      textKey: (event: KeyboardEvent<HTMLDivElement>) => {
+        const word = text.W[s.caret];
+        if ((event.key === "Enter" || event.key === " ") && word) {
+          event.preventDefault();
+          play(s.caret);
+          return;
+        }
+        const caret = caretAfter(event.key, s.caret, text.W.length);
+        if (caret === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.shiftKey) return say(UNWIRED);
+        patch({ caret });
+        scrollTo(caret, true);
+        say(wordSay(text.W[caret]!));
+      },
+      textFocus: () => patch({ tf: true }),
+      textBlur: () => patch({ tf: false }),
+      jump: ([a, b], next, message) => {
+        patch(next);
+        scrollTo(a);
+        // The design's flash (line 280): amber, then fading out.
+        timers.current.forEach((timer) => window.clearTimeout(timer));
+        patch({ flash: { a, b, ph: 1 } });
+        timers.current = [
+          window.setTimeout(() => patch({ flash: { a, b, ph: 2 } }), 650),
+          window.setTimeout(() => patch({ flash: null }), 1900),
+        ];
+        say(message);
+      },
+    },
+  );
+  return (
+    <section
+      className="video-source-frame video-transcript"
+      aria-label="Transcript"
+    >
+      <LiftedVideoTranscript {...values} />
+      <p role="status" className="visually-hidden">
+        {said}
+      </p>
+    </section>
+  );
+}

@@ -3797,6 +3797,48 @@ h1 {
   }
 }
 
+/* The transcript column (13d): the design's column fills the body's left
+   cell; only its text scrolls. Its markup is the design's own, so none of the
+   app's element styles reach it. */
+.video-transcript {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: normal;
+}
+
+.video-source-frame.video-transcript > :first-child,
+.video-source-frame.video-transcript > :first-child * {
+  all: revert;
+}
+
+/* Without a transcript: the design's source status, as its panel places it. */
+.video-transcript--status {
+  align-content: start;
+  justify-items: center;
+  padding: 32px 24px;
+  border-right: 1px solid #1e2229;
+}
+
+/* Research's records (Comments, Open transcript, the shared reason) sit
+   below the transcript and the rail. */
+.video-source-records {
+  padding-block: 20px;
+}
+
+/* The body keeps the whole view's height, as the design's; the records are
+   reached by scrolling the view. */
+.video-source-view:has(> .video-source-records) {
+  overflow-y: auto;
+}
+
+.video-source-view:has(> .video-source-records) > .video-source-body {
+  flex: 0 0 100%;
+}
+
 /* The design's rail: a column that scrolls only when its blocks cannot fit. */
 .video-rail {
   display: flex;

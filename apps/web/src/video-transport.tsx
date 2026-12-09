@@ -61,6 +61,8 @@ export function VideoTransport({
   onReady,
   onCue,
   tools,
+  onPlayhead,
+  seekRef,
 }: {
   videoId: string;
   /** The source's recorded length, until the player reports its own. */
@@ -78,6 +80,10 @@ export function VideoTransport({
   onCue(timecodeMs: number): void;
   /** Where Capture Frame's tools mount (RS#257), below the transport. */
   tools?: ReactNode;
+  /** The playhead in seconds and whether it plays (the transcript, 13d). */
+  onPlayhead?(ph: number, playing: boolean): void;
+  /** Set to the transport's seek, in milliseconds (the transcript, 13d). */
+  seekRef?: RefObject<((ms: number) => boolean) | undefined>;
 }) {
   const compact = useCompact();
   const rail = useRef<HTMLElement>(null);
@@ -143,6 +149,28 @@ export function VideoTransport({
     return () => observer.disconnect();
   }, [compact]);
 
+  useEffect(
+    () => onPlayhead?.(state.ph, state.playing),
+    [onPlayhead, state.ph, state.playing],
+  );
+  // As the design's seek: a seek ends a clip playing its range.
+  const seekMs = useCallback(
+    (ms: number) => {
+      setRange(undefined);
+      if (!playerRef.current?.seekTo(ms)) return false;
+      setState((current) => ({ ...current, ph: ms / 1_000 }));
+      return true;
+    },
+    [playerRef, setRange],
+  );
+  useEffect(() => {
+    if (!seekRef) return;
+    seekRef.current = seekMs;
+    return () => {
+      seekRef.current = undefined;
+    };
+  }, [seekMs, seekRef]);
+
   const pause = () => {
     setRange(undefined);
     playerRef.current?.pause();
@@ -161,10 +189,7 @@ export function VideoTransport({
         else playerRef.current?.play();
       },
       seek: (seconds) => {
-        setRange(undefined);
-        const time = clampSeek(seconds, total);
-        if (playerRef.current?.seekTo(Math.round(time * 1_000)))
-          setState((current) => ({ ...current, ph: time }));
+        seekMs(Math.round(clampSeek(seconds, total) * 1_000));
       },
       setVolume: (vol) => {
         setState((current) => ({ ...current, vol, muted: false }));

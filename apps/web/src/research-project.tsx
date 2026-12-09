@@ -50,6 +50,8 @@ import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import { useVideoRailRecords } from "./video-rail-records.ts";
+import { VideoTranscript } from "./video-transcript.tsx";
+import { useVideoTranscript } from "./video-transcript-records.ts";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
@@ -162,6 +164,14 @@ export function ResearchProject({
     request,
     projectId,
     video?.id,
+    refresh,
+  );
+  const transcript = useVideoTranscript(
+    request,
+    projectId,
+    video?.sourceIdentity?.provider === "youtube"
+      ? video.sourceIdentity.providerMediaId
+      : undefined,
     refresh,
   );
 
@@ -557,6 +567,17 @@ export function ResearchProject({
                   userId,
                   memberName: railRecords.memberName,
                 }}
+                transcript={(playback) => (
+                  <VideoTranscript
+                    load={transcript.load}
+                    keywords={transcript.keywords}
+                    clips={railRecords.clips}
+                    userId={userId}
+                    ph={playback.ph}
+                    playing={playback.playing}
+                    onSeek={playback.seek}
+                  />
+                )}
                 toolbar={
                   <div className="research-toolbar">
                     <SourceDiscussion
