@@ -2926,6 +2926,27 @@ export const PublishedEnglishTranscriptSchema = z.object({
   transcript: NormalizedTranscriptSchema,
 });
 
+// A read-only publication snapshot; omitted tracks are unavailable for logging.
+export const PublishedClipEvidenceTracksSchema = z
+  .strictObject({
+    transcriptVersionId: IdSchema,
+    preferredLanguage: LanguageTagSchema,
+    english: NormalizedTranscriptSchema,
+    original: NormalizedTranscriptSchema.optional(),
+    preferred: NormalizedTranscriptSchema.optional(),
+    preferredTranslationVersionId: IdSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      (value.preferred === undefined) ===
+      (value.preferredTranslationVersionId === undefined),
+    "Preferred evidence must name its publication.",
+  );
+
+export type PublishedClipEvidenceTracks = z.infer<
+  typeof PublishedClipEvidenceTracksSchema
+>;
+
 export const TranscriptSelectionSchema = z
   .object({
     // Missing only for historical payload compatibility; every new producer
@@ -3584,6 +3605,14 @@ export const CreateClipCandidateRequestSchema = z
       });
     }
   });
+export const CreateHostedClipCandidateRequestSchema = z.strictObject({
+  clip: CreateClipCandidateRequestSchema,
+  transcriptVersionId: IdSchema,
+  preferredTranslationVersionId: IdSchema.optional(),
+});
+export type CreateHostedClipCandidateRequest = z.infer<
+  typeof CreateHostedClipCandidateRequestSchema
+>;
 export const CreateTranscriptClipItemRequestSchema = z.strictObject({
   kind: z.literal("clip"),
   sourceId: IdSchema,

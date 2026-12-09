@@ -37,6 +37,7 @@ import {
   ItemListQuerySchema,
   GrantProjectMemberByEmailSchema,
   PublishedEnglishTranscriptSchema,
+  PublishedClipEvidenceTracksSchema,
   AddProjectMemberRequestSchema,
   CreateProjectInvitationRequestSchema,
   DecideProjectInvitationRequestSchema,
@@ -51,6 +52,7 @@ import {
   BatchPreflightRequestSchema,
   BatchPreflightResponseSchema,
   CreateClipCandidateRequestSchema,
+  CreateHostedClipCandidateRequestSchema,
   CreateClipExportRequestSchema,
   ReexportArtifactVersionRequestSchema,
   CreateLoggedExportBatchRequestSchema,
@@ -2244,6 +2246,16 @@ export function createCloudApi(
     return reply.status(201).send(clip);
   });
 
+  app.post("/api/projects/:projectId/clips/hosted", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const clip = await catalog.createHostedClipCandidate(
+      await authenticate(request),
+      projectId,
+      CreateHostedClipCandidateRequestSchema.parse(request.body),
+    );
+    return reply.status(201).send(clip);
+  });
+
   app.get("/api/projects/:projectId/clips", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.listClipCandidates(await authenticate(request), projectId);
@@ -3240,6 +3252,22 @@ export function createCloudApi(
         PublishedTranscriptParamsSchema.parse(request.params);
       return PublishedEnglishTranscriptSchema.parse(
         await catalog.readPublishedEnglishTranscript(
+          await authenticate(request),
+          projectId,
+          youtubeVideoId,
+        ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/clip-evidence/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return PublishedClipEvidenceTracksSchema.parse(
+        await catalog.readPublishedClipEvidenceTracks(
           await authenticate(request),
           projectId,
           youtubeVideoId,
