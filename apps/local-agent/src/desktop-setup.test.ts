@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  rmdirSync,
   realpathSync,
   renameSync,
   readFileSync,
@@ -845,7 +846,7 @@ describe("bounded working-files measurement", () => {
     await expect(service.getThisComputerStatus()).rejects.toThrow(
       "Working-files storage is unavailable.",
     );
-    rmSync(workingFiles);
+    rmdirSync(workingFiles);
     symlinkSync(join(root, "old-cache"), workingFiles);
     expect(() => measureWorkingFiles(workingFilesRoot)).toThrow(
       WorkingFilesUnavailableError,
