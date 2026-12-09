@@ -40,6 +40,8 @@ import {
   measureWorkingFiles,
   WorkingFilesUnavailableError,
 } from "./working-files.ts";
+import { createLocalAgent } from "./app.ts";
+import { LocalRuntimeCoordinator } from "./local-runtime.ts";
 
 const directories = new Set<string>();
 const now = () => new Date("2026-08-23T12:00:00.000Z");
@@ -54,6 +56,7 @@ function fixture(
   options: {
     runner?: MediaCommandRunner;
     statfs?: DesktopSetupStatfs;
+    useRealStatfs?: boolean;
     measuredOperationBytes?: (target: "output_root" | "cache_root") => number;
     recommendedRoots?: () => { outputRoot: string; cacheRoot: string };
     recommendedToolCandidates?: (
@@ -82,9 +85,13 @@ function fixture(
     repository,
     service: new LocalDesktopSetupService(repository, {
       ...(options.runner ? { commandRunner: options.runner } : {}),
-      statfs:
-        options.statfs ??
-        (async () => ({ bavail: 32n * 1024n * 1024n, bsize: 1024n })),
+      ...(!options.useRealStatfs
+        ? {
+            statfs:
+              options.statfs ??
+              (async () => ({ bavail: 32n * 1024n * 1024n, bsize: 1024n })),
+          }
+        : {}),
       ...(options.measuredOperationBytes
         ? { measuredOperationBytes: options.measuredOperationBytes }
         : {}),
@@ -873,6 +880,120 @@ describe("bounded working-files measurement", () => {
 });
 
 describe("confirmed working-files maintenance", () => {
+  it("round-trips the real local route, temporary filesystem and SQLite grants", async () => {
+    const { root, workingFiles, service, database } = fixture({
+      useRealStatfs: true,
+    });
+    const runtime = new LocalRuntimeCoordinator(() => ({
+      pendingAcceptance: 0,
+      accepted: 0,
+      executing: 0,
+      complete: 0,
+      failed: 0,
+      canceled: 0,
+      needsAttention: 0,
+      recoveryRequired: 0,
+      activeSourceLifecycleCount: 0,
+    }));
+    const secret = "s".repeat(64);
+    const nativeSecret = "n".repeat(64);
+    const app = createLocalAgent({
+      desktopSession: { secret, origin: "rvc://app" },
+      desktopNativeActionSecret: nativeSecret,
+      desktopSetup: service,
+      runtime,
+    });
+    const session = { origin: "rvc://app", "x-research-video-session": secret };
+    const native = {
+      ...session,
+      "x-research-video-native-action": nativeSecret,
+    };
+    const get = () =>
+      app.inject({
+        method: "GET",
+        url: "/api/desktop-setup/this-computer",
+        headers: session,
+      });
+    const clear = (headers = native, payload = { confirm: true }) =>
+      app.inject({
+        method: "POST",
+        url: "/api/desktop-setup/working-files/clear",
+        headers,
+        payload,
+      });
+    try {
+      const output = join(root, "output");
+      const models = join(root, "models");
+      const nested = join(workingFiles, "nested");
+      for (const directory of [output, models, nested]) mkdirSync(directory);
+      writeFileSync(join(output, "keep"), "export");
+      writeFileSync(join(models, "keep"), "model");
+      writeFileSync(join(nested, "copy"), "abc");
+      symlinkSync(output, join(nested, "outside"));
+      await service.selectRoot({ target: "cache_root", absolutePath: root });
+      await service.selectRoot({ target: "output_root", absolutePath: output });
+      database
+        .prepare(
+          `INSERT INTO verified_transcript_cache
+           (project_id, video_id, transcript_version_id, manifest_sha256, cache_path, sync_state, server_version, verified_at)
+           VALUES ('project', 'video', 'version', ?, ?, 'verified', 1, ?)`,
+        )
+        .run("a".repeat(64), nested, now().toISOString());
+      const grant = {
+        projectId: "project",
+        catalogVideoId: "video",
+        transcriptVersionId: "version",
+        authorizationScopeSha256: "b".repeat(64),
+      };
+      const grants = new LocalTranscriptCacheAuthorizationRepository(
+        database,
+        now,
+      );
+      grants.authorize(grant);
+      const initial = await get();
+      expect(initial.statusCode).toBe(200);
+      expect(initial.json().workingFiles).toEqual({
+        bytes: 3,
+        bytesIsLowerBound: false,
+        willBeRemade: ["offline_transcript_copies"],
+      });
+      for (const folder of initial.json().folders) {
+        expect(Number.isSafeInteger(folder.freeBytes)).toBe(true);
+        expect(folder.freeBytes).toBeGreaterThanOrEqual(0);
+      }
+      expect(initial.body).not.toContain(root);
+      expect(
+        (await clear({ ...native, "x-research-video-native-action": "wrong" }))
+          .statusCode,
+      ).toBe(401);
+      expect((await clear(native, { confirm: false })).statusCode).toBe(400);
+      const operation = runtime.beginOperation("transcript");
+      try {
+        expect((await clear()).statusCode).toBe(409);
+        expect(grants.hasAuthorization(grant)).toBe(true);
+        expect(readFileSync(join(nested, "copy"), "utf8")).toBe("abc");
+      } finally {
+        operation.finish();
+      }
+      const inode = statSync(workingFiles).ino;
+      const cleared = await clear();
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json().status.workingFiles.bytes).toBe(0);
+      expect(grants.hasAuthorization(grant)).toBe(false);
+      expect(readdirSync(workingFiles)).toEqual([]);
+      expect(statSync(workingFiles).ino).toBe(inode);
+      expect(readFileSync(join(output, "keep"), "utf8")).toBe("export");
+      expect(readFileSync(join(models, "keep"), "utf8")).toBe("model");
+      renameSync(workingFiles, join(root, "old-cache"));
+      symlinkSync(output, workingFiles);
+      expect((await clear()).statusCode).toBe(503);
+      expect(readFileSync(join(output, "keep"), "utf8")).toBe("export");
+    } finally {
+      await app.close();
+      database.close();
+    }
+  });
+
   it("clears only the captured cache children and returns fresh path-free status", async () => {
     const { root, workingFiles, service, database } = fixture();
     const nested = join(workingFiles, "nested");
