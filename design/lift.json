@@ -481,6 +481,89 @@
       ]
     },
     {
+      "id": "still-detail",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<section aria-label=\"{{ detailAria }}\"",
+      "component": "LiftedStillDetail",
+      "slots": {
+        "itemMenu": "<sc-if value=\"{{ menuOpen }}\"",
+        "pvFrame": "<sc-if value=\"{{ d.pvHasImg }}\"",
+        "qpEditor": "<sc-if value=\"{{ d.qpEditing }}\"",
+        "platformActions": "<sc-if value=\"{{ d.isMedia }}\"",
+        "media": "<sc-if value=\"{{ d.cantOpen }}\"",
+        "comments": "<div style=\"display:grid;gap:8px;padding-top:4px\">"
+      },
+      "code": [
+        {
+          "name": "KNAME",
+          "start": "const KNAME = "
+        },
+        {
+          "name": "ACC",
+          "start": "const ACC = "
+        },
+        {
+          "name": "famOf",
+          "start": "const famOf = "
+        },
+        {
+          "name": "tagStyle",
+          "start": "const tagStyle = "
+        },
+        {
+          "name": "BTN",
+          "start": "const BTN = "
+        },
+        {
+          "name": "BTN_OFF",
+          "start": "const BTN_OFF = "
+        },
+        {
+          "name": "GOLD",
+          "start": "const GOLD = "
+        },
+        {
+          "name": "OFF",
+          "start": "const OFF = "
+        },
+        {
+          "name": "fmtL",
+          "start": "const fmtL = "
+        },
+        {
+          "name": "VS",
+          "start": "VS = \"margin:0;color:#e7e4dd;min-width:0\"",
+          "expression": "_"
+        },
+        {
+          "name": "VMtail",
+          "start": "VM = VS + \"",
+          "expression": "_"
+        },
+        {
+          "name": "textStyle",
+          "start": "textStyle: \"margin:0;max-width:68ch;",
+          "expression": "D"
+        },
+        {
+          "name": "pvBox",
+          "start": "pvBox: \"position:relative;aspect-ratio:16/9",
+          "expression": "D"
+        },
+        {
+          "name": "pvBar",
+          "start": "pvBar: \"position:absolute;left:0;top:0;bottom:0;background:#c49b50",
+          "expression": "rg, pv"
+        },
+        {
+          "name": "qpStyle",
+          "start": "qpStyle: \"font:400 13px/1.4 Inter",
+          "expression": "D"
+        }
+      ]
+    },
+    {
       "id": "offline-source-quotes",
       "design": "research-r14",
       "file": "Research App r14.dc.html",
