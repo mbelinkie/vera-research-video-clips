@@ -14459,11 +14459,11 @@ export class SharedProjectCatalog {
         transcript: display,
         anchor: {
           segmentId: selection.firstSegmentId,
-          tokenId: selection.firstTokenId,
+          ...(selection.firstTokenId ? { tokenId: selection.firstTokenId } : {}),
         },
         focus: {
           segmentId: selection.lastSegmentId,
-          tokenId: selection.lastTokenId,
+          ...(selection.lastTokenId ? { tokenId: selection.lastTokenId } : {}),
         },
         paddingBeforeMs: selection.transcriptStartMs - selection.exportStartMs,
         paddingAfterMs: selection.exportEndMs - selection.transcriptEndMs,
@@ -14471,7 +14471,7 @@ export class SharedProjectCatalog {
       const canonicalEvidence = buildClipLanguageEvidence({
         original: tracks.original,
         english: tracks.english,
-        preferred: tracks.preferred,
+        ...(tracks.preferred ? { preferred: tracks.preferred } : {}),
         startMs: canonicalSelection.transcriptStartMs,
         endMs: canonicalSelection.transcriptEndMs,
       });
