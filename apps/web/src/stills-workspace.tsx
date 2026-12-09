@@ -53,7 +53,7 @@ type StillsWorkspaceProps = {
   initialMode?: ImportMode;
   initialUrl?: string;
   onClose?: () => void;
-  canWrite?: boolean;
+  canWrite: boolean;
   memberId?: string | undefined;
   source?: LibrarySource;
   onSaved?: () => void;
@@ -341,7 +341,7 @@ function StillWorkspaceSession({
   initialMode,
   initialUrl = "",
   onClose,
-  canWrite: writeAllowed = true,
+  canWrite: writeAllowed,
   source: scopedSource,
   onSaved,
 }: StillsWorkspaceProps) {
@@ -645,6 +645,7 @@ function StillWorkspaceSession({
               projectId,
               selectedItem.sourceId,
             );
+            if (!active) return;
             setSelectedSource(source);
             setLoadedSources((current) => [
               ...current.filter((candidate) => candidate.id !== source.id),

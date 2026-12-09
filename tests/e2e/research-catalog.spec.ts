@@ -3236,6 +3236,10 @@ test.describe("RS-DF-17 still Library and source operations", () => {
         `**/cloud-api/api/projects/${projectId}/stills/*/assets/*`,
         (route) => route.fulfill({ contentType: "image/png", body: picture }),
       );
+      await page.route(
+        `**/cloud-api/api/projects/${projectId}/stills/${other.id}/assets/*`,
+        (route) => route.fulfill({ status: 404 }),
+      );
       const cropRequests: unknown[] = [];
       await page.route(
         `**/cloud-api/api/projects/${projectId}/stills/${retained.id}/crop`,
@@ -3264,6 +3268,15 @@ test.describe("RS-DF-17 still Library and source operations", () => {
         detail.getByRole("img", { name: "A retained still" }),
       ).toBeVisible();
       await expect(detail.getByText(/Fixture photographer/)).toBeVisible();
+      await detail.getByRole("button", { name: "Next ›" }).click();
+      await expect(detail.getByText("Picture unavailable.")).toBeVisible();
+      await expect(
+        detail.getByRole("img", { name: "A retained still" }),
+      ).toHaveCount(0);
+      await detail.getByRole("button", { name: "‹ Previous" }).click();
+      await expect(
+        detail.getByRole("img", { name: "A retained still" }),
+      ).toBeVisible();
       await detail.getByRole("button", { name: "Open source" }).click();
       const stills = page.getByRole("region", { name: "Stills", exact: true });
       await expect(
