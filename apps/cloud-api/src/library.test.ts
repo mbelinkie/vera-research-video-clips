@@ -1891,6 +1891,83 @@ describe("project Library API", () => {
       notes: "Original notes",
       version: savedClip.version,
     });
+    const fromLegacy = await read("PATCH", clipUrl, {
+      expectedVersion: item.version,
+      notes: "Edited in legacy",
+      tags: ["Legacy edit"],
+    });
+    expect(await read("GET", itemUrl)).toMatchObject({
+      content,
+      notes: "Edited in legacy",
+      topics: ["Legacy edit"],
+      version: fromLegacy.version,
+    });
+    expect(
+      (
+        await request("PATCH", itemUrl, {
+          expectedVersion: item.version,
+          notes: "Stale edit",
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await request("PATCH", itemUrl, {
+          expectedVersion: fromLegacy.version,
+          content: { ...content, endMs: 3_500 },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const fromLibrary = await read("PATCH", itemUrl, {
+      expectedVersion: fromLegacy.version,
+      notes: "Edited in Library",
+      topics: ["Library edit"],
+    });
+    expect(await read("GET", clipUrl)).toEqual({
+      ...savedClip,
+      notes: "Edited in Library",
+      tags: ["Library edit"],
+      version: fromLibrary.version,
+      updatedAt: expect.any(String),
+    });
+    expect(
+      (
+        await request("PATCH", clipUrl, {
+          expectedVersion: fromLegacy.version,
+          notes: "Stale from legacy",
+          tags: ["Stale from legacy"],
+        })
+      ).statusCode,
+    ).toBe(409);
+  });
+
+  it("attributes concurrent legacy and Library edits without inventing historical or system writers", async () => {
+    const { database, register } = createFixture(new PGlite());
+    await migrateBefore(database, "0053_");
+    const { read, request } = await register("legacy-owner");
+    const project = await read("POST", "/api/projects", {
+      name: "Legacy edit attribution",
+    });
+    const base = `/api/projects/${project.id}`;
+    const input = clipFixture("fixture:legacy-library-attribution");
+    const legacy = await read("POST", `${base}/clips`, input);
+    const clipUrl = `${base}/clips/${legacy.id}`;
+    const savedClip = await read("GET", clipUrl);
+    expect(await runCloudMigrations(database)).not.toHaveLength(0);
+    const itemUrl = `${base}/items/${legacy.id}`;
+    const item = await read<VersionedRecord & { sourceId: string }>(
+      "GET",
+      itemUrl,
+    );
+    const videoId = item.sourceId;
+    const content = {
+      startMs: 0,
+      endMs: 3_400,
+      text: input.selection.text,
+      originalText: input.languageEvidence.native.text,
+    };
+    expect(item).toMatchObject({ content, version: savedClip.version });
     const fallback = await request("PATCH", itemUrl, {
       expectedVersion: item.version - 1,
       notes: "Stale historical edit",
