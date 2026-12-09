@@ -97,7 +97,7 @@ export function ResearchProject({
   const { authorization, csrfToken, onUnavailable } = auth;
   const request = useMemo(
     () => researchRequest({ authorization, csrfToken, onUnavailable }),
-    [authorization, csrfToken, onUnavailable],
+    [authorization, csrfToken, onUnavailable, userId],
   );
   const [refresh, setRefresh] = useState(0);
   const [textSize, setTextSize] = useState("standard");
@@ -435,6 +435,8 @@ export function ResearchProject({
         (intake === "image" || intake === "image-file") && (
           <StillsWorkspace
             {...sharedIntake}
+            canWrite={canWrite}
+            memberId={userId}
             initialMode={intake === "image" ? "url" : "file"}
             initialUrl={intake === "image" ? intakeUrl : ""}
             onClose={closeIntake}
@@ -676,6 +678,17 @@ export function ResearchProject({
                   <p>Open Library to see logged items from this source.</p>
                 )}
               </div>
+            )}
+          {source &&
+            ((source.kind === "image" && !registeredFile(source)) ||
+              source.kind === "web_page") && (
+              <StillsWorkspace
+                {...sharedIntake}
+                source={source}
+                canWrite={canWrite}
+                memberId={userId}
+                onSaved={bump}
+              />
             )}
           {source && manualQuote?.sourceId === source.id && (
             <TypedQuotesWorkspace
