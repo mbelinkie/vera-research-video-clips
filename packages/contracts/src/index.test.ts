@@ -19,6 +19,7 @@ import {
   ArtifactRootSummarySchema,
   ConfigureLocalArtifactRootRequestSchema,
   CancelLoggedExportRequestSchema,
+  BatchOptionsSchema,
   BatchPreflightRequestSchema,
   CloudTranslationConsentSchema,
   CloudProviderDescriptorSchema,
@@ -3600,19 +3601,44 @@ describe("shared contracts", () => {
     ).toBe("translation");
   });
 
-  it("defaults bounded batch requests to local shared-first processing", () => {
-    expect(
-      CreateTranscriptionBatchRequestSchema.parse({
-        name: "Launch research",
-        inputs: ["https://youtu.be/ReadyVideo1"],
-      }),
-    ).toMatchObject({
+  it("defaults bounded batch requests to local processing while leaving source policy to the project", () => {
+    const inputs = ["https://youtu.be/ReadyVideo1"];
+    const request = CreateTranscriptionBatchRequestSchema.parse({
+      name: "Launch research",
+      inputs,
+    });
+    expect(request).toMatchObject({
       targetLanguage: "en",
       transcriptionProfile: "default",
-      sourcePolicy: "prefer-existing",
       executionLocation: "local",
       priority: "normal",
     });
+    expect(request.sourcePolicy).toBeUndefined();
+    expect(
+      BatchPreflightRequestSchema.parse({ inputs }).sourcePolicy,
+    ).toBeUndefined();
+    expect(BatchOptionsSchema.parse({}).sourcePolicy).toBe("prefer-existing");
+    for (const sourcePolicy of [
+      "prefer-existing",
+      "force-generate",
+      "captions-then-generate",
+    ] as const) {
+      expect(
+        BatchPreflightRequestSchema.parse({ inputs, sourcePolicy })
+          .sourcePolicy,
+      ).toBe(sourcePolicy);
+      expect(
+        CreateTranscriptionBatchRequestSchema.parse({
+          name: "Explicit",
+          inputs,
+          sourcePolicy,
+        }).sourcePolicy,
+      ).toBe(sourcePolicy);
+    }
+    expect(
+      BatchPreflightRequestSchema.safeParse({ inputs, sourcePolicy: null })
+        .success,
+    ).toBe(false);
     expect(BatchPreflightRequestSchema.safeParse({ inputs: [] }).success).toBe(
       false,
     );

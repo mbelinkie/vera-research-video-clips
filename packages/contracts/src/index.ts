@@ -6124,6 +6124,8 @@ export const BatchOptionsSchema = z.object({
 });
 
 export const BatchPreflightRequestSchema = BatchOptionsSchema.extend({
+  // Only requests may omit policy; the server resolves it from the project.
+  sourcePolicy: BatchSourcePolicySchema.optional(),
   inputs: BatchInputListSchema,
 });
 
