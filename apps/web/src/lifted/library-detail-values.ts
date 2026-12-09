@@ -91,6 +91,10 @@ export function liftedLibraryDetailValues(
     : "";
   const textShown = libraryRowText(item);
   const row = source ? sourceRowData(source, state.sourceTitle, []) : undefined;
+  // Without a publication or author, the design's "youtube.com" line.
+  const link =
+    source?.sourceIdentity?.canonicalUrl ?? source?.bibliography.url?.value;
+  const host = link ? URL.parse(link)?.hostname.replace(/^www\./u, "") : "";
 
   const VS = code.VS();
   const VM = VS + code.VMtail();
@@ -214,7 +218,7 @@ export function liftedLibraryDetailValues(
       textStyle: code.textStyle({ k: item.kind }),
       srcTitle: source ? state.sourceTitle : "",
       srcKind: row?.kindLabel ?? "",
-      srcSub: row?.sub ?? "",
+      srcSub: row?.sub || host || "",
       // There is no frame from inside a clip's range to set beside a poster.
       hasSrcPoster: false,
       srcPoster: "",

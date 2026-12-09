@@ -62,6 +62,12 @@ const video = {
   kind: "youtube",
   version: 1,
   bibliography: { title: { value: "Cooling cities", state: "confirmed" } },
+  sourceIdentity: {
+    schemaVersion: 1,
+    provider: "youtube",
+    providerMediaId: "M7lc1UVf-VE",
+    canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+  },
   details: {},
 } as unknown as LibrarySource;
 
@@ -107,6 +113,7 @@ describe("Library detail values (r14 detail panel)", () => {
         "“The block with the tree canopy ran eleven degrees cooler than the block without it,”",
       srcTitle: "Cooling cities",
       srcKind: "YouTube",
+      srcSub: "youtube.com",
       openLabel: "Open source",
       cantOpen: false,
       copyLabel: "Copy excerpt + citation",

@@ -419,11 +419,14 @@ export function ResearchCatalog({
       selectedId.current !== selectedItemId
     ) {
       selectedId.current = selectedItemId;
-      viewRef.current
-        ?.querySelector<HTMLElement>('section [data-f="title"]')
-        ?.focus();
+      // Docked beside the list, focus stays on the row; filling the frame,
+      // the detail's title takes it (r14 open).
+      if (compact)
+        viewRef.current
+          ?.querySelector<HTMLElement>('section [data-f="title"]')
+          ?.focus();
     }
-  }, [data, selectedItemId]);
+  }, [compact, data, selectedItemId]);
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
@@ -535,6 +538,11 @@ export function ResearchCatalog({
             );
     const id = itemRows?.[next]?.id;
     if (id) setFocusId(id);
+    // With the detail docked, the open item follows the focused row (r14).
+    if (id && selectedItemId && !compact) {
+      selectedId.current = id;
+      setSelectedItemId(id);
+    }
     options[next]?.focus();
   }
   // Closing the detail returns focus to its row (r14 closeDetail).

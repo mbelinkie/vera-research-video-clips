@@ -1692,10 +1692,13 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await library
     .getByRole("combobox", { name: "Kind", exact: true })
     .selectOption("quote");
-  await library.getByRole("listbox").getByRole("option").first().click();
+  const quoteRow = library.getByRole("listbox").getByRole("option").first();
+  await quoteRow.click();
+  // The detail opens beside the list; focus stays on the row (r14, docked).
   await expect(
     library.getByRole("heading", { name: "Quote details" }),
-  ).toBeFocused();
+  ).toBeVisible();
+  await expect(quoteRow).toBeFocused();
   await library.getByRole("button", { name: "Open source" }).click();
   await expect(
     page
@@ -2104,7 +2107,8 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   await expect(rows.first()).toBeFocused();
   await expect(still.locator("img")).toHaveCount(1);
 
-  // Enter opens the detail; closing it returns to the row.
+  // Enter opens the detail beside the list, and focus stays on the row
+  // (r14, docked); closing it returns to the row.
   await page.keyboard.press("Enter");
   await expect(rows.first()).toHaveAttribute("aria-selected", "true");
   const detail = page.getByRole("region", {
@@ -2112,7 +2116,8 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   });
   await expect(
     detail.getByRole("heading", { name: "Clip details" }),
-  ).toBeFocused();
+  ).toBeVisible();
+  await expect(rows.first()).toBeFocused();
   await detail.getByRole("button", { name: "Close detail" }).click();
   await expect(rows.first()).toBeFocused();
 });
@@ -2735,11 +2740,13 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(rows).toHaveCount(4);
     const detail = page.getByRole("region", { name: "Library item detail" });
 
-    // A clip, by mouse: its range, source and the design's player.
+    // A clip, by mouse: its range, source and the design's player. Docked
+    // beside the list, focus stays on the row (r14).
     await rows.filter({ hasText: "A clip excerpt" }).click();
     await expect(
       detail.getByRole("heading", { name: "Clip details" }),
-    ).toBeFocused();
+    ).toBeVisible();
+    await expect(rows.filter({ hasText: "A clip excerpt" })).toBeFocused();
     await expect(detail).toContainText("1 of 4");
     await expect(detail).toContainText("A fixture video · YouTube");
     await expect(detail.locator("dl")).toContainText(
@@ -2810,7 +2817,8 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await page.keyboard.press("Enter");
     await expect(
       detail.getByRole("heading", { name: "Still details" }),
-    ).toBeFocused();
+    ).toBeVisible();
+    await expect(still).toBeFocused();
     await expect(
       detail.getByRole("img", { name: "A retained still" }),
     ).toBeVisible();
@@ -2822,12 +2830,20 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await page.keyboard.press("Enter");
     await expect(still).toBeFocused();
 
+    // With the detail open, the arrows carry it along the list (r14).
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowUp");
+    await expect(detail.getByRole("heading", { level: 2 })).toHaveText(
+      "Audio details",
+    );
+    await expect(rows.nth(1)).toBeFocused();
+
     // A quote: its text, location and quoted person; Edit is not wired yet.
     await page.keyboard.press("End");
-    await page.keyboard.press("Enter");
     await expect(
       detail.getByRole("heading", { name: "Quote details" }),
-    ).toBeFocused();
+    ).toBeVisible();
+    await expect(rows.last()).toBeFocused();
     await expect(detail).toContainText("Shade is infrastructure.");
     await expect(detail.locator("dl")).toContainText("Location¶4");
     await expect(detail.locator('[data-f="qp-block"]')).toContainText(
