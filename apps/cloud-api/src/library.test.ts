@@ -8,6 +8,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
+import { LibrarySourceSchema } from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
@@ -571,16 +572,21 @@ describe("project Library API", () => {
       },
       idempotencyKey: "history-reuse",
     };
-    expect((await owner.read("POST", `${base}/sources`, articleInput)).id).toBe(
-      capture,
-    );
+    const reuseHistorical = async () => {
+      const response = await owner.request(
+        "POST",
+        `${base}/sources`,
+        articleInput,
+      );
+      expect(response.statusCode, response.body).toBe(200);
+      return LibrarySourceSchema.parse(response.json());
+    };
+    expect((await reuseHistorical()).id).toBe(capture);
     await owner.read("PATCH", `${base}/sources/${capture}`, {
       expectedVersion: 1,
       bibliography: { title: confirmed("Edited page") },
     });
-    expect((await owner.read("POST", `${base}/sources`, articleInput)).id).toBe(
-      capture,
-    );
+    expect((await reuseHistorical()).id).toBe(capture);
     await owner.read("POST", `${base}/items`, {
       sourceId: old,
       kind: "quote",
@@ -978,6 +984,7 @@ describe("project Library API", () => {
   it("reuses legacy and concurrent article sources within a project and honors URL edits", async () => {
     const { database, register } = await createMigratedFixture();
     const { read, request } = await register("article-logger");
+    const colleague = await register("second article logger");
     const { id } = await read("POST", "/api/projects", {
       name: "Article fixture",
     });
@@ -985,13 +992,32 @@ describe("project Library API", () => {
       name: "Other articles",
     });
     const base = `/api/projects/${id}`;
-    const sourceRequest = (url: string, idempotencyKey?: string) => ({
+    expect(
+      (
+        await request("POST", `${base}/members`, {
+          userId: colleague.id,
+          role: "researcher",
+        })
+      ).statusCode,
+    ).toBe(204);
+    const sourceRequest = (
+      url: string,
+      idempotencyKey?: string,
+      title = "Incoming title",
+    ) => ({
       kind: "web_page",
-      bibliography: { url: confirmed(url), title: confirmed("Incoming title") },
+      bibliography: { url: confirmed(url), title: confirmed(title) },
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     });
-    const addSource = (url: string, key?: string) =>
-      read("POST", `${base}/sources`, sourceRequest(url, key));
+    const addSource = async (url: string, key?: string, status = 201) => {
+      const response = await request(
+        "POST",
+        `${base}/sources`,
+        sourceRequest(url, key),
+      );
+      expect(response.statusCode, response.body).toBe(status);
+      return LibrarySourceSchema.parse(response.json());
+    };
     const url =
       "https://example.org/article?edition=2&section=a&section=b#intro";
     const originalUrl = url.replace("#", "&utm_medium=email#");
@@ -1008,7 +1034,7 @@ describe("project Library API", () => {
       ],
     );
     const captured = url.replace("#", "&%75tm_source=one&fbclid=two#");
-    expect(await addSource(captured, "capture-retry")).toMatchObject({
+    expect(await addSource(captured, "capture-retry", 200)).toMatchObject({
       id: legacyId,
       bibliography: {
         title: confirmed("Saved title"),
@@ -1016,9 +1042,9 @@ describe("project Library API", () => {
       },
     });
     const laterCapture = url.replace("#", "&gclid=three#");
-    expect((await addSource(laterCapture)).id).toBe(legacyId);
+    expect((await addSource(laterCapture, undefined, 200)).id).toBe(legacyId);
     for (const [index, locator] of [captured, laterCapture].entries()) {
-      const source = await addSource(locator);
+      const source = await addSource(locator, undefined, 200);
       await read("POST", `${base}/items`, {
         sourceId: source.id,
         kind: "quote",
@@ -1047,11 +1073,63 @@ describe("project Library API", () => {
       ).id,
     ).not.toBe(legacyId);
 
-    const [first, second] = await Promise.all([
-      addSource("https://example.org/new?utm_medium=email", "first"),
-      addSource("https://example.org/new?utm_source=search", "second"),
+    const requests = [request, colleague.request];
+    const payloads = [
+      sourceRequest(
+        "https://example.org/new?utm_medium=email",
+        "same-actor-scoped-key",
+        "First title",
+      ),
+      sourceRequest(
+        "https://example.org/new?utm_source=search",
+        "same-actor-scoped-key",
+        "Second title",
+      ),
+    ];
+    const results = await Promise.all(
+      requests.map((send, i) => send("POST", `${base}/sources`, payloads[i]!)),
+    );
+    expect(results.map((result) => result.statusCode).sort()).toEqual([
+      200, 201,
     ]);
-    expect(first.id).toBe(second.id);
+    const sources = results.map((result) =>
+      LibrarySourceSchema.parse(result.json()),
+    );
+    expect(sources[0]!.id).toBe(sources[1]!.id);
+    const winnerIndex = results.findIndex(
+      (result) => result.statusCode === 201,
+    );
+    expect(sources[0]!.bibliography.title).toEqual(
+      payloads[winnerIndex]!.bibliography.title,
+    );
+    expect(sources[1]!).toEqual(sources[0]!);
+    const isolated = await read(
+      "POST",
+      `/api/projects/${otherProject}/sources`,
+      payloads[0]!,
+    );
+    expect(isolated.id).not.toBe(sources[0]!.id);
+    const updated = await read("PATCH", `${base}/sources/${sources[0]!.id}`, {
+      expectedVersion: sources[0]!.version,
+      bibliography: { url: confirmed("https://example.org/new-corrected") },
+    });
+    for (const [i, send] of requests.entries()) {
+      const replay = await send(
+        "POST",
+        `/api/projects/${id.toUpperCase()}/sources`,
+        payloads[i]!,
+      );
+      expect(replay.statusCode).toBe(results[i]!.statusCode);
+      expect(LibrarySourceSchema.parse(replay.json())).toMatchObject(updated);
+      const changed = await send("POST", `${base}/sources`, {
+        ...payloads[i]!,
+        bibliography: {
+          ...payloads[i]!.bibliography,
+          title: confirmed("Changed title"),
+        },
+      });
+      expect(changed.statusCode).toBe(409);
+    }
     expect(
       (
         await request("PATCH", `${base}/sources/${distinct.id}`, {
@@ -1066,8 +1144,10 @@ describe("project Library API", () => {
       expectedVersion: 1,
       bibliography: { url: confirmed(corrected) },
     });
-    expect((await addSource(corrected + "&utm_source=bar")).id).toBe(legacyId);
-    expect((await addSource(captured, "capture-retry")).id).toBe(legacyId);
+    expect(
+      (await addSource(corrected + "&utm_source=bar", undefined, 200)).id,
+    ).toBe(legacyId);
+    expect((await addSource(captured, "capture-retry", 200)).id).toBe(legacyId);
     expect(
       (
         await request(

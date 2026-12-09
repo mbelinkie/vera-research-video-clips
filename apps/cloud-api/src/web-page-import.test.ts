@@ -134,7 +134,7 @@ function add(payload: Record<string, unknown>, actor = owner) {
 describe("web page imports through the Mac agent and project catalog", () => {
   it("stores automatic fields and clean text and lets the user confirm a field", async () => {
     const result = await add({ mode: "public_url", url: address });
-    expect(result.statusCode, result.body).toBe(200);
+    expect(result.statusCode, result.body).toBe(201);
     const source = result.json();
     expect(source.bibliography).toEqual({
       title: { value: "Fixture article", state: "automatic" },
@@ -188,7 +188,7 @@ describe("web page imports through the Mac agent and project catalog", () => {
         "",
       ),
     });
-    expect(result.statusCode, result.body).toBe(200);
+    expect(result.statusCode, result.body).toBe(201);
     expect(result.json()).toMatchObject({
       bibliography: {
         title: { value: "Title from the extension", state: "automatic" },
@@ -199,6 +199,35 @@ describe("web page imports through the Mac agent and project catalog", () => {
     expect(result.json().bibliography).not.toHaveProperty("date");
     expect(result.body).not.toContain("fixture script");
     expect(reader).not.toHaveBeenCalled();
+    const replay = await add({
+      mode: "extension",
+      url: address,
+      idempotencyKey: "extension fixture",
+      metadata: { title: "Title from the extension" },
+      html: article.replace(
+        /<meta name="author"[^>]+>|<meta property="article:published_time"[^>]+>/gu,
+        "",
+      ),
+    });
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json()).toEqual(result.json());
+    const reusePayload = {
+      mode: "extension",
+      url: address,
+      idempotencyKey: "reuse fixture",
+      metadata: { title: "Unapplied citation" },
+      html: article,
+    };
+    const reused = await add(reusePayload);
+    expect(reused.statusCode, reused.body).toBe(200);
+    expect(reused.json()).toEqual(result.json());
+    const reuseReplay = await add(reusePayload);
+    expect(reuseReplay.statusCode, reuseReplay.body).toBe(200);
+    expect(reuseReplay.json()).toEqual(result.json());
+    expect(
+      (await add({ ...reusePayload, metadata: { title: "Changed" } }))
+        .statusCode,
+    ).toBe(409);
   });
 
   it("retains a blocked source and accepts a typed quote against it", async () => {
@@ -208,7 +237,7 @@ describe("web page imports through the Mac agent and project catalog", () => {
       body: Buffer.from("Private response marker"),
     }));
     const result = await add({ mode: "public_url", url: address });
-    expect(result.statusCode, result.body).toBe(200);
+    expect(result.statusCode, result.body).toBe(201);
     expect(result.json()).toMatchObject({
       bibliography: {},
       details: {
@@ -236,7 +265,7 @@ describe("web page imports through the Mac agent and project catalog", () => {
       url: address,
       html: "<html><head><title>Index page</title></head><body><nav>Menu</nav></body></html>",
     });
-    expect(result.statusCode, result.body).toBe(200);
+    expect(result.statusCode, result.body).toBe(201);
     expect(result.json()).toMatchObject({
       bibliography: { title: { value: "Index page" } },
       details: { extraction: { status: "failed", reason: "no_article" } },

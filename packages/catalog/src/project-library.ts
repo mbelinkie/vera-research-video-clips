@@ -106,7 +106,7 @@ function createRetry(request: CreateSourceRequest | CreateItemRequest) {
       };
 }
 
-async function readCreateReplay(
+async function readCreateReceipt(
   tx: Session,
   table: "library_sources" | "library_items",
   projectId: string,
@@ -118,11 +118,15 @@ async function readCreateReplay(
     table === "library_sources" ? "create_actor_id" : "created_by";
   const reuseReceipts =
     table === "library_sources"
-      ? `UNION ALL SELECT source_id,create_fingerprint FROM library_source_reuse_receipts
+      ? `UNION ALL SELECT source_id,create_fingerprint,'reused' AS disposition FROM library_source_reuse_receipts
          WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3`
       : "";
-  const result = await tx.query<{ id: string; create_fingerprint: string }>(
-    `SELECT id,create_fingerprint FROM ${table}
+  const result = await tx.query<{
+    id: string;
+    create_fingerprint: string;
+    disposition: "created" | "reused";
+  }>(
+    `SELECT id,create_fingerprint,'created' AS disposition FROM ${table}
      WHERE project_id=$1 AND ${actorColumn}=$2 AND create_idempotency_key=$3
      ${reuseReceipts}`,
     [projectId, actorId, retry.key],
@@ -132,7 +136,11 @@ async function readCreateReplay(
     throw new CatalogConflictError(
       "This idempotency key was already used for a different request.",
     );
-  return existing?.id;
+  return existing;
+}
+
+async function readCreateReplay(...args: Parameters<typeof readCreateReceipt>) {
+  return (await readCreateReceipt(...args))?.id;
 }
 
 type StillPublication = {
@@ -652,6 +660,14 @@ export class ProjectLibrary {
     projectId: string,
     input: CreateSourceRequest,
   ) {
+    return (await this.createSourceWithDisposition(actor, projectId, input))
+      .source;
+  }
+  async createSourceWithDisposition(
+    actor: Actor,
+    projectId: string,
+    input: CreateSourceRequest,
+  ) {
     if ("localFile" in input.details && input.details.localFile)
       throw new CatalogConflictError(
         "Register files through their derivative publication route.",
@@ -664,9 +680,22 @@ export class ProjectLibrary {
       if (retry || input.kind === "web_page")
         await lockSourceIdentity(tx, projectId);
       const replay = () =>
-        readCreateReplay(tx, "library_sources", projectId, actor.userId, retry);
+        readCreateReceipt(
+          tx,
+          "library_sources",
+          projectId,
+          actor.userId,
+          retry,
+        );
+      const result = async (id: string, disposition: "created" | "reused") => ({
+        source: await readLibrarySource(tx, projectId, id),
+        disposition,
+      });
+      // The receipt records the original disposition, even if the URL or
+      // bibliography has since changed. Return the current source, not a
+      // new save or a guess based on its current fields.
       const existing = await replay();
-      if (existing) return readLibrarySource(tx, projectId, existing);
+      if (existing) return result(existing.id, existing.disposition);
 
       const url = input.bibliography.url?.value;
       if (input.kind === "web_page" && url !== undefined) {
@@ -680,7 +709,7 @@ export class ProjectLibrary {
               [projectId, actor.userId, retry.key, retry.fingerprint, match],
             );
           }
-          return readLibrarySource(tx, projectId, match);
+          return result(match, "reused");
         }
       }
 
@@ -709,12 +738,12 @@ export class ProjectLibrary {
         ))
       ) {
         const winner = await replay();
-        if (winner) return readLibrarySource(tx, projectId, winner);
+        if (winner) return result(winner.id, winner.disposition);
         throw new CatalogConflictError(
           "This source is already in the project.",
         );
       }
-      return readLibrarySource(tx, projectId, id);
+      return result(id, "created");
     });
   }
   async updateSource(

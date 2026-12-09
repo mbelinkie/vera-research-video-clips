@@ -254,6 +254,12 @@ export function createWebPageImporter(
     await request("HEAD");
     const source = await buildWebPageSource(input, readPublicPage);
     const response = await request("POST", source);
-    return LibrarySourceSchema.parse(await response.json());
+    const status = response.status;
+    if (status !== 200 && status !== 201)
+      throw new WebPageImportError(
+        502,
+        "The Research catalog returned an unexpected save status.",
+      );
+    return { source: LibrarySourceSchema.parse(await response.json()), status };
   };
 }
