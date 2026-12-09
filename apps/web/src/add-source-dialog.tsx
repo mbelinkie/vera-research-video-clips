@@ -12,6 +12,8 @@ import {
 } from "@research-video/contracts";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
+import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
+import { localFileAddValues } from "./lifted/local-file-add-values.ts";
 import { LiftedAddSourceLink } from "./lifted/add-source-link.generated.tsx";
 import { LiftedAddSourceWhy } from "./lifted/add-source-why.generated.tsx";
 import { LiftedAddSourceWhyHelp } from "./lifted/add-source-why-help.generated.tsx";
@@ -542,7 +544,9 @@ export function AddSourceDialog({
             )}
           </>
         }
-        desktopFilePanel={actions}
+        desktopFilePanel={
+          <LiftedLocalFileAdd {...localFileAddValues(actions)} />
+        }
         webFilePanel={
           <div data-f="add-file-web">
             {actions}

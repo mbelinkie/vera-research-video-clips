@@ -161,6 +161,30 @@ describe("Add source controller", () => {
     }
   });
 
+  it.each([true, false])(
+    "does not launch the file action on opening (native capability=%s)",
+    (canChooseFile) => {
+      const launch = vi.fn();
+      const markup = renderToStaticMarkup(
+        createElement(AddSourceActions, {
+          kind: "file",
+          canWrite: true,
+          busy: true,
+          pilot: false,
+          canChooseFile,
+          launch,
+        }),
+      );
+      expect(markup).toContain(
+        canChooseFile ? "File from this Mac" : "File copy or preview",
+      );
+      expect(markup).toContain('disabled=""');
+      expect(launch).not.toHaveBeenCalled();
+      dispatchAddAction(true, true, "file", launch);
+      expect(launch).not.toHaveBeenCalled();
+    },
+  );
+
   it("writes a real offline source then an exact quote; reuses source for another quote", async () => {
     const request = vi
       .fn<ResearchRequest>()
