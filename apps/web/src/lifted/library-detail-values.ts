@@ -1,0 +1,246 @@
+/**
+ * The lifted Library detail panel's template values (RS-DF-19c, #262), made
+ * from a real Library item and its source with the design's own code
+ * (library-detail-code.generated.ts). The design builds the same values in
+ * its render (r14 lines 513–539 and 613–628); the labels follow its text.
+ *
+ * Live: Close (or Back to Library), Previous and Next, Open source, Copy, and
+ * a clip's Play and Pause over its saved range. Not available yet: the ⋯ menu
+ * (Hide and Delete need item hiding and deletion in the catalog) and the
+ * quoted person's Edit. Comments, the Export sheet and the Hidden notes are
+ * other slices: their slots render nothing.
+ */
+import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+
+import { addedDay, sourceRowData } from "../source-row-data.ts";
+import { libraryRowText } from "./library-row-values.ts";
+import type { LiftedLibraryDetailProps } from "./library-detail.generated.tsx";
+import { liftedCode } from "./library-detail-code.generated.ts";
+
+type Kind = LibraryItem["kind"];
+const code = liftedCode() as unknown as {
+  KNAME: Record<Kind, string>;
+  famOf(kind: Kind): string;
+  tagStyle(family: string): string;
+  BTN: string;
+  BTN_OFF: string;
+  GOLD: string;
+  fmtL(seconds: number): string;
+  VS(_?: unknown): string;
+  VMtail(_?: unknown): string;
+  textStyle(item: { k: Kind }): string;
+  pvBox(item: { k: Kind }): string;
+  pvBar(range: [number, number] | null, at: { t: number } | null): string;
+  qpStyle(item: { who?: string | undefined }): string;
+};
+
+/** The lifted player's state (`none`: the item has no lifted player). */
+export type DetailPlayback =
+  | { state: "none" }
+  | { state: "idle" }
+  | { state: "playing"; ms: number }
+  | { state: "paused"; ms: number }
+  | { state: "done" }
+  | { state: "unavailable"; reason: string };
+
+export type LibraryDetailState = {
+  item: LibraryItem;
+  /** The item's source, once loaded. */
+  source?: LibrarySource | undefined;
+  sourceTitle: string;
+  /** Who logged it: "you", a member's name, or "" while members load. */
+  loggedBy: string;
+  /** The item's place in the list shown. */
+  index: number;
+  count: number;
+  /** The design's docked split (Close ✕), else the full frame (← Back). */
+  docked: boolean;
+  /** A still's picture, once loaded. */
+  picture?: string | undefined;
+  playback: DetailPlayback;
+  onClose(): void;
+  onStep(direction: 1 | -1): void;
+  onOpenSource(): void;
+  onCopy(text: string): void;
+  onPlay(startMs: number, endMs: number): void;
+  onPause(): void;
+};
+
+/** Detail controls that look as designed but are not wired yet. */
+export const detailNotAvailable = [
+  '[data-f="item-menu"]',
+  '[data-f="qp-edit"]',
+];
+
+const at = (ms: number) => code.fmtL(ms / 1000);
+
+export function liftedLibraryDetailValues(
+  state: LibraryDetailState,
+): Omit<
+  LiftedLibraryDetailProps,
+  "itemMenu" | "pvFrame" | "qpEditor" | "platformActions" | "media" | "comments"
+> {
+  const { item, source, playback, index, count } = state;
+  const kindName = code.KNAME[item.kind];
+  const timed =
+    item.kind === "clip" || item.kind === "audio" ? item.content : undefined;
+  const quote = item.kind === "quote" ? item.content : undefined;
+  const speaker = quote?.speaker ?? timed?.speaker;
+  const who = speaker
+    ? speaker + (quote?.speakerTitle ? `, ${quote.speakerTitle}` : "")
+    : "";
+  const textShown = libraryRowText(item);
+  const row = source ? sourceRowData(source, state.sourceTitle, []) : undefined;
+  // Without a publication or author, the design's "youtube.com" line.
+  const link =
+    source?.sourceIdentity?.canonicalUrl ?? source?.bibliography.url?.value;
+  const host = link ? URL.parse(link)?.hostname.replace(/^www\./u, "") : "";
+
+  const VS = code.VS();
+  const VM = VS + code.VMtail();
+  const fields: { k: string; v: string; vStyle: string }[] = [];
+  if (timed)
+    fields.push(
+      { k: "In", v: at(timed.startMs), vStyle: VM },
+      { k: "Out", v: at(timed.endMs), vStyle: VM },
+      {
+        k: "Duration",
+        v: `${((timed.endMs - timed.startMs) / 1000).toFixed(1)} s`,
+        vStyle: VM,
+      },
+    );
+  if (quote?.location)
+    fields.push({ k: "Location", v: quote.location, vStyle: VS });
+  if (who && !quote) fields.push({ k: "Quoted person", v: who, vStyle: VS });
+  if (item.kind === "still" && item.content.credit)
+    fields.push({
+      k: "Credit",
+      v: `Photo: ${item.content.credit}`,
+      vStyle: VS,
+    });
+  if (item.topics.length)
+    fields.push({ k: "Topics", v: item.topics.join(", "), vStyle: VS });
+  if (item.notes) fields.push({ k: "Note", v: item.notes, vStyle: VS });
+  const logged = addedDay(item.createdAt);
+  fields.push({
+    k: "Logged by",
+    v: [
+      state.loggedBy,
+      logged && `${logged} ${new Date(item.createdAt).getFullYear()}`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    vStyle: VS,
+  });
+
+  // The lifted player plays the saved range from In to Out (r14 pvPlay).
+  const range: [number, number] | null = timed
+    ? [timed.startMs / 1000, timed.endMs / 1000]
+    : null;
+  const lifted = playback.state !== "none" && !!timed;
+  const unavailable = playback.state === "unavailable";
+  const playing = playback.state === "playing";
+  const heldMs =
+    playback.state === "playing" || playback.state === "paused"
+      ? playback.ms
+      : undefined;
+  const citation = [
+    quote?.citationOverride ?? state.sourceTitle,
+    timed ? `${at(timed.startMs)} – ${at(timed.endMs)}` : quote?.location,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const noPrev = index <= 0;
+  const noNext = index < 0 || index >= count - 1;
+
+  return {
+    detailAria: "Library item detail",
+    docked: state.docked,
+    fullDetail: !state.docked,
+    closeDetail: () => state.onClose(),
+    posLabel: index >= 0 ? `${index + 1} of ${count}` : "Not in this list",
+    prev: () => state.onStep(-1),
+    next: () => state.onStep(1),
+    noPrev,
+    noNext,
+    prevStyle: noPrev ? code.BTN_OFF : code.BTN,
+    nextStyle: noNext ? code.BTN_OFF : code.BTN,
+    // Hide and Delete wait for item hiding and deletion (RS-DF-20).
+    toggleMenu: () => {},
+    menuAttr: "false",
+    menuAria: `Actions for this ${kindName.toLowerCase()}`,
+    d: {
+      // The catalog has no short item codes (the design's "RC-0131") yet:
+      // the heading names the kind, short enough to keep the header's row.
+      id: kindName,
+      kindName,
+      tagStyle: code.tagStyle(code.famOf(item.kind)),
+      isHid: false,
+      hidNote: "",
+      unhide: () => {},
+      hasUses: false,
+      uses: [],
+      hidden: false,
+      hiddenNote: "",
+      hasImg: item.kind === "still" && !!state.picture,
+      img: state.picture ?? "",
+      alt: item.kind === "still" ? textShown : "",
+      imgPlaceholder: item.kind === "still" && !state.picture,
+      hasPlayer: lifted,
+      pvBox: code.pvBox({ k: item.kind }),
+      pvFilm: lifted && item.kind === "clip",
+      pvWave: lifted && item.kind === "audio",
+      pvUnavail: lifted && unavailable,
+      pvUnavailText: playback.state === "unavailable" ? playback.reason : "",
+      pvIdle: lifted && !unavailable && !playing,
+      pvPlaying: lifted && playing,
+      pvPlayAria: timed
+        ? `Play this ${kindName.toLowerCase()} from In ${at(timed.startMs)} to Out ${at(timed.endMs)}`
+        : "",
+      pvPlay: () => timed && state.onPlay(timed.startMs, timed.endMs),
+      pvStop: () => state.onPause(),
+      pvTime: timed
+        ? `${at(heldMs ?? timed.startMs)} · Out ${at(timed.endMs)}`
+        : "",
+      pvBar: code.pvBar(
+        range,
+        heldMs === undefined ? null : { t: heldMs / 1000 },
+      ),
+      hasPvCaption: lifted && item.kind === "clip" && !unavailable,
+      pvCaption:
+        "No frame from this range yet, so the filmstrip fallback shows. Play still runs from In to Out.",
+      pvStatus:
+        playback.state === "done" && timed
+          ? `Stopped at Out (${at(timed.endMs)}). Play starts again from In.`
+          : playback.state === "paused"
+            ? `Paused at ${at(playback.ms)}. Play starts again from In.`
+            : "",
+      textShown,
+      textStyle: code.textStyle({ k: item.kind }),
+      srcTitle: source ? state.sourceTitle : "",
+      srcKind: row?.kindLabel ?? "",
+      srcSub: row?.sub || host || "",
+      // There is no frame from inside a clip's range to set beside a poster.
+      hasSrcPoster: false,
+      srcPoster: "",
+      fields,
+      isQuote: !!quote,
+      qpReading: true,
+      qpText: who || "None recorded",
+      qpStyle: code.qpStyle({ who: speaker }),
+      qpEditLabel: speaker ? "Edit" : "Add quoted person",
+      qpEdit: () => {},
+      // The source view cannot start at a time yet, so this never promises
+      // "Open source at 1:14.6".
+      openLabel: "Open source",
+      openSrc: () => state.onOpenSource(),
+      cantOpen: false,
+      openStyle: code.GOLD,
+      copyLabel:
+        item.kind === "quote"
+          ? "Copy quote + citation"
+          : "Copy excerpt + citation",
+      copy: () => state.onCopy(`${textShown}\n${citation}`),
+    },
+  };
+}

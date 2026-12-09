@@ -1,0 +1,308 @@
+import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  detailNotAvailable,
+  liftedLibraryDetailValues,
+  type LibraryDetailState,
+} from "./library-detail-values.ts";
+
+const base = {
+  id: "item-1",
+  projectId: "p",
+  sourceId: "s",
+  createdBy: "u",
+  version: 1,
+  notes: "",
+  topics: [],
+  createdAt: "2026-11-19T09:00:00.000Z",
+  updatedAt: "2026-11-19T09:00:00.000Z",
+};
+const clip: LibraryItem = {
+  ...base,
+  kind: "clip",
+  content: {
+    startMs: 74_600,
+    endMs: 80_700,
+    text: "The block with the tree canopy ran eleven degrees cooler than the block without it,",
+  },
+};
+const quote: LibraryItem = {
+  ...base,
+  kind: "quote",
+  content: {
+    text: "Shade is infrastructure.",
+    speaker: "Marisol Vega",
+    speakerTitle: "block association organizer",
+    location: "¶4",
+  },
+};
+const still: LibraryItem = {
+  ...base,
+  kind: "still",
+  notes: "Use for the July segment.",
+  topics: ["Heat", "Maps"],
+  content: {
+    title: "Thermal map, Fairmount block, July.png",
+    credit: "Dana Ruiz for Heat Island Weekly",
+  },
+};
+const audio: LibraryItem = {
+  ...base,
+  kind: "audio",
+  content: {
+    startMs: 760_000,
+    endMs: 787_000,
+    text: "Heat doesn’t land evenly.",
+  },
+};
+const video = {
+  projectId: "p",
+  id: "s",
+  kind: "youtube",
+  version: 1,
+  bibliography: { title: { value: "Cooling cities", state: "confirmed" } },
+  sourceIdentity: {
+    schemaVersion: 1,
+    provider: "youtube",
+    providerMediaId: "M7lc1UVf-VE",
+    canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+  },
+  details: {},
+} as unknown as LibrarySource;
+
+function state(patch: Partial<LibraryDetailState> = {}): LibraryDetailState {
+  return {
+    item: clip,
+    source: video,
+    sourceTitle: "Cooling cities",
+    loggedBy: "you",
+    index: 0,
+    count: 3,
+    docked: true,
+    playback: { state: "idle" },
+    onClose: vi.fn(),
+    onStep: vi.fn(),
+    onOpenSource: vi.fn(),
+    onCopy: vi.fn(),
+    onPlay: vi.fn(),
+    onPause: vi.fn(),
+    ...patch,
+  };
+}
+
+const click = undefined as never;
+
+describe("Library detail values (r14 detail panel)", () => {
+  it("fills a clip's header, range fields and source card", () => {
+    const values = liftedLibraryDetailValues(state());
+    expect(values).toMatchObject({
+      detailAria: "Library item detail",
+      posLabel: "1 of 3",
+      docked: true,
+      fullDetail: false,
+      noPrev: true,
+      noNext: false,
+      menuAria: "Actions for this clip",
+      menuAttr: "false",
+    });
+    expect(values.d).toMatchObject({
+      id: "Clip",
+      kindName: "Clip",
+      textShown:
+        "“The block with the tree canopy ran eleven degrees cooler than the block without it,”",
+      srcTitle: "Cooling cities",
+      srcKind: "YouTube",
+      srcSub: "youtube.com",
+      openLabel: "Open source",
+      cantOpen: false,
+      copyLabel: "Copy excerpt + citation",
+      isQuote: false,
+      hasImg: false,
+      imgPlaceholder: false,
+    });
+    expect(values.d.fields.map(({ k, v }) => [k, v])).toEqual([
+      ["In", "1:14.6"],
+      ["Out", "1:20.7"],
+      ["Duration", "6.1 s"],
+      ["Logged by", "you · 19 Nov 2026"],
+    ]);
+    // The design's tag and button styles, copied from its code.
+    expect(values.d.tagStyle).toContain("#6b98b5");
+    expect(values.prevStyle).toContain("background:transparent");
+    expect(values.nextStyle).toContain("cursor:pointer");
+    expect(values.d.fields[0]?.vStyle).toContain("ui-monospace");
+  });
+
+  it("plays a clip's saved range and reports where it stopped", () => {
+    const idle = liftedLibraryDetailValues(state()).d;
+    expect(idle).toMatchObject({
+      hasPlayer: true,
+      pvFilm: true,
+      pvWave: false,
+      pvIdle: true,
+      pvPlaying: false,
+      pvUnavail: false,
+      pvPlayAria: "Play this clip from In 1:14.6 to Out 1:20.7",
+      pvStatus: "",
+    });
+    const playing = liftedLibraryDetailValues(
+      state({ playback: { state: "playing", ms: 77_650 } }),
+    ).d;
+    expect(playing).toMatchObject({
+      pvIdle: false,
+      pvPlaying: true,
+      pvTime: "1:17.7 · Out 1:20.7",
+    });
+    expect(playing.pvBar).toMatch(/width:50(\.0+\d*)?%$/);
+    expect(
+      liftedLibraryDetailValues(
+        state({ playback: { state: "paused", ms: 77_650 } }),
+      ).d.pvStatus,
+    ).toBe("Paused at 1:17.7. Play starts again from In.");
+    expect(
+      liftedLibraryDetailValues(state({ playback: { state: "done" } })).d
+        .pvStatus,
+    ).toBe("Stopped at Out (1:20.7). Play starts again from In.");
+  });
+
+  it("says when a clip cannot play, and keeps its range", () => {
+    const d = liftedLibraryDetailValues(
+      state({
+        playback: { state: "unavailable", reason: "The video is private." },
+      }),
+    ).d;
+    expect(d).toMatchObject({
+      hasPlayer: true,
+      pvUnavail: true,
+      pvUnavailText: "The video is private.",
+      pvIdle: false,
+      pvPlaying: false,
+      hasPvCaption: false,
+    });
+    expect(d.fields.map(({ k }) => k)).toContain("In");
+  });
+
+  it("leaves the lifted player out where today's player plays", () => {
+    const d = liftedLibraryDetailValues(
+      state({ item: audio, playback: { state: "none" } }),
+    ).d;
+    expect(d.hasPlayer).toBe(false);
+    expect(d.textShown).toBe("“Heat doesn’t land evenly.”");
+    expect(d.fields.map(({ k, v }) => [k, v])).toEqual([
+      ["In", "12:40.0"],
+      ["Out", "13:07.0"],
+      ["Duration", "27.0 s"],
+      ["Logged by", "you · 19 Nov 2026"],
+    ]);
+  });
+
+  it("shows a quote with its location and quoted person", () => {
+    const values = liftedLibraryDetailValues(
+      state({ item: quote, playback: { state: "none" }, index: 2 }),
+    );
+    expect(values).toMatchObject({ noPrev: false, noNext: true });
+    expect(values.d).toMatchObject({
+      id: "Quote",
+      textShown: "Shade is infrastructure.",
+      isQuote: true,
+      qpReading: true,
+      qpText: "Marisol Vega, block association organizer",
+      qpEditLabel: "Edit",
+      copyLabel: "Copy quote + citation",
+      hasPlayer: false,
+    });
+    expect(values.d.textStyle).toContain("Georgia");
+    expect(values.d.fields.map(({ k, v }) => [k, v])).toEqual([
+      ["Location", "¶4"],
+      ["Logged by", "you · 19 Nov 2026"],
+    ]);
+    const nobody = liftedLibraryDetailValues(
+      state({
+        item: { ...quote, content: { text: "Unattributed." } } as LibraryItem,
+        playback: { state: "none" },
+      }),
+    ).d;
+    expect(nobody).toMatchObject({
+      qpText: "None recorded",
+      qpEditLabel: "Add quoted person",
+    });
+    expect(nobody.qpStyle).toContain("font-style:italic");
+  });
+
+  it("shows a still's picture, credit, topics and note", () => {
+    const d = liftedLibraryDetailValues(
+      state({
+        item: still,
+        playback: { state: "none" },
+        picture: "blob:still",
+        loggedBy: "Jun Park",
+      }),
+    ).d;
+    expect(d).toMatchObject({
+      id: "Still",
+      hasImg: true,
+      img: "blob:still",
+      alt: "Thermal map, Fairmount block, July.png",
+      imgPlaceholder: false,
+      textShown: "Thermal map, Fairmount block, July.png",
+      openLabel: "Open source",
+    });
+    expect(d.fields.map(({ k, v }) => [k, v])).toEqual([
+      ["Credit", "Photo: Dana Ruiz for Heat Island Weekly"],
+      ["Topics", "Heat, Maps"],
+      ["Note", "Use for the July segment."],
+      ["Logged by", "Jun Park · 19 Nov 2026"],
+    ]);
+    // Without its picture, the design's placeholder.
+    expect(
+      liftedLibraryDetailValues(
+        state({ item: still, playback: { state: "none" } }),
+      ).d,
+    ).toMatchObject({ hasImg: false, imgPlaceholder: true });
+  });
+
+  it("closes, steps, opens the source and copies, but leaves unwired actions inert", () => {
+    const handlers = state();
+    const values = liftedLibraryDetailValues(handlers);
+    values.closeDetail?.(click);
+    expect(handlers.onClose).toHaveBeenCalled();
+    values.next?.(click);
+    expect(handlers.onStep).toHaveBeenCalledWith(1);
+    values.prev?.(click);
+    expect(handlers.onStep).toHaveBeenCalledWith(-1);
+    values.d.openSrc?.(click);
+    expect(handlers.onOpenSource).toHaveBeenCalled();
+    values.d.copy?.(click);
+    expect(handlers.onCopy).toHaveBeenCalledWith(
+      "“The block with the tree canopy ran eleven degrees cooler than the block without it,”\nCooling cities, 1:14.6 – 1:20.7",
+    );
+    values.d.pvPlay?.(click);
+    expect(handlers.onPlay).toHaveBeenCalledWith(74_600, 80_700);
+    values.d.pvStop?.(click);
+    expect(handlers.onPause).toHaveBeenCalled();
+
+    // The ⋯ menu and the quoted person's Edit look as designed and do nothing.
+    values.toggleMenu?.(click);
+    values.d.qpEdit?.(click);
+    expect(values.menuAttr).toBe("false");
+    expect(detailNotAvailable).toEqual([
+      '[data-f="item-menu"]',
+      '[data-f="qp-edit"]',
+    ]);
+  });
+
+  it("has a Back button instead of Close when the detail fills the frame", () => {
+    expect(liftedLibraryDetailValues(state({ docked: false }))).toMatchObject({
+      docked: false,
+      fullDetail: true,
+    });
+  });
+
+  it("never names a source it has not loaded", () => {
+    const d = liftedLibraryDetailValues(
+      state({ source: undefined, sourceTitle: "" }),
+    ).d;
+    expect(d).toMatchObject({ srcTitle: "", srcKind: "", srcSub: "" });
+  });
+});
