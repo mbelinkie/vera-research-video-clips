@@ -15,6 +15,12 @@ import {
   type SqlDatabase,
 } from "@research-video/db-cloud";
 import {
+  AccountPaidServicesSchema,
+  type AccountPaidServices,
+  type PaidService,
+  type PaidServiceEntry,
+  type ProjectPaidServices,
+  type UpdatePaidServicePolicy,
   ProjectMemberSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
@@ -433,6 +439,7 @@ import {
   CatalogNotFoundError,
   CatalogConflictError,
 } from "./catalog-errors.ts";
+import { PaidServiceStore } from "./paid-service-store.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
 
@@ -2869,6 +2876,67 @@ export class SharedProjectCatalog {
       [actor.userId, writableOnly],
     );
     return result.rows.map(mapProjectSummary);
+  }
+
+  async getProjectPaidServices(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ProjectPaidServices> {
+    return this.transaction(
+      async () => {
+        const project = await this.getProjectSummary(actor, projectId);
+        return new PaidServiceStore(this.database).readProject(
+          projectId,
+          project.currentUserRole,
+        );
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  async getAccountPaidServices(
+    actor: AuthenticatedActor,
+  ): Promise<AccountPaidServices> {
+    return this.transaction(
+      async () => {
+        const projects = await this.listProjects(actor);
+        const store = new PaidServiceStore(this.database);
+        const result = [];
+        for (const project of projects) {
+          const { services } = await store.readProject(
+            project.id,
+            project.currentUserRole,
+          );
+          result.push({
+            projectId: project.id,
+            name: project.name,
+            role: project.currentUserRole,
+            services: services.map(({ service, forYou }) => ({
+              service,
+              forYou,
+            })),
+          });
+        }
+        return AccountPaidServicesSchema.parse(result);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  async updateProjectPaidService(
+    actor: AuthenticatedActor,
+    projectId: string,
+    service: PaidService,
+    input: UpdatePaidServicePolicy,
+  ): Promise<PaidServiceEntry> {
+    await this.requireRegistered(actor);
+    return new PaidServiceStore(this.database).update(
+      projectId,
+      actor.userId,
+      service,
+      input,
+      this.now().toISOString(),
+    );
   }
 
   async getProjectSummary(

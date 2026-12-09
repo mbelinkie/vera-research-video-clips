@@ -173,3 +173,115 @@ describe("paid service policy", () => {
     ).toBe(false);
   });
 });
+
+describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
+  "paid-service CAS on independent PostgreSQL connections",
+  () => {
+    it("serializes first and later saves without touching other services", async () => {
+      const { randomUUID } = await import("node:crypto");
+      const { Pool } = await import("pg");
+      const { createPostgresCloudDatabase, runCloudMigrations } =
+        await import("@research-video/db-cloud");
+      const { MemoryTranscriptObjectStore } =
+        await import("@research-video/storage");
+      const { SharedProjectCatalog } = await import("./index.ts");
+      const connectionString = process.env.CLOUD_DATABASE_TEST_URL!;
+      const url = new URL(connectionString);
+      if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+        throw new Error("Use a disposable local PostgreSQL test database.");
+      const schema = `paid_policy_${randomUUID().replaceAll("-", "")}`;
+      const adminPool = new Pool({ connectionString });
+      await adminPool.query(`CREATE SCHEMA ${schema}`);
+      const config = {
+        connectionString,
+        options: `-c search_path=${schema},public`,
+      };
+      const first = createPostgresCloudDatabase(config);
+      const second = createPostgresCloudDatabase(config);
+      try {
+        await runCloudMigrations(first);
+        const owner = { userId: randomUUID(), externalSubject: "policy:owner" };
+        const administrator = {
+          userId: randomUUID(),
+          externalSubject: "policy:admin",
+        };
+        const a = new SharedProjectCatalog(
+          first,
+          new MemoryTranscriptObjectStore(),
+        );
+        const b = new SharedProjectCatalog(
+          second,
+          new MemoryTranscriptObjectStore(),
+        );
+        await a.registerUser(owner, "Owner");
+        await a.registerUser(administrator, "Administrator");
+        const project = await a.createProject(owner, { name: "CAS fixture" });
+        await first.query(
+          "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'administrator')",
+          [project.id, administrator.userId],
+        );
+        for (const version of [0, 1]) {
+          const outcomes = await Promise.allSettled([
+            a.updateProjectPaidService(owner, project.id, "transcription", {
+              policy: "off",
+              expectedVersion: version,
+            }),
+            b.updateProjectPaidService(
+              administrator,
+              project.id,
+              "transcription",
+              { policy: "producers", expectedVersion: version },
+            ),
+          ]);
+          const successes = outcomes.filter(
+            (outcome) => outcome.status === "fulfilled",
+          );
+          const failures = outcomes.filter(
+            (outcome) => outcome.status === "rejected",
+          );
+          expect(successes).toHaveLength(1);
+          expect(failures).toHaveLength(1);
+          expect(failures[0]!.reason).toMatchObject({ statusCode: 409 });
+          const persisted = await a.getProjectPaidServices(owner, project.id);
+          expect(
+            persisted.services.find(
+              (entry) => entry.service === "transcription",
+            ),
+          ).toMatchObject({
+            policy: successes[0]!.value.policy,
+            version: version + 1,
+          });
+          expect(
+            persisted.services.find((entry) => entry.service === "translation")
+              ?.version,
+          ).toBe(0);
+        }
+        await Promise.all([
+          a.updateProjectPaidService(owner, project.id, "translation", {
+            policy: "producers",
+            expectedVersion: 0,
+          }),
+          b.updateProjectPaidService(administrator, project.id, "narration", {
+            policy: "off",
+            expectedVersion: 0,
+          }),
+        ]);
+        const persisted = await a.getProjectPaidServices(owner, project.id);
+        expect(
+          persisted.services.map(({ service, version }) => ({
+            service,
+            version,
+          })),
+        ).toEqual([
+          { service: "transcription", version: 2 },
+          { service: "translation", version: 1 },
+          { service: "narration", version: 1 },
+        ]);
+      } finally {
+        await Promise.all([first.close(), second.close()]);
+        await adminPool.query(`DROP SCHEMA ${schema} CASCADE`);
+        await adminPool.end();
+      }
+    }, 60_000);
+  },
+);

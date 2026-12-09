@@ -21,6 +21,8 @@ import {
 } from "@research-video/catalog";
 import type { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
 import {
+  PaidServiceSchema,
+  UpdatePaidServicePolicySchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   UpdateProjectMemberRequestSchema,
@@ -1212,6 +1214,34 @@ export function createCloudApi(
 
   app.get("/api/projects", async (request) =>
     catalog.listProjects(await authenticate(request)),
+  );
+
+  app.get("/api/account/paid-services", async (request) =>
+    catalog.getAccountPaidServices(await authenticate(request)),
+  );
+
+  app.get("/api/projects/:projectId/paid-services", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getProjectPaidServices(actor, projectId);
+  });
+
+  app.put(
+    "/api/projects/:projectId/paid-services/:service",
+    async (request) => {
+      const actor = await authenticate(request);
+      const { projectId, service } = IdParamsSchema.extend({
+        service: PaidServiceSchema,
+      })
+        .strict()
+        .parse(request.params);
+      return catalog.updateProjectPaidService(
+        actor,
+        projectId,
+        service,
+        UpdatePaidServicePolicySchema.parse(request.body),
+      );
+    },
   );
 
   app.post("/api/projects", async (request, reply) => {
