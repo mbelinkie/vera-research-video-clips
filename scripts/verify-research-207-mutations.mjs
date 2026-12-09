@@ -37,6 +37,9 @@ const cases = [
     after: 'String(error.statusCode) === "404"',
     test: preflight,
     filter: "does not classify candidate failures with status 404",
+    testDeclaration: "does not classify candidate failures with status %s",
+    assertion:
+      "await expect(f.service.prepare(f.input)).rejects.toBe(failure);",
     evidence: /candidate not found/,
   },
   {
@@ -47,6 +50,10 @@ const cases = [
     test: preflight,
     filter:
       "preserves the original 404 identity when the classifier returns available",
+    testDeclaration:
+      "preserves the original 404 identity when the classifier returns %s",
+    assertion:
+      "await expect(f.service.prepare(f.input)).rejects.toBe(f.error);",
     evidence: /candidate not found/,
   },
   {
@@ -56,7 +63,8 @@ const cases = [
     after: "userId: input.clipId, signal",
     test: localFiles,
     filter: "binds the export classifier to the authenticated profile",
-    evidence: /userId/,
+    testDeclaration: "binds the export classifier to the authenticated profile",
+    assertion: "expect(f.get).toHaveBeenCalledExactlyOnceWith(key);",
   },
   {
     name: "exact public error code",
@@ -65,7 +73,9 @@ const cases = [
     after: '  "unused_relink_code",\n',
     test: preflight,
     filter: routeFilter,
-    evidence: /local_original_relink_required/,
+    testDeclaration:
+      "preserves the fixed relink error through the %s preflight route",
+    assertion: "expect(response.json()).toMatchObject({",
   },
   {
     name: "fixed safe error message",
@@ -74,12 +84,31 @@ const cases = [
     after: "return message ?? LocalOriginalRelinkMessage;",
     test: preflight,
     filter: routeFilter,
-    evidence: /private\/original\.mp4/,
+    testDeclaration:
+      "preserves the fixed relink error through the %s preflight route",
+    assertion: "expect(untrusted.json().error).toEqual({",
   },
 ];
 
 requireClean();
 const scratch = mkdtempSync(join(tmpdir(), "research-207-mutations-"));
+
+// Vitest JSON serializes some assertion errors as "Error: expected ..."
+// and can omit the object diff. Bind evidence to the actual assertion line
+// in the named test instead of relying on the error class or diff rendering.
+function assertionSite(item) {
+  const file = item.test + ".test.ts";
+  const lines = readFileSync(file, "utf8").split("\n");
+  const declaration = lines.findIndex((line) =>
+    line.includes(item.testDeclaration),
+  );
+  assert.ok(declaration >= 0, item.testDeclaration);
+  const line = lines.findIndex(
+    (line, index) => index > declaration && line.includes(item.assertion),
+  );
+  assert.ok(line > declaration, item.assertion);
+  return file + ":" + (line + 1) + ":";
+}
 
 function run(item, index, mutant) {
   const report = join(
@@ -94,7 +123,7 @@ function run(item, index, mutant) {
       item.test + ".test.ts",
       "--maxWorkers=1",
       "-t",
-      item.filter,
+      item.filter + (item.name === "numeric-only candidate status" ? "$" : ""),
       "--reporter=json",
       "--outputFile",
       report,
@@ -108,7 +137,11 @@ function run(item, index, mutant) {
   const parsed = JSON.parse(readFileSync(report, "utf8"));
   const matching = parsed.testResults
     .flatMap((suite) => suite.assertionResults)
-    .filter((test) => test.fullName.includes(item.filter));
+    .filter(
+      (test) =>
+        test.fullName.includes(item.filter) &&
+        ["passed", "failed"].includes(test.status),
+    );
   assert.equal(matching.length, 1, "Expected exactly one named regression");
   const test = matching[0];
   if (mutant) {
@@ -117,12 +150,15 @@ function run(item, index, mutant) {
     assert.equal(result.status, 1);
     assert.equal(parsed.numFailedTests, 1);
     assert.equal(test.status, "failed");
-    assert.match(failure, /AssertionError/);
-    assert.match(
-      failure,
-      item.evidence,
-      "Mutation failed for an unintended reason",
+    assert.equal(parsed.success, false);
+    assert.match(failure, /^(?:AssertionError|Error): [^\n]*expected\b/im);
+    assert.ok(
+      failure.includes(assertionSite(item)),
+      "Mutation failed outside its intended assertion: " + assertionSite(item),
     );
+    if (item.evidence) {
+      assert.match(failure, item.evidence, "Unexpected assertion diagnostic");
+    }
   } else {
     assert.equal(result.status, 0);
     assert.equal(parsed.success, true);
