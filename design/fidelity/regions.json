@@ -1016,28 +1016,9 @@
             },
             {
               "action": "press",
-              "key": "Home",
+              "key": "Shift+ArrowRight",
               "target": {
-                "selector": "#F1280 [data-f=\"scrub\"]"
-              }
-            },
-            {
-              "action": "click",
-              "target": {
-                "selector": "#F1280 [data-f=\"markin\"]"
-              }
-            },
-            {
-              "action": "press",
-              "key": "ArrowRight",
-              "target": {
-                "selector": "#F1280 [data-f=\"scrub\"]"
-              }
-            },
-            {
-              "action": "click",
-              "target": {
-                "selector": "#F1280 [data-f=\"markout\"]"
+                "selector": "#F1280 [data-text=\"1\"]"
               }
             }
           ],
@@ -1050,28 +1031,9 @@
             },
             {
               "action": "press",
-              "key": "Home",
+              "key": "Shift+ArrowRight",
               "target": {
-                "selector": "#F1024 [data-f=\"scrub\"]"
-              }
-            },
-            {
-              "action": "click",
-              "target": {
-                "selector": "#F1024 [data-f=\"markin\"]"
-              }
-            },
-            {
-              "action": "press",
-              "key": "ArrowRight",
-              "target": {
-                "selector": "#F1024 [data-f=\"scrub\"]"
-              }
-            },
-            {
-              "action": "click",
-              "target": {
-                "selector": "#F1024 [data-f=\"markout\"]"
+                "selector": "#F1024 [data-text=\"1\"]"
               }
             }
           ]
@@ -1083,28 +1045,9 @@
         "setup": [
           {
             "action": "press",
-            "key": "Home",
+            "key": "Shift+ArrowRight",
             "target": {
-              "selector": "[data-f=\"scrub\"]"
-            }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-f=\"markin\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "ArrowRight",
-            "target": {
-              "selector": "[data-f=\"scrub\"]"
-            }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-f=\"markout\"]"
+              "selector": "[data-text=\"1\"]"
             }
           }
         ]

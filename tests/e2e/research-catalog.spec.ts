@@ -2361,15 +2361,24 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     await expect(rail.getByRole("button", { name: "Mute" })).toHaveText("Vol");
     await expect.poll(player).toMatchObject({ volume: 35, muted: false });
 
-    // In and Out wait for Capture Frame (RS#257): as designed, with a hint.
+    // Capture Frame now marks an actual range; the former hover-only controls
+    // must no longer report that they are unavailable.
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(tools).toHaveCount(0);
     const markIn = rail.getByRole("button", { name: "Mark In at playhead" });
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await markIn.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await page.mouse.move(0, 0);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await rail.getByRole("button", { name: "Mark Out at playhead" }).focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await scrub.press("Home");
+    await markIn.click();
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:00.0",
+    );
+    await scrub.press("ArrowRight");
+    await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "0:05.0",
+    );
+    await expect(tools.getByRole("button", { name: /Preview/ })).toBeEnabled();
+    await tools.getByRole("button", { name: "Clear" }).click();
+    await expect(tools).toHaveCount(0);
 
     // "2 moments ↓" goes to the saved moments; a moment seeks the transport.
     // (RS-DF-13c moved the moments into the rail.)
@@ -2818,11 +2827,19 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => seeks(page)).toEqual([14.6, 14.9]);
     await expect(text).toBeFocused();
-    // Selecting words is Capture Frame's (RS#257).
-    await page.keyboard.press("Shift+ArrowRight");
-    await expect(
-      column.getByRole("status").filter({ hasText: "not available yet" }),
-    ).toHaveCount(1);
+    // Extend backwards from cover, avoiding the synthetic gap endpoint.
+    await page.keyboard.press("Shift+ArrowLeft");
+    const tools = page.locator('[data-f="tools"]');
+    await expect(tools).toBeVisible();
+    await expect(tools.getByLabel("Selected text")).toHaveText(/canopy cover/i);
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:14.6",
+    );
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "0:15.15",
+    );
+    await page.keyboard.press("Escape");
+    await expect(tools).toHaveCount(0);
 
     // Search: whole words, the last a prefix; Enter steps through.
     const search = column.getByRole("textbox", { name: "Search transcript" });
@@ -2852,6 +2869,42 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(chip).toBeFocused();
     expect(await focusOnBody(page)).toBe(false);
   });
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    test(`capture range and explicit refusal at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const column = await openVideo(page, true);
+      const text = column.getByRole("document", { name: /^Transcript\./ });
+      const tools = page.locator('[data-f="tools"]');
+      await expect(tools).toHaveCount(0);
+      await expect(text).toContainText("We measured canopy cover");
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        /We measured/i,
+      );
+      const input = tools.getByRole("textbox", { name: /^In time/ });
+      const output = tools.getByRole("textbox", { name: /^Out time/ });
+      await expect(input).toHaveValue("0:14.0");
+      await expect(output).toHaveValue("0:14.55");
+      await output.fill("0:14.0");
+      await output.press("Enter");
+      await expect(
+        tools.getByRole("button", { name: /Preview/ }),
+      ).toBeDisabled();
+      await expect(
+        tools.getByRole("button", { name: /Log clip/ }),
+      ).toBeDisabled();
+      await tools.getByRole("button", { name: "Clear" }).click();
+      await expect(tools).toHaveCount(0);
+      await expect(text).toBeFocused();
+    });
+  }
 
   test("shows Transcript unavailable and keeps the player and records", async ({
     page,

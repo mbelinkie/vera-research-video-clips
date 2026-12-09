@@ -501,3 +501,127 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await viewerContext.close();
   }
 });
+
+test("Capture Frame logs a scoped native-English clip and refreshes the rail", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Capture Frame acceptance",
+      }),
+    );
+    const projectId = project.id;
+    const { videoId } = await json<{ videoId: string }>(
+      await api(context, `/__fixture/projects/${projectId}/transcript`, "POST"),
+    );
+    const source = await json<{ id: string }>(
+      await api(
+        context,
+        `/cloud-api/api/projects/${projectId}/sources`,
+        "POST",
+        {
+          kind: "youtube",
+          idempotencyKey: "capture-acceptance-source",
+          sourceIdentity: {
+            schemaVersion: 1,
+            provider: "youtube",
+            providerMediaId: videoId,
+            canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+          },
+          bibliography: {
+            title: { value: "Capture fixture video", state: "confirmed" },
+          },
+          details: { durationMs: 600_000 },
+        },
+      ),
+    );
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(projectId);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .getByRole("button", { name: "Sources" })
+      .click();
+    await page
+      .getByRole("button", { name: "Capture fixture video", exact: true })
+      .click();
+    const text = page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ });
+    await expect(text).toContainText("This fixture has accurate word timing");
+    const tools = page.locator('[data-f="tools"]');
+    await expect(tools).toHaveCount(0);
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText("This fixture");
+    await page
+      .getByRole("textbox", { name: "Topics" })
+      .fill("Capture proof, Native English");
+    const post = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname ===
+          `/cloud-api/api/projects/${projectId}/items`,
+    );
+    await tools.getByRole("button", { name: /Log clip/ }).click();
+    const response = await post;
+    expect(response.status()).toBe(201);
+    expect(response.request().postDataJSON()).toMatchObject({
+      kind: "clip",
+      sourceId: source.id,
+      clip: {
+        tags: ["Capture proof", "Native English"],
+        selection: { transcriptStartMs: 0, transcriptEndMs: 750 },
+        languageEvidence: {
+          native: { role: "native" },
+          english: { role: "english" },
+        },
+      },
+    });
+    await expect(
+      page.getByText(
+        "Logged to Capture Frame acceptance. No export was requested.",
+      ),
+    ).toBeVisible();
+    await expect(tools).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Logged clips (1)" }),
+    ).toBeVisible();
+    const items = await json<
+      Array<{
+        sourceId: string;
+        topics: string[];
+        content: { startMs: number; endMs: number };
+      }>
+    >(
+      await api(
+        context,
+        `/cloud-api/api/projects/${projectId}/items?sourceId=${source.id}&kind=clip`,
+      ),
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      sourceId: source.id,
+      topics: ["Capture proof", "Native English"],
+      content: { startMs: 0, endMs: 750 },
+    });
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(projectId);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .getByRole("button", { name: "Sources" })
+      .click();
+    await page
+      .getByRole("button", { name: "Capture fixture video", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Logged clips (1)" }),
+    ).toBeVisible();
+    await expect(tools).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
