@@ -1,6 +1,16 @@
 // Opt-in, synthetic database only. Never point this at the pilot catalog.
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
@@ -30,6 +40,9 @@ import {
   withProjectExportSnapshot,
 } from "../../scripts/pilot-host/project-export.ts";
 
+import { chooseProjectExport } from "../../scripts/producer-controls/live.ts";
+
+const exec = promisify(execFile);
 const adminUrl = process.env.VERA53_TEST_PG_ADMIN_URL;
 const sha = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
@@ -308,6 +321,19 @@ describe.skipIf(!adminUrl)("portable export with real PostgreSQL", () => {
           ),
         );
       const before = await dump();
+      const libraryItems = await catalog.library.listItems(actor, project.id, {
+        limit: 100,
+        offset: 0,
+      });
+      expect(libraryItems.map((item) => item.id).sort()).toEqual(
+        [clip, quote, still, legacyStill, audio, legacy.id].sort(),
+      );
+      const librarySources = await catalog.library.listSources(
+        actor,
+        project.id,
+        { limit: 100, offset: 0 },
+      );
+      expect(librarySources).toHaveLength(3);
       const originalKeys = await store.list("projects/");
       const writeSpy = vi.spyOn(store, "put");
       const deleteSpy = vi.spyOn(store, "deleteVersion");
@@ -383,6 +409,76 @@ describe.skipIf(!adminUrl)("portable export with real PostgreSQL", () => {
       expect(await readFile(join(first.folder, "library.csv"), "utf8")).toBe(
         library,
       );
+      // Execute the real CLI with a private synthetic settings file, and exercise
+      // the Controls selection seam through that same CLI (no native GUI).
+      await mkdir(settings.home);
+      const envFile = join(settings.home, "pilot.env");
+      await writeFile(
+        envFile,
+        [
+          "PILOT_HOME=" + settings.home,
+          "PILOT_PG_URL=" + settings.pgUrl,
+          "PILOT_OBJECT_ROOT=" + objectRoot,
+          "PILOT_BACKUP_DESTINATION=" + settings.destination,
+          "PILOT_BACKUP_KEY_FILE=" + join(settings.home, "unused-key"),
+        ].join("\n"),
+        { mode: 0o600 },
+      );
+      const runPilot = (args: string[]) =>
+        exec(
+          process.execPath,
+          ["--import", "tsx", "scripts/pilot-host/cli.ts", ...args],
+          { env: { ...process.env, PILOT_ENV_FILE: envFile }, timeout: 60_000 },
+        );
+      const cliList = JSON.parse(
+        (await runPilot(["list-projects"])).stdout,
+      ) as Array<{ id: string; name: string }>;
+      expect(cliList).toEqual(await listExportProjects(settings));
+      const cliOutput = join(root, "cli-exports");
+      await mkdir(cliOutput);
+      const cli = await runPilot(["export-project", project.id, cliOutput]);
+      expect(cli.stdout).toContain("total: 6");
+      expect(cli.stdout).toContain("pictures: 5");
+      const controlsOutput = join(root, "controls-exports");
+      await mkdir(controlsOutput);
+      const controls = await chooseProjectExport(
+        {},
+        {
+          list: async () => cliList,
+          dialog: async (_script, args) =>
+            args
+              ? String(cliList.findIndex((row) => row.id === project.id) + 1)
+              : controlsOutput,
+          pilot: async (args) => ({
+            ok: true,
+            message: (await runPilot(args)).stdout,
+          }),
+        },
+      );
+      expect(controls.ok).toBe(true);
+      expect(controls.message).toContain("total: 6");
+      for (const parent of [cliOutput, controlsOutput]) {
+        const folders = await readdir(parent);
+        expect(folders).toHaveLength(1);
+        const exported = join(parent, folders[0]!);
+        expect(await readFile(join(exported, "library.csv"), "utf8")).toBe(
+          library,
+        );
+        expect(await readFile(join(exported, "sources.csv"), "utf8")).toBe(
+          sources,
+        );
+        expect(await readFile(join(exported, "pictures.csv"), "utf8")).toBe(
+          pictures,
+        );
+        expect((await readdir(join(exported, "pictures"))).sort()).toEqual(
+          filenames,
+        );
+        for (const file of filenames)
+          expect(await readFile(join(exported, "pictures", file))).toEqual(png);
+        expect(await readFile(join(exported, "COMPLETE"), "utf8")).toContain(
+          "complete",
+        );
+      }
       expect(await dump()).toEqual(before);
       expect(await store.list("projects/")).toEqual(originalKeys);
       expect(writeSpy).not.toHaveBeenCalled();
@@ -408,5 +504,5 @@ describe.skipIf(!adminUrl)("portable export with real PostgreSQL", () => {
       await admin.end();
       await rm(root, { recursive: true, force: true });
     }
-  }, 120_000);
+  }, 240_000);
 });
