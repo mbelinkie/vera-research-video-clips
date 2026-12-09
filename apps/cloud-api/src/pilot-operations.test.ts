@@ -1,5 +1,12 @@
 import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +30,7 @@ import {
   guardPilotRelease,
   OperatorCounters,
   PilotWriteGate,
+  readPilotPeopleToken,
 } from "./pilot-operations.ts";
 
 const roots: string[] = [];
@@ -394,7 +402,12 @@ describe("development bearer API behind a tunnel", () => {
 
 it("private people operator binds deployment, token and maintenance admission, without enabling other POSTs", async () => {
   const root = await newRoot();
-  const gate = new PilotWriteGate(root);
+  let freeBytes = 100;
+  let pendingRelease = false;
+  const gate = new PilotWriteGate(
+    root,
+    new DiskSpaceMonitor(root, 50, Date.now, async () => freeBytes, 0),
+  );
   const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
   const publicOrigin = "https://research.example";
   const subject = `cognito:${issuer}#${randomUUID()}`;
@@ -416,6 +429,7 @@ it("private people operator binds deployment, token and maintenance admission, w
       producerSubject,
       token,
       sessions: { invalidateSubject },
+      releasePending: async () => pendingRelease,
       catalog: { changePilotPerson } as unknown as SharedProjectCatalog,
     },
   });
@@ -463,6 +477,13 @@ it("private people operator binds deployment, token and maintenance admission, w
     expect((await post()).statusCode).toBe(503);
     expect(changePilotPerson).not.toHaveBeenCalled();
     await rm(join(root, ".vera-backup-writes-blocked"), { recursive: true });
+    pendingRelease = true;
+    expect((await post()).statusCode).toBe(503);
+    pendingRelease = false;
+    freeBytes = 0;
+    expect((await post()).statusCode).toBe(503);
+    expect(changePilotPerson).not.toHaveBeenCalled();
+    freeBytes = 100;
     const result = await post();
     expect(result.statusCode).toBe(200);
     expect(result.headers["cache-control"]).toBe("no-store");
@@ -479,4 +500,20 @@ it("private people operator binds deployment, token and maintenance admission, w
   } finally {
     await app.close();
   }
+});
+
+it("reads only an owner-private regular operator token file", async () => {
+  const root = await newRoot();
+  const path = join(root, "fixture-token");
+  const token = "synthetic-only".padEnd(43, "x");
+  await writeFile(path, token, { mode: 0o600 });
+  expect(await readPilotPeopleToken(path)).toBe(token);
+  const alias = join(root, "alias");
+  await symlink(path, alias);
+  await expect(readPilotPeopleToken(alias)).rejects.toThrow();
+  await chmod(path, 0o644);
+  await expect(readPilotPeopleToken(path)).rejects.toThrow();
+  await chmod(path, 0o600);
+  await writeFile(path, "x".repeat(257));
+  await expect(readPilotPeopleToken(path)).rejects.toThrow();
 });

@@ -192,6 +192,25 @@ describe("target validation", () => {
   });
 });
 describe("ordered people workflow", () => {
+  // Independent oracle: do not derive the expected sequence from the
+  // production order constants, which would make an order mutation invisible.
+  it("uses the required independent invite and removal order", async () => {
+    const invited = fixture([false, false, false]);
+    expect(await invited.run()).toMatchObject({ ok: true });
+    expect(invited.mutations()).toEqual([
+      "invite:access",
+      "invite:account",
+      "invite:membership",
+    ]);
+    const removed = fixture([true, true, true]);
+    expect(await removed.run("remove")).toMatchObject({ ok: true });
+    expect(removed.mutations()).toEqual([
+      "remove:membership",
+      "remove:account",
+      "remove:access",
+    ]);
+  });
+
   const states = Array.from({ length: 8 }, (_, i) => [
     !!(i & 4),
     !!(i & 2),

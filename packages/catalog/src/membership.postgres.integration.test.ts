@@ -460,6 +460,71 @@ it.skipIf(
         disabled: false,
       });
       expect(regrant.generation).toBeGreaterThan(removed.generation);
+      // A new provider-confirmed subject may register while the invitation
+      // is being provisioned. Both paths must converge on one canonical user;
+      // an old-generation registration cannot overwrite a newly admitted user.
+      const pendingSubject = "cognito:fixture#pending";
+      const pending = await catalog.pilotPeopleState(
+        producerSubject,
+        project.id,
+        pendingSubject,
+      );
+      const [pendingGrant, pendingRegistration] = await Promise.allSettled([
+        catalog.changePilotPerson({
+          producerSubject,
+          projectId: project.id,
+          subject: pendingSubject,
+          action: "grant",
+          role: "viewer",
+          expectedRevision: pending.revision,
+        }),
+        other.registerVerifiedSubject(
+          pendingSubject,
+          "Pending guest",
+          {
+            email: "pending@example.test",
+            observedAt: new Date(),
+          },
+          0,
+        ),
+      ]);
+      expect(
+        [pendingGrant, pendingRegistration].some(
+          (r) => r.status === "fulfilled",
+        ),
+      ).toBe(true);
+      if (pendingGrant.status === "rejected") {
+        expect(pendingGrant.reason).toMatchObject({ statusCode: 409 });
+      }
+      if (pendingRegistration.status === "rejected") {
+        expect(pendingRegistration.reason).toMatchObject({ statusCode: 401 });
+      }
+      const observedPending = await catalog.pilotPeopleState(
+        producerSubject,
+        project.id,
+        pendingSubject,
+      );
+      const admittedPending = await catalog.changePilotPerson({
+        producerSubject,
+        projectId: project.id,
+        subject: pendingSubject,
+        action: "grant",
+        role: "viewer",
+        expectedRevision: observedPending.revision,
+      });
+      expect(admittedPending).toMatchObject({
+        role: "viewer",
+        disabled: false,
+        version: 1,
+      });
+      expect(
+        (
+          await db.query("SELECT id FROM users WHERE external_subject = $1", [
+            pendingSubject,
+          ])
+        ).rows,
+      ).toEqual([{ id: admittedPending.userId }]);
+
       const [removeRace, grantRace] = await Promise.allSettled([
         change("remove", regrant.revision),
         other.addMember(actor, second.id, granted.userId!, "viewer"),

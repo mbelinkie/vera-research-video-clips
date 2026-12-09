@@ -169,7 +169,10 @@ export function guardPilotRelease(
 /** Explicitly provisioned owner-only file, never the browser controls token
  * or the Cognito client secret. No fallback to environment credentials. */
 export async function readPilotPeopleToken(path: string): Promise<string> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
   try {
     const info = await file.stat();
     if (
@@ -179,7 +182,10 @@ export async function readPilotPeopleToken(path: string): Promise<string> {
       info.size > 256
     )
       throw new Error("Invalid private people token file.");
-    const token = (await file.readFile("utf8")).trim();
+    const bytes = await file.readFile();
+    if (bytes.length > 256)
+      throw new Error("Invalid private people token file.");
+    const token = bytes.toString("utf8").trim();
     if (!/^[A-Za-z0-9_-]{43,128}$/u.test(token))
       throw new Error("Invalid private people token.");
     return token;

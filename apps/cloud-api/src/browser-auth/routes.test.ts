@@ -1130,3 +1130,64 @@ it("durably refuses old cookies and pre-removal login attempts after regrant", a
     ).statusCode,
   ).toBe(404);
 });
+
+it("rejects an untouched stale cookie after catalog revoke and regrant", async () => {
+  const { catalog, login, inject } = await setup();
+  const prefix =
+    "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#";
+  const producerSubject = prefix + names[0];
+  const subject = prefix + names[1];
+  const producer = await catalog.registerVerifiedSubject(
+    producerSubject,
+    "Producer",
+    {
+      email: null,
+      observedAt: new Date(),
+    },
+  );
+  const project = await catalog.createProject(
+    { userId: producer.id, externalSubject: producerSubject },
+    { name: "Pilot" },
+  );
+  const initial = await catalog.pilotPeopleState(
+    producerSubject,
+    project.id,
+    subject,
+  );
+  const change = (action: "grant" | "remove", expectedRevision: string) =>
+    catalog.changePilotPerson({
+      producerSubject,
+      projectId: project.id,
+      subject,
+      action,
+      role: "viewer",
+      expectedRevision,
+    });
+  const granted = await change("grant", initial.revision);
+  const guest = await login("bob");
+  await expect(change("remove", initial.revision)).rejects.toMatchObject({
+    statusCode: 409,
+  });
+  const removed = await change("remove", granted.revision);
+  await change("grant", removed.revision);
+  // No request or explicit session-store invalidation occurred during the
+  // disabled interval. Only the durable generation protects this cookie.
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/projects",
+        headers: { cookie: guest.cookie },
+      })
+    ).statusCode,
+  ).toBe(401);
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/projects",
+        headers: { cookie: (await login("bob")).cookie },
+      })
+    ).statusCode,
+  ).toBe(200);
+}, 60_000);
