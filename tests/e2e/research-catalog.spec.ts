@@ -1689,7 +1689,9 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await expect(library.getByText("A clip excerpt")).toBeVisible();
   await expect(library.getByText("Ambient audio")).toBeVisible();
   await expect(library.getByText("A retained still")).toBeVisible();
-  await library.getByLabel("Item kind").selectOption("quote");
+  await library
+    .getByRole("combobox", { name: "Kind", exact: true })
+    .selectOption("quote");
   await library.getByRole("listbox").getByRole("option").first().click();
   await expect(
     library.getByRole("heading", { name: "Quote details" }),
@@ -2112,6 +2114,125 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
     detail.getByRole("heading", { name: "Clip details" }),
   ).toBeFocused();
   await detail.getByRole("button", { name: "Close details" }).click();
+  await expect(rows.first()).toBeFocused();
+});
+
+test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all (RS-DF-19b)", async ({
+  page,
+}) => {
+  await research(page);
+  const itemQueries: URLSearchParams[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/items")) itemQueries.push(url.searchParams);
+  });
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const show = library.getByRole("group", { name: "Show" });
+  const all = show.getByRole("button", { name: "All", exact: true });
+  const mine = show.getByRole("button", { name: "Mine", exact: true });
+  const fresh = show.getByRole("button", { name: "New", exact: true });
+  const kind = library.getByRole("combobox", { name: "Kind", exact: true });
+  const sort = library.getByRole("combobox", { name: "Sort", exact: true });
+  const search = library.getByRole("searchbox", { name: "Search Library" });
+  const shown = library.locator('[data-f="shown"]');
+  const rows = library.getByRole("listbox").getByRole("option");
+  const showAll = library.getByRole("button", { name: "Show all" });
+  const tooltip = page.getByRole("tooltip");
+
+  // The default view: every item, All pressed, no chips.
+  await expect(rows).toHaveCount(3);
+  await expect(shown).toHaveText("All 3 items");
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(showAll).toHaveCount(0);
+
+  // Kind narrows the list; its chip clears it and returns focus to Search.
+  await kind.selectOption("still");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("A retained still");
+  await expect(shown).toHaveText("Showing 1 of 3 items");
+  await expect(all).toHaveAttribute("aria-pressed", "false");
+  const kindChip = library.getByRole("button", { name: "Remove kind filter" });
+  await expect(kindChip).toHaveText("Kind: Stills ×");
+  await kindChip.click();
+  await expect(rows).toHaveCount(3);
+  await expect(shown).toHaveText("All 3 items");
+  await expect(kindChip).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  // Search narrows the list and the count line follows.
+  await search.fill("ambient");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Ambient audio");
+  await expect(shown).toHaveText("Showing 1 of 3 items");
+  expect(itemQueries.some((query) => query.get("q") === "ambient")).toBe(true);
+  const searchChip = library.getByRole("button", { name: "Clear search" });
+  await expect(searchChip).toHaveText("\u201Cambient\u201D ×");
+  await searchChip.click();
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await expect(shown).toHaveText("All 3 items");
+
+  // Today's Topic filter keeps working, with a chip like the design's.
+  await library
+    .getByRole("combobox", { name: "Topic", exact: true })
+    .selectOption("Evidence");
+  await expect(
+    library.getByRole("button", { name: "Remove topic filter" }),
+  ).toHaveText("Topic: Evidence ×");
+  await expect(shown).toHaveText("Showing 3 of 3 items");
+  expect(itemQueries.some((query) => query.get("topic") === "Evidence")).toBe(
+    true,
+  );
+  // Show all is the default view again, and Search takes focus.
+  await showAll.click();
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    library.getByRole("combobox", { name: "Topic", exact: true }),
+  ).toHaveValue("");
+  await expect(shown).toHaveText("All 3 items");
+  await expect(search).toBeFocused();
+
+  // New and Sort look as designed but are not wired yet: a hint on hover or
+  // focus, and a click changes nothing. So does Mine here: a development
+  // credential has no signed-in member (a unit test covers Mine's filter).
+  await expect(tooltip).toHaveCount(0);
+  await fresh.hover();
+  await expect(tooltip).toHaveText("Not available yet");
+  await fresh.click();
+  await expect(fresh).toHaveAttribute("aria-pressed", "false");
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(rows).toHaveCount(3);
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+  await mine.focus();
+  await expect(tooltip).toHaveText("Not available yet");
+  await mine.click();
+  await expect(mine).toHaveAttribute("aria-pressed", "false");
+  await expect(shown).toHaveText("All 3 items");
+  await sort.focus();
+  await expect(tooltip).toHaveText("Not available yet");
+  await sort.selectOption("src");
+  await expect(sort).toHaveValue("new");
+  await search.focus();
+  await expect(tooltip).toHaveCount(0);
+
+  // Focus moves through the toolbar in reading order, then to the list.
+  await all.focus();
+  for (const next of [fresh, mine, kind, sort, search])
+    await page.keyboard.press("Tab").then(() => expect(next).toBeFocused());
+  await page.keyboard.press("Tab");
+  await expect(
+    library.getByRole("combobox", { name: "Topic", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    library.getByRole("combobox", { name: "Logger", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(rows.first()).toBeFocused();
 });
 

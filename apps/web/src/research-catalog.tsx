@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import { z } from "zod";
 import {
@@ -29,6 +30,12 @@ import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
 import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import { LiftedLibraryView } from "./lifted/library-view.generated.tsx";
+import {
+  liftedLibraryViewValues,
+  notAvailableControls,
+  type LibraryFilters,
+} from "./lifted/library-view-values.ts";
 import { LiftedSourcesList } from "./lifted/sources-list.generated.tsx";
 import {
   hideNote,
@@ -337,6 +344,54 @@ export function ResearchCatalog({
     true,
   ).data;
 
+  // The Library count line (r14 shownLabel): every item, and the items the
+  // filters match. A first page shorter than a page is its own count.
+  const itemFilter: Record<string, string> = {};
+  for (const [key, value] of [
+    ["kind", filters.kind],
+    ["topic", filters.topic],
+    ["q", filters.query],
+    ["logger", filters.logger],
+  ] as const)
+    if (value) itemFilter[key] = value;
+  const itemFilterKey = new URLSearchParams(itemFilter).toString();
+  const filtered = !!itemFilterKey;
+  const pageCount =
+    !sources && data && !filters.page && data.length < researchPageSize
+      ? data.length
+      : undefined;
+  const loadTotal = useCallback(
+    async (signal: AbortSignal) =>
+      (await listAllItems(request, projectId, signal)).length,
+    [projectId, request],
+  );
+  const loadMatched = useCallback(
+    async (signal: AbortSignal) =>
+      (
+        await listAllItems(
+          request,
+          projectId,
+          signal,
+          Object.fromEntries(new URLSearchParams(itemFilterKey)),
+        )
+      ).length,
+    [itemFilterKey, projectId, request],
+  );
+  const totalRead = useResearchRead(
+    loadTotal,
+    active && !sources && (filtered || pageCount === undefined),
+    refresh + retry,
+    true,
+  ).data;
+  const matchedRead = useResearchRead(
+    loadMatched,
+    active && !sources && filtered && pageCount === undefined,
+    refresh + retry,
+    true,
+  ).data;
+  const itemTotal = filtered ? totalRead : (pageCount ?? totalRead);
+  const itemMatched = filtered ? (pageCount ?? matchedRead) : itemTotal;
+
   const [arrivalIds, setArrivalIds] = useState(new Set<string>());
   useEffect(() => {
     if (!sources || !data) return;
@@ -372,6 +427,24 @@ export function ResearchCatalog({
     setFocusTarget("");
     setSelectedItemId("");
   }
+  // The Library toolbar's filters (r14 applyLib): a new view starts at page 1.
+  function filterLibrary(patch: Partial<LibraryFilters>, focusSearch = false) {
+    setFilters((current) => ({ ...current, ...patch, page: 0 }));
+    setSelectedItemId("");
+    // A chip or Show all goes away when pressed: focus moves to Search.
+    setFocusTarget(focusSearch ? '[data-f="search"]' : "");
+  }
+  const notWired = notAvailableControls({ userId }).join(", ");
+  const [tip, setTip] = useState<{ left: number; top: number }>();
+  // "Not available yet" shows only while a control that is not wired yet is
+  // hovered or focused.
+  const pointTo = (event: SyntheticEvent) => {
+    const control = (event.target as Element).closest?.(notWired);
+    const frame = viewRef.current?.getBoundingClientRect();
+    if (!control || !frame) return setTip(undefined);
+    const box = control.getBoundingClientRect();
+    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+  };
 
   const sourceRows = sources
     ? (data as LibrarySource[] | undefined)?.filter((source) =>
@@ -473,74 +546,31 @@ export function ResearchCatalog({
       hidden={!visible}
       aria-label={sources ? "Research sources" : "Research library"}
     >
-      <div className="research-toolbar">
-        <label className="research-search">
-          Search
-          <input
-            type="search"
-            aria-label={sources ? "Search sources" : "Search library"}
-            value={query}
-            maxLength={500}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
-        {!sources && (
+      {sources && (
+        <div className="research-toolbar">
+          <label className="research-search">
+            Search
+            <input
+              type="search"
+              aria-label={sources ? "Search sources" : "Search library"}
+              value={query}
+              maxLength={500}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
           <label>
-            Kind
+            Topic
             <select
-              aria-label="Item kind"
-              value={filters.kind}
-              onChange={(event) => update("kind", event.target.value)}
+              value={filters.topic}
+              onChange={(event) => update("topic", event.target.value)}
             >
-              <option value="">All kinds</option>
-              {Object.entries(itemKinds).map(([kind, label]) => (
-                <option key={kind} value={kind}>
-                  {label}
-                </option>
+              <option value="">All Topics</option>
+              {topics.map((topic) => (
+                <option key={topic}>{topic}</option>
               ))}
             </select>
           </label>
-        )}
-        <label>
-          Topic
-          <select
-            value={filters.topic}
-            onChange={(event) => update("topic", event.target.value)}
-          >
-            <option value="">All Topics</option>
-            {topics.map((topic) => (
-              <option key={topic}>{topic}</option>
-            ))}
-          </select>
-        </label>
-        {!sources && (
-          <label>
-            Logger
-            <select
-              value={filters.logger}
-              onChange={(event) => update("logger", event.target.value)}
-            >
-              <option value="">All loggers</option>
-              {members.map(({ user }) => (
-                <option key={user.id} value={user.id}>
-                  {user.displayName}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
-      {!sources && error && (
-        <p role="alert">
-          {error}{" "}
-          <button type="button" onClick={() => setRetry((value) => value + 1)}>
-            Try again
-          </button>
-        </p>
-      )}
-      {!sources && !data && !error && <p role="status">Loading {tab}…</p>}
-      {!sources && data?.length === 0 && (
-        <p>No logged items match this view.</p>
+        </div>
       )}
       {sources && (
         <div
@@ -622,77 +652,195 @@ export function ResearchCatalog({
           {active && visible && addOpen && renderAddDialog?.(closeAdd)}
         </div>
       )}
-      {itemRows && (
+      {!sources && (
         <div
-          className={`research-library-body${selectedItem ? " research-library-split" : ""}`}
+          ref={viewRef}
+          className="research-library-view"
+          onPointerOver={pointTo}
+          onPointerLeave={() => setTip(undefined)}
+          onFocus={pointTo}
+          onBlur={() => setTip(undefined)}
         >
-          <div
-            role="listbox"
-            aria-label={`Library items, ${itemRows.length} shown`}
-            className="research-library-list"
-            onKeyDown={listKey}
-          >
-            {itemRows.map((item, index) => (
-              <LibraryRow
-                key={item.id}
-                request={request}
-                item={item}
-                loggedBy={memberName(item.createdBy)}
-                open={item.id === selectedItemId}
-                focusable={item.id === rowTabStop}
-                peek={item.id === peekId}
-                low={index >= itemRows.length - 2 && index > 1}
-                onOpen={(event) => {
-                  openedItem.current = event.currentTarget;
-                  setFocusId(item.id);
-                  setPeekId("");
-                  setSelectedItemId(item.id);
-                }}
-                onPeek={(on) => setPeekId(on ? item.id : "")}
-              />
-            ))}
-          </div>
-          {selectedItem && (
-            <aside className="research-detail" aria-label="Library item detail">
-              <div className="section-heading">
-                <h3 ref={detailRef} tabIndex={-1}>
-                  {itemKinds[selectedItem.kind]} details
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    selectedId.current = "";
-                    setSelectedItemId("");
-                    openedItem.current?.focus();
-                  }}
-                >
-                  Close details
-                </button>
+          <LiftedLibraryView
+            {...liftedLibraryViewValues({
+              filters,
+              searchText: query,
+              userId,
+              loggerName: (id) => memberName(id) || "a member",
+              total: itemTotal,
+              matched: itemMatched,
+              onSearch: (text) => setQuery(text.slice(0, 500)),
+              onFilter: filterLibrary,
+              onClearSearch: () => {
+                setQuery("");
+                filterLibrary({ query: "" }, true);
+              },
+              onReset: () => {
+                setQuery("");
+                filterLibrary(
+                  { kind: "", topic: "", query: "", logger: "" },
+                  true,
+                );
+              },
+            })}
+            libraryBody={
+              <div className="research-library-main">
+                {/* Topic and Logger have no control in r14: today's filters
+                    stay here, under the design's toolbar. */}
+                <div className="research-toolbar research-library-more">
+                  <label>
+                    Topic
+                    <select
+                      value={filters.topic}
+                      onChange={(event) => update("topic", event.target.value)}
+                    >
+                      <option value="">All Topics</option>
+                      {topics.map((topic) => (
+                        <option key={topic}>{topic}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Logger
+                    <select
+                      value={filters.logger}
+                      onChange={(event) => update("logger", event.target.value)}
+                    >
+                      <option value="">All loggers</option>
+                      {members.map(({ user }) => (
+                        <option key={user.id} value={user.id}>
+                          {user.displayName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {error && (
+                  <p role="alert">
+                    {error}{" "}
+                    <button
+                      type="button"
+                      onClick={() => setRetry((value) => value + 1)}
+                    >
+                      Try again
+                    </button>
+                  </p>
+                )}
+                {!data && !error && <p role="status">Loading {tab}…</p>}
+                {data?.length === 0 && <p>No logged items match this view.</p>}
+                {itemRows && (
+                  <div
+                    className={`research-library-body${selectedItem ? " research-library-split" : ""}`}
+                  >
+                    <div
+                      role="listbox"
+                      aria-label={`Library items, ${itemRows.length} shown`}
+                      className="research-library-list"
+                      onKeyDown={listKey}
+                    >
+                      {itemRows.map((item, index) => (
+                        <LibraryRow
+                          key={item.id}
+                          request={request}
+                          item={item}
+                          loggedBy={memberName(item.createdBy)}
+                          open={item.id === selectedItemId}
+                          focusable={item.id === rowTabStop}
+                          peek={item.id === peekId}
+                          low={index >= itemRows.length - 2 && index > 1}
+                          onOpen={(event) => {
+                            openedItem.current = event.currentTarget;
+                            setFocusId(item.id);
+                            setPeekId("");
+                            setSelectedItemId(item.id);
+                          }}
+                          onPeek={(on) => setPeekId(on ? item.id : "")}
+                        />
+                      ))}
+                    </div>
+                    {selectedItem && (
+                      <aside
+                        className="research-detail"
+                        aria-label="Library item detail"
+                      >
+                        <div className="section-heading">
+                          <h3 ref={detailRef} tabIndex={-1}>
+                            {itemKinds[selectedItem.kind]} details
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectedId.current = "";
+                              setSelectedItemId("");
+                              openedItem.current?.focus();
+                            }}
+                          >
+                            Close details
+                          </button>
+                        </div>
+                        <ItemSummary
+                          key={selectedItem.id}
+                          item={selectedItem}
+                          request={request}
+                          detail
+                          canWrite={canWrite}
+                          audioFile={
+                            localAudio?.sourceId === selectedItem.sourceId
+                              ? localAudio.file
+                              : undefined
+                          }
+                        />
+                        {selectedItem.notes && <p>{selectedItem.notes}</p>}
+                        <button
+                          type="button"
+                          onClick={() => onOpenSource(selectedItem.sourceId)}
+                        >
+                          Open source
+                        </button>
+                      </aside>
+                    )}
+                  </div>
+                )}
+                {!!(filters.page || data?.length === researchPageSize) && (
+                  <div
+                    className="research-pagination"
+                    aria-label="Result pages"
+                  >
+                    <button
+                      type="button"
+                      disabled={!filters.page}
+                      onClick={() => update("page", filters.page - 1)}
+                    >
+                      Previous
+                    </button>
+                    <span>Page {filters.page + 1}</span>
+                    <button
+                      type="button"
+                      disabled={
+                        data?.length !== researchPageSize ||
+                        filters.page >= 3333
+                      }
+                      onClick={() => update("page", filters.page + 1)}
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
               </div>
-              <ItemSummary
-                key={selectedItem.id}
-                item={selectedItem}
-                request={request}
-                detail
-                canWrite={canWrite}
-                audioFile={
-                  localAudio?.sourceId === selectedItem.sourceId
-                    ? localAudio.file
-                    : undefined
-                }
-              />
-              {selectedItem.notes && <p>{selectedItem.notes}</p>}
-              <button
-                type="button"
-                onClick={() => onOpenSource(selectedItem.sourceId)}
-              >
-                Open source
-              </button>
-            </aside>
+            }
+          />
+          {tip && (
+            <span
+              role="tooltip"
+              className="not-available-tip"
+              style={{ left: tip.left, top: tip.top }}
+            >
+              Not available yet
+            </span>
           )}
         </div>
       )}
-      {!!(filters.page || data?.length === researchPageSize) && (
+      {sources && !!(filters.page || data?.length === researchPageSize) && (
         <div className="research-pagination" aria-label="Result pages">
           <button
             type="button"

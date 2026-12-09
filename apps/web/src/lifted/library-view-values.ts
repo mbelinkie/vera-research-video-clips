@@ -41,7 +41,8 @@ export type LibraryViewState = {
   total?: number | undefined;
   matched?: number | undefined;
   onSearch(text: string): void;
-  onFilter(patch: Partial<LibraryFilters>): void;
+  /** `fromChip`: a chip went away, so focus moves to Search (r14). */
+  onFilter(patch: Partial<LibraryFilters>, fromChip?: boolean): void;
   /** All and Show all: the default view. */
   onReset(): void;
   onClearSearch(): void;
@@ -89,13 +90,13 @@ export function liftedLibraryViewValues(
     chips.push({
       label: "Mine",
       aria: "Remove activity filter",
-      clear: () => state.onFilter({ logger: "" }),
+      clear: () => state.onFilter({ logger: "" }, true),
     });
   if (filters.kind)
     chips.push({
       label: `Kind: ${code.KPLURAL[filters.kind] ?? filters.kind}`,
       aria: "Remove kind filter",
-      clear: () => state.onFilter({ kind: "" }),
+      clear: () => state.onFilter({ kind: "" }, true),
     });
   if (filters.query)
     chips.push({
@@ -109,13 +110,13 @@ export function liftedLibraryViewValues(
     chips.push({
       label: `Topic: ${filters.topic}`,
       aria: "Remove topic filter",
-      clear: () => state.onFilter({ topic: "" }),
+      clear: () => state.onFilter({ topic: "" }, true),
     });
   if (filters.logger && !mine)
     chips.push({
       label: `Logged by ${state.loggerName(filters.logger)}`,
       aria: "Remove logger filter",
-      clear: () => state.onFilter({ logger: "" }),
+      clear: () => state.onFilter({ logger: "" }, true),
     });
 
   const acts = (

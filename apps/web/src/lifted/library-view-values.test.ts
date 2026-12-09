@@ -102,8 +102,9 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
     values.acts[0]?.click?.(click);
     expect(s.onReset).toHaveBeenCalledTimes(1);
     for (const chip of values.chips) chip.clear?.(click);
-    expect(s.onFilter).toHaveBeenCalledWith({ kind: "" });
-    expect(s.onFilter).toHaveBeenCalledWith({ topic: "" });
+    expect(s.onFilter).toHaveBeenCalledWith({ logger: "" }, true);
+    expect(s.onFilter).toHaveBeenCalledWith({ kind: "" }, true);
+    expect(s.onFilter).toHaveBeenCalledWith({ topic: "" }, true);
     expect(s.onClearSearch).toHaveBeenCalledTimes(1);
     values.resetAll?.(click);
     expect(s.onReset).toHaveBeenCalledTimes(2);
