@@ -52,7 +52,9 @@
     "test:fixture:foreign-30s": "vitest run apps/local-agent/src/export-run-once.test.ts -t \"30-second foreign-language fixture\"",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "design:lift": "node scripts/design-lift.mjs"
+    "design:lift": "node scripts/design-lift.mjs",
+    "test:project-export:postgres": "node scripts/test-project-export-postgres.mjs",
+    "test:project-export:mutations": "node scripts/test-project-export-mutations.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1101.0",

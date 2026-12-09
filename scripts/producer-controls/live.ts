@@ -31,13 +31,18 @@ import { promisify } from "node:util";
 import { Pool } from "pg";
 
 import { keyId, readKeyFile } from "../pilot-host/backup-crypto.ts";
-import { assertFriendFacing } from "../pilot-host/cli.ts";
+import {
+  assertFriendFacing,
+  parseProjectExportArgs,
+} from "../pilot-host/cli.ts";
 import {
   ensurePrivateDir,
   parseEnvFile,
   readState,
   writeState,
 } from "../pilot-host/files.ts";
+import { listExportProjects } from "../pilot-host/project-export.ts";
+import { assertNoPendingUpdate } from "../pilot-host/update.ts";
 import { labelFor } from "../pilot-host/launchd.ts";
 import {
   collectStatus,
@@ -429,11 +434,18 @@ export function runBounded(
 }
 
 /** macOS dialogs via osascript. Returns undefined when the Producer cancels. */
-async function ask(script: string): Promise<string | undefined> {
+async function ask(
+  script: string,
+  args: string[] = [],
+): Promise<string | undefined> {
   try {
-    const { stdout } = await run("/usr/bin/osascript", ["-e", script], {
-      timeout: 10 * 60_000,
-    });
+    const { stdout } = await run(
+      "/usr/bin/osascript",
+      ["-e", script, ...args],
+      {
+        timeout: 10 * 60_000,
+      },
+    );
     return stdout.replace(/\n$/u, "");
   } catch (error) {
     if (
@@ -443,6 +455,61 @@ async function ask(script: string): Promise<string | undefined> {
     )
       return undefined;
     throw error;
+  }
+}
+
+// Only fixed script text is evaluated; project labels are passed as argv.
+const EXPORT_PROJECT_DIALOG = `on run argv
+set selectedProject to choose from list argv with prompt "Choose one project to export. The exported files are private and UNENCRYPTED." without multiple selections allowed
+if selectedProject is false then return ""
+repeat with i from 1 to count of argv
+  if item i of argv is item 1 of selectedProject then return i as text
+end repeat
+return ""
+end run`;
+const EXPORT_FOLDER_DIALOG =
+  'POSIX path of (choose folder with prompt "Choose a parent folder for the UNENCRYPTED project export. VERA will create a new dated folder.")';
+
+type ProjectExportControls = {
+  list: () => Promise<Array<{ id: string; name: string }>>;
+  dialog: (script: string, args?: string[]) => Promise<string | undefined>;
+  pilot: (args: string[], timeoutMs: number) => Promise<ActionResult>;
+};
+
+export async function chooseProjectExport(
+  input: Record<string, unknown>,
+  deps: ProjectExportControls,
+): Promise<ActionResult> {
+  if (Object.keys(input).length)
+    return {
+      ok: false,
+      message: "Choose the project and folder in the Mac dialogs.",
+    };
+  try {
+    const projects = await deps.list();
+    if (!projects.length)
+      return { ok: false, message: "No projects to export." };
+    const labels = projects.map(
+      ({ name, id }) =>
+        `Project: ${name.replace(/[\u0000-\u001f\u007f]/gu, " ")} (${id})`,
+    );
+    const choice = await deps.dialog(EXPORT_PROJECT_DIALOG, labels);
+    if (!choice)
+      return { ok: false, message: "Export canceled. No files written." };
+    if (!/^[1-9]\d*$/u.test(choice) || Number(choice) > projects.length)
+      return { ok: false, message: "Invalid project selection." };
+    const project = projects[Number(choice) - 1]!;
+    const folder = await deps.dialog(EXPORT_FOLDER_DIALOG);
+    if (!folder)
+      return { ok: false, message: "Export canceled. No files written." };
+    const args = parseProjectExportArgs([project.id, folder]);
+    return await deps.pilot(["export-project", ...args], 30 * 60_000);
+  } catch {
+    return {
+      ok: false,
+      message:
+        "Could not export the selected project. Check pilot settings and the destination folder.",
+    };
   }
 }
 
@@ -842,6 +909,11 @@ export class LiveProvider implements Provider {
     input: Record<string, unknown>,
   ): Promise<ActionResult> {
     if (!(action in ACTIONS)) return { ok: false, message: "Unknown action." };
+    if (action === "export-project" && Object.keys(input).length)
+      return {
+        ok: false,
+        message: "Choose the project and folder in the Mac dialogs.",
+      };
     const file = await this.readEnv();
     const env = file.env ?? {};
     switch (action) {
@@ -912,6 +984,19 @@ export class LiveProvider implements Provider {
             message: `Access stays off until setup passes. ${gate.reasons[0] ?? ""}`,
           };
         return this.pilot(["connect"]);
+      }
+      case "export-project": {
+        const settings = this.settingsFrom(env);
+        if (!file.env || !settings)
+          return { ok: false, message: "Fix the settings file first." };
+        return chooseProjectExport(input, {
+          list: async () => {
+            await assertNoPendingUpdate(settings.home);
+            return listExportProjects(settings);
+          },
+          dialog: ask,
+          pilot: (args, timeout) => this.pilot(args, timeout),
+        });
       }
       case "back-up-now":
         return this.pilot(["backup"], 30 * 60_000);
