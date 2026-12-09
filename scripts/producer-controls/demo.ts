@@ -351,6 +351,17 @@ export class DemoProvider implements Provider {
           reachableByFriends: false,
         });
         return { ok: true, message: "Tunnel and Research API stopped." };
+      case "export-project":
+        return Object.keys(input).length
+          ? {
+              ok: false,
+              message: "Choose the project and folder in the Mac dialogs.",
+            }
+          : {
+              ok: true,
+              message:
+                "Example: Choose a project and folder to create an unencrypted export. Demo writes no files.",
+            };
       case "back-up-now":
         if (this.current.settings.destinationExists === "no")
           return {
