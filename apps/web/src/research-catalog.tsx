@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -30,6 +31,11 @@ import {
   type YouTubePlayerStatus,
 } from "./youtube-player.tsx";
 import { useCompact } from "./video-source-head.tsx";
+import { LiftedStillDetail } from "./lifted/still-detail.generated.tsx";
+import {
+  stillDetailValues,
+  stillPictureForPath,
+} from "./lifted/still-detail-values.ts";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
   detailNotAvailable,
@@ -922,7 +928,7 @@ function LibraryDetail({
       getResearchSource(request, projectId, sourceId, signal),
     [projectId, request, sourceId],
   );
-  const { data: source } = useResearchRead(loadSource);
+  const { data: source, error: sourceError } = useResearchRead(loadSource);
   const reference = registeredFile(source);
   const filePath = localFilePath(projectId, sourceId);
   const localMedia =
@@ -1000,15 +1006,16 @@ function LibraryDetail({
         }
       : playback;
 
-  const values = liftedLibraryDetailValues({
+  const detailState = {
     ...options,
     item,
     source,
     sourceTitle: source ? sourceTitle(source) : "",
     picture: picture?.path === picturePath ? picture?.url : undefined,
     playback: shown,
-    onCopy: (text) => void navigator.clipboard?.writeText(text).catch(() => {}),
-    onPlay: (startMs) => {
+    onCopy: (text: string) =>
+      void navigator.clipboard?.writeText(text).catch(() => {}),
+    onPlay: (startMs: number) => {
       if (status === "error") {
         focusAfter.current = '[data-f="title"]';
         return setPlayback({ state: "unavailable", reason: "" });
@@ -1027,10 +1034,19 @@ function LibraryDetail({
         now.state === "playing" ? { state: "paused", ms: now.ms } : now,
       );
     },
-  });
+  };
+  const asset = sourceError
+    ? { status: "missing" as const }
+    : stillPictureForPath(picturePath, picture);
+  const values =
+    item.kind === "still"
+      ? stillDetailValues({ ...detailState, item, asset })
+      : liftedLibraryDetailValues(detailState);
+  const Detail =
+    item.kind === "still" ? LiftedStillDetail : LiftedLibraryDetail;
   return (
     <div ref={section} className="research-library-detail">
-      <LiftedLibraryDetail
+      <Detail
         {...values}
         itemMenu={null}
         qpEditor={null}
@@ -1056,6 +1072,13 @@ function LibraryDetail({
         }
         media={
           <>
+            {item.kind === "still" && asset.status !== "ready" && (
+              <p role="status" className="muted">
+                {asset.status === "loading"
+                  ? "Loading picture…"
+                  : "Picture unavailable."}
+              </p>
+            )}
             {localMedia && (
               <LocalOriginalStatus original={original} canWrite={canWrite} />
             )}
@@ -1178,7 +1201,12 @@ function LibraryRow({
 
 /** A Research picture as an object URL, fetched with the member's access. */
 function useResearchImage(request: ResearchRequest, path: string | undefined) {
-  const [image, setImage] = useState<{ path: string; url?: string }>();
+  const identity = useMemo(() => ({ request, path }), [request, path]);
+  const [image, setImage] = useState<{
+    identity: typeof identity;
+    path: string;
+    url?: string;
+  }>();
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
@@ -1195,17 +1223,20 @@ function useResearchImage(request: ResearchRequest, path: string | undefined) {
         const blob = await response.blob();
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
-        setImage({ path, url });
+        const raster = new Image();
+        raster.src = url;
+        await raster.decode();
+        if (!controller.signal.aborted) setImage({ identity, path, url });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setImage({ path });
+        if (!controller.signal.aborted) setImage({ identity, path });
       });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [path, request]);
-  return image;
+  }, [identity, path, request]);
+  return image?.identity === identity ? image : undefined;
 }
 
 export function ResearchImage({
