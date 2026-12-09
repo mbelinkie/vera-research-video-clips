@@ -58,7 +58,10 @@ for (const viewport of [
         { maxRedirects: 0 },
       );
       expect(login.status()).toBe(303);
-      const state = new URL(login.headers().location).searchParams.get("state");
+      const location = login.headers().location;
+      if (!location)
+        throw new Error("Synthetic login redirect has no Location header");
+      const state = new URL(location).searchParams.get("state");
       expect(state).toBeTruthy();
       const callback = await context.request.get(
         `${app.origin}/cloud-api/auth/callback?state=${encodeURIComponent(state!)}&code=${encodeURIComponent(app.code)}`,
