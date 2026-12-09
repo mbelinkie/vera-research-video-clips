@@ -59,7 +59,9 @@ async function research(
     reader?: boolean;
     markReadFailures?: number;
     quoteSaveFailures?: number;
-    speech?: boolean;
+    speech?: boolean | "absent";
+    audioPlaybackUnavailable?: boolean;
+    wrongAudioReceipt?: boolean;
     localAudio?: boolean | "retry";
     sessionUserId?: string;
     localVideo?: boolean;
@@ -292,15 +294,20 @@ async function research(
           origin: options.localAudio
             ? { kind: "file", originalSha256: audioIdentity.sha256 }
             : { kind: "url" },
-          peaks: Array(256).fill(0),
+          peaks: Array.from({ length: 256 }, (_, index) => (index % 8) / 8),
         },
       });
     if (
       (options.speech || options.localAudio) &&
       path === `/audio/${audioId}/playback`
     )
-      return route.fulfill({ contentType: "audio/wav", body: audio });
-    if (options.localAudio && path === `/audio/${audioId}/transcript`)
+      return options.audioPlaybackUnavailable
+        ? route.fulfill({ status: 404, json: {} })
+        : route.fulfill({ contentType: "audio/wav", body: audio });
+    if (
+      (options.localAudio || options.speech === "absent") &&
+      path === `/audio/${audioId}/transcript`
+    )
       return route.fulfill({ json: { transcript: null } });
     if (options.speech && path === `/audio/${audioId}/transcript`)
       return route.fulfill({
@@ -338,6 +345,15 @@ async function research(
         createdAt: now,
         updatedAt: now,
       });
+      if (
+        options.wrongAudioReceipt &&
+        draft.kind === "audio" &&
+        sent.length === 1
+      )
+        return route.fulfill({
+          json: LibraryItemSchema.parse({ ...item, sourceId: videoId }),
+          status: 201,
+        });
       items.unshift(item);
       return route.fulfill({ json: item, status: 201 });
     }
@@ -1936,6 +1952,11 @@ for (const edit of ["numeric", "player"] as const) {
   }) => {
     // This scenario includes three saves and a workspace reopen.
     test.setTimeout(90_000);
+    await page.setViewportSize(
+      edit === "numeric"
+        ? { width: 1280, height: 800 }
+        : { width: 1024, height: 768 },
+    );
     const { sent } = await research(page, { speech: true });
     const openAudio = async () => {
       await page
@@ -1960,6 +1981,10 @@ for (const edit of ["numeric", "player"] as const) {
         .first()
         .press("Shift+Enter");
       await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+      await expect(workspace.locator("#card-audio")).toContainText(
+        "Alpha passage",
+      );
+      await expect(workspace.locator("#card-audio")).toContainText("Speech");
     };
     const setBounds = async (start: number, end: number) => {
       for (const [bound, seconds] of [
@@ -2033,6 +2058,9 @@ for (const edit of ["numeric", "player"] as const) {
     });
     expect(sent[1]).not.toHaveProperty("content.text");
     await expect(form.locator("blockquote")).toHaveCount(0);
+    await expect(workspace.locator("#card-audio")).not.toContainText(
+      "Alpha passage",
+    );
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
     ).not.toContainText("Alpha passage");
@@ -2062,6 +2090,199 @@ for (const edit of ["numeric", "player"] as const) {
     expect(sent[2]).not.toHaveProperty("content.text");
   });
 }
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`audio draft uses live bounds and saves Speech without a transcript at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sent } = await research(page, { speech: "absent" });
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const card = workspace.locator("#card-audio");
+    const form = workspace.locator("form.audio-form");
+    const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
+    await expect(waveform).toBeVisible();
+    await expect(
+      waveform.locator(".audio-waveform-peaks span").nth(4),
+    ).toHaveCSS("--peak", "50%");
+    await expect(card).toContainText("Transcript pending");
+    await expect(card).toContainText("0:00.000 – 0:12.000");
+    await form.getByLabel("Selection name").fill("Manual interview");
+    await form.getByLabel("In (seconds)").fill("2");
+    await form.getByLabel("Out (seconds)").fill("1");
+    await expect(card).toContainText("No valid range");
+    await expect(
+      form.getByRole("button", { name: "Save selection" }),
+    ).toBeDisabled();
+    await form.getByLabel("Out (seconds)").fill("5");
+    await form.getByLabel("Selection role").selectOption("");
+    await expect(card).toContainText("No role");
+    await expect(card).toContainText("Not applicable");
+    await form.getByLabel("Selection role").selectOption("speech");
+    await form
+      .getByLabel("Topics (comma-separated)")
+      .fill("Evidence, Interview");
+    await expect(card).toContainText("Manual interview");
+    await expect(card).toContainText("0:02.000 – 0:05.000");
+    await expect(card).toContainText("Transcript pending");
+    await form.getByRole("button", { name: "Save selection" }).click();
+    await expect(
+      workspace.getByText("Audio selection saved.", { exact: true }),
+    ).toBeVisible();
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    const row = saved
+      .getByRole("listitem")
+      .filter({ hasText: "Manual interview" });
+    await expect(row).toContainText("Speech");
+    await expect(row).toContainText("Evidence · Interview");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      content: {
+        title: "Manual interview",
+        startMs: 2000,
+        endMs: 5000,
+        role: "speech",
+      },
+      topics: ["Evidence", "Interview"],
+    });
+    expect(sent[0]).not.toHaveProperty("content.text");
+    await expect(card).toContainText("Not named");
+    await saved
+      .getByRole("button", { name: "Ambient audio", exact: true })
+      .click();
+    await expect(card).toContainText("0:00.010 – 0:01.000");
+    // Selecting a saved range is not an edit of the saved record.
+    await expect(form.getByLabel("Selection name")).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
+  });
+}
+
+test("audio playback unavailable keeps real selection metadata and saved list", async ({
+  page,
+}) => {
+  await research(page, { speech: "absent", audioPlaybackUnavailable: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByText("Kept audio is unavailable.", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Try playback again" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play selection" }),
+  ).toBeDisabled();
+  await expect(workspace.locator("#card-audio")).toContainText(
+    "Transcript pending",
+  );
+  await expect(
+    workspace.getByRole("button", { name: "Ambient audio", exact: true }),
+  ).toBeVisible();
+});
+
+test("audio reader retains playback and saved selections without draft writes", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: "absent", reader: true });
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.url().includes("/cloud-api/") &&
+      ["POST", "PATCH"].includes(request.method())
+    )
+      writes.push(request.url());
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByLabel("Audio playback", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("region", { name: "Speech transcript" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText("No transcript yet.", { exact: true }),
+  ).toBeVisible();
+  await workspace
+    .getByRole("button", { name: "Ambient audio", exact: true })
+    .click();
+  await expect(
+    workspace.getByRole("button", { name: "Play selection" }),
+  ).toBeEnabled();
+  await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+  await expect(workspace.getByLabel("Selection name")).toHaveCount(0);
+  await expect(
+    workspace.getByRole("button", { name: "Save selection" }),
+  ).toHaveCount(0);
+  await expect(
+    workspace.getByRole("button", { name: /Transcribe speech/ }),
+  ).toHaveCount(0);
+  await expect(workspace.locator("#card-audio")).toHaveCount(0);
+  expect(sent).toHaveLength(0);
+  expect(
+    writes.filter(
+      (url) =>
+        /\/(items|audio|sources\/[^/]+)$/.test(new URL(url).pathname) ||
+        url.endsWith("/transcript"),
+    ),
+  ).toEqual([]);
+});
+
+test("audio rejects wrong-source receipt and retries with the same key", async ({
+  page,
+}) => {
+  const { sent } = await research(page, {
+    speech: "absent",
+    wrongAudioReceipt: true,
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const saved = workspace.getByRole("region", {
+    name: "Saved audio selections",
+  });
+  await form.getByLabel("Selection name").fill("Retry selection");
+  await form.getByRole("button", { name: "Save selection" }).click();
+  await expect(
+    workspace.getByText(
+      "Item does not belong to the selected project or source.",
+    ),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(workspace.locator("#card-audio")).toContainText(
+    "Retry selection",
+  );
+  await expect(
+    saved.getByRole("button", { name: "Retry selection", exact: true }),
+  ).toHaveCount(0);
+  await form.getByRole("button", { name: "Save selection" }).click();
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    saved.getByRole("button", { name: "Retry selection", exact: true }),
+  ).toBeVisible();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+});
 
 test("moves through the r14 Library rows by keyboard and previews a still", async ({
   page,
