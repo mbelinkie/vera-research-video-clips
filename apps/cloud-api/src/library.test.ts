@@ -714,6 +714,7 @@ describe("project Library API", () => {
     const owner = await register("source-creator");
     const researcher = await register("source-reuser");
     const outsider = await register("source-outsider");
+    const viewer = await register("source-viewer");
     const project = await owner.read("POST", "/api/projects", {
       name: "Creator fixture",
     });
@@ -727,6 +728,14 @@ describe("project Library API", () => {
         await owner.request("POST", `${base}/members`, {
           userId: researcher.id,
           role: "researcher",
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(
+      (
+        await owner.request("POST", `${base}/members`, {
+          userId: viewer.id,
+          role: "viewer",
         })
       ).statusCode,
     ).toBe(204);
@@ -791,6 +800,27 @@ describe("project Library API", () => {
         expect.objectContaining({ id: article.id, addedBy: owner.id }),
       ]),
     );
+    expect(await researcher.read("GET", `${otherBase}/sources`)).toEqual([
+      expect.objectContaining({ id: direct.id, addedBy: researcher.id }),
+    ]);
+    expect(
+      (await researcher.request("GET", `${otherBase}/sources/${article.id}`))
+        .statusCode,
+    ).toBe(404);
+    const otherArticle = await researcher.read(
+      "POST",
+      `${otherBase}/sources`,
+      articleInput,
+    );
+    expect(otherArticle.id).not.toBe(article.id);
+    expect(otherArticle).toMatchObject({ addedBy: researcher.id });
+    expect((await outsider.request("GET", `${base}/sources`)).statusCode).toBe(
+      403,
+    );
+    expect(
+      (await viewer.request("POST", `${base}/sources`, { kind: "offline" }))
+        .statusCode,
+    ).toBe(403);
     expect(
       (await outsider.request("GET", `${base}/sources/${article.id}`))
         .statusCode,
