@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   ApiErrorSchema,
@@ -9,7 +17,18 @@ import {
   type Project,
 } from "@research-video/contracts";
 
-import { researchCloudFetch as cloudFetch } from "./research-library-data.ts";
+import {
+  researchCloudFetch as cloudFetch,
+  researchRequest,
+  listAllItems,
+  verifySource,
+} from "./research-library-data.ts";
+import { registeredFile } from "./local-file-player.tsx";
+import {
+  acceptsStillWrite,
+  canCropStill,
+  verifyStillReceipt,
+} from "./still-workspace-values.ts";
 import {
   containedImageRect,
   drawnCrop,
@@ -34,6 +53,10 @@ type StillsWorkspaceProps = {
   initialMode?: ImportMode;
   initialUrl?: string;
   onClose?: () => void;
+  canWrite: boolean;
+  memberId?: string | undefined;
+  source?: LibrarySource;
+  onSaved?: () => void;
 };
 
 type ImportMode = "url" | "file" | "page_picture";
@@ -228,16 +251,33 @@ function StillThumbnail({
         );
         // A by-reference image has no retained still assets; its source keeps
         // a small shared thumbnail instead.
-        if (!response.ok)
+        if (!response.ok) {
+          const sourceResponse = await cloudFetch(
+            `/cloud-api/api/projects/${projectId}/sources/${item.sourceId}`,
+            { signal: controller.signal },
+            auth,
+          );
+          if (!sourceResponse.ok) throw new Error();
+          const source = verifySource(
+            LibrarySourceSchema.parse(await sourceResponse.json()),
+            projectId,
+            item.sourceId,
+          );
+          if (source.kind !== "image" || !registeredFile(source))
+            throw new Error();
           response = await cloudFetch(
             referenceThumbnailPath(projectId, item.sourceId),
             { signal: controller.signal },
             auth,
           );
+        }
         if (!response.ok) throw new Error();
         const blob = await response.blob();
-        if (!blob.type.startsWith("image/")) throw new Error();
+        if (!/^image\/(png|jpeg|webp)$/u.test(blob.type)) throw new Error();
         objectUrl = URL.createObjectURL(blob);
+        const raster = new Image();
+        raster.src = objectUrl;
+        await raster.decode();
         if (active) setThumbnailUrl(objectUrl);
         else URL.revokeObjectURL(objectUrl);
       } catch (error) {
@@ -271,7 +311,26 @@ function StillThumbnail({
   );
 }
 
-export function StillsWorkspace({
+export function StillsWorkspace(props: StillsWorkspaceProps) {
+  // Changing member, permission or source discards drafts and object URLs,
+  // even when the caller keeps this component mounted.
+  return (
+    <StillWorkspaceSession
+      key={JSON.stringify([
+        props.projectId,
+        props.authorization,
+        props.csrfToken,
+        props.browserSession,
+        props.memberId,
+        props.canWrite,
+        props.source?.id,
+      ])}
+      {...props}
+    />
+  );
+}
+
+function StillWorkspaceSession({
   hidden,
   authorization,
   browserSession = false,
@@ -282,8 +341,15 @@ export function StillsWorkspace({
   initialMode,
   initialUrl = "",
   onClose,
+  canWrite: writeAllowed,
+  source: scopedSource,
+  onSaved,
 }: StillsWorkspaceProps) {
-  const [open, setOpen] = useState(Boolean(initialMode));
+  const [open, setOpen] = useState(
+    Boolean(initialMode || scopedSource?.kind === "image"),
+  );
+  const titleId = useId();
+  const cropHelpId = useId();
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [pageSources, setPageSources] = useState<LibrarySource[]>([]);
   const [loadedSources, setLoadedSources] = useState<LibrarySource[]>([]);
@@ -291,15 +357,19 @@ export function StillsWorkspace({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string>();
   const [importMode, setImportMode] = useState<ImportMode>(
-    initialMode ?? "url",
+    initialMode ?? (scopedSource?.kind === "web_page" ? "page_picture" : "url"),
   );
   const [draft, setDraft] = useState<Draft>(() => ({
     ...emptyDraft(),
     url: initialUrl,
+    pageUrl:
+      scopedSource?.kind === "web_page" ? (sourceUrl(scopedSource) ?? "") : "",
   }));
   const [file, setFile] = useState<File>();
   const [filePreviewUrl, setFilePreviewUrl] = useState<string>();
-  const [pageSourceId, setPageSourceId] = useState("");
+  const [pageSourceId, setPageSourceId] = useState(
+    scopedSource?.kind === "web_page" ? scopedSource.id : "",
+  );
   const [crop, setCrop] = useState<Crop>(emptyCrop);
   const [cropTargetId, setCropTargetId] = useState("");
   const cropPreviewRef = useRef<HTMLDivElement>(null);
@@ -331,21 +401,22 @@ export function StillsWorkspace({
     file: File | undefined;
     key: string;
   } | null>(null);
-  useEffect(() => () => pendingWrite.current?.abort(), []);
+  useLayoutEffect(() => () => pendingWrite.current?.abort(), []);
   const currentContext = useRef({ projectId, authorization });
   currentContext.current = { projectId, authorization };
 
   const selectedItem = items.find((item) => item.id === selectedItemId);
   const selectedProject = projects.find((project) => project.id === projectId);
-  const canWrite = Boolean(projectId && authorization);
+  const canWrite = writeAllowed && Boolean(projectId && authorization);
   const selectedItemSource = selectedItem
     ? (loadedSources.find((source) => source.id === selectedItem.sourceId) ??
       pageSources.find((source) => source.id === selectedItem.sourceId))
     : undefined;
-  const selectedPreviewUrl = assetState.displayUrl;
+  const selectedPreviewUrl =
+    assetState.itemId === selectedItemId ? assetState.displayUrl : undefined;
   const cropTarget = items.find((item) => item.id === cropTargetId);
   const cropPreviewUrl = cropTargetId
-    ? assetState.itemId === cropTargetId && !assetState.loading
+    ? canCropStill(canWrite, cropTargetId, assetState)
       ? selectedPreviewUrl
       : undefined
     : filePreviewUrl;
@@ -372,6 +443,7 @@ export function StillsWorkspace({
     setFormError(undefined);
     setLoading(false);
     if (!open || !projectId || !authorization) return;
+    setLoadError(undefined);
     const controller = new AbortController();
     const expected = { projectId, authorization };
     setLoading(true);
@@ -382,41 +454,46 @@ export function StillsWorkspace({
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
         };
-        const [itemResponse, sourceResponse] = await Promise.all([
-          cloudFetch(
-            `/cloud-api/api/projects/${projectId}/items?kind=still&limit=100&offset=0`,
-            { signal: controller.signal },
-            auth,
-          ),
-          cloudFetch(
+        const request = researchRequest(auth);
+        const nextItems = await listAllItems(
+          request,
+          projectId,
+          controller.signal,
+          {
+            kind: "still",
+            ...(scopedSource ? { sourceId: scopedSource.id } : {}),
+          },
+        );
+        const verifiedItems = nextItems.map((item) =>
+          verifyStillReceipt(item, { projectId, sourceId: scopedSource?.id }),
+        );
+        let nextSources: LibrarySource[] = [];
+        if (scopedSource) {
+          const source = verifySource(scopedSource, projectId, scopedSource.id);
+          if (source.kind === "web_page") nextSources = [source];
+        } else {
+          const response = await cloudFetch(
             `/cloud-api/api/projects/${projectId}/sources?kind=web_page&limit=100&offset=0`,
             { signal: controller.signal },
             auth,
-          ),
-        ]);
-        if (!itemResponse.ok)
-          throw new Error(
-            await responseError(itemResponse, "Unable to load saved stills."),
           );
-        if (!sourceResponse.ok)
-          throw new Error(
-            await responseError(sourceResponse, "Unable to load page sources."),
-          );
-        const nextItems = readList(
-          itemResponse ? await itemResponse.json() : [],
-          LibraryItemSchema,
-        );
-        const nextSources = readList(
-          sourceResponse ? await sourceResponse.json() : [],
-          LibrarySourceSchema,
-        );
+          if (!response.ok)
+            throw new Error(
+              await responseError(response, "Unable to load page sources."),
+            );
+          nextSources = readList(
+            await response.json(),
+            LibrarySourceSchema,
+          ).map((source) => verifySource(source, projectId));
+        }
         if (
           controller.signal.aborted ||
           currentContext.current.projectId !== expected.projectId ||
           currentContext.current.authorization !== expected.authorization
         )
           return;
-        setItems(nextItems.filter((item) => item.kind === "still"));
+        setItems(verifiedItems);
+        if (scopedSource) setSelectedItemId(verifiedItems[0]?.id ?? "");
         setPageSources(
           nextSources.filter((source) => source.kind === "web_page"),
         );
@@ -447,6 +524,7 @@ export function StillsWorkspace({
     onAuthUnavailable,
     open,
     projectId,
+    scopedSource,
   ]);
 
   useEffect(() => {
@@ -460,8 +538,8 @@ export function StillsWorkspace({
   }, [file]);
 
   useEffect(() => {
-    setEditing(false);
     setEditMessage(undefined);
+    setEditing(false);
     setEditConflict(false);
     setReviewStill(undefined);
     setEditVersion(undefined);
@@ -474,6 +552,7 @@ export function StillsWorkspace({
       return;
     }
     const knownSource =
+      (scopedSource?.id === selectedItem.sourceId ? scopedSource : undefined) ??
       loadedSources.find((source) => source.id === selectedItem.sourceId) ??
       pageSources.find((source) => source.id === selectedItem.sourceId);
     setSelectedSource(knownSource);
@@ -498,16 +577,38 @@ export function StillsWorkspace({
           auth,
         );
         const byReference = !response.ok;
-        if (byReference)
+        if (byReference) {
+          const sourceResponse = knownSource
+            ? undefined
+            : await cloudFetch(
+                `/cloud-api/api/projects/${projectId}/sources/${selectedItem.sourceId}`,
+                { signal: controller.signal },
+                auth,
+              );
+          const source =
+            knownSource ??
+            (sourceResponse?.ok
+              ? verifySource(
+                  LibrarySourceSchema.parse(await sourceResponse.json()),
+                  projectId,
+                  selectedItem.sourceId,
+                )
+              : undefined);
+          if (source?.kind !== "image" || !registeredFile(source))
+            throw new Error("Saved preview unavailable.");
           response = await cloudFetch(
             referenceThumbnailPath(projectId, selectedItem.sourceId),
             { signal: controller.signal },
             auth,
           );
+        }
         if (!response.ok) throw new Error();
         const blob = await response.blob();
-        if (!blob.type.startsWith("image/")) throw new Error();
+        if (!/^image\/(png|jpeg|webp)$/u.test(blob.type)) throw new Error();
         objectUrl = URL.createObjectURL(blob);
+        const raster = new Image();
+        raster.src = objectUrl;
+        await raster.decode();
         if (active)
           setAssetState({
             itemId: selectedItem.id,
@@ -537,7 +638,12 @@ export function StillsWorkspace({
             },
           );
           if (response.ok && active) {
-            const source = LibrarySourceSchema.parse(await response.json());
+            const source = verifySource(
+              LibrarySourceSchema.parse(await response.json()),
+              projectId,
+              selectedItem.sourceId,
+            );
+            if (!active) return;
             setSelectedSource(source);
             setLoadedSources((current) => [
               ...current.filter((candidate) => candidate.id !== source.id),
@@ -563,11 +669,15 @@ export function StillsWorkspace({
     pageSources,
     projectId,
     selectedItem,
+    scopedSource,
   ]);
 
   const formPreviewAlt =
     draft.altText.trim() || draft.title.trim() || "Still preview";
-  const provenanceSource = selectedSource ?? selectedItemSource;
+  const provenanceSource =
+    selectedSource?.id === selectedItem?.sourceId
+      ? selectedSource
+      : selectedItemSource;
   const selectedSourceLink = sourceUrl(provenanceSource);
   const provenanceDetails = provenanceSource?.details;
   const selectedPageLink = safeExternalUrl(
@@ -575,7 +685,7 @@ export function StillsWorkspace({
       ? provenanceDetails.pageUrl
       : undefined,
   );
-  const selectedSourceName = sourceLabel(selectedSource ?? selectedItemSource);
+  const selectedSourceName = sourceLabel(provenanceSource);
 
   const measureCropPreview = useCallback(() => {
     const image = cropImageRef.current;
@@ -791,14 +901,20 @@ export function StillsWorkspace({
   function resetForm() {
     abandonCropGesture();
     lastSave.current = null;
-    setDraft(emptyDraft());
+    setDraft({
+      ...emptyDraft(),
+      pageUrl:
+        scopedSource?.kind === "web_page"
+          ? (sourceUrl(scopedSource) ?? "")
+          : "",
+    });
     setFile(undefined);
-    setPageSourceId("");
+    setPageSourceId(scopedSource?.kind === "web_page" ? scopedSource.id : "");
     setCrop(emptyCrop);
     setCropTargetId("");
     setFormMessage(undefined);
     setFormError(undefined);
-    setImportMode("url");
+    setImportMode(scopedSource?.kind === "web_page" ? "page_picture" : "url");
   }
 
   function updateDraft(
@@ -827,7 +943,8 @@ export function StillsWorkspace({
   }
 
   function openCrop(item: LibraryItem) {
-    if (item.kind !== "still") return;
+    if (item.kind !== "still" || !canCropStill(canWrite, item.id, assetState))
+      return;
     abandonCropGesture();
     setSelectedItemId(item.id);
     setCropTargetId(item.id);
@@ -862,11 +979,26 @@ export function StillsWorkspace({
       );
       return;
     }
+    if (
+      cropTargetId &&
+      (!cropTarget || !canCropStill(canWrite, cropTargetId, assetState))
+    ) {
+      setFormError("A retained image is required to crop.");
+      return;
+    }
+    if (
+      !cropTarget &&
+      scopedSource &&
+      (scopedSource.kind !== "web_page" ||
+        importMode !== "page_picture" ||
+        pageSourceId !== scopedSource.id)
+    )
+      return;
     if (!draft.title.trim()) {
       setFormError("Add a title for this still.");
       return;
     }
-    if (cropTarget && normalizedCropError) {
+    if ((cropTarget || importMode === "page_picture") && normalizedCropError) {
       setFormError(normalizedCropError);
       return;
     }
@@ -874,7 +1006,7 @@ export function StillsWorkspace({
       setFormError("Choose one image file to continue.");
       return;
     }
-    if (!cropTarget && importMode === "page_picture" && !pageSourceId) {
+    if (!cropTarget && importMode === "page_picture" && !currentSourceForForm) {
       setFormError("Choose the existing web-page source for this picture.");
       return;
     }
@@ -992,9 +1124,18 @@ export function StillsWorkspace({
         throw new Error(
           await responseError(response, "Unable to save this still."),
         );
-      const created = LibraryItemSchema.parse(await response.json());
-      if (created.kind !== "still")
-        throw new Error("The still response was invalid.");
+      const created = verifyStillReceipt(
+        LibraryItemSchema.parse(await response.json()),
+        {
+          projectId,
+          sourceId:
+            cropTarget?.sourceId ??
+            (importMode === "page_picture" ? pageSourceId : undefined),
+        },
+      );
+      if (cropTarget && created.id === cropTarget.id)
+        throw new Error("Crop must create a new still.");
+      if (!acceptsStillWrite(pendingWrite.current, controller)) return;
       setItems((current) => [
         created,
         ...current.filter((item) => item.id !== created.id),
@@ -1005,14 +1146,17 @@ export function StillsWorkspace({
       setSelectedItemId(created.id);
       resetForm();
       setFormMessage("Still saved to the selected project.");
+      onSaved?.();
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError"))
+      if (acceptsStillWrite(pendingWrite.current, controller))
         setFormError(
           error instanceof Error ? error.message : "Unable to save this still.",
         );
     } finally {
-      pendingWrite.current = null;
-      setFormBusy(false);
+      if (acceptsStillWrite(pendingWrite.current, controller)) {
+        pendingWrite.current = null;
+        setFormBusy(false);
+      }
     }
   }
 
@@ -1067,7 +1211,10 @@ export function StillsWorkspace({
         },
       );
       if (!response.ok) {
-        if (response.status === 409) {
+        if (
+          response.status === 409 &&
+          acceptsStillWrite(pendingWrite.current, controller)
+        ) {
           setEditConflict(true);
           setReviewStill(undefined);
         }
@@ -1075,21 +1222,35 @@ export function StillsWorkspace({
           await responseError(response, "Unable to update this still."),
         );
       }
-      const updated = LibraryItemSchema.parse(await response.json());
-      if (updated.kind !== "still")
-        throw new Error("The still response was invalid.");
+      const updated = verifyStillReceipt(
+        LibraryItemSchema.parse(await response.json()),
+        {
+          projectId,
+          sourceId: selectedItem.sourceId,
+          itemId: selectedItem.id,
+        },
+      );
+      if (updated.version <= editVersion)
+        throw new Error("The still response did not advance its version.");
+      if (!acceptsStillWrite(pendingWrite.current, controller)) return;
       setItems((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
       setEditing(false);
       setEditMessage("Still metadata updated.");
+      onSaved?.();
     } catch (error) {
-      setEditMessage(
-        error instanceof Error ? error.message : "Unable to update this still.",
-      );
+      if (acceptsStillWrite(pendingWrite.current, controller))
+        setEditMessage(
+          error instanceof Error
+            ? error.message
+            : "Unable to update this still.",
+        );
     } finally {
-      pendingWrite.current = null;
-      setEditBusy(false);
+      if (acceptsStillWrite(pendingWrite.current, controller)) {
+        pendingWrite.current = null;
+        setEditBusy(false);
+      }
     }
   }
 
@@ -1120,17 +1281,20 @@ export function StillsWorkspace({
         latest.sourceId !== selectedItem.sourceId
       )
         throw new Error("The reloaded still did not match this project.");
-      if (!controller.signal.aborted) setReviewStill(latest);
+      if (acceptsStillWrite(pendingWrite.current, controller))
+        setReviewStill(latest);
     } catch (error) {
-      if (!controller.signal.aborted)
+      if (acceptsStillWrite(pendingWrite.current, controller))
         setEditMessage(
           error instanceof Error
             ? error.message
             : "Unable to reload this still.",
         );
     } finally {
-      pendingWrite.current = null;
-      setEditBusy(false);
+      if (acceptsStillWrite(pendingWrite.current, controller)) {
+        pendingWrite.current = null;
+        setEditBusy(false);
+      }
     }
   }
 
@@ -1146,12 +1310,12 @@ export function StillsWorkspace({
     <section
       className="stills-workspace"
       hidden={hidden}
-      aria-labelledby="stills-title"
+      aria-labelledby={titleId}
     >
       <div className="section-heading">
         <div>
           <p className="eyebrow">Project library</p>
-          <h2 id="stills-title">Stills</h2>
+          <h2 id={titleId}>Stills</h2>
         </div>
         <div className="action-row">
           <span className="status">
@@ -1213,6 +1377,7 @@ export function StillsWorkspace({
                       }
                       key={item.id}
                       type="button"
+                      disabled={formBusy || editBusy}
                       onClick={() => {
                         if (cropTargetId && cropTargetId !== item.id)
                           resetForm();
@@ -1241,7 +1406,9 @@ export function StillsWorkspace({
                 </div>
               ) : (
                 <p className="stills-empty">
-                  No retained stills in this project yet.
+                  {scopedSource
+                    ? "No retained stills from this source yet."
+                    : "No retained stills in this project yet."}
                 </p>
               )}
             </div>
@@ -1277,7 +1444,13 @@ export function StillsWorkspace({
                           type="button"
                           onClick={() => openCrop(selectedItem)}
                           disabled={
-                            !canWrite || !assetState.displayUrl || formBusy
+                            !canCropStill(
+                              canWrite,
+                              selectedItem.id,
+                              assetState,
+                            ) ||
+                            formBusy ||
+                            editBusy
                           }
                         >
                           Crop this still
@@ -1302,7 +1475,7 @@ export function StillsWorkspace({
                           }
                           setEditing(!editing);
                         }}
-                        disabled={!canWrite || editBusy}
+                        disabled={!canWrite || formBusy || editBusy}
                       >
                         {editing ? "Cancel edit" : "Edit metadata"}
                       </button>
@@ -1439,7 +1612,7 @@ export function StillsWorkspace({
                         <button
                           className="primary-action"
                           type="submit"
-                          disabled={editBusy || editConflict}
+                          disabled={editBusy || editConflict || !canWrite}
                         >
                           {editBusy ? "Saving…" : "Save metadata"}
                         </button>
@@ -1481,7 +1654,7 @@ export function StillsWorkspace({
                   <div className="stills-provenance">
                     <strong>Provenance</strong>
                     <span>
-                      {selectedSource?.kind?.replace(/_/gu, " ") ??
+                      {provenanceSource?.kind?.replace(/_/gu, " ") ??
                         "Source record"}{" "}
                       · source {selectedItem.sourceId}
                     </span>
@@ -1521,345 +1694,366 @@ export function StillsWorkspace({
             </div>
           </div>
 
-          <form
-            className="stills-import-panel"
-            onSubmit={(event) => void saveNewStill(event)}
-          >
-            <div className="section-heading">
-              <div>
-                <p className="eyebrow">Retain an image</p>
-                <h3>{formTitle}</h3>
-              </div>
-              {cropTarget ? (
-                <button
-                  type="button"
-                  className="quiet-button"
-                  onClick={resetForm}
-                >
-                  Cancel crop
-                </button>
-              ) : null}
-            </div>
-            {!cropTarget ? (
-              <div
-                className="stills-mode-tabs"
-                role="tablist"
-                aria-label="Still import method"
+          {scopedSource?.kind === "image" && !cropTarget && formMessage && (
+            <p role="status">{formMessage}</p>
+          )}
+          {canWrite &&
+            (!scopedSource ||
+              scopedSource.kind === "web_page" ||
+              cropTarget) && (
+              <form
+                className="stills-import-panel"
+                onSubmit={(event) => void saveNewStill(event)}
               >
-                {(["url", "file", "page_picture"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="tab"
-                    aria-selected={importMode === mode}
-                    className={importMode === mode ? "selected" : ""}
-                    onClick={() => {
-                      setImportMode(mode);
-                      setFormError(undefined);
-                      setFormMessage(undefined);
-                    }}
+                <div className="section-heading">
+                  <div>
+                    <p className="eyebrow">Retain an image</p>
+                    <h3>{formTitle}</h3>
+                  </div>
+                  {cropTarget ? (
+                    <button
+                      type="button"
+                      className="quiet-button"
+                      disabled={formBusy || editBusy}
+                      onClick={resetForm}
+                    >
+                      Cancel crop
+                    </button>
+                  ) : null}
+                </div>
+                {!cropTarget && !scopedSource ? (
+                  <div
+                    className="stills-mode-tabs"
+                    role="tablist"
+                    aria-label="Still import method"
                   >
-                    {mode === "url"
-                      ? "Public image URL"
-                      : mode === "file"
-                        ? "Upload file"
-                        : "Page picture"}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {!cropTarget && importMode === "url" ? (
-              <label>
-                Public image URL
-                <input
-                  type="url"
-                  required
-                  value={draft.url}
-                  onChange={(event) => updateDraft("url", event.target.value)}
-                  placeholder="https://example.org/image.jpg"
-                />
-              </label>
-            ) : null}
-            {!cropTarget && importMode !== "url" ? (
-              <label>
-                Image file
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleFile}
-                />
-              </label>
-            ) : null}
-            {!cropTarget && importMode === "file" ? (
-              <label>
-                Original image URL (optional)
-                <input
-                  type="url"
-                  value={draft.originalUrl}
-                  onChange={(event) =>
-                    updateDraft("originalUrl", event.target.value)
-                  }
-                />
-              </label>
-            ) : null}
-            {!cropTarget && importMode === "page_picture" ? (
-              <label>
-                Existing web-page source
-                <select
-                  required
-                  value={pageSourceId}
-                  onChange={(event) => {
-                    setPageSourceId(event.target.value);
-                    const selected = pageSources.find(
-                      (source) => source.id === event.target.value,
-                    );
-                    const url = sourceUrl(selected);
-                    setDraft((current) =>
-                      current.pageUrlManuallyEdited
-                        ? current
-                        : { ...current, pageUrl: url ?? "" },
-                    );
-                  }}
-                >
-                  <option value="">Choose a source</option>
-                  {pageSources.map((source) => (
-                    <option key={source.id} value={source.id}>
-                      {sourceLabel(source) ?? source.id}
-                    </option>
-                  ))}
-                </select>
-                {formSourceHint ? <span>{formSourceHint}</span> : null}
-              </label>
-            ) : null}
-            <div className="stills-form-grid">
-              <label>
-                Title
-                <input
-                  required
-                  value={draft.title}
-                  onChange={(event) => updateDraft("title", event.target.value)}
-                />
-              </label>
-              <label>
-                Topics
-                <input
-                  value={draft.topics}
-                  onChange={(event) =>
-                    updateDraft("topics", event.target.value)
-                  }
-                  placeholder="topic, person, theme"
-                />
-              </label>
-              <label>
-                Credit
-                <input
-                  value={draft.credit}
-                  onChange={(event) =>
-                    updateDraft("credit", event.target.value)
-                  }
-                />
-              </label>
-              <label>
-                Licence
-                <input
-                  value={draft.licence}
-                  onChange={(event) =>
-                    updateDraft("licence", event.target.value)
-                  }
-                />
-              </label>
-              <label>
-                Page URL (optional)
-                <input
-                  type="url"
-                  value={draft.pageUrl}
-                  onChange={(event) =>
-                    updateDraft("pageUrl", event.target.value)
-                  }
-                />
-              </label>
-              <label>
-                Alt text (optional)
-                <input
-                  value={draft.altText}
-                  onChange={(event) =>
-                    updateDraft("altText", event.target.value)
-                  }
-                />
-              </label>
-            </div>
-            <label>
-              Usage note (optional)
-              <textarea
-                rows={3}
-                value={draft.usageNote}
-                onChange={(event) =>
-                  updateDraft("usageNote", event.target.value)
-                }
-                placeholder="Context, intended use or rights reminder"
-              />
-            </label>
-            {importMode === "page_picture" || cropTarget ? (
-              <div className="stills-crop-editor">
-                <div className="stills-crop-preview" ref={cropPreviewRef}>
-                  {cropPreviewUrl ? (
-                    <>
-                      <img
-                        ref={cropImageRef}
-                        src={cropPreviewUrl}
-                        alt={formPreviewAlt}
-                        onLoad={measureCropPreview}
-                        onError={() => setCropLayout(undefined)}
-                      />
-                      {cropBounds ? (
-                        <div
-                          ref={cropSurfaceRef}
-                          className="stills-crop-surface"
-                          aria-hidden="true"
-                          style={{
-                            left: cropBounds.left,
-                            top: cropBounds.top,
-                            width: cropBounds.width,
-                            height: cropBounds.height,
-                            pointerEvents: formBusy ? "none" : undefined,
-                          }}
-                          onPointerDown={handleCropPointerDown}
-                          onPointerMove={handleCropPointerMove}
-                          onPointerUp={(event) =>
-                            finishCropPointer(event, true)
-                          }
-                          onPointerCancel={(event) =>
-                            finishCropPointer(event, false)
-                          }
-                          onLostPointerCapture={(event) =>
-                            finishCropPointer(event, false)
-                          }
-                        >
-                          <div
-                            className="stills-crop-box"
-                            data-full={
-                              crop.x === 0 &&
-                              crop.y === 0 &&
-                              crop.width === 1 &&
-                              crop.height === 1
-                            }
-                            style={{
-                              left: `${crop.x * 100}%`,
-                              top: `${crop.y * 100}%`,
-                              width: `${crop.width * 100}%`,
-                              height: `${crop.height * 100}%`,
-                            }}
-                          >
-                            {(["nw", "ne", "sw", "se"] as const).map(
-                              (corner) => (
-                                <span
-                                  className="stills-crop-handle"
-                                  data-crop-corner={corner}
-                                  key={corner}
-                                />
-                              ),
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span>
-                      {cropTarget
-                        ? assetState.loading
-                          ? "Loading saved still preview…"
-                          : "Saved still preview unavailable."
-                        : "Choose an image to preview the crop."}
-                    </span>
-                  )}
-                </div>
-                <div
-                  className="stills-crop-coordinates"
-                  aria-describedby="stills-crop-help"
-                >
-                  <p id="stills-crop-help">
-                    Drag on the image to draw a crop, drag inside to move, or
-                    drag a corner to resize. Coordinates are normalized to the
-                    oriented image; use arrow keys or type values from 0 to 1.
-                  </p>
-                  {(["x", "y", "width", "height"] as const).map((field) => (
-                    <label key={field}>
-                      {field === "x"
-                        ? "Left (x)"
-                        : field === "y"
-                          ? "Top (y)"
-                          : field === "width"
-                            ? "Width"
-                            : "Height"}
-                      <input
-                        type="number"
-                        min="0"
-                        max="1"
-                        // Pointer crops can have sub-step precision. Native
-                        // step-mismatch validation must not block their POST.
-                        step="any"
-                        value={crop[field]}
-                        onKeyDown={(event) => {
-                          if (
-                            event.key !== "ArrowUp" &&
-                            event.key !== "ArrowDown"
-                          )
-                            return;
-                          event.preventDefault();
-                          updateCrop(
-                            field,
-                            String(
-                              crop[field] +
-                                (event.key === "ArrowUp" ? 0.01 : -0.01),
-                            ),
-                          );
+                    {(["url", "file", "page_picture"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="tab"
+                        disabled={formBusy || editBusy}
+                        aria-selected={importMode === mode}
+                        className={importMode === mode ? "selected" : ""}
+                        onClick={() => {
+                          setImportMode(mode);
+                          setFormError(undefined);
+                          setFormMessage(undefined);
                         }}
-                        onChange={(event) =>
-                          updateCrop(field, event.target.value)
-                        }
-                      />
-                    </label>
-                  ))}
+                      >
+                        {mode === "url"
+                          ? "Public image URL"
+                          : mode === "file"
+                            ? "Upload file"
+                            : "Page picture"}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {!cropTarget && importMode === "url" ? (
+                  <label>
+                    Public image URL
+                    <input
+                      type="url"
+                      required
+                      value={draft.url}
+                      onChange={(event) =>
+                        updateDraft("url", event.target.value)
+                      }
+                      placeholder="https://example.org/image.jpg"
+                    />
+                  </label>
+                ) : null}
+                {!cropTarget && importMode !== "url" ? (
+                  <label>
+                    Image file
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleFile}
+                    />
+                  </label>
+                ) : null}
+                {!cropTarget && importMode === "file" ? (
+                  <label>
+                    Original image URL (optional)
+                    <input
+                      type="url"
+                      value={draft.originalUrl}
+                      onChange={(event) =>
+                        updateDraft("originalUrl", event.target.value)
+                      }
+                    />
+                  </label>
+                ) : null}
+                {!cropTarget && importMode === "page_picture" ? (
+                  <label>
+                    Existing web-page source
+                    <select
+                      required
+                      value={pageSourceId}
+                      disabled={Boolean(scopedSource)}
+                      onChange={(event) => {
+                        setPageSourceId(event.target.value);
+                        const selected = pageSources.find(
+                          (source) => source.id === event.target.value,
+                        );
+                        const url = sourceUrl(selected);
+                        setDraft((current) =>
+                          current.pageUrlManuallyEdited
+                            ? current
+                            : { ...current, pageUrl: url ?? "" },
+                        );
+                      }}
+                    >
+                      <option value="">Choose a source</option>
+                      {pageSources.map((source) => (
+                        <option key={source.id} value={source.id}>
+                          {sourceLabel(source) ?? source.id}
+                        </option>
+                      ))}
+                    </select>
+                    {formSourceHint ? <span>{formSourceHint}</span> : null}
+                  </label>
+                ) : null}
+                <div className="stills-form-grid">
+                  <label>
+                    Title
+                    <input
+                      required
+                      value={draft.title}
+                      onChange={(event) =>
+                        updateDraft("title", event.target.value)
+                      }
+                    />
+                  </label>
+                  <label>
+                    Topics
+                    <input
+                      value={draft.topics}
+                      onChange={(event) =>
+                        updateDraft("topics", event.target.value)
+                      }
+                      placeholder="topic, person, theme"
+                    />
+                  </label>
+                  <label>
+                    Credit
+                    <input
+                      value={draft.credit}
+                      onChange={(event) =>
+                        updateDraft("credit", event.target.value)
+                      }
+                    />
+                  </label>
+                  <label>
+                    Licence
+                    <input
+                      value={draft.licence}
+                      onChange={(event) =>
+                        updateDraft("licence", event.target.value)
+                      }
+                    />
+                  </label>
+                  <label>
+                    Page URL (optional)
+                    <input
+                      type="url"
+                      value={draft.pageUrl}
+                      onChange={(event) =>
+                        updateDraft("pageUrl", event.target.value)
+                      }
+                    />
+                  </label>
+                  <label>
+                    Alt text (optional)
+                    <input
+                      value={draft.altText}
+                      onChange={(event) =>
+                        updateDraft("altText", event.target.value)
+                      }
+                    />
+                  </label>
                 </div>
-              </div>
-            ) : null}
-            <p className="rights-statement">
-              Saved copy; permission to use this image is not verified.
-            </p>
-            {formError ? (
-              <p className="form-message error" role="alert">
-                {formError}
-              </p>
-            ) : null}
-            {formMessage ? (
-              <p className="form-message" role="status">
-                {formMessage}
-              </p>
-            ) : null}
-            <div className="action-row">
-              <button
-                className="primary-action"
-                type="submit"
-                disabled={
-                  formBusy ||
-                  !canWrite ||
-                  Boolean(
-                    normalizedCropError &&
-                    (importMode === "page_picture" || cropTarget),
-                  )
-                }
-              >
-                {formBusy
-                  ? "Saving…"
-                  : cropTarget
-                    ? "Save cropped still"
-                    : "Save new still"}
-              </button>
-              <button type="button" onClick={resetForm} disabled={formBusy}>
-                Cancel
-              </button>
-            </div>
-          </form>
+                <label>
+                  Usage note (optional)
+                  <textarea
+                    rows={3}
+                    value={draft.usageNote}
+                    onChange={(event) =>
+                      updateDraft("usageNote", event.target.value)
+                    }
+                    placeholder="Context, intended use or rights reminder"
+                  />
+                </label>
+                {importMode === "page_picture" || cropTarget ? (
+                  <div className="stills-crop-editor">
+                    <div className="stills-crop-preview" ref={cropPreviewRef}>
+                      {cropPreviewUrl ? (
+                        <>
+                          <img
+                            ref={cropImageRef}
+                            src={cropPreviewUrl}
+                            alt={formPreviewAlt}
+                            onLoad={measureCropPreview}
+                            onError={() => setCropLayout(undefined)}
+                          />
+                          {cropBounds ? (
+                            <div
+                              ref={cropSurfaceRef}
+                              className="stills-crop-surface"
+                              aria-hidden="true"
+                              style={{
+                                left: cropBounds.left,
+                                top: cropBounds.top,
+                                width: cropBounds.width,
+                                height: cropBounds.height,
+                                pointerEvents: formBusy ? "none" : undefined,
+                              }}
+                              onPointerDown={handleCropPointerDown}
+                              onPointerMove={handleCropPointerMove}
+                              onPointerUp={(event) =>
+                                finishCropPointer(event, true)
+                              }
+                              onPointerCancel={(event) =>
+                                finishCropPointer(event, false)
+                              }
+                              onLostPointerCapture={(event) =>
+                                finishCropPointer(event, false)
+                              }
+                            >
+                              <div
+                                className="stills-crop-box"
+                                data-full={
+                                  crop.x === 0 &&
+                                  crop.y === 0 &&
+                                  crop.width === 1 &&
+                                  crop.height === 1
+                                }
+                                style={{
+                                  left: `${crop.x * 100}%`,
+                                  top: `${crop.y * 100}%`,
+                                  width: `${crop.width * 100}%`,
+                                  height: `${crop.height * 100}%`,
+                                }}
+                              >
+                                {(["nw", "ne", "sw", "se"] as const).map(
+                                  (corner) => (
+                                    <span
+                                      className="stills-crop-handle"
+                                      data-crop-corner={corner}
+                                      key={corner}
+                                    />
+                                  ),
+                                )}
+                              </div>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span>
+                          {cropTarget
+                            ? assetState.loading
+                              ? "Loading saved still preview…"
+                              : "Saved still preview unavailable."
+                            : "Choose an image to preview the crop."}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="stills-crop-coordinates"
+                      aria-describedby={cropHelpId}
+                    >
+                      <p id={cropHelpId}>
+                        Drag on the image to draw a crop, drag inside to move,
+                        or drag a corner to resize. Coordinates are normalized
+                        to the oriented image; use arrow keys or type values
+                        from 0 to 1.
+                      </p>
+                      {(["x", "y", "width", "height"] as const).map((field) => (
+                        <label key={field}>
+                          {field === "x"
+                            ? "Left (x)"
+                            : field === "y"
+                              ? "Top (y)"
+                              : field === "width"
+                                ? "Width"
+                                : "Height"}
+                          <input
+                            type="number"
+                            min="0"
+                            max="1"
+                            // Pointer crops can have sub-step precision. Native
+                            // step-mismatch validation must not block their POST.
+                            step="any"
+                            value={crop[field]}
+                            onKeyDown={(event) => {
+                              if (
+                                event.key !== "ArrowUp" &&
+                                event.key !== "ArrowDown"
+                              )
+                                return;
+                              event.preventDefault();
+                              updateCrop(
+                                field,
+                                String(
+                                  crop[field] +
+                                    (event.key === "ArrowUp" ? 0.01 : -0.01),
+                                ),
+                              );
+                            }}
+                            onChange={(event) =>
+                              updateCrop(field, event.target.value)
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                <p className="rights-statement">
+                  Saved copy; permission to use this image is not verified.
+                </p>
+                {formError ? (
+                  <p className="form-message error" role="alert">
+                    {formError}
+                  </p>
+                ) : null}
+                {formMessage ? (
+                  <p className="form-message" role="status">
+                    {formMessage}
+                  </p>
+                ) : null}
+                <div className="action-row">
+                  <button
+                    className="primary-action"
+                    type="submit"
+                    disabled={
+                      formBusy ||
+                      editBusy ||
+                      !canWrite ||
+                      Boolean(
+                        cropTargetId &&
+                        !canCropStill(canWrite, cropTargetId, assetState),
+                      ) ||
+                      Boolean(
+                        normalizedCropError &&
+                        (importMode === "page_picture" || cropTarget),
+                      )
+                    }
+                  >
+                    {formBusy
+                      ? "Saving…"
+                      : cropTarget
+                        ? "Save cropped still"
+                        : "Save new still"}
+                  </button>
+                  <button type="button" onClick={resetForm} disabled={formBusy}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
         </>
       )}
     </section>

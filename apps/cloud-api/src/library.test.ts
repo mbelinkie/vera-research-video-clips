@@ -1953,7 +1953,13 @@ describe("project Library API", () => {
     const input = clipFixture("fixture:legacy-library-attribution");
     const legacy = await read("POST", `${base}/clips`, input);
     const clipUrl = `${base}/clips/${legacy.id}`;
+    // Simulate a genuine pre-attribution historical edit at a positive version.
+    await database.query(
+      "UPDATE clip_candidates SET version=version+1 WHERE id=$1",
+      [legacy.id],
+    );
     const savedClip = await read("GET", clipUrl);
+    expect(savedClip.version).toBeGreaterThan(1);
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     const itemUrl = `${base}/items/${legacy.id}`;
     const item = await read<VersionedRecord & { sourceId: string }>(
@@ -1972,7 +1978,7 @@ describe("project Library API", () => {
       expectedVersion: item.version - 1,
       notes: "Stale historical edit",
     });
-    expect(fallback.statusCode).toBe(409);
+    expect(fallback.statusCode, fallback.body).toBe(409);
     expect(fallback.body).not.toContain("Changed by");
     const secondEditor = await register("Second clip editor");
     expect(
