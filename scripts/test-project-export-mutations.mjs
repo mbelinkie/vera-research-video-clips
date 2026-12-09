@@ -26,6 +26,15 @@ const exportFile = "scripts/pilot-host/project-export.ts";
 const csvFile = "scripts/pilot-host/project-export-csv.ts";
 const unit = "tests/infra/project-export.test.ts";
 const controls = "tests/infra/producer-controls.test.ts";
+// Vitest's .rejects matcher rewrites the AssertionError stack to the
+// original matcher call site. Its JSON reporter consequently labels a
+// resolved promise as Error, rather than AssertionError. Accept only that
+// specific assertion signature, not arbitrary runtime errors or timeouts.
+const isAssertionFailure = (message) =>
+  /^AssertionError:/.test(message) ||
+  /^Error: promise resolved [\s\S]* instead of rejecting\n\s+at [^\n]*__VITEST_REJECTS__/.test(
+    message,
+  );
 const cases = [
   [
     csvFile,
@@ -109,9 +118,7 @@ try {
         (test) =>
           test.status === "failed" &&
           test.fullName.includes(name) &&
-          test.failureMessages.some((message) =>
-            message.includes("AssertionError"),
-          ),
+          test.failureMessages.some(isAssertionFailure),
       );
       if (result.status !== 1 || !rejected)
         throw new Error(
