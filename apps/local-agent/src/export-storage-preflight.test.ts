@@ -12,6 +12,7 @@ import {
   type ExportSourceLanguageClass,
 } from "@research-video/contracts";
 import { resolveExportSettings } from "@research-video/export-settings";
+import { createLocalAgent } from "./app.ts";
 
 import {
   ClipLibraryExportOperationError,
@@ -547,6 +548,88 @@ describe("local original classification on candidate lookup failure", () => {
     expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
     f.expectNoLaterWork();
   });
+
+  it.each(["clip_library", "authoring"] as const)(
+    "preserves the fixed relink error through the %s preflight route without leaking provider text",
+    async (operation) => {
+      const f = fixture();
+      const app = createLocalAgent({
+        prepareClipLibraryExport: (input) => f.service.prepare(input),
+        prepareAuthoringExport: (input) =>
+          f.service.prepare({ ...input, requestOrigin: "authoring_build" }),
+      });
+      const url =
+        operation === "clip_library"
+          ? `/api/projects/${f.input.projectId}/clip-library/export-preflight`
+          : `/api/authoring/projects/${f.input.projectId}/export-preflight`;
+      const inject = (authorization?: string) =>
+        app.inject({
+          method: "POST",
+          url,
+          payload: f.input.request,
+          ...(authorization && { headers: { authorization } }),
+        });
+      try {
+        expect((await inject()).statusCode).toBe(401);
+        expect(f.getClip).not.toHaveBeenCalled();
+        expect(f.checkLocalClipOriginal).not.toHaveBeenCalled();
+
+        const response = await inject(f.input.authorization);
+        expect(response.statusCode).toBe(expectedError.statusCode);
+        expect(response.json()).toMatchObject({
+          error: {
+            code: expectedError.code,
+            message: expectedError.message,
+            retryable: false,
+          },
+          operationFailure: {
+            operation,
+            failureClass: "conflict",
+            retryable: false,
+          },
+        });
+        expect(f.getClip).toHaveBeenCalledExactlyOnceWith(f.lookup);
+        expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(
+          f.lookup,
+        );
+
+        const privateText = "Bearer secret /private/original.mp4";
+        f.checkLocalClipOriginal.mockRejectedValueOnce(
+          Object.assign(new Error(privateText), {
+            statusCode: 409,
+            code: expectedError.code,
+          }),
+        );
+        const untrusted = await inject(f.input.authorization);
+        expect(untrusted.statusCode).toBe(409);
+        expect(untrusted.json().error).toEqual({
+          code: expectedError.code,
+          message: expectedError.message,
+          retryable: false,
+        });
+        expect(untrusted.body).not.toContain(privateText);
+
+        f.getClip.mockRejectedValueOnce(
+          Object.assign(new Error(privateText), {
+            statusCode: 409,
+            code: "unrecognized_provider_code",
+          }),
+        );
+        const unrelated = await inject(f.input.authorization);
+        expect(unrelated.statusCode).toBe(409);
+        expect(unrelated.json().error).toEqual({
+          code: "conflict",
+          message: "The operation conflicts with current durable state.",
+          retryable: false,
+        });
+        expect(unrelated.body).not.toContain(privateText);
+        expect(f.checkLocalClipOriginal).toHaveBeenCalledTimes(2);
+        f.expectNoLaterWork();
+      } finally {
+        await app.close();
+      }
+    },
+  );
 
   it.each(["not_local", "available"] as const)(
     "preserves the original 404 identity when the classifier returns %s",
