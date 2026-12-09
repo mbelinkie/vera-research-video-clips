@@ -268,8 +268,10 @@ export function YouTubeSourceView({
             transcript({
               ...playhead,
               seek: (ms) => {
-                // Waits for the player, as a moment does, if it is not ready.
-                if (!seekRef.current?.(ms)) seekMoment(ms);
+                // Plays from the word. If the player is not ready yet, the
+                // seek waits for it, as a moment cue does.
+                if (seekRef.current?.(ms)) playerRef.current?.play();
+                else seekMoment(ms);
               },
             })
           ) : (

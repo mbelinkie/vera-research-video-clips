@@ -2681,6 +2681,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await canopy.hover();
     await canopy.click();
     await expect.poll(() => seeks(page)).toEqual([14.6]);
+    // It plays from there.
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
     const scrub = page
       .getByRole("complementary", { name: "Player" })
       .getByRole("slider", { name: "Seek" });
@@ -2717,6 +2723,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     await chip.click();
     await expect(chip).toHaveText("Canopy1/1");
+    // The mention flashes amber, then fades (the playhead is on "cover").
+    await expect(canopy).toHaveCSS("background-color", "rgb(244, 225, 185)");
+    await expect(canopy).toHaveCSS("background-color", "rgba(0, 0, 0, 0)", {
+      timeout: 5_000,
+    });
     await expect(chip).toBeFocused();
     expect(await focusOnBody(page)).toBe(false);
   });

@@ -207,13 +207,17 @@ function TranscriptColumn({
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
-    const pending = timers.current;
     return () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
-      pending.forEach((timer) => window.clearTimeout(timer));
     };
   });
+  // The flash timers end only with the column: a re-render must not cancel
+  // them, or the flash never fades.
+  useEffect(
+    () => () => timers.current.forEach((timer) => window.clearTimeout(timer)),
+    [],
+  );
 
   const values = videoTranscriptValues(
     { text, keywords, clips, userId, ph, playing },
