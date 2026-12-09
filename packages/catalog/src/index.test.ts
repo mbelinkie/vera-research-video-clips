@@ -30,7 +30,11 @@ import {
 
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 
-import { CatalogConflictError, SharedProjectCatalog } from "./index.ts";
+import {
+  CatalogConflictError,
+  CatalogStaleChangeError,
+  SharedProjectCatalog,
+} from "./index.ts";
 
 const databases = new Set<PGlite>();
 
@@ -1597,6 +1601,188 @@ describe("transcription batch retry and archive", () => {
       batch: { id: created.batch.id, archivedBy: owner.userId, version: 4 },
       progress: { canceled: 1 },
     });
+  });
+});
+
+describe("source captions preference", () => {
+  it("authorizes per-project settings, persists evidence and replays before stale checks", async () => {
+    let now = new Date("2026-12-09T10:00:00.000Z");
+    const { database, catalog } = await authorityCatalog(() => now);
+    const owner = authorityActor("captions-owner");
+    const admin = authorityActor("captions-admin");
+    const editor = authorityActor("captions-editor");
+    const researcher = authorityActor("captions-researcher");
+    const viewer = authorityActor("captions-viewer");
+    const outsider = authorityActor("captions-outsider");
+    for (const [actor, handle] of [
+      [owner, "captions_owner"],
+      [admin, "captions_admin"],
+      [editor, "captions_editor"],
+      [researcher, "captions_researcher"],
+      [viewer, "captions_viewer"],
+      [outsider, "captions_outsider"],
+    ] as const) {
+      await catalog.registerUser(actor, handle, handle);
+    }
+    const project = await catalog.createProject(owner, { name: "Captions" });
+    const other = await catalog.createProject(owner, {
+      name: "Other captions",
+    });
+    for (const [actor, role] of [
+      [admin, "administrator"],
+      [editor, "editor"],
+      [researcher, "researcher"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(owner, project.id, actor.userId, role);
+    }
+    const command = {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "same-key",
+    };
+    const initial = { preferred: true, version: 1 };
+    for (const actor of [owner, admin, editor, researcher, viewer]) {
+      expect(await catalog.getProjectSourceCaptions(actor, project.id)).toEqual(
+        initial,
+      );
+    }
+    for (const actor of [editor, researcher, viewer, outsider]) {
+      await expect(
+        catalog.updateProjectSourceCaptions(actor, project.id, command),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+    }
+    await expect(
+      catalog.getProjectSourceCaptions(outsider, project.id),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      catalog.updateProjectSourceCaptions(admin, other.id, command),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(await catalog.getProjectSourceCaptions(owner, project.id)).toEqual(
+      initial,
+    );
+    expect(
+      (await database.query("SELECT * FROM project_settings_commands")).rows,
+    ).toEqual([]);
+    const first = await catalog.updateProjectSourceCaptions(
+      owner,
+      project.id,
+      command,
+    );
+    expect(first).toEqual({
+      preferred: false,
+      version: 2,
+      updatedBy: {
+        userId: owner.userId,
+        handle: "captions_owner",
+        displayName: "captions_owner",
+      },
+      updatedAt: now.toISOString(),
+    });
+    expect(await catalog.getProjectSourceCaptions(viewer, project.id)).toEqual(
+      first,
+    );
+    expect(await catalog.getProjectSourceCaptions(owner, other.id)).toEqual(
+      initial,
+    );
+    expect(
+      (await catalog.getProjectLocalProcessingStatus(owner, project.id)).policy,
+    ).toEqual({ state: "automatic", version: 1 });
+    const stale = catalog.updateProjectSourceCaptions(admin, project.id, {
+      ...command,
+      idempotencyKey: "stale",
+    });
+    await expect(stale).rejects.toBeInstanceOf(CatalogStaleChangeError);
+    await expect(stale).rejects.toMatchObject({
+      statusCode: 409,
+      code: "stale_change",
+      current: first,
+    });
+    await expect(
+      catalog.updateProjectSourceCaptions(owner, project.id, {
+        ...command,
+        preferred: true,
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect(
+      (await database.query("SELECT * FROM project_settings_commands")).rows,
+    ).toHaveLength(1);
+    now = new Date("2026-12-09T11:00:00.000Z");
+    const second = await catalog.updateProjectSourceCaptions(
+      admin,
+      project.id,
+      { ...command, preferred: true, expectedVersion: 2 },
+    );
+    expect(second).toMatchObject({
+      preferred: true,
+      version: 3,
+      updatedBy: { userId: admin.userId },
+      updatedAt: now.toISOString(),
+    });
+    expect(
+      await catalog.updateProjectSourceCaptions(owner, project.id, command),
+    ).toEqual(first);
+    expect(await catalog.getProjectSourceCaptions(owner, project.id)).toEqual(
+      second,
+    );
+    expect(
+      await catalog.updateProjectSourceCaptions(owner, other.id, command),
+    ).toMatchObject({ preferred: false, version: 2 });
+    await database.query(
+      "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [project.id, admin.userId],
+    );
+    await expect(
+      catalog.updateProjectSourceCaptions(admin, project.id, {
+        ...command,
+        preferred: true,
+        expectedVersion: 2,
+      }),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(await catalog.getProjectSourceCaptions(owner, project.id)).toEqual({
+      ...second,
+      updatedBy: {
+        userId: admin.userId,
+        handle: "former_member",
+        displayName: "Former project member",
+      },
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT source_captions_preferred, source_captions_version, source_captions_updated_by FROM projects WHERE id = $1",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        source_captions_preferred: true,
+        source_captions_version: 3,
+        source_captions_updated_by: admin.userId,
+      },
+    ]);
+    expect(
+      (
+        await database.query(
+          "SELECT setting, actor_id, response_json FROM project_settings_commands WHERE project_id = $1 ORDER BY created_at",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        setting: "source_captions",
+        actor_id: owner.userId,
+        response_json: first,
+      },
+      {
+        setting: "source_captions",
+        actor_id: admin.userId,
+        response_json: second,
+      },
+    ]);
+    expect(
+      (await database.query("SELECT * FROM transcription_batches")).rows,
+    ).toEqual([]);
   });
 });
 

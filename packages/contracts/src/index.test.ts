@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ApiErrorSchema,
+  ProjectSourceCaptionsSchema,
+  UpdateProjectSourceCaptionsRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
   ActivateManualTimedTranscriptCandidateRequestSchema,
   ArtifactVersionHistoryQuerySchema,
@@ -1249,6 +1252,62 @@ describe("shared contracts", () => {
         keywordCounts: [],
       }).success,
     ).toBe(false);
+  });
+
+  it("validates source captions preference, evidence and shared stale error", () => {
+    const current = { preferred: false, version: 1 };
+    expect(ProjectSourceCaptionsSchema.parse(current)).toEqual(current);
+    const updatedBy = {
+      userId: "00000000-0000-4000-8000-000000000001",
+      handle: "producer",
+      displayName: "Producer",
+    };
+    const updatedAt = "2026-12-09T00:00:00.000Z";
+    expect(
+      ProjectSourceCaptionsSchema.parse({ ...current, updatedBy, updatedAt }),
+    ).toEqual({ ...current, updatedBy, updatedAt });
+    for (const bad of [
+      { ...current, updatedAt },
+      { ...current, updatedBy },
+      { ...current, version: 0 },
+      { ...current, preferred: "false" },
+    ]) {
+      expect(ProjectSourceCaptionsSchema.safeParse(bad).success).toBe(false);
+    }
+    const command = {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "one",
+    };
+    expect(UpdateProjectSourceCaptionsRequestSchema.parse(command)).toEqual(
+      command,
+    );
+    for (const bad of [
+      { ...command, expectedVersion: 0 },
+      { ...command, preferred: "false" },
+      { ...command, idempotencyKey: " " },
+      { ...command, actorId: "fake" },
+    ]) {
+      expect(
+        UpdateProjectSourceCaptionsRequestSchema.safeParse(bad).success,
+      ).toBe(false);
+    }
+    const error = {
+      error: {
+        code: "stale_change",
+        message: "Reload",
+        retryable: false,
+        current,
+      },
+    };
+    expect(ApiErrorSchema.parse(error)).toEqual(error);
+    expect(
+      ApiErrorSchema.parse({
+        error: { code: "conflict", message: "Conflict", retryable: false },
+      }),
+    ).toEqual({
+      error: { code: "conflict", message: "Conflict", retryable: false },
+    });
   });
 
   it("bounds project local-processing policy and workload commands", () => {
