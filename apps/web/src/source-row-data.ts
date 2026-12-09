@@ -7,6 +7,7 @@ import type {
   ItemKind,
   LibraryItem,
   LibrarySource,
+  ProjectMemberSummary,
   SourceKind,
 } from "@research-video/contracts";
 
@@ -84,7 +85,38 @@ function family(source: LibrarySource): SourceFamily {
   return families[source.kind];
 }
 
-function sub(source: LibrarySource) {
+/** Only the persisted creator may resolve to a member name. A missing or
+ * unreadable roster is not evidence that a known creator has left. */
+export function sourceCreatorName(
+  source: LibrarySource,
+  userId: string | undefined,
+  members: readonly ProjectMemberSummary[] | undefined,
+): string | undefined {
+  if (!source.addedBy) return undefined;
+  if (source.addedBy === userId) return "you";
+  if (
+    !members ||
+    members.some((member) => member.projectId !== source.projectId)
+  )
+    return undefined;
+  return (
+    members.find(({ user }) => user.id === source.addedBy)?.user.displayName ??
+    "Former member"
+  );
+}
+
+function sourceHost(source: LibrarySource) {
+  const url =
+    source.sourceIdentity?.canonicalUrl ?? source.bibliography.url?.value;
+  if (!url) return undefined;
+  try {
+    return new URL(url).hostname.replace(/^www\./u, "");
+  } catch {
+    return undefined;
+  }
+}
+
+function sub(source: LibrarySource, creatorName?: string) {
   const { authors, publication, publisher, date } = source.bibliography;
   const names = authors?.value.join(", ");
   const house = publication?.value ?? publisher?.value;
@@ -94,7 +126,12 @@ function sub(source: LibrarySource) {
   const parts =
     source.kind === "offline"
       ? [names, house && year ? `${house}, ${year}` : (house ?? year)]
-      : [house, names];
+      : [house ?? sourceHost(source), names];
+  const name = creatorName?.trim();
+  // Offline bibliography (including the locked book) has no attribution in
+  // r14; do not invent typed or upload provenance from creator identity.
+  if (source.kind !== "offline" && source.addedBy && name)
+    parts.push(`added by ${name}`);
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -132,13 +169,14 @@ export function sourceRowData(
   source: LibrarySource,
   title: string,
   items: readonly LibraryItem[],
+  creatorName?: string,
 ): SourceRowData {
   return {
     id: source.id,
     title,
     kindLabel: kindLabel(source),
     family: family(source),
-    sub: sub(source),
+    sub: sub(source, creatorName),
     length: length(source),
     status: { text: "", tone: "none" },
     date: addedDay(source.addedAt),
