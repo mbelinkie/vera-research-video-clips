@@ -3425,3 +3425,149 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await focusOnBody(page)).toBe(false);
   });
 });
+
+test.describe("RS-DF-17 still Library and source operations", () => {
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    test(`opens a retained still and its exact source at ${viewport.width}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { items } = await research(page);
+      const retained = items.find((item) => item.kind === "still")!;
+      const other = LibraryItemSchema.parse({
+        ...retained,
+        id: id(880),
+        sourceId: articleId,
+        content: { title: "Other source picture" },
+      });
+      items.push(other);
+      const picture = await readFile(
+        new URL(
+          "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+          import.meta.url,
+        ),
+      );
+      await page.route(
+        `**/cloud-api/api/projects/${projectId}/stills/*/assets/*`,
+        (route) => route.fulfill({ contentType: "image/png", body: picture }),
+      );
+      await page.route(
+        `**/cloud-api/api/projects/${projectId}/stills/${other.id}/assets/*`,
+        (route) => route.fulfill({ status: 404 }),
+      );
+      const cropRequests: unknown[] = [];
+      await page.route(
+        `**/cloud-api/api/projects/${projectId}/stills/${retained.id}/crop`,
+        (route) => {
+          cropRequests.push(route.request().postDataJSON());
+          // Valid schema but a receipt from another source is not accepted.
+          return route.fulfill({ status: 201, json: other });
+        },
+      );
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .getByRole("button", { name: "Library" })
+        .click();
+      const library = page.getByRole("region", { name: "Research library" });
+      await library
+        .getByRole("combobox", { name: "Kind", exact: true })
+        .selectOption("still");
+      await library
+        .getByRole("option")
+        .filter({ hasText: "A retained still" })
+        .click();
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      await expect(
+        detail.getByRole("img", { name: "A retained still" }),
+      ).toBeVisible();
+      await expect(detail.getByText(/Fixture photographer/)).toBeVisible();
+      await detail.getByRole("button", { name: "Next ›" }).click();
+      await expect(detail.getByText("Picture unavailable.")).toBeVisible();
+      await expect(
+        detail.getByRole("img", { name: "A retained still" }),
+      ).toHaveCount(0);
+      await detail.getByRole("button", { name: "‹ Previous" }).click();
+      await expect(
+        detail.getByRole("img", { name: "A retained still" }),
+      ).toBeVisible();
+      await detail.getByRole("button", { name: "Open source" }).click();
+      const stills = page.getByRole("region", { name: "Stills", exact: true });
+      await expect(
+        stills.getByRole("button", { name: /A retained still/ }),
+      ).toBeVisible();
+      await expect(stills.getByText("Other source picture")).toHaveCount(0);
+      await stills.getByRole("button", { name: "Crop this still" }).click();
+      await stills.getByLabel("Width", { exact: true }).fill("0.5");
+      await stills.getByRole("button", { name: "Save cropped still" }).click();
+      await expect(stills.getByRole("alert")).toContainText(
+        "Item does not belong",
+      );
+      expect(cropRequests).toHaveLength(1);
+      await expect(stills.getByText("Other source picture")).toHaveCount(0);
+    });
+  }
+
+  test("viewer can read the retained still but cannot import or edit it", async ({
+    page,
+  }) => {
+    await research(page, { reader: true });
+    const picture = await readFile(
+      new URL(
+        "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+        import.meta.url,
+      ),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/*`,
+      (route) => route.fulfill({ contentType: "image/png", body: picture }),
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .getByRole("button", { name: "Library" })
+      .click();
+    await page
+      .getByRole("option")
+      .filter({ hasText: "A retained still" })
+      .click();
+    await page
+      .getByRole("region", { name: "Library item detail" })
+      .getByRole("button", { name: "Open source" })
+      .click();
+    const stills = page.getByRole("region", { name: "Stills", exact: true });
+    await expect(
+      stills.getByRole("img", { name: "A retained still" }),
+    ).toBeVisible();
+    await expect(
+      stills.getByRole("button", { name: "Edit metadata" }),
+    ).toBeDisabled();
+    await expect(
+      stills.getByRole("button", { name: "Crop this still" }),
+    ).toBeDisabled();
+    await expect(stills.locator(".stills-import-panel")).toHaveCount(0);
+  });
+
+  test("a page picture is pinned to its existing page source", async ({
+    page,
+  }) => {
+    await research(page);
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const stills = page.getByRole("region", { name: "Stills", exact: true });
+    await stills.getByRole("button", { name: "Open stills" }).click();
+    const source = stills.getByLabel("Existing web-page source");
+    await expect(source).toHaveValue(articleId);
+    await expect(source).toBeDisabled();
+    await expect(stills.getByLabel("Page URL (optional)")).toHaveValue(
+      "https://example.org/article",
+    );
+    await expect(
+      stills.getByRole("tab", { name: "Public image URL" }),
+    ).toHaveCount(0);
+  });
+});
