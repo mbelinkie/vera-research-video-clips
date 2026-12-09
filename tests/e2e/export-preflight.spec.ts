@@ -1,10 +1,13 @@
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  ExportStoragePreflightSchema,
+  ExportStorageSafetyReserveBytes,
   LocalClipLibraryPageSchema,
   type DesktopApiRequest,
   type DesktopApiResponse,
 } from "@research-video/contracts";
+import { resolveExportSettings } from "@research-video/export-settings";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
 const otherProjectId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
@@ -105,6 +108,44 @@ function error(status: number, code: string, message: string) {
 
 const relink = () =>
   error(409, "local_original_relink_required", "Relink it, then export again.");
+
+function readyPreflight() {
+  const preview = resolveExportSettings({
+    context: "logged",
+    sourceLanguageClass: "foreign",
+    useApplicationDefault: true,
+    resolvedAt: now,
+  });
+  const knownRequiredBytes = ExportStorageSafetyReserveBytes + 300;
+  return response(
+    200,
+    ExportStoragePreflightSchema.parse({
+      schemaVersion: 1,
+      projectId,
+      preflightFingerprint: "a".repeat(64),
+      checkedAt: now,
+      availableBytes: knownRequiredBytes + 100,
+      uniqueSourceCount: 1,
+      sourceSharingAssurance: "same_worker_profile_only",
+      knownSourceBytes: 100,
+      unknownSourceCount: 0,
+      outputEstimatedBytes: 100,
+      promotionReserveBytes: 100,
+      activeCheckpointReserveBytes: 0,
+      safetyReserveBytes: ExportStorageSafetyReserveBytes,
+      knownRequiredBytes,
+      decision: "ready",
+      items: [
+        {
+          clipId,
+          sourceLanguageClass: "foreign",
+          resolvedSettingsSnapshot: preview.snapshot,
+          outputEstimatedBytes: 100,
+        },
+      ],
+    }),
+  );
+}
 
 async function mount(
   page: Page,
@@ -297,4 +338,30 @@ test("export preflight relink ignores a delayed old-project response", async ({
   } finally {
     release(relink());
   }
+});
+
+test("export preflight relink clears a previously reviewed export", async ({
+  page,
+}) => {
+  const replies = [readyPreflight(), relink()];
+  const { requests, pageErrors } = await mount(page, async (request) => {
+    assertPreflight(request, projectId, clipId);
+    const next = replies.shift();
+    if (!next) throw new Error("Unexpected additional preflight");
+    return next;
+  });
+  const button = page.getByRole("button", { name: "Preflight 1 clip" });
+  await button.click();
+  const submit = page.getByRole("button", { name: /Submit durable/ });
+  await expect(submit).toBeDisabled();
+  await page
+    .getByRole("checkbox", { name: /I confirm I am authorized/ })
+    .check();
+  await expect(submit).toBeEnabled();
+  await button.click();
+  await expect(page.getByRole("alert")).toHaveText(relinkText);
+  await assertNoSubmit(page, requests);
+  await expect(button).toBeEnabled();
+  expect(replies).toHaveLength(0);
+  expect(pageErrors).toEqual([]);
 });
