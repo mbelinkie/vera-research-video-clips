@@ -1915,6 +1915,9 @@ for (const viewport of [
       await editor.getByLabel("Speaker name").fill("Witness");
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await expect(editor).toHaveCount(0);
+      await expect(
+        page.getByRole("navigation", { name: "Article views" }),
+      ).toHaveCount(1);
       const logged = page.getByRole("region", { name: "Logged on this page" });
       const card = logged.locator("[data-lq]");
       await expect(card).toContainText(manual);

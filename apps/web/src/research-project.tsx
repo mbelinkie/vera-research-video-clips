@@ -694,7 +694,7 @@ export function ResearchProject({
             )}
           {canWrite && source && manualQuote?.sourceId === source.id && (
             <TypedQuotesWorkspace
-              key={manualQuote.quote?.id ?? source.id}
+              key={`manual-quote:${manualQuote.quote?.id ?? source.id}`}
               {...sharedIntake}
               initialOpen
               initialSource={source}
