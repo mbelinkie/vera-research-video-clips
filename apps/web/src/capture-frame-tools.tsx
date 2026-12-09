@@ -1,0 +1,321 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { LiftedCaptureFrameTools } from "./lifted/capture-frame-tools.generated.tsx";
+import {
+  captureFrameValues,
+  completeCaptureRange,
+  type CaptureFrameActions,
+  type CaptureFrameData,
+} from "./lifted/capture-frame-values.ts";
+import {
+  captureSaveCommand,
+  CaptureSaveSession,
+  type CaptureAttestation,
+  type CaptureSaveInput,
+  type CaptureSpeech,
+} from "./capture-frame-save.ts";
+import type { ResearchRequest } from "./research-library-data.ts";
+
+export type CaptureLogContext = {
+  request: ResearchRequest;
+  canWrite: boolean;
+  userId: string | undefined;
+  providerMediaId: string | undefined;
+  actor: CaptureAttestation["actor"] | undefined;
+  onSaved(): void;
+};
+
+export function CaptureFrameTools({
+  data,
+  actions,
+  input,
+  context,
+  projectName,
+  onLock,
+}: {
+  data: Omit<
+    CaptureFrameData,
+    "needsDescription" | "description" | "canLog" | "saving"
+  >;
+  actions: Omit<CaptureFrameActions, "describe" | "log">;
+  input: Omit<
+    CaptureSaveInput,
+    | "canWrite"
+    | "userId"
+    | "providerMediaId"
+    | "speech"
+    | "attach"
+    | "attestation"
+    | "description"
+    | "topics"
+  >;
+  context: CaptureLogContext | undefined;
+  projectName: string | undefined;
+  onLock(locked: boolean): void;
+}) {
+  const [session] = useState(() => new CaptureSaveSession());
+  const [speech, setSpeech] = useState<CaptureSpeech>();
+  const [attestation, setAttestation] = useState<CaptureAttestation>();
+  const [attach, setAttach] = useState(false);
+  const [description, setDescription] = useState("");
+  const [topics, setTopics] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [notice, setNotice] = useState<{ error: boolean; text: string }>();
+  const root = useRef<HTMLDivElement>(null);
+  const active = useRef(false);
+  const submitting = useRef(false);
+  const range = completeCaptureRange(data.marks, data.durationMs);
+  const rangeKey = JSON.stringify([
+    data.marks.inMs,
+    data.marks.outMs,
+    input.selection,
+  ]);
+  const [speechRange, setSpeechRange] = useState("");
+  const show = data.marks.inMs !== undefined || data.marks.outMs !== undefined;
+  useLayoutEffect(() => {
+    active.current = true;
+    session.reopen();
+    return () => {
+      active.current = false;
+      session.close();
+      onLock(false);
+    };
+  }, [session, onLock]);
+  useEffect(() => {
+    if (!show) {
+      session.clearSaved();
+      setSpeech(undefined);
+      setAttach(false);
+      setAttestation(undefined);
+      setDescription("");
+      setTopics("");
+    }
+  }, [show, session]);
+  useEffect(() => {
+    if (show) setNotice(undefined);
+  }, [rangeKey, show]);
+  const currentSpeech = speechRange === rangeKey ? speech : undefined;
+  const saveInput: CaptureSaveInput = {
+    ...input,
+    canWrite: Boolean(context?.canWrite),
+    userId: context?.userId,
+    providerMediaId: context?.providerMediaId,
+    speech: currentSpeech,
+    attach: speechRange === rangeKey && attach,
+    attestation: speechRange === rangeKey ? attestation : undefined,
+    description,
+    topics,
+  };
+  let refusal = "";
+  if (show && range && !data.fieldError) {
+    try {
+      captureSaveCommand(saveInput, "capture:preview");
+    } catch (error) {
+      refusal = error instanceof Error ? error.message : "Invalid clip.";
+    }
+  }
+  async function log() {
+    if (
+      !context ||
+      !projectName ||
+      !range ||
+      data.fieldError ||
+      refusal ||
+      submitting.current
+    )
+      return;
+    submitting.current = true;
+    setSaving(true);
+    setNotice(undefined);
+    onLock(true);
+    const result = await session.save(saveInput, context.request);
+    submitting.current = false;
+    if (!active.current) return;
+    setSaving(false);
+    setLocked(session.locked);
+    onLock(session.locked);
+    if (result.state === "saved") {
+      context.onSaved();
+      actions.clear();
+      setNotice({
+        error: false,
+        text:
+          "Logged to " +
+          (projectName ?? "the selected project") +
+          ". No export was requested.",
+      });
+    } else if (result.state === "refused") {
+      setNotice({ error: true, text: result.message });
+    }
+  }
+  // The design advertises C; scope it to the focused source view, never an editor.
+  const logRef = useRef<(() => Promise<void>) | undefined>(undefined);
+  logRef.current =
+    show &&
+    range &&
+    !data.fieldError &&
+    !refusal &&
+    context?.canWrite &&
+    projectName
+      ? log
+      : undefined;
+  useEffect(() => {
+    const source = root.current?.closest('[data-testid="youtube-source-view"]');
+    if (!source) return;
+    function keydown(event: Event) {
+      if (
+        !(event instanceof KeyboardEvent) ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.key.toLowerCase() !== "c" ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        (event.target instanceof Element &&
+          event.target.closest(
+            'input,textarea,select,button,[contenteditable="true"]',
+          ))
+      )
+        return;
+      if (!logRef.current) return;
+      event.preventDefault();
+      void logRef.current();
+    }
+    source.addEventListener("keydown", keydown);
+    return () => source.removeEventListener("keydown", keydown);
+  }, []);
+  const frozen = saving || locked;
+  const needsDescription =
+    !input.selection &&
+    Boolean(currentSpeech) &&
+    (currentSpeech !== "speech" || !saveInput.attach);
+  return (
+    <div ref={root}>
+      <LiftedCaptureFrameTools
+        {...captureFrameValues(
+          {
+            ...data,
+            needsDescription,
+            description,
+            canLog: Boolean(
+              context?.canWrite && context.userId && projectName && !refusal,
+            ),
+            saving,
+          },
+          {
+            ...actions,
+            clear: () => {
+              if (!frozen) {
+                setNotice(undefined);
+                actions.clear();
+              }
+            },
+            change: (bound, value) => {
+              if (!frozen) actions.change(bound, value);
+            },
+            commit: (bound) => {
+              if (!frozen) actions.commit(bound);
+            },
+            nudge: (bound, direction) => {
+              if (!frozen) actions.nudge(bound, direction);
+            },
+            describe: (value) => {
+              if (!frozen) setDescription(value);
+            },
+            log: () => {
+              void log();
+            },
+          },
+        )}
+      />
+      {show && (
+        <fieldset
+          disabled={frozen || !context?.canWrite}
+          style={{
+            margin: 0,
+            padding: "8px 16px",
+            border: 0,
+            minWidth: 0,
+            display: "grid",
+            gap: 6,
+          }}
+        >
+          <legend>Log to {projectName ?? "selected project"}</legend>
+          {!input.selection && range && (
+            <>
+              <label>
+                Speech status
+                <select
+                  value={currentSpeech ?? ""}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value as
+                      CaptureSpeech | "";
+                    setSpeechRange(rangeKey);
+                    setSpeech(value || undefined);
+                    setAttach(false);
+                    setAttestation(
+                      value === "no_speech" && context?.actor
+                        ? {
+                            schemaVersion: 1,
+                            actor: context.actor,
+                            attestedAt: new Date().toISOString(),
+                          }
+                        : undefined,
+                    );
+                  }}
+                >
+                  <option value="">Choose speech status</option>
+                  <option value="speech">Speech</option>
+                  <option value="no_speech" disabled={!context?.actor}>
+                    No speech (attest)
+                  </option>
+                  <option value="transcript_unavailable">
+                    Transcript unavailable
+                  </option>
+                </select>
+              </label>
+              {currentSpeech === "speech" && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={saveInput.attach}
+                    onChange={(event) => setAttach(event.currentTarget.checked)}
+                  />{" "}
+                  Attach verified overlapping transcript
+                </label>
+              )}
+            </>
+          )}
+          <label>
+            Topics{" "}
+            <input
+              value={topics}
+              onChange={(event) => setTopics(event.currentTarget.value)}
+              placeholder="Separate topics with commas"
+            />
+          </label>
+          {!needsDescription && (
+            <label>
+              Context (optional)
+              <textarea
+                value={description}
+                onChange={(event) => setDescription(event.currentTarget.value)}
+              />
+            </label>
+          )}
+        </fieldset>
+      )}
+      {show && !context?.canWrite && (
+        <p role="status">Read-only — you cannot log clips in this project.</p>
+      )}
+      {show && refusal && context?.canWrite && <p role="status">{refusal}</p>}
+      {notice && <p role={notice.error ? "alert" : "status"}>{notice.text}</p>}
+      {locked && (
+        <p role="status">
+          Retry the unchanged clip to reconcile the previous save.
+        </p>
+      )}
+    </div>
+  );
+}

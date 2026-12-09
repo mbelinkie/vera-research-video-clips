@@ -573,6 +573,19 @@ export function ResearchProject({
                     : undefined
                 }
                 captureScope={JSON.stringify([userId, canWrite])}
+                captureLog={{
+                  request,
+                  canWrite,
+                  userId,
+                  providerMediaId:
+                    source.sourceIdentity?.provider === "youtube"
+                      ? source.sourceIdentity.providerMediaId
+                      : source.providerMediaId,
+                  actor: railRecords.members?.find(
+                    ({ user }) => user.id === userId,
+                  )?.user,
+                  onSaved: bump,
+                }}
                 transcript={(playback) => (
                   <VideoTranscript
                     load={transcript.load}
