@@ -31,6 +31,7 @@ import {
 } from "../../scripts/pilot-host/files.ts";
 import * as pilotData from "../../scripts/pilot-data.ts";
 import {
+  accessIntentPath,
   readAccessIntent,
   writeAccessIntent,
   type AccessLaunchd,
@@ -156,6 +157,91 @@ copyFileSync("site.html", "dist/web/index.html");
   expect(await stat(pendingReleasePath(release.root))).toBeDefined();
 }, 15_000);
 
+it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {
+  const root = await realpath(await newRoot());
+  const home = join(root, "pilot");
+  const bin = join(root, "bin");
+  const envFile = join(home, "pilot.env");
+  await mkdir(home, { mode: 0o700 });
+  await mkdir(bin);
+  const fakeLaunchctl = join(bin, "launchctl");
+  const marker = join(root, "launchctl-called");
+  await writeFile(
+    fakeLaunchctl,
+    `#!/bin/sh
+touch "$VERA_TEST_LAUNCHCTL_MARKER"
+printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n'
+`,
+    { mode: 0o700 },
+  );
+  const config = {
+    NODE_ENV: "production",
+    VERA_RUNTIME_MODE: "mac-pilot",
+    DATABASE_MODE: "postgres",
+    OBJECT_STORE_MODE: "local",
+    PILOT_PG_URL:
+      "postgresql://test:password@127.0.0.1:5432/vera50_test_config",
+    PILOT_OBJECT_ROOT: join(home, "objects"),
+    PILOT_BACKUP_DESTINATION: join(root, "backups"),
+    PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+    LOCAL_UPLOAD_SIGNING_SECRET: "not-a-real-secret-32-characters-long",
+    CLOUD_AUTH_MODE: "browser",
+    CLOUD_API_PORT: "43211",
+    BROWSER_PUBLIC_ORIGIN: "https://research.example",
+    BROWSER_CALLBACK_URL: "https://research.example/cloud-api/auth/callback",
+    BROWSER_LOGOUT_URL: "https://research.example/",
+    COGNITO_ISSUER:
+      "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Example",
+    COGNITO_DOMAIN: "https://vera.auth.us-east-1.amazoncognito.com",
+    COGNITO_CLIENT_ID: "test-client",
+    COGNITO_CLIENT_SECRET: "test-only-not-real",
+    CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
+    CF_ACCESS_AUD: "a".repeat(64),
+    PILOT_CLOUDFLARED: "/usr/bin/false",
+  };
+  await writeFile(
+    envFile,
+    Object.entries(config)
+      .map(([key, value]) => `${key}=${value}`)
+      .join("\n"),
+    { mode: 0o600 },
+  );
+  const run = (...args: string[]) =>
+    promisify(execFile)(
+      process.execPath,
+      ["--import", "tsx", "scripts/pilot-host/cli.ts", ...args],
+      {
+        env: {
+          HOME: root,
+          PATH: `${bin}:/usr/bin:/bin`,
+          PILOT_ENV_FILE: envFile,
+          VERA_TEST_LAUNCHCTL_MARKER: marker,
+        },
+        timeout: 10_000,
+      },
+    );
+  const dry = await run("install", "--dry-run", "--load");
+  expect(dry.stdout.match(/<key>Label<\/key>/gu)).toHaveLength(4);
+  expect(await readdir(home)).toEqual(["pilot.env"]);
+  await expect(stat(join(root, "Library"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(run("run-tunnel")).rejects.toMatchObject({ code: 1 });
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await writeAccessIntent(home, { version: 1, api: true, tunnel: true });
+  const before = await readFile(accessIntentPath(home), "utf8");
+  await run("install", "--dry-run");
+  expect(await readFile(accessIntentPath(home), "utf8")).toBe(before);
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await writeFile(pilotUpdateJournalPath(home), "interrupted");
+  await expect(run("run-tunnel")).rejects.toMatchObject({ code: 1 });
+  await expect(stat(marker)).resolves.toBeDefined();
+  await expect(stat(join(home, "logs"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+}, 30_000);
+
 describe("interrupted update login recovery", () => {
   it.each([
     { committed: true, api: true, tunnel: true },
@@ -168,7 +254,7 @@ describe("interrupted update login recovery", () => {
   ])(
     "restores only saved consent, not previous loaded jobs: %j",
     async ({ committed, api, tunnel }) => {
-      const root = await newRoot();
+      const root = await realpath(await newRoot());
       const home = join(root, "pilot");
       const release = {
         root: join(home, "releases", "candidate"),
