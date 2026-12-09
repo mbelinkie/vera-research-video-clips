@@ -563,7 +563,7 @@ export function createCloudApi(
     actor: AuthenticatedActor,
     projectId: string,
     options: Omit<BatchOptions, "sourcePolicy"> & {
-      sourcePolicy?: BatchOptions["sourcePolicy"];
+      sourcePolicy?: BatchOptions["sourcePolicy"] | undefined;
     },
   ): Promise<BatchOptions> => ({
     ...options,
