@@ -1354,6 +1354,86 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.source.web-page.article",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 div:has(> aside[data-f=\"rail\"]):has([data-text=\"1\"])",
+          "1024x768": "#F1024 div:has(> aside[data-f=\"rail\"]):has([data-text=\"1\"])"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: article\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: article\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "research.source.web-page.failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 div:has(> div > [data-f=\"other-pill\"])",
+          "1024x768": "#F1024 div:has(> div > [data-f=\"other-pill\"])"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: failed\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: failed\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null
     }
   ]
 }
