@@ -1039,28 +1039,289 @@ export class SharedProjectCatalog {
   async associateVerifiedMemberEmail(
     subject: string,
     observation: EmailObservation,
+    generation?: number,
   ): Promise<void> {
-    const user = await this.findUserByVerifiedSubject(subject);
-    if (user) await saveMemberEmail(this.database, user.id, observation);
+    await this.transaction(async () => {
+      await this.database.query(
+        "LOCK TABLE verified_member_emails IN ROW EXCLUSIVE MODE",
+      );
+      await this.assertSubjectAdmission(subject, generation, true);
+      const user = await this.findUserByVerifiedSubject(subject);
+      if (user) await saveMemberEmail(this.database, user.id, observation);
+      await this.assertSubjectAdmission(subject, generation, true);
+    });
   }
 
   async registerVerifiedSubject(
     subject: string,
     displayName: string,
     observation: EmailObservation,
+    generation?: number,
   ): Promise<User> {
     if (!subject.startsWith("cognito:"))
       throw new AuthenticationError("A verified Cognito identity is required.");
     // The conflict target is the stable provider subject, and RETURNING yields
     // the canonical stored UUID even when two browsers register concurrently.
     return this.transaction(async () => {
+      await this.database.query(
+        "LOCK TABLE verified_member_emails IN ROW EXCLUSIVE MODE",
+      );
+      await this.assertSubjectAdmission(subject, generation, true);
       const existing = await this.findUserByVerifiedSubject(subject);
       const user = await this.registerUser(
         { userId: existing?.id ?? randomUUID(), externalSubject: subject },
         displayName,
       );
+      await this.assertSubjectAdmission(subject, generation, true);
       await saveMemberEmail(this.database, user.id, observation);
       return user;
+    });
+  }
+
+  /** Transactionally published login-attempt fence. */
+  async pilotAdmissionClock(): Promise<number> {
+    const result = await this.database.query<{ generation: string }>(
+      "SELECT generation FROM pilot_admission_clock WHERE singleton",
+    );
+    return Number(result.rows[0]!.generation);
+  }
+
+  async subjectAdmission(
+    subject: string,
+    lock = false,
+  ): Promise<{ generation: number; disabled: boolean }> {
+    const result = await this.database.query<{
+      admission_generation: string;
+      admission_disabled: boolean;
+    }>(
+      `SELECT admission_generation, admission_disabled FROM users WHERE external_subject = $1${lock ? " FOR UPDATE" : ""}`,
+      [subject],
+    );
+    return {
+      generation: Number(result.rows[0]?.admission_generation ?? 0),
+      disabled: result.rows[0]?.admission_disabled ?? false,
+    };
+  }
+
+  private async assertSubjectAdmission(
+    subject: string,
+    generation?: number,
+    lock = false,
+  ) {
+    const admission = await this.subjectAdmission(subject, lock);
+    if (
+      admission.disabled ||
+      (generation !== undefined && admission.generation !== generation)
+    )
+      throw new AuthenticationError("Sign in to continue.");
+  }
+
+  /** Local operator only: require actual owner of the selected shared project. */
+  async pilotPeopleState(
+    producerSubject: string,
+    projectId: string,
+    subject: string,
+  ) {
+    return this.transaction(async () =>
+      this.lockedPilotPeopleState(producerSubject, projectId, subject),
+    );
+  }
+
+  async pilotPeopleProjects(producerSubject: string) {
+    const result = await this.database.query<{ id: string; name: string }>(
+      `SELECT p.id, p.name FROM projects p JOIN project_members pm ON pm.project_id = p.id
+       JOIN users u ON u.id = pm.user_id WHERE u.external_subject = $1
+       AND NOT u.admission_disabled AND pm.role = 'owner' AND p.kind = 'shared'
+       ORDER BY p.name, p.id`,
+      [producerSubject],
+    );
+    return result.rows;
+  }
+
+  async pilotPeopleRoster(producerSubject: string, projectId: string) {
+    return this.transaction(async () => {
+      const project = await this.database.query<DbRow>(
+        "SELECT kind FROM projects WHERE id = $1 FOR UPDATE",
+        [projectId],
+      );
+      const producer = await this.database.query<DbRow>(
+        `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = $1 AND u.external_subject = $2 AND NOT u.admission_disabled`,
+        [projectId, producerSubject],
+      );
+      if (
+        project.rows[0]?.kind !== "shared" ||
+        producer.rows[0]?.role !== "owner"
+      )
+        throw new AuthorizationError("Project owner authority required.");
+      const rows = await this.database.query<{
+        subject: string;
+        identity: string;
+        role: ProjectRole;
+        version: number;
+      }>(
+        `SELECT u.external_subject AS subject, u.id AS identity, pm.role, pm.version
+         FROM project_members pm JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = $1 ORDER BY u.id`,
+        [projectId],
+      );
+      return rows.rows.map((row) => ({ ...row, version: Number(row.version) }));
+    });
+  }
+
+  private async lockedPilotPeopleState(
+    producerSubject: string,
+    projectId: string,
+    subject: string,
+  ) {
+    if (!subject.startsWith("cognito:") || subject === producerSubject)
+      throw new AuthorizationError("Protected account.");
+    const project = await this.database.query<DbRow>(
+      "SELECT kind FROM projects WHERE id = $1 FOR UPDATE",
+      [projectId],
+    );
+    const producer = await this.database.query<DbRow>(
+      `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
+       WHERE pm.project_id = $1 AND u.external_subject = $2 AND NOT u.admission_disabled`,
+      [projectId, producerSubject],
+    );
+    if (
+      project.rows[0]?.kind !== "shared" ||
+      producer.rows[0]?.role !== "owner"
+    )
+      throw new AuthorizationError("Project owner authority required.");
+    const target = await this.database.query<DbRow>(
+      "SELECT id, admission_generation, admission_disabled FROM users WHERE external_subject = $1 FOR UPDATE",
+      [subject],
+    );
+    const user = target.rows[0];
+    const userId = user ? String(user.id) : null;
+    const generation = Number(user?.admission_generation ?? 0);
+    const disabled = user?.admission_disabled === true;
+    const members = userId
+      ? (
+          await this.database.query<{
+            project_id: string;
+            role: ProjectRole;
+            version: number;
+          }>(
+            "SELECT project_id, role, version FROM project_members WHERE user_id = $1",
+            [userId],
+          )
+        ).rows
+      : [];
+    const current = members.find((m) => m.project_id === projectId);
+    const revoked = userId
+      ? (
+          await this.database.query<{ last_version: number }>(
+            "SELECT last_version FROM revoked_project_member_versions WHERE project_id = $1 AND user_id = $2",
+            [projectId, userId],
+          )
+        ).rows[0]
+      : undefined;
+    const pending = userId
+      ? (
+          await this.database.query(
+            "SELECT 1 FROM project_invitations WHERE invitee_user_id = $1 AND state = 'pending' AND expires_at > $2 LIMIT 1",
+            [userId, this.now().toISOString()],
+          )
+        ).rows.length > 0
+      : false;
+    const version = current ? Number(current.version) : null;
+    return {
+      subject,
+      userId,
+      generation,
+      disabled,
+      role: current?.role ?? null,
+      version,
+      otherMemberships: members.filter((m) => m.project_id !== projectId)
+        .length,
+      protected: members.some(
+        (m) => m.role === "owner" || m.role === "administrator",
+      ),
+      pending,
+      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}`,
+    };
+  }
+
+  async changePilotPerson(input: {
+    producerSubject: string;
+    projectId: string;
+    subject: string;
+    expectedRevision: string;
+    action: "grant" | "remove";
+    role: "editor" | "researcher" | "viewer";
+  }) {
+    if (
+      !["editor", "researcher", "viewer"].includes(input.role) ||
+      !["grant", "remove"].includes(input.action)
+    )
+      throw new CatalogInvalidRequestError("Invalid people action.");
+    const { producerSubject, projectId, subject } = input;
+    return this.transaction(async () => {
+      const before = await this.lockedPilotPeopleState(
+        producerSubject,
+        projectId,
+        subject,
+      );
+      if (before.revision !== input.expectedRevision)
+        throw new CatalogConflictError("People state changed.");
+      if (
+        before.protected ||
+        before.pending ||
+        (input.action === "remove" && before.otherMemberships !== 0)
+      )
+        throw new AuthorizationError("Protected or conflicting account.");
+      const stored = storedMemberRole(input.role);
+      if (
+        input.action === "grant" &&
+        before.role !== null &&
+        before.role !== stored
+      )
+        throw new CatalogConflictError("Member already has a different role.");
+      if (
+        (input.action === "grant" &&
+          before.role === stored &&
+          !before.disabled) ||
+        (input.action === "remove" && before.role === null && before.disabled)
+      )
+        return before;
+      let userId = before.userId;
+      if (!userId) {
+        userId = randomUUID();
+        const handle = normalizeUserHandle(
+          `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+        );
+        const inserted = await this.database.query(
+          `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at)
+           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+          [userId, subject, handle, this.now().toISOString()],
+        );
+        if (!inserted.rows[0])
+          throw new CatalogConflictError("People state changed.");
+      }
+      if (input.action === "remove" || before.disabled || !before.userId) {
+        const clock = await this.database.query<{ generation: string }>(
+          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+        );
+        await this.database.query(
+          "UPDATE users SET admission_generation = $1, admission_disabled = $2 WHERE id = $3",
+          [clock.rows[0]!.generation, input.action === "remove", userId],
+        );
+      }
+      if (input.action === "grant") {
+        await this.grantMember(this.database, projectId, userId, input.role);
+      } else if (before.version !== null) {
+        await this.revokeMemberRow(
+          this.database,
+          projectId,
+          userId,
+          before.version,
+        );
+      }
+      return this.lockedPilotPeopleState(producerSubject, projectId, subject);
     });
   }
 
@@ -6554,7 +6815,7 @@ export class SharedProjectCatalog {
     role: "administrator" | "researcher" | "editor" | "viewer",
   ): Promise<void> {
     const registered = await this.database.query(
-      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2",
+      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
       [actor.userId, actor.externalSubject],
     );
     if (!registered.rows[0]) {
@@ -6593,6 +6854,12 @@ export class SharedProjectCatalog {
     userId: string,
     role: "administrator" | "researcher" | "editor" | "viewer",
   ) {
+    const admission = await tx.query<{ admission_disabled: boolean }>(
+      "SELECT admission_disabled FROM users WHERE id = $1 FOR UPDATE",
+      [userId],
+    );
+    if (admission.rows[0]?.admission_disabled)
+      throw new AuthorizationError("Account admission is disabled.");
     const project = await tx.query<DbRow>(
       "SELECT kind FROM projects WHERE id = $1",
       [projectId],
@@ -6693,21 +6960,30 @@ export class SharedProjectCatalog {
           throw new CatalogConflictError("Cannot remove the last Owner.");
         }
       }
-      // A revoked member may be invited again. Preserve their last version
-      // so that old PATCH/DELETE/transfer preconditions can never target the
-      // new membership, even when the old row has been deleted.
-      await tx.query(
-        `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version)
+      await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
+    });
+  }
+
+  private async revokeMemberRow(
+    tx: CatalogQuery,
+    projectId: string,
+    userId: string,
+    expectedVersion: number,
+  ) {
+    // A revoked member may be invited again. Preserve their last version
+    // so that old PATCH/DELETE/transfer preconditions can never target the
+    // new membership, even when the old row has been deleted.
+    await tx.query(
+      `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version)
          VALUES ($1, $2, $3)
          ON CONFLICT (project_id, user_id) DO UPDATE
          SET last_version = GREATEST(revoked_project_member_versions.last_version, EXCLUDED.last_version)`,
-        [projectId, userId, Number(member.version)],
-      );
-      await tx.query(
-        "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND version = $3",
-        [projectId, userId, expectedVersion],
-      );
-    });
+      [projectId, userId, expectedVersion],
+    );
+    await tx.query(
+      "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND version = $3",
+      [projectId, userId, expectedVersion],
+    );
   }
 
   async transferOwnership(
@@ -17409,7 +17685,7 @@ export class SharedProjectCatalog {
 
   private async requireRegistered(actor: AuthenticatedActor) {
     const result = await this.database.query(
-      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2",
+      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
       [actor.userId, actor.externalSubject],
     );
     if (!result.rows[0])
@@ -18149,7 +18425,7 @@ export class SharedProjectCatalog {
         throw new AuthorizationError("You do not have access to this project.");
       }
       const registered = await tx.query(
-        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2",
+        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
         [actor.userId, actor.externalSubject],
       );
       if (!registered.rows[0]) {

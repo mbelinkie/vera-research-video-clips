@@ -335,3 +335,147 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
     }
   }, 30_000);
 });
+
+const pilotPgUrl = process.env.VERA280_TEST_PG_URL;
+it.skipIf(
+  !pilotPgUrl || process.env.VERA49_TEST_PG_ALLOW_SCHEMA_CREATE !== "1",
+)(
+  "pilot people: locked catalog authority, generation and cross-project grant race",
+  async () => {
+    const parsed = new URL(pilotPgUrl!);
+    if (
+      !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname) ||
+      !decodeURIComponent(parsed.pathname.slice(1)).startsWith(
+        "vera49_test_280_",
+      )
+    )
+      throw new Error(
+        "A new disposable pilot people test database is required",
+      );
+    const pools = [
+      new Pool({ connectionString: pilotPgUrl, max: 2 }),
+      new Pool({ connectionString: pilotPgUrl, max: 2 }),
+    ];
+    try {
+      const db = new ConnectionAffineDatabase(pools[0]!);
+      const otherDb = new ConnectionAffineDatabase(pools[1]!);
+      expect(
+        (
+          await db.query(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+          )
+        ).rows,
+      ).toHaveLength(0);
+      await runCloudMigrations(db);
+      const catalog = new SharedProjectCatalog(
+        db,
+        new MemoryTranscriptObjectStore(),
+      );
+      const other = new SharedProjectCatalog(
+        otherDb,
+        new MemoryTranscriptObjectStore(),
+      );
+      const producerSubject = "cognito:fixture#producer";
+      const subject = "cognito:fixture#guest";
+      const producer = await catalog.registerVerifiedSubject(
+        producerSubject,
+        "Producer",
+        { email: null, observedAt: new Date() },
+      );
+      const actor = { userId: producer.id, externalSubject: producerSubject };
+      const project = await catalog.createProject(actor, { name: "Pilot" });
+      const second = await catalog.createProject(actor, {
+        name: "Another project",
+      });
+      const personal = await catalog.createProject(actor, {
+        name: "Personal",
+        kind: "personal",
+      });
+      const inspect = () =>
+        catalog.pilotPeopleState(producerSubject, project.id, subject);
+      const change = (action: "grant" | "remove", expectedRevision: string) =>
+        catalog.changePilotPerson({
+          producerSubject,
+          projectId: project.id,
+          subject,
+          action,
+          expectedRevision,
+          role: "editor",
+        });
+      await expect(
+        catalog.pilotPeopleState(subject, project.id, producerSubject),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.pilotPeopleState(producerSubject, personal.id, subject),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.pilotPeopleState(producerSubject, project.id, producerSubject),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const initial = await inspect();
+      const granted = await change("grant", initial.revision);
+      expect(granted).toMatchObject({
+        role: "researcher",
+        version: 1,
+        disabled: false,
+      });
+      expect(granted.generation).toBeGreaterThan(0);
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM verified_member_emails WHERE user_id = $1 AND email IS NOT NULL",
+            [granted.userId],
+          )
+        ).rows,
+      ).toHaveLength(0);
+      await expect(change("remove", initial.revision)).rejects.toMatchObject({
+        statusCode: 409,
+      });
+      await other.addMember(actor, second.id, granted.userId!, "viewer");
+      await expect(
+        change("remove", (await inspect()).revision),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await other.removeMember(actor, second.id, granted.userId!, 1);
+      const removed = await change("remove", (await inspect()).revision);
+      expect(removed).toMatchObject({
+        role: null,
+        version: null,
+        disabled: true,
+      });
+      expect(removed.generation).toBeGreaterThan(granted.generation);
+      await expect(
+        other.addMember(actor, second.id, granted.userId!, "viewer"),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.registerVerifiedSubject(
+          subject,
+          "Forbidden",
+          { email: "guest@example.test", observedAt: new Date() },
+          granted.generation,
+        ),
+      ).rejects.toMatchObject({ statusCode: 401 });
+      const regrant = await change("grant", removed.revision);
+      expect(regrant).toMatchObject({
+        userId: granted.userId,
+        version: 2,
+        disabled: false,
+      });
+      expect(regrant.generation).toBeGreaterThan(removed.generation);
+      const [removeRace, grantRace] = await Promise.allSettled([
+        change("remove", regrant.revision),
+        other.addMember(actor, second.id, granted.userId!, "viewer"),
+      ]);
+      expect(
+        [removeRace, grantRace].filter((r) => r.status === "fulfilled"),
+      ).toHaveLength(1);
+      const state = await inspect();
+      expect(
+        state.disabled
+          ? state.otherMemberships === 0
+          : state.otherMemberships === 1,
+      ).toBe(true);
+    } finally {
+      await Promise.all(pools.map((pool) => pool.end()));
+    }
+  },
+  30000,
+);

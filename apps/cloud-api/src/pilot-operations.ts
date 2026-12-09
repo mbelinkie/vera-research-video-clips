@@ -8,7 +8,12 @@
  * therefore live on a separate port that the tunnel never targets, and that
  * listener additionally refuses any proxy or Cloudflare header.
  */
-import { lstat, statfs } from "node:fs/promises";
+import { lstat, open, statfs } from "node:fs/promises";
+import { constants } from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import type { SharedProjectCatalog } from "@research-video/catalog";
+import type { BrowserAuth } from "./browser-auth/routes.ts";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
@@ -161,6 +166,74 @@ export function guardPilotRelease(
   return pending;
 }
 
+/** Explicitly provisioned owner-only file, never the browser controls token
+ * or the Cognito client secret. No fallback to environment credentials. */
+export async function readPilotPeopleToken(path: string): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const info = await file.stat();
+    if (
+      !info.isFile() ||
+      info.uid !== process.getuid?.() ||
+      (info.mode & 0o077) !== 0 ||
+      info.size > 256
+    )
+      throw new Error("Invalid private people token file.");
+    const token = (await file.readFile("utf8")).trim();
+    if (!/^[A-Za-z0-9_-]{43,128}$/u.test(token))
+      throw new Error("Invalid private people token.");
+    return token;
+  } finally {
+    await file.close();
+  }
+}
+
+const peoplePath = "/__operator/people";
+const peopleBinding = z.object({
+  issuer: z.string().max(512),
+  publicOrigin: z.string().max(512),
+  audience: z.string().max(512),
+});
+const peopleProject = peopleBinding.extend({ projectId: z.uuid() });
+const peopleTarget = peopleProject.extend({ subject: z.string().max(512) });
+const peopleRequest = z.discriminatedUnion("action", [
+  peopleBinding.extend({ action: z.literal("projects") }).strict(),
+  peopleProject.extend({ action: z.literal("roster") }).strict(),
+  peopleTarget.extend({ action: z.literal("inspect") }).strict(),
+  peopleTarget
+    .extend({
+      action: z.enum(["grant", "remove"]),
+      expectedRevision: z.string().min(1).max(256),
+      role: z.enum(["editor", "researcher", "viewer"]),
+    })
+    .strict(),
+]);
+export type PilotPeopleOperator = {
+  token: string;
+  issuer: string;
+  publicOrigin: string;
+  audience: string;
+  producerSubject: string;
+  catalog: Pick<
+    SharedProjectCatalog,
+    | "pilotPeopleProjects"
+    | "pilotPeopleRoster"
+    | "pilotPeopleState"
+    | "changePilotPerson"
+  >;
+  sessions: Pick<BrowserAuth, "invalidateSubject">;
+  releasePending?: () => Promise<boolean>;
+};
+const tokenDigest = (token: string) =>
+  createHash("sha256").update(token).digest();
+function scopedSubject(issuer: string, subject: string) {
+  const prefix = `cognito:${issuer}#`;
+  return (
+    subject.startsWith(prefix) &&
+    z.uuid().safeParse(subject.slice(prefix.length)).success
+  );
+}
+
 /**
  * A loopback-only operator listener for `pilot status`, backups and drills.
  * Never point the tunnel at this port.
@@ -175,6 +248,7 @@ export function createOperatorApi(options: {
   publicPort?: number;
   release?: string;
   checkDatabase?: () => Promise<unknown>;
+  people?: PilotPeopleOperator;
 }): FastifyInstance {
   const app = Fastify({ logger: false });
   const allowedHosts = new Set([
@@ -190,10 +264,104 @@ export function createOperatorApi(options: {
     if (
       proxied ||
       !allowedHosts.has(request.headers.host ?? "") ||
-      request.method !== "GET"
+      (request.method !== "GET" &&
+        !(
+          options.people &&
+          options.gate &&
+          request.method === "POST" &&
+          request.url === peoplePath
+        ))
     )
       return reply.code(404).send({ error: { code: "not_found" } });
   });
+  if (options.people && options.gate) {
+    const people = options.people;
+    const gate = options.gate;
+    if (
+      !scopedSubject(people.issuer, people.producerSubject) ||
+      !/^[A-Za-z0-9_-]{43,128}$/u.test(people.token)
+    )
+      throw new Error("Invalid private people operator configuration.");
+    const expected = tokenDigest(people.token);
+    app.post(peoplePath, { bodyLimit: 4096 }, async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const supplied = request.headers["x-vera-people-token"];
+      if (
+        request.headers.origin !== undefined ||
+        request.headers.cookie !== undefined ||
+        request.headers.authorization !== undefined ||
+        Object.keys(request.headers).some((name) =>
+          name.startsWith("sec-fetch-"),
+        ) ||
+        typeof supplied !== "string" ||
+        !timingSafeEqual(tokenDigest(supplied), expected)
+      )
+        return reply.code(404).send({ error: { code: "not_found" } });
+      const parsed = peopleRequest.safeParse(request.body);
+      if (!parsed.success)
+        return reply.code(400).send({ error: { code: "invalid_target" } });
+      const input = parsed.data;
+      if (
+        input.issuer !== people.issuer ||
+        input.publicOrigin !== people.publicOrigin ||
+        input.audience !== people.audience ||
+        ("subject" in input && !scopedSubject(people.issuer, input.subject))
+      )
+        return reply.code(403).send({ error: { code: "invalid_target" } });
+      try {
+        if (input.action === "projects")
+          return await people.catalog.pilotPeopleProjects(
+            people.producerSubject,
+          );
+        if (input.action === "roster")
+          return await people.catalog.pilotPeopleRoster(
+            people.producerSubject,
+            input.projectId,
+          );
+        if (input.action === "inspect")
+          return await people.catalog.pilotPeopleState(
+            people.producerSubject,
+            input.projectId,
+            input.subject,
+          );
+        if (
+          (await people.releasePending?.()) ||
+          (await gate.writesBlocked()) ||
+          (await gate.diskPaused())
+        )
+          return reply.code(503).send({ error: { code: "writes_paused" } });
+        gate.inFlightWrites++;
+        try {
+          if ((await gate.writesBlocked()) || (await people.releasePending?.()))
+            return reply.code(503).send({ error: { code: "writes_paused" } });
+          const state = await people.catalog.changePilotPerson({
+            producerSubject: people.producerSubject,
+            projectId: input.projectId,
+            subject: input.subject,
+            action: input.action,
+            role: input.role,
+            expectedRevision: input.expectedRevision,
+          });
+          people.sessions.invalidateSubject(state.subject, state.generation);
+          return state;
+        } finally {
+          gate.inFlightWrites--;
+        }
+      } catch (error) {
+        const code = (error as { statusCode?: number }).statusCode;
+        return reply.code(code === 403 || code === 409 ? code : 503).send({
+          error: {
+            code:
+              code === 403
+                ? "protected"
+                : code === 409
+                  ? "conflict"
+                  : "unavailable",
+          },
+        });
+      }
+    });
+  }
   app.get("/health", async (_request, reply) => {
     try {
       await options.checkDatabase?.();

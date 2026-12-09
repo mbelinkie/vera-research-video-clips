@@ -27,6 +27,7 @@ import type { IdentityProvider } from "./provider.ts";
 
 export interface BrowserAuth {
   routes(app: FastifyInstance): void;
+  invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
   register(request: FastifyRequest, displayName: string): Promise<User>;
@@ -75,12 +76,31 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     );
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
+  const admittedSession = (request: FastifyRequest, touch = true) =>
+    sessions.get(cookieId(request), touch, async (session) => {
+      const admission = await options.catalog.subjectAdmission(session.subject);
+      if (
+        session.revoked ||
+        admission.disabled ||
+        session.admissionGeneration !== admission.generation
+      ) {
+        sessions.invalidateSubject(
+          session.subject,
+          session.admissionGeneration + 1,
+        );
+        return false;
+      }
+      return true;
+    });
   const resolveSession = async (request: FastifyRequest) => {
-    const session = await sessions.get(cookieId(request));
+    const session = await admittedSession(request);
     if (!session) throw AuthRejected();
     return session;
   };
   return {
+    invalidateSubject(subject, beforeGeneration) {
+      sessions.invalidateSubject(subject, beforeGeneration);
+    },
     async onRequest(request) {
       // Never downgrade to bearer credentials in friend-facing browser mode.
       if (request.headers.authorization !== undefined) throw AuthRejected();
@@ -152,6 +172,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.subject,
         displayName,
         session.memberEmail,
+        session.admissionGeneration,
       );
     },
     routes(app) {
@@ -172,8 +193,9 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           .object({ returnTo: z.string().optional() })
           .passthrough()
           .parse(request.query);
+        const admissionClock = await options.catalog.pilotAdmissionClock();
         const login = beginLogin(now(), query.returnTo);
-        await attempts.put(login.pending);
+        await attempts.put({ ...login.pending, admissionClock });
         reply.header(
           "set-cookie",
           cookieHeader(LOGIN_COOKIE, login.browserBinding, 300),
@@ -220,12 +242,35 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           )
             throw new Error("Invalid provider subject");
           await sessions.invalidate(cookieId(request)); // no session fixation on account switch
-          const { id, session } = sessions.create(tokens, observedAtMs);
+          const admission = await options.catalog.subjectAdmission(
+            tokens.subject,
+          );
+          if (
+            admission.disabled ||
+            pending.admissionClock === undefined ||
+            admission.generation > pending.admissionClock
+          )
+            throw invalidCallback();
+          const { id, session } = sessions.create(
+            tokens,
+            observedAtMs,
+            admission.generation,
+          );
           try {
             await options.catalog.associateVerifiedMemberEmail(
               session.subject,
               session.memberEmail,
+              session.admissionGeneration,
             );
+            const current = await options.catalog.subjectAdmission(
+              session.subject,
+            );
+            if (
+              session.revoked ||
+              current.disabled ||
+              current.generation !== session.admissionGeneration
+            )
+              throw invalidCallback();
           } catch (error) {
             await sessions.invalidate(id);
             throw error;
@@ -245,7 +290,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       });
       app.get("/api/session", async (request) => {
         // Background status checks must not turn an idle session into an immortal one.
-        const session = await sessions.get(cookieId(request), false);
+        const session = await admittedSession(request, false);
         if (!session) return { authenticated: false, registered: false };
         const user = await options.catalog.findUserByVerifiedSubject(
           session.subject,
