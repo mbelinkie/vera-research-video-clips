@@ -3335,7 +3335,7 @@ h1 {
 }
 
 .research-project > :not(.research-catalog),
-.research-catalog > :not(.research-sources-view) {
+.research-catalog > :not(.research-sources-view, .research-library-view) {
   margin-inline: 20px;
 }
 
@@ -3913,8 +3913,35 @@ h1 {
 
 /* The Library list (r14): rows are lifted from the design (RS-DF-19, #262).
    Like the Sources list it runs edge to edge in the r14 frame's colours. */
-.research-catalog > .research-library-body {
-  margin-inline: 0;
+.research-library-main > :not(.research-library-body) {
+  margin-inline: 20px;
+}
+
+/* The Library toolbar (r14 rows 1-2, RS-DF-19b) is the design's markup: the
+   old frame's control styles must not reach it, and the design runtime keeps
+   the browser's default sizing (content-box, but border-box for controls).
+   The body below keeps the app's styles. */
+.research-library-view {
+  position: relative;
+  background: #0f1116;
+  color: #e7e4dd;
+  font-family: Inter, system-ui, sans-serif;
+}
+.research-library-view
+  > :first-child
+  > :nth-child(-n + 2)
+  :is(button, label, select, input) {
+  all: revert;
+}
+.research-library-view > :first-child > :nth-child(-n + 2),
+.research-library-view
+  > :first-child
+  > :nth-child(-n + 2)
+  :not(button, select, input) {
+  box-sizing: content-box;
+}
+.research-library-more {
+  padding-block: 8px;
 }
 
 .research-library-list {
