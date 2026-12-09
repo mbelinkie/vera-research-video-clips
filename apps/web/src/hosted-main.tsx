@@ -21,7 +21,10 @@ import {
   ExportSourceRightsSnapshotSchema,
   ExportRequestSchema,
   ProjectSchema,
-  PublishedEnglishTranscriptSchema,
+  PublishedClipEvidenceTracksSchema,
+  CreateHostedClipCandidateRequestSchema,
+  languagesEquivalent,
+  type PublishedClipEvidenceTracks,
   type ClipCandidate,
   type NormalizedTranscript,
   type Project,
@@ -42,6 +45,8 @@ import autoWordTimedFixture from "../../../tests/fixtures/transcripts/auto-word-
 
 import "./styles.css";
 import {
+  buildHostedPublishedEvidence,
+  hostedLoggingTracks,
   hostedClipLanguageEvidence,
   hostedNativeEnglishTrack,
 } from "./clip-request.ts";
@@ -119,8 +124,14 @@ function App() {
     requestId: string;
     projectId: string;
     transcript: NormalizedTranscript;
+    scope: string;
+    published?: PublishedClipEvidenceTracks;
   }>();
   const [transcriptStatus, setTranscriptStatus] = useState("");
+  const [reloadNotice, setReloadNotice] = useState<{
+    scope: string;
+    message: string;
+  }>();
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
@@ -213,6 +224,7 @@ function App() {
     setLoadRequest(undefined);
     setResolvedTranscript(undefined);
     setTranscriptStatus("");
+    setReloadNotice(undefined);
     setClipActionMessage(undefined);
     setProjectMessage(undefined);
   }, []);
@@ -378,6 +390,43 @@ function App() {
   const [omitEnglishSubtitles, setOmitEnglishSubtitles] = useState(false);
   const [embedEnglishSubtitles, setEmbedEnglishSubtitles] = useState(false);
   const playerRef = useRef<YouTubePlayerHandle>(null);
+  const hosted = browserMode && !explicitFixture;
+  const videoScope = JSON.stringify([
+    loadRequest?.videoId,
+    projectId,
+    authorization,
+    browserMode && session?.authenticated ? session.user?.id : undefined,
+  ]);
+  const transcriptScope = JSON.stringify([
+    videoScope,
+    loadRequest?.id,
+    hosted ? csrfToken : undefined,
+  ]);
+  const latestTranscriptScope = useRef(transcriptScope);
+  latestTranscriptScope.current = transcriptScope;
+  const actionScope = JSON.stringify([transcriptScope, selectionCommandId]);
+  const latestActionScope = useRef(actionScope);
+  latestActionScope.current = actionScope;
+  const selectedScope = useRef<string | undefined>(undefined);
+  const published =
+    resolvedTranscript?.scope === transcriptScope
+      ? resolvedTranscript?.published
+      : undefined;
+  const loggingTracks = published ? hostedLoggingTracks(published) : undefined;
+  useEffect(() => {
+    if (!hosted) return;
+    selectedScope.current = undefined;
+    setSelection(undefined);
+    setSelectionError(undefined);
+    setPreviewingSelection(false);
+    setLoggedClipId(undefined);
+    setLoggedExportRequestId(undefined);
+    setClipActionBusy(false);
+    setClipActionMessage(undefined);
+    setClipNotes("");
+    setClipTags("");
+    setSelectionCommandId(crypto.randomUUID());
+  }, [hosted, transcriptScope]);
   const transcript = useMemo(() => {
     if (explicitFixture && videoId === demoVideoId) {
       const fixture = timedCaptionDemo
@@ -391,10 +440,11 @@ function App() {
     return resolvedTranscript &&
       loadRequest &&
       resolvedTranscript.requestId === loadRequest.id &&
-      resolvedTranscript.projectId === projectId
+      resolvedTranscript.projectId === projectId &&
+      resolvedTranscript.scope === transcriptScope
       ? resolvedTranscript.transcript
       : undefined;
-  }, [videoId, loadRequest, resolvedTranscript, projectId]);
+  }, [videoId, loadRequest, resolvedTranscript, projectId, transcriptScope]);
 
   useEffect(() => {
     if (!loadRequest || explicitFixture) return;
@@ -406,14 +456,21 @@ function App() {
     }
     const controller = new AbortController();
     let canceled = false;
-    const active = () => !canceled && !controller.signal.aborted;
+    const active = () =>
+      !canceled &&
+      !controller.signal.aborted &&
+      latestTranscriptScope.current === transcriptScope;
     const auth = {
       authorization,
       csrfToken,
       onUnavailable: browserMode
-        ? loseSession
+        ? () => {
+            if (active()) loseSession();
+          }
         : managedResearch
-          ? loseManagedConnection
+          ? () => {
+              if (active()) loseManagedConnection();
+            }
           : undefined,
     };
     const requestJson = async (path: string, init: RequestInit = {}) => {
@@ -443,9 +500,9 @@ function App() {
       try {
         setResolvedTranscript(undefined);
         if (browserMode) {
-          setTranscriptStatus("Opening the published English transcript.");
+          setTranscriptStatus("Opening the published transcript.");
           const response = await cloudFetch(
-            `/cloud-api/api/projects/${projectId}/transcripts/english/${loadRequest!.videoId}`,
+            `/cloud-api/api/projects/${projectId}/transcripts/clip-evidence/${loadRequest!.videoId}`,
             { signal: controller.signal },
             auth,
           );
@@ -457,12 +514,16 @@ function App() {
             return;
           }
           if (!response.ok) throw new Error("Research request failed.");
-          const { transcript } = PublishedEnglishTranscriptSchema.parse(
+          const published = PublishedClipEvidenceTracksSchema.parse(
             await response.json(),
           );
+          const transcript =
+            hostedLoggingTracks(published)?.display ?? published.english;
           if (
-            transcript.track.videoId !== loadRequest!.videoId ||
-            transcript.track.kind !== "english"
+            published.english.track.videoId !== loadRequest!.videoId ||
+            published.english.track.kind !== "english" ||
+            !languagesEquivalent(published.english.track.language, "en") ||
+            transcript.track.videoId !== loadRequest!.videoId
           )
             throw new Error("Published transcript identity mismatch.");
           if (active()) {
@@ -470,8 +531,14 @@ function App() {
               requestId: loadRequest!.id,
               projectId,
               transcript,
+              scope: transcriptScope,
+              published,
             });
-            setTranscriptStatus("Verified English transcript ready.");
+            setTranscriptStatus(
+              hostedLoggingTracks(published)
+                ? "Verified published transcript ready."
+                : "English transcript available for review. Logging needs the native and required preferred-language tracks. Use the desktop app for this video.",
+            );
           }
           return;
         }
@@ -511,6 +578,7 @@ function App() {
                 requestId: loadRequest!.id,
                 projectId,
                 transcript: verified,
+                scope: transcriptScope,
               });
               setTranscriptStatus("Verified English transcript ready.");
             }
@@ -542,7 +610,7 @@ function App() {
       window.clearTimeout(start);
       controller.abort();
     };
-  }, [loadRequest, projectId, authorization, csrfToken]);
+  }, [loadRequest, projectId, authorization, csrfToken, transcriptScope]);
   const hasDerivedCaptionEnds =
     transcript?.track.source === "youtube-auto" &&
     transcript.tokens.some((token) => token.endTiming === "derived");
@@ -627,6 +695,7 @@ function App() {
       });
       setResolvedTranscript(undefined);
       setTranscriptStatus("");
+      setReloadNotice(undefined);
       setUrl(normalized.canonicalUrl);
       setCurrentMs(0);
       setLastSeekMs(undefined);
@@ -637,6 +706,7 @@ function App() {
       setClipNotes("");
       setClipTags("");
       setSelectionCommandId(crypto.randomUUID());
+      setClipActionBusy(false);
       setClipActionMessage(undefined);
       setLoggedClipId(undefined);
       setLoggedExportRequestId(undefined);
@@ -776,7 +846,13 @@ function App() {
         videoId === demoVideoId
           ? "YouTube IFrame API demo"
           : `YouTube video ${videoId}`,
-      ...(transcript ? { sourceLanguage: transcript.track.language } : {}),
+      ...(hosted
+        ? loggingTracks
+          ? { sourceLanguage: loggingTracks.original.track.language }
+          : {}
+        : transcript
+          ? { sourceLanguage: transcript.track.language }
+          : {}),
     };
   }
 
@@ -784,10 +860,19 @@ function App() {
     const video = selectedVideoSnapshot();
     if (!authorization || !projectId || !video || !selection || !transcript)
       return undefined;
+    if (hosted && selectedScope.current !== transcriptScope) return undefined;
     const nativeEnglish = hostedNativeEnglishTrack(transcript);
-    if (!nativeEnglish) {
+    let evidence;
+    try {
+      evidence = hosted
+        ? published && buildHostedPublishedEvidence(published, selection)
+        : nativeEnglish && hostedClipLanguageEvidence(nativeEnglish, selection);
+    } catch {
+      evidence = undefined;
+    }
+    if (!evidence) {
       setClipActionMessage(
-        "Logging needs the native-language track, which this browser session cannot load for a translated transcript. Use the desktop app for this video.",
+        "Logging needs the native-language and required preferred-language evidence. Use the desktop app for this video.",
       );
       return undefined;
     }
@@ -797,7 +882,7 @@ function App() {
         idempotencyKey: `queue:${selectionCommandId}`,
         video,
         selection,
-        languageEvidence: hostedClipLanguageEvidence(nativeEnglish, selection),
+        languageEvidence: evidence,
         notes: clipNotes,
         tags: clipTags
           .split(/[,\n]/u)
@@ -809,19 +894,59 @@ function App() {
           command.error.issues[0]?.message ?? "Unable to validate clip.",
         );
       }
+      const body =
+        hosted && published
+          ? CreateHostedClipCandidateRequestSchema.parse({
+              clip: command.data,
+              transcriptVersionId: published.transcriptVersionId,
+              ...(published.preferredTranslationVersionId
+                ? {
+                    preferredTranslationVersionId:
+                      published.preferredTranslationVersionId,
+                  }
+                : {}),
+            })
+          : command.data;
       const response = await cloudFetch(
-        `/cloud-api/api/projects/${projectId}/clips`,
+        `/cloud-api/api/projects/${projectId}/clips${hosted ? "/hosted" : ""}`,
         {
           method: "POST",
           headers: {
             accept: "application/json",
             "content-type": "application/json",
           },
-          body: JSON.stringify(command.data),
+          body: JSON.stringify(body),
         },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        {
+          authorization,
+          csrfToken,
+          onUnavailable: () => {
+            if (latestActionScope.current === actionScope) loseSession();
+          },
+        },
       );
       const payload = await response.json().catch(() => undefined);
+      if (latestActionScope.current !== actionScope) return undefined;
+      const apiError = ApiErrorSchema.safeParse(payload);
+      if (
+        hosted &&
+        response.status === 409 &&
+        apiError.success &&
+        apiError.data.error.code === "conflict"
+      ) {
+        setReloadNotice({
+          scope: videoScope,
+          message:
+            "Published clip evidence changed. Reselect the range after the transcript reloads.",
+        });
+        setResolvedTranscript(undefined);
+        setSelection(undefined);
+        selectedScope.current = undefined;
+        setLoadRequest((current) =>
+          current ? { ...current, id: crypto.randomUUID() } : current,
+        );
+        return undefined;
+      }
       if (!response.ok) {
         const parsed = ApiErrorSchema.safeParse(payload);
         throw new Error(
@@ -835,12 +960,13 @@ function App() {
       );
       return clip;
     } catch (caught) {
+      if (latestActionScope.current !== actionScope) return undefined;
       setClipActionMessage(
         caught instanceof Error ? caught.message : "Unable to log clip.",
       );
       return undefined;
     } finally {
-      setClipActionBusy(false);
+      if (latestActionScope.current === actionScope) setClipActionBusy(false);
     }
   }
 
@@ -855,10 +981,16 @@ function App() {
       return;
     const clipId =
       loggedClipId ?? (await queueClipOnly().then((clip) => clip?.id));
-    if (!clipId) return;
+    if (!clipId || latestActionScope.current !== actionScope) return;
     const command = CreateClipExportRequestSchema.safeParse({
       idempotencyKey: `logged-export:${selectionCommandId}`,
-      sourceLanguageClass: "confirmed_english",
+      sourceLanguageClass: hosted
+        ? loggingTracks
+          ? languagesEquivalent(loggingTracks.original.track.language, "en")
+            ? "confirmed_english"
+            : "foreign"
+          : "unknown"
+        : "confirmed_english",
       preset: exportPreset,
       sourceRights,
     });
@@ -880,9 +1012,16 @@ function App() {
           },
           body: JSON.stringify(command.data),
         },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        {
+          authorization,
+          csrfToken,
+          onUnavailable: () => {
+            if (latestActionScope.current === actionScope) loseSession();
+          },
+        },
       );
       const payload = await response.json().catch(() => undefined);
+      if (latestActionScope.current !== actionScope) return;
       if (!response.ok) {
         const parsed = ApiErrorSchema.safeParse(payload);
         throw new Error(
@@ -897,13 +1036,14 @@ function App() {
         `Logged to ${projects.find((project) => project.id === projectId)?.name ?? "the selected project"} and queued an export with the ${exportRequest.preset.name} snapshot.`,
       );
     } catch (caught) {
+      if (latestActionScope.current !== actionScope) return;
       setClipActionMessage(
         caught instanceof Error
           ? caught.message
           : "Clip logged, but export could not be queued.",
       );
     } finally {
-      setClipActionBusy(false);
+      if (latestActionScope.current === actionScope) setClipActionBusy(false);
     }
   }
 
@@ -1251,9 +1391,18 @@ function App() {
         aria-label="Research workspace"
       >
         <article className="panel transcript-panel">
+          {reloadNotice?.scope === videoScope ? (
+            <p role="status">{reloadNotice.message}</p>
+          ) : null}
           <div className="panel-heading">
             <div>
-              <span>English transcript</span>
+              <span>
+                {hosted &&
+                transcript &&
+                !languagesEquivalent(transcript.track.language, "en")
+                  ? `${transcript.track.language} transcript`
+                  : "English transcript"}
+              </span>
               {transcript ? (
                 <span className="precision">
                   {hasDerivedCaptionEnds
@@ -1342,10 +1491,13 @@ function App() {
                     } else {
                       playerRef.current?.pause();
                     }
+                    selectedScope.current = transcriptScope;
+                    setReloadNotice(undefined);
                     setSelection(nextSelection);
                     setClipNotes("");
                     setClipTags("");
                     setSelectionCommandId(crypto.randomUUID());
+                    setClipActionBusy(false);
                     setClipActionMessage(undefined);
                     setLoggedClipId(undefined);
                     setLoggedExportRequestId(undefined);
@@ -1424,10 +1576,13 @@ function App() {
                   onClick={() => {
                     playerRef.current?.pause();
                     setPreviewingSelection(false);
+                    selectedScope.current = undefined;
+                    setSelectionCommandId(crypto.randomUUID());
                     setSelection(undefined);
                     setSelectionError(undefined);
                     setClipNotes("");
                     setClipTags("");
+                    setClipActionBusy(false);
                     setClipActionMessage(undefined);
                     setLoggedClipId(undefined);
                     setLoggedExportRequestId(undefined);

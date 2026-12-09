@@ -3430,7 +3430,6 @@ h1 {
   font-weight: 700;
 }
 
-.research-library-split,
 .research-article-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 34%);
@@ -3550,15 +3549,6 @@ h1 {
   float: right;
   color: #c9c5be;
   font-size: 0.9em;
-}
-
-@media (max-width: 1050px) {
-  .research-library-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .research-library-split > .research-detail {
-    grid-row: 1;
-  }
 }
 
 @media (max-width: 700px) {
@@ -3950,4 +3940,39 @@ h1 {
   background: #0f1116;
   color: #e7e4dd;
   font-family: Inter, system-ui, sans-serif;
+}
+
+/* The Library detail (r14, RS-DF-19c): docked beside the list (the design's
+   DETAIL_W), or filling the frame with the list hidden at 1024 px. Its markup
+   is the design's; it keeps the design runtime's content-box sizing. */
+.research-library-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 520px;
+  align-items: start;
+}
+.research-library-split > .research-library-list {
+  border-right: 1px solid #262b33;
+}
+.research-library-full > .research-library-list {
+  display: none;
+}
+.research-library-detail {
+  display: contents;
+}
+.research-library-detail > section,
+.research-library-detail > section :not(button, select, input) {
+  box-sizing: content-box;
+}
+/* The YouTube embed covers the design's player box while the range plays. */
+.library-detail-embed {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.library-detail-embed:not([data-player-state="ready"]) {
+  visibility: hidden;
+}
+.library-detail-embed .player-frame {
+  height: 100%;
+  aspect-ratio: auto;
 }

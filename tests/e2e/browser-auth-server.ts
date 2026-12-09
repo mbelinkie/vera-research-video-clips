@@ -25,6 +25,7 @@ import type {
   VerifiedTokens,
 } from "../../apps/cloud-api/src/browser-auth/provider.ts";
 import { request as httpRequest } from "node:http";
+import multilingualFixture from "../fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 
 const publicOrigin = "https://127.0.0.1:43177";
@@ -142,85 +143,138 @@ const app = createCloudApi({
   browserAuth: auth,
   localArtifacts: { store, issuer, objectRoot },
 });
-app.post<{ Params: { projectId: string } }>(
-  "/__fixture/projects/:projectId/transcript",
-  async (request) => {
-    const actor = await auth.authenticate(request);
-    const { projectId } = request.params;
-    const youtubeVideoId = "r48Fixture1";
-    const video = await catalog.addVideo(actor, projectId, {
-      youtubeVideoId,
-      canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
-      title: "Synthetic browser transcript",
-      durationMs: 600_000,
-      sourceLanguage: "en",
-    });
-    const grant = await catalog.createTranscriptUpload(actor, {
-      projectId,
-      catalogVideoId: video.id,
-      lineageId: randomUUID(),
-      version: 1,
-      artifactTypes: ["english-normalized"],
-    });
-    async function storeJson<T extends "english-normalized" | "manifest">(
-      type: T,
-      value: unknown,
-    ) {
-      const objectKey = grant.targets.find(
-        (entry) => entry.type === type,
-      )!.objectKey;
-      const bytes = Buffer.from(JSON.stringify(value));
-      const sha256 = createHash("sha256").update(bytes).digest("hex");
-      const stored = await store.put({
-        key: objectKey,
-        bytes,
-        contentType: "application/json",
-        sha256,
-      });
-      return {
-        type,
-        objectKey,
-        objectVersionId: stored.versionId,
-        byteSize: bytes.length,
-        sha256,
-      };
-    }
-    const transcript = normalizeTranscriptFixture({
-      ...wordFixture,
-      track: { ...wordFixture.track, videoId: youtubeVideoId },
-    });
-    const manifest: TranscriptManifest = {
-      schemaVersion: 1,
-      id: randomUUID(),
-      projectId,
-      catalogVideoId: video.id,
-      videoId: youtubeVideoId,
-      lineageId: grant.lineageId,
-      version: 1,
-      sourceLanguage: "en",
-      targetLanguage: "en",
-      timingPrecision: transcript.track.timingPrecision,
-      normalizationSchemaVersion: transcript.track.schemaVersion,
-      provider: "fixture",
-      jobId: grant.jobId,
-      createdBy: actor.userId,
-      createdAt: new Date().toISOString(),
-      artifacts: [await storeJson("english-normalized", transcript)],
-    };
-    const published = await catalog.finalizeTranscript(actor, {
-      uploadId: grant.uploadId,
-      idempotencyKey: manifest.id,
-      manifest: await storeJson("manifest", manifest),
+app.post<{
+  Params: { projectId: string };
+  Body?: {
+    mode?: "translated" | "preferred" | "missing-native";
+    version?: number;
+  };
+}>("/__fixture/projects/:projectId/transcript", async (request) => {
+  const actor = await auth.authenticate(request);
+  const { projectId } = request.params;
+  const mode = request.body?.mode;
+  const translated = mode !== undefined;
+  const version = request.body?.version ?? 1;
+  const youtubeVideoId =
+    mode === "missing-native"
+      ? "r48Missing1"
+      : translated
+        ? "r48Romania1"
+        : "r48Fixture1";
+  const sourceLanguage = translated ? "ro" : "en";
+  const original =
+    translated && mode !== "missing-native"
+      ? normalizeTranscriptFixture({
+          ...multilingualFixture.original,
+          track: {
+            ...multilingualFixture.original.track,
+            videoId: youtubeVideoId,
+            version,
+          },
+        })
+      : undefined;
+  const video = await catalog.addVideo(actor, projectId, {
+    youtubeVideoId,
+    canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+    title: "Synthetic browser transcript",
+    durationMs: 600_000,
+    sourceLanguage,
+  });
+  const grant = await catalog.createTranscriptUpload(actor, {
+    projectId,
+    catalogVideoId: video.id,
+    lineageId: randomUUID(),
+    version,
+    artifactTypes: original
+      ? ["original-normalized", "english-normalized"]
+      : ["english-normalized"],
+  });
+  async function storeJson<
+    T extends "original-normalized" | "english-normalized" | "manifest",
+  >(type: T, value: unknown) {
+    const objectKey = grant.targets.find(
+      (entry) => entry.type === type,
+    )!.objectKey;
+    const bytes = Buffer.from(JSON.stringify(value));
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const stored = await store.put({
+      key: objectKey,
+      bytes,
+      contentType: "application/json",
+      sha256,
     });
     return {
-      videoId: youtubeVideoId,
-      sourceId: video.id,
-      transcriptUrl: published.downloads.find(
-        (entry) => entry.type === "english-normalized",
-      )!.downloadUrl,
+      type,
+      objectKey,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.length,
+      sha256,
     };
-  },
-);
+  }
+  const fixture = translated ? multilingualFixture.english : wordFixture;
+  const transcript = normalizeTranscriptFixture({
+    ...fixture,
+    track: { ...fixture.track, videoId: youtubeVideoId, version },
+  });
+  const manifest: TranscriptManifest = {
+    schemaVersion: 1,
+    id: randomUUID(),
+    projectId,
+    catalogVideoId: video.id,
+    videoId: youtubeVideoId,
+    lineageId: grant.lineageId,
+    version,
+    sourceLanguage,
+    targetLanguage: "en",
+    timingPrecision: transcript.track.timingPrecision,
+    normalizationSchemaVersion: transcript.track.schemaVersion,
+    provider: "fixture",
+    jobId: grant.jobId,
+    createdBy: actor.userId,
+    createdAt: new Date().toISOString(),
+    artifacts: [
+      ...(original ? [await storeJson("original-normalized", original)] : []),
+      await storeJson("english-normalized", transcript),
+    ],
+  };
+  const published = await catalog.finalizeTranscript(actor, {
+    uploadId: grant.uploadId,
+    idempotencyKey: manifest.id,
+    manifest: await storeJson("manifest", manifest),
+  });
+  const preferred =
+    mode === "preferred" && original
+      ? await catalog.publishDerivedTranslation(actor, projectId, {
+          identity: {
+            projectId,
+            catalogVideoId: video.id,
+            baseTranscriptVersionId: manifest.id,
+            originalTrackId: original.track.id,
+            originalContentSha256: original.track.contentSha256,
+            targetLanguage: "es-MX",
+            provider: multilingualFixture.spanish.track.provider,
+            normalizationSchemaVersion: original.track.schemaVersion,
+          },
+          idempotencyKey: `fixture:preferred:${manifest.id}`,
+          transcript: normalizeTranscriptFixture({
+            ...multilingualFixture.spanish,
+            track: {
+              ...multilingualFixture.spanish.track,
+              videoId: youtubeVideoId,
+            },
+          }),
+        })
+      : undefined;
+  return {
+    videoId: youtubeVideoId,
+    sourceId: video.id,
+    transcriptVersionId: manifest.id,
+    preferredTranslationVersionId: preferred?.manifest.id,
+    transcriptUrl: published.downloads.find(
+      (entry) => entry.type === "english-normalized",
+    )!.downloadUrl,
+  };
+});
 await app.register(fastifyStatic, { root: resolve("dist/web"), prefix: "/" });
 const upstreamAddress = await app.listen({ host: "127.0.0.1", port: 0 });
 const upstreamPort = Number(new URL(upstreamAddress).port);

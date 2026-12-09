@@ -1,4 +1,8 @@
 import { expect, test, type BrowserContext } from "@playwright/test";
+import {
+  CreateHostedClipCandidateRequestSchema,
+  type CreateHostedClipCandidateRequest,
+} from "@research-video/contracts";
 
 type FakeCode = "alice" | "bob" | "carol";
 
@@ -161,7 +165,9 @@ async function openPublishedTranscript(
 async function selectTranscriptRange(page: import("@playwright/test").Page) {
   await page.evaluate(() => {
     const words = Array.from(
-      document.querySelectorAll<HTMLElement>("[data-transcript-token-id]"),
+      document.querySelectorAll<HTMLElement>(
+        "[data-transcript-token-id], .transcript-text > span[data-transcript-segment-id]:not([data-transcript-token-id])",
+      ),
     );
     const anchor = words[0];
     const focus = words.at(-1);
@@ -221,19 +227,23 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       ),
     );
     const transcriptPath = `/cloud-api/api/projects/${projectId}/transcripts/english/${videoId}`;
+    const evidencePath = `/cloud-api/api/projects/${projectId}/transcripts/clip-evidence/${videoId}`;
     const csvPath = `/cloud-api/api/projects/${projectId}/clips.csv`;
-    let editorClipPayload: Record<string, unknown> | undefined;
+    let editorClipPayload: CreateHostedClipCandidateRequest | undefined;
     editor.on("request", (request) => {
       const requestUrl = new URL(request.url());
       if (
         request.method() === "POST" &&
-        requestUrl.pathname === `/cloud-api/api/projects/${projectId}/clips`
+        requestUrl.pathname ===
+          `/cloud-api/api/projects/${projectId}/clips/hosted`
       )
-        editorClipPayload = request.postDataJSON() as Record<string, unknown>;
+        editorClipPayload = CreateHostedClipCandidateRequestSchema.parse(
+          request.postDataJSON(),
+        );
     });
 
     // A signed-in nonmember cannot infer project membership or clips.
-    for (const path of [transcriptPath, transcriptUrl, csvPath]) {
+    for (const path of [transcriptPath, evidencePath, transcriptUrl, csvPath]) {
       expect((await api(viewerContext, path)).status()).toBe(403);
     }
     expect(
@@ -344,7 +354,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await expect(
       editor.getByText(/Logged to Members acceptance/),
     ).toBeVisible();
-    expect(editorClipPayload).toMatchObject({
+    expect(editorClipPayload?.clip).toMatchObject({
       video: { youtubeVideoId: videoId },
       selection: expect.any(Object),
       languageEvidence: {
@@ -353,7 +363,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
         english: { role: "english", text: expect.any(String) },
       },
     });
-    expect(editorClipPayload).not.toHaveProperty("englishText");
+    expect(editorClipPayload?.clip).not.toHaveProperty("englishText");
     await owner.reload();
     await expect(owner.getByLabel("Target project")).toHaveValue(projectId);
     await expect(
@@ -366,7 +376,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     expect(ownerClips[0]?.id).toMatch(/^[0-9a-f-]{36}$/i);
     expect(ownerClips[0]?.englishText).toBe(
       (
-        editorClipPayload?.languageEvidence as {
+        editorClipPayload?.clip.languageEvidence as {
           english: { text: string };
         }
       ).english.text,
@@ -380,6 +390,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await viewer.getByRole("button", { name: "Refresh projects" }).click();
     await expect(viewer.getByLabel("Target project")).toHaveValue(projectId);
     await openPublishedTranscript(viewer, videoId);
+    expect((await api(viewerContext, evidencePath)).status()).toBe(200);
     const viewerDownload = await api(viewerContext, transcriptUrl);
     expect(viewerDownload.status()).toBe(200);
     expect(viewerDownload.headers()["cache-control"]).toBe("no-store");
@@ -398,11 +409,14 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     });
     const viewerWrite = await api(
       viewerContext,
-      `/cloud-api/api/projects/${projectId}/clips`,
+      `/cloud-api/api/projects/${projectId}/clips/hosted`,
       "POST",
       {
         ...editorClipPayload,
-        idempotencyKey: `viewer-denied-${Date.now()}`,
+        clip: {
+          ...editorClipPayload?.clip,
+          idempotencyKey: `viewer-denied-${Date.now()}`,
+        },
       },
     );
     expect(viewerWrite.status()).toBe(403);
@@ -448,7 +462,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await expect(
       owner.getByText("Removed carol from the project."),
     ).toBeVisible();
-    for (const path of [transcriptPath, transcriptUrl, csvPath]) {
+    for (const path of [transcriptPath, evidencePath, transcriptUrl, csvPath]) {
       expect((await api(viewerContext, path)).status()).toBe(403);
     }
     expect(
@@ -499,6 +513,189 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await ownerContext.close();
     await editorContext.close();
     await viewerContext.close();
+  }
+});
+
+test("hosted translated publication logging uses native, English and preferred evidence and reloads stale selections", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Multilingual acceptance",
+      }),
+    );
+    const projectId = project.id;
+    const root = `/cloud-api/api/projects/${projectId}`;
+    const setPreference = async (preferredLanguage: string) => {
+      expect(
+        (
+          await api(context, "/cloud-api/api/session/profile", "PATCH", {
+            preferredLanguage,
+          })
+        ).ok(),
+      ).toBeTruthy();
+    };
+    const publish = (
+      mode: "translated" | "preferred" | "missing-native",
+      version = 1,
+    ) =>
+      api(context, `/__fixture/projects/${projectId}/transcript`, "POST", {
+        mode,
+        version,
+      }).then(
+        json<{
+          videoId: string;
+          transcriptVersionId: string;
+          preferredTranslationVersionId?: string;
+        }>,
+      );
+    const clips = () => api(context, `${root}/clips`).then(json<unknown[]>);
+    const posts: CreateHostedClipCandidateRequest[] = [];
+    const exports: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "POST") return;
+      const path = new URL(request.url()).pathname;
+      if (path === `${root}/clips/hosted`)
+        posts.push(
+          CreateHostedClipCandidateRequestSchema.parse(request.postDataJSON()),
+        );
+      if (path.startsWith(`${root}/clips/`) && path.endsWith("/exports"))
+        exports.push(path);
+    });
+    await page.getByRole("button", { name: "Refresh projects" }).click();
+    await page.getByLabel("Target project").selectOption(projectId);
+    await setPreference("en");
+    const first = await publish("translated");
+    await openPublishedTranscript(page, first.videoId);
+    await expect(
+      page.getByText("This is a Romanian example.", { exact: true }),
+    ).toBeVisible();
+    await selectTranscriptRange(page);
+    await page.getByRole("button", { name: "Queue / log only" }).click();
+    await expect(
+      page.getByText(/Logged to Multilingual acceptance/),
+    ).toBeVisible();
+    expect(posts[0]).toMatchObject({
+      transcriptVersionId: first.transcriptVersionId,
+      clip: {
+        video: { sourceLanguage: "ro" },
+        languageEvidence: {
+          schemaVersion: 2,
+          native: {
+            language: "ro",
+            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
+          },
+          english: {
+            language: "en",
+            text: "This is a Romanian example. The selection stays linked by time.",
+          },
+        },
+      },
+    });
+    expect(posts[0]?.clip.languageEvidence).not.toHaveProperty("preferred");
+    expect(await clips()).toHaveLength(1);
+
+    // Distinct preferred language is not yet published; English remains readable.
+    await setPreference("es-MX");
+    await openPublishedTranscript(page, first.videoId);
+    await selectTranscriptRange(page);
+    await page.getByRole("button", { name: "Queue / log only" }).click();
+    await expect(
+      page.getByLabel("Clip selection").getByText(/Use the desktop app/),
+    ).toBeVisible();
+    expect(posts).toHaveLength(1);
+
+    const second = await publish("preferred", 2);
+    await openPublishedTranscript(page, second.videoId);
+    await expect(
+      page.getByText("Este es un ejemplo rumano.", { exact: true }),
+    ).toBeVisible();
+    await selectTranscriptRange(page);
+    await page.getByRole("button", { name: "Queue / log only" }).click();
+    await expect(
+      page.getByText(/Logged to Multilingual acceptance/),
+    ).toBeVisible();
+    expect(posts[1]).toMatchObject({
+      transcriptVersionId: second.transcriptVersionId,
+      preferredTranslationVersionId: second.preferredTranslationVersionId,
+      clip: {
+        languageEvidence: {
+          native: {
+            language: "ro",
+            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
+          },
+          english: {
+            language: "en",
+            text: "This is a Romanian example. The selection stays linked by time.",
+          },
+          preferred: {
+            language: "es",
+            text: "Este es un ejemplo rumano. La selección permanece vinculada por tiempo.",
+          },
+        },
+      },
+    });
+    expect(await clips()).toHaveLength(2);
+
+    await setPreference("ro-RO");
+    await openPublishedTranscript(page, second.videoId);
+    await expect(
+      page.getByText("Acesta este un exemplu românesc.", { exact: true }),
+    ).toBeVisible();
+    await selectTranscriptRange(page);
+    const third = await publish("translated", 3);
+    const staleResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/clips/hosted") &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Queue / log only" }).click();
+    expect((await staleResponse).status()).toBe(409);
+    await expect(
+      page.getByText(/Published clip evidence changed/),
+    ).toBeVisible();
+    await expect(page.getByLabel("Clip selection")).toHaveCount(0);
+    expect(await clips()).toHaveLength(2);
+    await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
+    await selectTranscriptRange(page);
+    await page.getByRole("button", { name: "Queue / log only" }).click();
+    await expect(
+      page.getByText(/Logged to Multilingual acceptance/),
+    ).toBeVisible();
+    expect(posts[3]).toMatchObject({
+      transcriptVersionId: third.transcriptVersionId,
+      clip: {
+        selection: { transcriptVersion: 3 },
+        languageEvidence: {
+          native: { language: "ro" },
+          english: { language: "en" },
+        },
+      },
+    });
+    expect(posts[3]?.clip.languageEvidence).not.toHaveProperty("preferred");
+    expect(await clips()).toHaveLength(3);
+
+    await setPreference("en");
+    const missing = await publish("missing-native");
+    await openPublishedTranscript(page, missing.videoId);
+    await selectTranscriptRange(page);
+    await page.getByRole("button", { name: "Queue / log only" }).click();
+    await expect(
+      page.getByLabel("Clip selection").getByText(/Use the desktop app/),
+    ).toBeVisible();
+    expect(posts).toHaveLength(4);
+    expect(exports).toEqual([]);
+    await page.reload();
+    expect(await clips()).toHaveLength(3);
+  } finally {
+    await api(context, "/cloud-api/api/session/profile", "PATCH", {
+      preferredLanguage: "en",
+    }).catch(() => undefined);
+    await context.close();
   }
 });
 

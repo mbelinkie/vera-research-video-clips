@@ -698,12 +698,13 @@ export const APP_STATE_OPENERS = {
       .locator('[data-f="srctitle"][title^="Cooling cities"]')
       .waitFor(APP_WAIT);
   },
-  // The Sources toolbar's Add menu, open.
+  // The Sources toolbar's Add a source dialog, open on Link.
   add: async (page, app) => {
     await openSources(page, app);
     await page.getByRole("button", { name: "+ Add source" }).click();
     await page
-      .getByRole("button", { name: "Web page URL", exact: true })
+      .getByRole("dialog", { name: "Add a source" })
+      .locator('[data-f="addurl"]')
       .waitFor(APP_WAIT);
   },
 };
