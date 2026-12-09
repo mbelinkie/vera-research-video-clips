@@ -1555,6 +1555,15 @@ for (const viewport of [
       releaseSecond = resolve;
     });
     const rosterRequests: string[] = [];
+    // Dev StrictMode mounts effects twice, so the first roster read is aborted
+    // and re-issued. Only a request that finishes is a real roster fetch.
+    const rosterFetches: string[] = [];
+    page.on("requestfinished", (request) => {
+      const match = /\/api\/projects\/([^/]+)\/members$/.exec(
+        new URL(request.url()).pathname,
+      );
+      if (match) rosterFetches.push(match[1]);
+    });
     try {
       const { sources } = await research(page, {
         attribution: {
@@ -1614,9 +1623,7 @@ for (const viewport of [
       ).toBeVisible();
       await expect(catalog).not.toContainText(formerMemberId);
       await expect
-        .poll(
-          () => rosterRequests.filter((scope) => scope === projectId).length,
-        )
+        .poll(() => rosterFetches.filter((scope) => scope === projectId).length)
         .toBe(1);
       // Hide/restore and a fresh arrival preserve the creator, not the viewer.
       await catalog
