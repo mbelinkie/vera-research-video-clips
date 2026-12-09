@@ -1,4 +1,6 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
+import type { CloudDatabase } from "@research-video/db-cloud";
 import {
   AccountPaidServicesSchema,
   ApiErrorSchema,
@@ -197,7 +199,10 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
         options: `-c search_path=${schema},public`,
       };
       const first = createPostgresCloudDatabase(config);
-      const second = createPostgresCloudDatabase(config);
+      const second = createPostgresCloudDatabase({
+        ...config,
+        application_name: schema,
+      });
       try {
         await runCloudMigrations(first);
         const owner = { userId: randomUUID(), externalSubject: "policy:owner" };
@@ -277,6 +282,149 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
           { service: "translation", version: 1 },
           { service: "narration", version: 1 },
         ]);
+
+        // Use a real catalog save and start, not a provider request. Hold the
+        // save immediately before commit, then observe the second connection
+        // waiting on the transaction lock before releasing the save.
+        const { LanguageServiceControlPlane } =
+          await import("./language-services.ts");
+        const control = new LanguageServiceControlPlane(second);
+        await control.synchronizeDeployedProviders([
+          {
+            id: "fixture-policy-translate",
+            service: "translation",
+            displayName: "Fixture translation",
+            adapterContractVersion: 1,
+            configurationRevision: "fixture-v1",
+            capabilityRevision: "fixture-v1",
+            supportedLanguages: [
+              {
+                language: "en",
+                roles: ["source", "target"],
+                supportsAutoDetection: false,
+              },
+            ],
+            inputModes: ["text_segments"],
+            disclosure: {
+              version: 1,
+              title: "Fixture",
+              summary: "Synthetic text only.",
+              dataCategories: ["transcript_text"],
+              publishedAt: "2026-08-26T12:00:00.000Z",
+            },
+            pricing: {
+              currency: "USD",
+              unit: "characters",
+              amountMicros: 1,
+              quantity: 1,
+              effectiveAt: "2026-08-26T12:00:00.000Z",
+            },
+            state: "enabled",
+          },
+        ]);
+        await first.query(
+          "UPDATE language_service_providers SET state='enabled' WHERE id='fixture-policy-translate'",
+        );
+        const accessId = randomUUID();
+        const grantId = randomUUID();
+        await first.query(
+          `INSERT INTO cloud_provider_access_requests
+             (id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
+           VALUES ($1,'fixture-policy-translate','translation',$2,1,now(),'approved',$2,now())`,
+          [accessId, owner.userId],
+        );
+        await first.query(
+          `INSERT INTO cloud_provider_launch_grants
+             (id,provider_id,service,access_request_id,account_id,grant_reference_sha256,issued_at,expires_at)
+           VALUES ($1,'fixture-policy-translate','translation',$2,$3,$4,now(),now()+interval '1 hour')`,
+          [grantId, accessId, owner.userId, "a".repeat(64)],
+        );
+        const operationId = randomUUID();
+        const operation = {
+          operationId,
+          projectId: project.id,
+          providerId: "fixture-policy-translate",
+          grantId,
+          service: "translation" as const,
+          attempt: 1,
+          policySnapshot: {
+            schemaVersion: 1,
+            execution: "cloud",
+            providerId: "fixture-policy-translate",
+            fallback: "local",
+          },
+          inputMode: "text_segments" as const,
+        };
+        await control.checkProviderOperation(operation);
+        let markWritten!: () => void;
+        let releaseWrite!: () => void;
+        const written = new Promise<void>((resolve) => {
+          markWritten = resolve;
+        });
+        const released = new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+        const paused: CloudDatabase = {
+          query: first.query.bind(first),
+          execute: first.execute.bind(first),
+          close: first.close.bind(first),
+          transaction: (action, options) =>
+            first.transaction(async () => {
+              const result = await action();
+              markWritten();
+              await released;
+              return result;
+            }, options),
+        };
+        const writing = new SharedProjectCatalog(
+          paused,
+          new MemoryTranscriptObjectStore(),
+        ).updateProjectPaidService(owner, project.id, "translation", {
+          policy: "off",
+          expectedVersion: 1,
+        });
+        let starting: Promise<unknown> | undefined;
+        try {
+          await Promise.race([
+            written,
+            writing.then(() => {
+              throw new Error("Policy save committed before barrier");
+            }),
+          ]);
+          starting = control.beginProviderOperation(operation).then(
+            () => ({ state: "started" }),
+            (error: unknown) => error,
+          );
+          let waiting = false;
+          for (let i = 0; i < 100; i++) {
+            const result = await adminPool.query(
+              "SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'",
+              [schema],
+            );
+            if (result.rowCount) {
+              waiting = true;
+              break;
+            }
+            await sleep(25);
+          }
+          expect(waiting).toBe(true);
+        } finally {
+          releaseWrite();
+          await writing;
+          if (starting) await starting;
+        }
+        expect(await starting).toMatchObject({
+          code: "paid_service_not_allowed",
+          decision: "off",
+        });
+        expect(
+          (
+            await first.query(
+              "SELECT id FROM cloud_provider_operations WHERE id=$1",
+              [operationId],
+            )
+          ).rows,
+        ).toEqual([]);
       } finally {
         await Promise.all([first.close(), second.close()]);
         await adminPool.query(`DROP SCHEMA ${schema} CASCADE`);

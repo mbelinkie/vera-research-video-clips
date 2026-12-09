@@ -176,7 +176,7 @@ export class LanguageServiceControlPlane {
   async listEnabledProviders(): Promise<CloudProviderDescriptor[]> {
     const result = await this.#database.query<Row>(
       `SELECT * FROM language_service_providers
-       WHERE state = 'enabled' ORDER BY service, recommended DESC, display_name`,
+       WHERE state = 'enabled' ORDER BY service, recommended DESC, display_name, id`,
     );
     return result.rows.map(mapProviderDescriptor);
   }
