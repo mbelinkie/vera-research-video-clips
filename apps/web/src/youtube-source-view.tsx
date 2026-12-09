@@ -10,9 +10,21 @@ import {
   ApiErrorSchema,
   YouTubeSourceDetailsSchema,
   type YouTubeSourceDetails,
+  type TranscriptSelection,
+  type NormalizedTranscript,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 
+import {
+  captureFrameValues,
+  completeCaptureRange,
+  formatCaptureTime,
+  parseCaptureTime,
+  type CaptureMarks,
+  type CaptureBound,
+} from "./lifted/capture-frame-values.ts";
+import { LiftedCaptureFrameTools } from "./lifted/capture-frame-tools.generated.tsx";
+import { useCompact } from "./video-source-head.tsx";
 import type { RailClip } from "./lifted/video-rail-list-values.ts";
 import { researchRequest } from "./research-library-data.ts";
 import { VideoTransport } from "./video-transport.tsx";
@@ -51,10 +63,18 @@ type YouTubeSourceViewProps = Readonly<{
    * Research's transcript column (RS-DF-13d), left of the rail. It plays from
    * a time through the rail's transport. The records go below the body.
    */
+  captureTranscript?: NormalizedTranscript | undefined;
+  captureScope?: string | undefined;
   transcript?(playback: {
     ph: number;
     playing: boolean;
     seek(ms: number): void;
+    capture: {
+      marks: CaptureMarks;
+      durationMs: number | undefined;
+      select(selection: TranscriptSelection): void;
+      clear(): void;
+    };
   }): ReactNode;
 }>;
 
@@ -104,7 +124,64 @@ function errorMessage(response: Response, payload: unknown) {
     : "Unable to load this YouTube source.";
 }
 
-export function YouTubeSourceView({
+export type CaptureDraft = {
+  marks: CaptureMarks;
+  inText: string;
+  outText: string;
+  selection?: TranscriptSelection | undefined;
+};
+
+export const emptyCaptureDraft: CaptureDraft = {
+  marks: {},
+  inText: "",
+  outText: "",
+};
+
+export function draftFromSelection(
+  selection: TranscriptSelection,
+): CaptureDraft {
+  return {
+    marks: {
+      inMs: selection.transcriptStartMs,
+      outMs: selection.transcriptEndMs,
+    },
+    inText: formatCaptureTime(selection.transcriptStartMs),
+    outText: formatCaptureTime(selection.transcriptEndMs),
+    selection,
+  };
+}
+
+/** Changing a source mark creates a manual range, not rewritten transcript evidence. */
+export function draftWithMark(
+  draft: CaptureDraft,
+  bound: CaptureBound,
+  ms: number,
+): CaptureDraft {
+  const key = bound === "in" ? "inMs" : "outMs";
+  return {
+    ...draft,
+    marks: { ...draft.marks, [key]: ms },
+    [bound === "in" ? "inText" : "outText"]: formatCaptureTime(ms),
+    selection: draft.marks[key] === ms ? draft.selection : undefined,
+  };
+}
+
+export function YouTubeSourceView(props: YouTubeSourceViewProps) {
+  return (
+    <ScopedYouTubeSourceView
+      key={JSON.stringify([
+        props.receipt.projectId,
+        props.receipt.sourceId,
+        props.authorization,
+        props.csrfToken,
+        props.captureScope,
+      ])}
+      {...props}
+    />
+  );
+}
+
+function ScopedYouTubeSourceView({
   receipt,
   authorization,
   csrfToken,
@@ -117,6 +194,7 @@ export function YouTubeSourceView({
   rail,
   toolbar,
   transcript,
+  captureTranscript,
 }: YouTubeSourceViewProps) {
   const [details, setDetails] = useState<YouTubeSourceDetails>();
   const [videoId, setVideoId] = useState<string>();
@@ -133,6 +211,171 @@ export function YouTubeSourceView({
     (ph: number, playing: boolean) => setPlayhead({ ph, playing }),
     [],
   );
+
+  const compact = useCompact();
+  const sourceViewRef = useRef<HTMLElement>(null);
+  const [draft, setDraft] = useState<CaptureDraft>(emptyCaptureDraft);
+  const [actualDuration, setActualDuration] = useState<number | undefined>(
+    durationMs,
+  );
+  const [previewing, setPreviewing] = useState(false);
+  const [captureNotice, setCaptureNotice] = useState("");
+  const previewRef = useRef<
+    ((range?: { startMs: number; endMs: number }) => boolean) | undefined
+  >(undefined);
+  const publication = captureTranscript
+    ? JSON.stringify([
+        captureTranscript.track.id,
+        captureTranscript.track.version,
+        captureTranscript.track.contentSha256,
+      ])
+    : "";
+  const previousPublication = useRef(publication);
+  useEffect(() => {
+    if (previousPublication.current === publication) return;
+    previousPublication.current = publication;
+    previewRef.current?.();
+    setDraft(emptyCaptureDraft);
+    setCaptureNotice("");
+  }, [publication]);
+  const clearCapture = () => {
+    previewRef.current?.();
+    setDraft(emptyCaptureDraft);
+    setCaptureNotice("");
+    sourceViewRef.current
+      ?.querySelector<HTMLElement>('.video-transcript [data-text="1"]')
+      ?.focus();
+  };
+  const setMark = (bound: CaptureBound, ms: number) => {
+    if (
+      !Number.isSafeInteger(ms) ||
+      ms < 0 ||
+      actualDuration === undefined ||
+      ms > actualDuration
+    ) {
+      setCaptureNotice("Choose a time within the known video duration.");
+      return;
+    }
+    previewRef.current?.();
+    setCaptureNotice(
+      draft.selection && draft.marks[bound === "in" ? "inMs" : "outMs"] !== ms
+        ? "Manual player range — transcript evidence must be attached again."
+        : "",
+    );
+    setDraft((current) => draftWithMark(current, bound, ms));
+  };
+  const selectCapture = (selection: TranscriptSelection) => {
+    if (
+      !captureTranscript ||
+      selection.trackId !== captureTranscript.track.id ||
+      selection.transcriptVersion !== captureTranscript.track.version
+    )
+      return;
+    previewRef.current?.();
+    setCaptureNotice("");
+    setDraft(draftFromSelection(selection));
+  };
+  const { marks, inText, outText } = draft;
+  const range = completeCaptureRange(marks, actualDuration);
+  const fieldError =
+    (["in", "out"] as const)
+      .map((bound) => {
+        const text = bound === "in" ? inText : outText;
+        const mark = bound === "in" ? marks.inMs : marks.outMs;
+        if (mark === undefined && !text) return "";
+        const parsed = parseCaptureTime(text);
+        const label = bound === "in" ? "In" : "Out";
+        if (
+          parsed === undefined ||
+          actualDuration === undefined ||
+          parsed > actualDuration
+        )
+          return label + " needs a time within the known video duration.";
+        return parsed !== mark ? label + " time has not been committed." : "";
+      })
+      .find(Boolean) ||
+    (marks.inMs !== undefined && marks.outMs !== undefined && !range
+      ? "Out must be after In, within the video."
+      : "");
+  const captureActions = {
+    marks,
+    durationMs: actualDuration,
+    select: selectCapture,
+    clear: clearCapture,
+  };
+  const captureTools = transcript ? (
+    <>
+      <LiftedCaptureFrameTools
+        {...captureFrameValues(
+          {
+            marks,
+            durationMs: actualDuration,
+            compact,
+            inText,
+            outText,
+            excerpt: draft.selection?.text ?? "",
+            fieldError,
+            needsDescription: false,
+            description: "",
+            canLog: false,
+            saving: false,
+            previewing,
+          },
+          {
+            clear: clearCapture,
+            change: (bound, value) => {
+              previewRef.current?.();
+              setCaptureNotice("");
+              setDraft((current) => ({
+                ...current,
+                [bound === "in" ? "inText" : "outText"]: value,
+              }));
+            },
+            commit: (bound) => {
+              const ms = parseCaptureTime(bound === "in" ? inText : outText);
+              if (ms !== undefined) setMark(bound, ms);
+            },
+            nudge: (bound, direction) => {
+              const ms = bound === "in" ? marks.inMs : marks.outMs;
+              if (ms === undefined || actualDuration === undefined) return;
+              const edges =
+                captureTranscript?.segments.flatMap((seg) => [
+                  seg.startMs,
+                  seg.endMs,
+                ]) ?? [];
+              const tokenEdges =
+                captureTranscript?.tokens.flatMap((token) =>
+                  [token.startMs, token.endMs].filter(
+                    (edge): edge is number => edge !== undefined,
+                  ),
+                ) ?? [];
+              const nearby = [...edges, ...tokenEdges].filter((edge) =>
+                direction > 0
+                  ? edge > ms + 50 && edge <= ms + 1000
+                  : edge < ms - 50 && edge >= ms - 1000,
+              );
+              const next = nearby.length
+                ? direction > 0
+                  ? Math.min(...nearby)
+                  : Math.max(...nearby)
+                : ms + direction * 1000;
+              setMark(bound, Math.max(0, Math.min(actualDuration, next)));
+            },
+            describe: () => undefined,
+            preview: () => {
+              if (previewing) previewRef.current?.();
+              else if (range && !previewRef.current?.(range))
+                setCaptureNotice("The YouTube player is unavailable.");
+            },
+            log: () => undefined,
+            copy: () =>
+              setCaptureNotice("Copy with citation is not available yet."),
+          },
+        )}
+      />
+      {captureNotice && <p role="status">{captureNotice}</p>}
+    </>
+  ) : undefined;
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
 
@@ -234,6 +477,7 @@ export function YouTubeSourceView({
 
   return (
     <section
+      ref={sourceViewRef}
       className={onDetails ? "video-source-view" : "loader"}
       aria-label="YouTube source view"
       data-testid="youtube-source-view"
@@ -267,6 +511,7 @@ export function YouTubeSourceView({
           {transcript ? (
             transcript({
               ...playhead,
+              capture: captureActions,
               seek: (ms) => {
                 // Plays from the word. If the player is not ready yet, the
                 // seek waits for it, as a moment cue does.
@@ -328,6 +573,18 @@ export function YouTubeSourceView({
               onCue={seekMoment}
               onPlayhead={onPlayhead}
               seekRef={seekRef}
+              tools={captureTools}
+              capture={
+                transcript
+                  ? {
+                      marks,
+                      mark: setMark,
+                      duration: setActualDuration,
+                      previewing: setPreviewing,
+                      previewRef,
+                    }
+                  : undefined
+              }
             />
           ) : (
             <div className="video-panel">

@@ -18,6 +18,10 @@ import {
 
 import type { YouTubeSourceDetails } from "@research-video/contracts";
 
+import type {
+  CaptureBound,
+  CaptureMarks,
+} from "./lifted/capture-frame-values.ts";
 import { LiftedVideoRailList } from "./lifted/video-rail-list.generated.tsx";
 import {
   momentTime,
@@ -42,7 +46,7 @@ import {
  * Controls the design shows that need a later slice: In, Out and Start clip
  * here set marks, which arrive with Capture Frame (RS#257).
  */
-const NOT_WIRED = '[data-f="markin"], [data-f="markout"], [data-f="startclip"]';
+const NOT_WIRED = '[data-f="startclip"]';
 
 type Box = { left: number; top: number; width: number; height: number };
 
@@ -63,6 +67,7 @@ export function VideoTransport({
   tools,
   onPlayhead,
   seekRef,
+  capture,
 }: {
   videoId: string;
   /** The source's recorded length, until the player reports its own. */
@@ -84,6 +89,17 @@ export function VideoTransport({
   onPlayhead?(ph: number, playing: boolean): void;
   /** Set to the transport's seek, in milliseconds (the transcript, 13d). */
   seekRef?: RefObject<((ms: number) => boolean) | undefined>;
+  capture?:
+    | {
+        marks: CaptureMarks;
+        mark(bound: CaptureBound, ms: number): void;
+        duration(ms: number | undefined): void;
+        previewing(active: boolean): void;
+        previewRef: RefObject<
+          ((range?: { startMs: number; endMs: number }) => boolean) | undefined
+        >;
+      }
+    | undefined;
 }) {
   const compact = useCompact();
   const rail = useRef<HTMLElement>(null);
@@ -171,6 +187,40 @@ export function VideoTransport({
     };
   }, [seekMs, seekRef]);
 
+  const onCaptureDuration = capture?.duration;
+  const onCapturePreview = capture?.previewing;
+  const previewRef = capture?.previewRef;
+  useEffect(
+    () => onCaptureDuration?.(total > 0 ? Math.round(total * 1000) : undefined),
+    [onCaptureDuration, total],
+  );
+  useEffect(
+    () => onCapturePreview?.(range?.id === "capture-draft"),
+    [onCapturePreview, range],
+  );
+  useEffect(() => {
+    if (!previewRef) return;
+    previewRef.current = (bounds) => {
+      if (!bounds) {
+        if (rangeRef.current?.id === "capture-draft") {
+          setRange(undefined);
+          playerRef.current?.pause();
+        }
+        return true;
+      }
+      setRange(undefined);
+      const player = playerRef.current;
+      if (!player?.seekTo(bounds.startMs) || !player.play()) {
+        say("The YouTube player is unavailable.");
+        return false;
+      }
+      setRange({ id: "capture-draft", endMs: bounds.endMs, tag: "Preview" });
+      return true;
+    };
+    return () => {
+      previewRef.current = undefined;
+    };
+  }, [previewRef, playerRef, setRange]);
   const pause = () => {
     setRange(undefined);
     playerRef.current?.pause();
@@ -180,10 +230,19 @@ export function VideoTransport({
       total,
       compact,
       moments: moments.length,
+      marks: capture?.marks,
       ...(range ? { playTag: range.tag } : {}),
     },
     state,
     {
+      ...(capture
+        ? {
+            mark: (bound: CaptureBound) => {
+              pause();
+              capture.mark(bound, Math.round(state.ph * 1000));
+            },
+          }
+        : {}),
       togglePlay: () => {
         if (state.playing) pause();
         else playerRef.current?.play();
@@ -261,7 +320,11 @@ export function VideoTransport({
   // "Not available yet" shows only while a control that is not wired yet is
   // hovered or focused.
   const pointTo = (event: SyntheticEvent) => {
-    const control = (event.target as Element).closest?.(NOT_WIRED);
+    const control = (event.target as Element).closest?.(
+      capture
+        ? NOT_WIRED
+        : NOT_WIRED + ', [data-f="markin"], [data-f="markout"]',
+    );
     const frame = rail.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const at = control.getBoundingClientRect();

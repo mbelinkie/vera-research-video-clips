@@ -11,13 +11,25 @@
  * seeks to the start of that line and no single word is shown as playing.
  */
 import type { NormalizedTranscript } from "@research-video/contracts";
+import {
+  deriveTranscriptSelection,
+  type TranscriptSelectionBoundary,
+} from "@research-video/transcript";
+import type { CaptureMarks } from "./capture-frame-values.ts";
 
 import type { LiftedVideoTranscriptProps } from "./video-transcript.generated.tsx";
 import { liftedCode } from "./video-transcript-code.generated.ts";
 import type { RailClip } from "./video-rail-list-values.ts";
 
 /** A transcript word, in the design's shape (`VW`): seconds, normalized text. */
-export type Word = { t: string; n: string; s: number; e: number; gap?: true };
+export type Word = {
+  t: string;
+  n: string;
+  s: number;
+  e: number;
+  gap?: true;
+  boundary?: TranscriptSelectionBoundary;
+};
 /** A caption line (the design's sentence, `VSENT`). */
 export type Sentence = {
   first: number;
@@ -40,7 +52,7 @@ export type TranscriptText = {
 /** What the column shows: loading, the text, none published, or a failure. */
 export type TranscriptLoad =
   | { state: "loading" }
-  | { state: "ready"; text: TranscriptText }
+  | { state: "ready"; text: TranscriptText; transcript: NormalizedTranscript }
   | { state: "unavailable" }
   | { state: "error"; message: string };
 
@@ -73,13 +85,13 @@ const code = (
   isKw: boolean[],
   lgOf: (Logged | null)[],
   VSENT: Sentence[],
+  highlight: [number, number] | null = null,
 ) =>
-  // The design's selection highlight (`hl`) belongs to capture (RS#257).
   liftedCode(
     s,
     W,
     WC,
-    null,
+    highlight,
     fl,
     playW,
     mIdx,
@@ -178,10 +190,13 @@ export function transcriptText(
       .sort((a, b) => a.ordinal - b.ordinal);
     const first = W.length;
     if (
-      wordTimed &&
+      transcript.track.timingPrecision === "word" &&
       timed.length &&
       timed.every(
-        (token) => token.startMs !== undefined && token.endMs !== undefined,
+        (token) =>
+          token.startMs !== undefined &&
+          token.endMs !== undefined &&
+          token.alignmentStatus !== "unaligned",
       )
     )
       for (const token of timed)
@@ -191,12 +206,19 @@ export function transcriptText(
             n: norm(t),
             s: token.startMs! / 1_000,
             e: token.endMs! / 1_000,
+            boundary: { segmentId: segment.id, tokenId: token.id },
           });
     else {
       // Caption timing: every word carries its line's time.
       wordTimed = false;
       for (const t of design.toks(segment.text))
-        W.push({ t, n: norm(t), s: s0, e: e0 });
+        W.push({
+          t,
+          n: norm(t),
+          s: s0,
+          e: e0,
+          boundary: { segmentId: segment.id },
+        });
     }
     if (W.length === first) return;
     const next = segments[index + 1];
@@ -319,6 +341,7 @@ export function videoTranscriptValues(
     /** The playhead, in seconds, and whether the player is playing. */
     ph: number;
     playing: boolean;
+    marks?: CaptureMarks | undefined;
   },
   s: TranscriptState,
   actions: Handlers & {
@@ -363,6 +386,7 @@ export function videoTranscriptValues(
     isKw,
     lgOf,
     VSENT,
+    captureHighlight(W, input.marks),
   );
   const chunks = d.chunkify(CHUNK_MIN).map((c) => {
     const idx: number[] = [];
@@ -425,4 +449,51 @@ export function videoTranscriptValues(
     textAria:
       "Transcript. Drag to select whole words. Arrow keys move by word, Shift with arrows selects. Escape clears.",
   };
+}
+
+/** Preserve canonical token/cue identities, including split display tokens. */
+export function selectionFromCaptureWords(
+  transcript: NormalizedTranscript,
+  text: TranscriptText,
+  anchor: number,
+  focus: number,
+  durationMs?: number,
+) {
+  const a = text.W[anchor]?.boundary;
+  const b = text.W[focus]?.boundary;
+  if (!a || !b) return undefined;
+  const selection = deriveTranscriptSelection({
+    transcript,
+    anchor: a,
+    focus: b,
+  });
+  if (
+    durationMs !== undefined &&
+    (!Number.isSafeInteger(durationMs) ||
+      durationMs <= 0 ||
+      selection.transcriptEndMs > durationMs)
+  )
+    return undefined;
+  return selection;
+}
+
+/** Only complete ordered marks highlight a range; gaps are not speech evidence. */
+export function captureHighlight(
+  words: readonly Word[],
+  marks?: CaptureMarks,
+): [number, number] | null {
+  if (
+    marks?.inMs === undefined ||
+    marks.outMs === undefined ||
+    marks.outMs <= marks.inMs
+  )
+    return null;
+  const hits = words.flatMap((word, index) =>
+    !word.gap &&
+    Math.round(word.e * 1000) > marks.inMs! &&
+    Math.round(word.s * 1000) < marks.outMs!
+      ? [index]
+      : [],
+  );
+  return hits.length ? [hits[0]!, hits[hits.length - 1]!] : null;
 }

@@ -567,6 +567,12 @@ export function ResearchProject({
                   userId,
                   memberName: railRecords.memberName,
                 }}
+                captureTranscript={
+                  transcript.load.state === "ready"
+                    ? transcript.load.transcript
+                    : undefined
+                }
+                captureScope={JSON.stringify([userId, canWrite])}
                 transcript={(playback) => (
                   <VideoTranscript
                     load={transcript.load}
@@ -576,6 +582,7 @@ export function ResearchProject({
                     ph={playback.ph}
                     playing={playback.playing}
                     onSeek={playback.seek}
+                    capture={playback.capture}
                   />
                 )}
                 toolbar={

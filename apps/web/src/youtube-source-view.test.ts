@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   parseYouTubeSourceReceipt,
+  draftFromSelection,
+  draftWithMark,
+  emptyCaptureDraft,
   sourceReceiptReturnTo,
 } from "./youtube-source-view.tsx";
 
@@ -28,5 +31,40 @@ describe("YouTube source receipts", () => {
     expect(sourceReceiptReturnTo("/research", "?fixture=english-word")).toBe(
       "/research",
     );
+  });
+});
+
+describe("source capture draft", () => {
+  it("starts empty, marks zero, and keeps the range independent of display strings", () => {
+    expect(emptyCaptureDraft).toEqual({ marks: {}, inText: "", outText: "" });
+    const first = draftWithMark(emptyCaptureDraft, "in", 0);
+    expect(first.marks).toEqual({ inMs: 0 });
+    expect(draftWithMark(first, "out", 6125)).toEqual({
+      marks: { inMs: 0, outMs: 6125 },
+      inText: "0:00.0",
+      outText: "0:06.125",
+      selection: undefined,
+    });
+    expect(emptyCaptureDraft.marks).toEqual({});
+  });
+  it("preserves canonical transcript selection until a manual bound changes", () => {
+    const selection = {
+      selectionType: "transcript_range",
+      trackId: projectId,
+      transcriptVersion: 1,
+      firstSegmentId: sourceId,
+      lastSegmentId: sourceId,
+      transcriptStartMs: 1000,
+      transcriptEndMs: 2000,
+      exportStartMs: 1000,
+      exportEndMs: 2000,
+      text: "fixture",
+      timingPrecision: "cue",
+    } as const;
+    const draft = draftFromSelection(selection);
+    expect(draft.selection).toBe(selection);
+    expect(draftWithMark(draft, "out", 2000).selection).toBe(selection);
+    expect(draftWithMark(draft, "out", 1900).selection).toBeUndefined();
+    expect(draft.selection).toBe(selection);
   });
 });
