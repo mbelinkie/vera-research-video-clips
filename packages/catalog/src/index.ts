@@ -6793,16 +6793,18 @@ export class SharedProjectCatalog {
     await this.authorize(actor, projectId, "write");
     const now = this.now().toISOString();
     const id = await this.transaction(async () => {
+      // Serialize automatic ingest with policy changes before taking video/FK
+      // locks; NO KEY UPDATE avoids competing foreign-key lock upgrades.
+      const project = await this.database.query<DbRow>(
+        `SELECT local_processing_state FROM projects
+         WHERE id = $1 FOR NO KEY UPDATE`,
+        [projectId],
+      );
       const catalogVideoId = await this.upsertProjectVideo(
         actor.userId,
         projectId,
         input,
         now,
-      );
-      const project = await this.database.query<DbRow>(
-        `SELECT local_processing_state FROM projects
-         WHERE id = $1 FOR UPDATE`,
-        [projectId],
       );
       if (
         options.automaticLocalProcessing &&
@@ -16432,21 +16434,31 @@ export class SharedProjectCatalog {
       [projectId, catalogVideoId ?? null, Math.max(1, Math.min(50, limit))],
     );
     if (candidates.rows.length === 0) return 0;
+    // Both callers hold the project row lock. Read the current preference
+    // once, and never change the policy of an existing batch or its jobs.
+    const preference = await this.database.query<{
+      source_captions_preferred: boolean;
+    }>("SELECT source_captions_preferred FROM projects WHERE id = $1", [
+      projectId,
+    ]);
+    const options: BatchOptions = {
+      targetLanguage: "en",
+      transcriptionProfile: "default",
+      sourcePolicy: preference.rows[0]!.source_captions_preferred
+        ? "captions-then-generate"
+        : "force-generate",
+      executionLocation: "local",
+      priority: "normal",
+    };
     const automaticBatch = await this.database.query<DbRow>(
       `SELECT id FROM transcription_batches
-       WHERE project_id = $1 AND processing_origin = 'project_local'`,
-      [projectId],
+       WHERE project_id = $1 AND processing_origin = 'project_local'
+         AND source_policy = $2`,
+      [projectId, options.sourcePolicy],
     );
     const batchId = automaticBatch.rows[0]?.id
       ? String(automaticBatch.rows[0].id)
       : randomUUID();
-    const options: BatchOptions = {
-      targetLanguage: "en",
-      transcriptionProfile: "default",
-      sourcePolicy: "captions-then-generate",
-      executionLocation: "local",
-      priority: "normal",
-    };
     if (!automaticBatch.rows[0]) {
       await this.insertTranscriptionBatch(
         batchId,

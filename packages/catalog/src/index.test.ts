@@ -1787,6 +1787,181 @@ describe("source captions preference", () => {
 });
 
 describe("project local processing policy", () => {
+  it("keeps automatic source captions policy buckets immutable across toggles, pause, and language requeue", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const actor = authorityActor("automatic-captions");
+    await catalog.registerUser(actor, "Automatic captions");
+    const project = await catalog.createProject(actor, {
+      name: "Automatic captions",
+    });
+    const add = (id: string, known = true) =>
+      catalog.addVideo(
+        actor,
+        project.id,
+        {
+          youtubeVideoId: id,
+          canonicalUrl: `https://www.youtube.com/watch?v=${id}`,
+          title: id,
+          durationMs: 1000,
+          ...(known ? { sourceLanguage: "en" } : {}),
+        },
+        { automaticLocalProcessing: true },
+      );
+    const rows = async () =>
+      (
+        await database.query<{
+          batch_id: string;
+          catalog_video_id: string;
+          source_policy: string;
+          job_policy: string | null;
+          item_id: string;
+          version: number;
+          state: string;
+        }>(
+          `SELECT b.id AS batch_id, b.source_policy, bi.catalog_video_id,
+              bi.id AS item_id, bi.version, bi.state, j.payload->>'sourcePolicy' AS job_policy
+       FROM transcription_batches b
+       JOIN transcription_batch_items bi ON bi.batch_id = b.id
+       LEFT JOIN jobs j ON j.id = bi.job_id
+       WHERE b.project_id = $1 AND b.processing_origin = 'project_local'
+       ORDER BY bi.catalog_video_id`,
+          [project.id],
+        )
+      ).rows;
+    const first = await add("AutoCap0001");
+    const unknown = await add("AutoCap0002", false);
+    const original = await rows();
+    const firstItem = original.find(
+      (row) => row.catalog_video_id === first.id,
+    )!;
+    const unknownItem = original.find(
+      (row) => row.catalog_video_id === unknown.id,
+    )!;
+    expect(firstItem).toMatchObject({
+      source_policy: "captions-then-generate",
+      job_policy: "captions-then-generate",
+    });
+    expect(unknownItem).toMatchObject({
+      batch_id: firstItem.batch_id,
+      state: "needs_language_confirmation",
+      job_policy: null,
+    });
+
+    await catalog.updateProjectSourceCaptions(actor, project.id, {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "off",
+    });
+    expect(await rows()).toEqual(original);
+    const off = await add("AutoCap0003");
+    const offItem = (await rows()).find(
+      (row) => row.catalog_video_id === off.id,
+    )!;
+    expect(offItem).toMatchObject({
+      source_policy: "force-generate",
+      job_policy: "force-generate",
+    });
+    expect(offItem.batch_id).not.toBe(firstItem.batch_id);
+    await add("AutoCap0001");
+    await add("AutoCap0003");
+    expect(await rows()).toHaveLength(3);
+    await catalog.confirmProjectVideoLanguageDecision(
+      actor,
+      project.id,
+      unknown.id,
+      {
+        idempotencyKey: "confirm-original-bucket",
+        expectedDecisionVersion: 0,
+        resolvedLanguage: "en",
+        basis: "user_confirmation",
+        batchItemId: unknownItem.item_id,
+        expectedBatchItemVersion: unknownItem.version,
+      },
+    );
+    expect(
+      (await rows()).find((row) => row.catalog_video_id === unknown.id),
+    ).toMatchObject({
+      batch_id: firstItem.batch_id,
+      source_policy: "captions-then-generate",
+      job_policy: "captions-then-generate",
+      state: "queued",
+    });
+
+    await catalog.updateProjectLocalProcessing(actor, project.id, {
+      state: "paused",
+      expectedVersion: 1,
+      idempotencyKey: "pause",
+    });
+    const paused = await add("AutoCap0004");
+    expect(await rows()).toHaveLength(3);
+    expect(
+      await catalog.claimTranscriptionJob(actor, "local", 120),
+    ).toBeUndefined();
+    await catalog.updateProjectSourceCaptions(actor, project.id, {
+      preferred: true,
+      expectedVersion: 2,
+      idempotencyKey: "on",
+    });
+    expect(await rows()).toHaveLength(3);
+    expect(
+      await catalog.updateProjectLocalProcessing(actor, project.id, {
+        state: "automatic",
+        expectedVersion: 2,
+        idempotencyKey: "resume",
+      }),
+    ).toMatchObject({ enqueuedCount: 1, remainingUnprocessedCount: 0 });
+    const last = await add("AutoCap0005");
+    const final = await rows();
+    expect(final).toHaveLength(5);
+    for (const video of [first, unknown, paused, last]) {
+      expect(
+        final.find((row) => row.catalog_video_id === video.id),
+      ).toMatchObject({
+        batch_id: firstItem.batch_id,
+        source_policy: "captions-then-generate",
+        job_policy: "captions-then-generate",
+      });
+    }
+    expect(final.find((row) => row.catalog_video_id === off.id)).toEqual(
+      offItem,
+    );
+    expect(await catalog.listTranscriptionBatches(actor, project.id)).toEqual({
+      batches: [],
+    });
+    for (const batchId of [firstItem.batch_id, offItem.batch_id]) {
+      await expect(
+        catalog.controlTranscriptionBatch(actor, project.id, batchId, {
+          action: "pause_pending",
+          expectedVersion: 1,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+    }
+    expect(
+      await catalog.getProjectLocalProcessingStatus(actor, project.id),
+    ).toMatchObject({
+      workload: {
+        queuedJobs: 5,
+        activeJobs: 0,
+        queuedKnownDurationMs: 5000,
+        unprocessedActiveVideoCount: 0,
+      },
+    });
+    const worklist = await catalog.listProjectVideoWorklist(actor, project.id, {
+      limit: 50,
+      view: "all",
+    });
+    expect(worklist.items).toHaveLength(5);
+    for (const row of final) {
+      expect(
+        worklist.items.find((item) => item.video.id === row.catalog_video_id)
+          ?.processing,
+      ).toMatchObject({
+        batchId: row.batch_id,
+        batchItemId: row.item_id,
+      });
+    }
+  });
+
   it("exposes the exact hidden automatic failed item through the worklist and requeues it by version", async () => {
     const { catalog } = await authorityCatalog();
     const actor = authorityActor("automatic-retry");
