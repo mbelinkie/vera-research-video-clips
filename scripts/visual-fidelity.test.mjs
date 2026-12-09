@@ -543,3 +543,46 @@ test("every app state has an opener, and every opener a state", async () => {
   ]);
   assert.deepEqual([...used].sort(), [...APP_STATES].sort());
 });
+
+/** A stand-in page that records every locator the opener waits for. */
+function recordingPage() {
+  const waited = [];
+  const locator = (chain) => ({
+    getByRole: (role, options) =>
+      locator([...chain, `role=${role} ${JSON.stringify(options ?? {})}`]),
+    locator: (selector) => locator([...chain, selector]),
+    first: () => locator([...chain, "first"]),
+    click: async () => {},
+    waitFor: async () => {
+      waited.push(chain.join(" >> "));
+    },
+  });
+  return { waited, goto: async () => {}, ...locator([]) };
+}
+
+test("the add opener waits for the Add a source dialog's Link field", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  await APP_STATE_OPENERS.add(page, { origin: "http://127.0.0.1:1" });
+  assert.equal(
+    page.waited.at(-1),
+    'role=dialog {"name":"Add a source"} >> [data-f="addurl"]',
+  );
+});
+
+test("the six add regions are measured in the app's add state", () => {
+  const ids = [
+    "research.add.link.1280",
+    "research.add.link.1024",
+    "research.add.typed.1280",
+    "research.add.typed.1024",
+    "research.add.link",
+    "research.add.typed",
+  ];
+  for (const id of ids) {
+    const region = inputs.regions.regions.find((entry) => entry.id === id);
+    assert.ok(region, id);
+    assert.equal(region.app?.state, "add", id);
+    assert.ok(region.app.selector, id);
+  }
+});
