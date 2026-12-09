@@ -1,7 +1,7 @@
 import { PlannedDowntime } from "../../apps/cloud-api/src/planned-downtime.ts";
 /** Local-only fake provider and transient TLS fixture. No live AWS or user data. */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer as createTlsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -142,7 +142,7 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
-  plannedDowntime: new PlannedDowntime(temp, subjectFor("alice")),
+  plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },
 });
 app.post<{

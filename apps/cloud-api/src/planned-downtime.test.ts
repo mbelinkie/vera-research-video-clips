@@ -1,4 +1,11 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -17,7 +24,7 @@ const payload = {
   endsAt: "2026-12-10T16:00:00-05:00",
 };
 async function setup(subject: string | undefined = admin.externalSubject) {
-  const root = await mkdtemp(join(tmpdir(), "vera-notice-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vera-notice-")));
   roots.push(root);
   let now = Date.parse("2026-12-09T00:00:00Z");
   const make = () => new PlannedDowntime(root, subject, () => now);
@@ -42,6 +49,11 @@ it("persists private state with revision changes, exact expiry and durable remov
     endsAt: "2026-12-10T21:00:00.000Z",
   });
   expect(await make().project(friend)).toEqual({ canManage: false, notice });
+  expect(
+    await new PlannedDowntime(root, undefined, () =>
+      Date.parse("2026-12-09T00:00:00Z"),
+    ).project(admin),
+  ).toEqual({ canManage: false, notice });
   const path = join(root, "state", "planned-downtime.json");
   expect((await stat(path)).mode & 0o777).toBe(0o600);
   const revised = await store.set(admin, payload);

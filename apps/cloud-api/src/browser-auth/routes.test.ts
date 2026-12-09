@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PlannedDowntime } from "../planned-downtime.ts";
@@ -1064,7 +1064,9 @@ it("keeps one project reason and independent YouTube moments across replays", as
 }, 60_000);
 
 it("projects host-wide downtime only to registered sessions, and restricts mutations to the verified admin", async () => {
-  const root = await mkdtemp(join(tmpdir(), "vera-notice-route-"));
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "vera-notice-route-")),
+  );
   try {
     const { login, inject, advance } = await setup(root);
     const alice = await login("alice");
@@ -1144,6 +1146,14 @@ it("projects host-wide downtime only to registered sessions, and restricts mutat
     advance(300000);
     expect((await read(bob)).json().plannedDowntime.notice).toBeNull();
     expect((await remove(alice)).statusCode).toBe(200);
+    // Session polling (including the notice projection) must not extend idle life.
+    advance(1499999);
+    expect((await read(bob)).json().authenticated).toBe(true);
+    advance(1);
+    expect((await read(bob)).json()).toEqual({
+      authenticated: false,
+      registered: false,
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

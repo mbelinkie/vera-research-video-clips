@@ -1,6 +1,6 @@
 import { PlannedDowntime } from "./planned-downtime.ts";
 import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -122,7 +122,7 @@ describe("Cloudflare Access verification at the laptop", () => {
     const app = createCloudApi({
       catalog,
       browserAuth: auth,
-      plannedDowntime: new PlannedDowntime(root, undefined),
+      plannedDowntime: new PlannedDowntime(await realpath(root), undefined),
       authenticate: (request) => auth.authenticate(request),
       ingressGuard: guard,
       counters,
