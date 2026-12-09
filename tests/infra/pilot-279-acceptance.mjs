@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -37,6 +37,7 @@ console.log(
 );
 const scratch = mkdtempSync(join(tmpdir(), "vera279-accept-"));
 const vitest = resolve("node_modules/vitest/vitest.mjs");
+let preserveScratch = false;
 
 function run(command, args, env = {}, capture = false) {
   console.log("COMMAND", command, JSON.stringify(args));
@@ -235,8 +236,8 @@ async function postgres() {
     "--no-locale",
     "--encoding=UTF8",
   ]);
-  let started = false;
   try {
+    preserveScratch = true;
     checked(join(bin, "pg_ctl"), [
       "-D",
       data,
@@ -245,9 +246,10 @@ async function postgres() {
       "-o",
       "-h 127.0.0.1 -p " + port + " -k " + scratch,
       "-w",
+      "-t",
+      "20",
       "start",
     ]);
-    started = true;
     checked(
       process.execPath,
       [
@@ -259,7 +261,7 @@ async function postgres() {
       {
         VERA268_TEST_PG_ADMIN_URL:
           "postgresql://" +
-          encodeURIComponent(process.env.USER ?? "ubuntu") +
+          encodeURIComponent(userInfo().username) +
           "@127.0.0.1:" +
           port +
           "/postgres",
@@ -267,8 +269,12 @@ async function postgres() {
       },
     );
   } finally {
-    if (started)
+    const status = run(join(bin, "pg_ctl"), ["-D", data, "status"]);
+    if (status === 0)
       checked(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+    else if (status !== 3)
+      throw new Error("Unable to confirm disposable PostgreSQL is stopped.");
+    preserveScratch = false;
   }
 }
 function browser() {
@@ -338,7 +344,12 @@ try {
       throw new Error("Expected mutations, postgres or browser.");
   }
 } finally {
-  rmSync(scratch, { recursive: true, force: true });
+  if (preserveScratch)
+    console.error(
+      "Retaining isolated PostgreSQL scratch for safe cleanup:",
+      scratch,
+    );
+  else rmSync(scratch, { recursive: true, force: true });
   if (git("status", "--porcelain"))
     throw new Error("Disposable checkout is not restored cleanly.");
 }
