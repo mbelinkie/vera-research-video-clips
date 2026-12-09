@@ -612,7 +612,7 @@ for (const surface of ["Library", "workspace"] as const) {
         }
         const detail =
           surface === "Library"
-            ? page.getByRole("complementary", { name: "Library item detail" })
+            ? page.getByRole("region", { name: "Library item detail" })
             : page.getByRole("region", { name: "Audio workspace" });
         const audio = detail.getByLabel("Audio playback", { exact: true });
         const preview = detail.getByText(/Shared preview ·/u);
@@ -979,7 +979,7 @@ test("shows a missing local original beside a saved clip in Library and relinks 
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
@@ -1077,7 +1077,7 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
@@ -1178,7 +1178,7 @@ test("retries the original once when the recheck confirms it is available at the
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(
@@ -1287,7 +1287,7 @@ test("keeps the shared preview playing after two failed original loads at the sa
     .getByRole("option")
     .filter({ hasText: "Saved local range" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect.poll(() => originalRequests).toBeGreaterThanOrEqual(2);
@@ -1380,7 +1380,7 @@ test("shows a missing local image original in saved still detail and relinks it"
     .getByRole("option")
     .filter({ hasText: "A retained still" })
     .click();
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(detail.getByText("Relink required on this Mac")).toBeVisible();
@@ -2107,13 +2107,13 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   // Enter opens the detail; closing it returns to the row.
   await page.keyboard.press("Enter");
   await expect(rows.first()).toHaveAttribute("aria-selected", "true");
-  const detail = page.getByRole("complementary", {
+  const detail = page.getByRole("region", {
     name: "Library item detail",
   });
   await expect(
     detail.getByRole("heading", { name: "Clip details" }),
   ).toBeFocused();
-  await detail.getByRole("button", { name: "Close details" }).click();
+  await detail.getByRole("button", { name: "Close detail" }).click();
   await expect(rows.first()).toBeFocused();
 });
 

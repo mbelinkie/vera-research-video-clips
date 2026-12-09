@@ -19,13 +19,23 @@ import {
 import {
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
-  type ItemKind,
   type LibraryItem,
   type LibrarySource,
   type SourceKind,
 } from "@research-video/contracts";
-import { AudioPlayer, audioRoles } from "./audio-player.tsx";
-import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
+import { AudioPlayer } from "./audio-player.tsx";
+import {
+  YouTubePlayer,
+  type YouTubePlayerHandle,
+  type YouTubePlayerStatus,
+} from "./youtube-player.tsx";
+import { useCompact } from "./video-source-head.tsx";
+import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
+import {
+  detailNotAvailable,
+  liftedLibraryDetailValues,
+  type DetailPlayback,
+} from "./lifted/library-detail-values.ts";
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
@@ -65,13 +75,6 @@ export const sourceKinds: Record<SourceKind, string> = {
   provider_video: "Video",
   offline: "Offline",
   pdf: "PDF",
-};
-
-const itemKinds: Record<ItemKind, string> = {
-  clip: "Clip",
-  quote: "Quote",
-  still: "Still",
-  audio: "Audio",
 };
 
 export function sourceTitle(source: LibrarySource) {
@@ -205,8 +208,6 @@ export function ResearchCatalog({
   const [query, setQuery] = useState("");
   const [retry, setRetry] = useState(0);
   const [selectedItemId, setSelectedItemId] = useState("");
-  const detailRef = useRef<HTMLHeadingElement>(null);
-  const openedItem = useRef<HTMLElement>(null);
   const [focusId, setFocusId] = useState("");
   const [peekId, setPeekId] = useState("");
   const selectedId = useRef("");
@@ -233,6 +234,7 @@ export function ResearchCatalog({
   const viewRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const wide = useWide();
+  const compact = useCompact();
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -417,7 +419,9 @@ export function ResearchCatalog({
       selectedId.current !== selectedItemId
     ) {
       selectedId.current = selectedItemId;
-      detailRef.current?.focus();
+      viewRef.current
+        ?.querySelector<HTMLElement>('section [data-f="title"]')
+        ?.focus();
     }
   }, [data, selectedItemId]);
 
@@ -434,7 +438,10 @@ export function ResearchCatalog({
     // A chip or Show all goes away when pressed: focus moves to Search.
     setFocusTarget(focusSearch ? '[data-f="search"]' : "");
   }
-  const notWired = notAvailableControls({ userId }).join(", ");
+  const notWired = [
+    ...notAvailableControls({ userId }),
+    ...detailNotAvailable,
+  ].join(", ");
   const [tip, setTip] = useState<{ left: number; top: number }>();
   // "Not available yet" shows only while a control that is not wired yet is
   // hovered or focused.
@@ -529,6 +536,12 @@ export function ResearchCatalog({
     const id = itemRows?.[next]?.id;
     if (id) setFocusId(id);
     options[next]?.focus();
+  }
+  // Closing the detail returns focus to its row (r14 closeDetail).
+  function closeDetail() {
+    selectedId.current = "";
+    setSelectedItemId("");
+    setFocusTarget('[role="option"][tabindex="0"]');
   }
   function memberName(id: string) {
     if (id === userId) return "you";
@@ -730,7 +743,7 @@ export function ResearchCatalog({
                 {data?.length === 0 && <p>No logged items match this view.</p>}
                 {itemRows && (
                   <div
-                    className={`research-library-body${selectedItem ? " research-library-split" : ""}`}
+                    className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
                   >
                     <div
                       role="listbox"
@@ -748,8 +761,7 @@ export function ResearchCatalog({
                           focusable={item.id === rowTabStop}
                           peek={item.id === peekId}
                           low={index >= itemRows.length - 2 && index > 1}
-                          onOpen={(event) => {
-                            openedItem.current = event.currentTarget;
+                          onOpen={() => {
                             setFocusId(item.id);
                             setPeekId("");
                             setSelectedItemId(item.id);
@@ -759,45 +771,34 @@ export function ResearchCatalog({
                       ))}
                     </div>
                     {selectedItem && (
-                      <aside
-                        className="research-detail"
-                        aria-label="Library item detail"
-                      >
-                        <div className="section-heading">
-                          <h3 ref={detailRef} tabIndex={-1}>
-                            {itemKinds[selectedItem.kind]} details
-                          </h3>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              selectedId.current = "";
-                              setSelectedItemId("");
-                              openedItem.current?.focus();
-                            }}
-                          >
-                            Close details
-                          </button>
-                        </div>
-                        <ItemSummary
-                          key={selectedItem.id}
-                          item={selectedItem}
-                          request={request}
-                          detail
-                          canWrite={canWrite}
-                          audioFile={
-                            localAudio?.sourceId === selectedItem.sourceId
-                              ? localAudio.file
-                              : undefined
-                          }
-                        />
-                        {selectedItem.notes && <p>{selectedItem.notes}</p>}
-                        <button
-                          type="button"
-                          onClick={() => onOpenSource(selectedItem.sourceId)}
-                        >
-                          Open source
-                        </button>
-                      </aside>
+                      <LibraryDetail
+                        key={selectedItem.id}
+                        request={request}
+                        item={selectedItem}
+                        loggedBy={memberName(selectedItem.createdBy)}
+                        index={itemRows.indexOf(selectedItem)}
+                        count={itemRows.length}
+                        docked={!compact}
+                        canWrite={canWrite}
+                        audioFile={
+                          localAudio?.sourceId === selectedItem.sourceId
+                            ? localAudio.file
+                            : undefined
+                        }
+                        onClose={closeDetail}
+                        onStep={(direction) => {
+                          const next =
+                            itemRows[
+                              itemRows.indexOf(selectedItem) + direction
+                            ];
+                          if (!next) return;
+                          // Previous and Next keep focus where it is (r14).
+                          selectedId.current = next.id;
+                          setFocusId(next.id);
+                          setSelectedItemId(next.id);
+                        }}
+                        onOpenSource={() => onOpenSource(selectedItem.sourceId)}
+                      />
                     )}
                   </div>
                 )}
@@ -885,23 +886,30 @@ export function commentLabel(count: { total: number; unread: number }) {
   return `Comments · ${count.total}${count.unread ? ` · ${count.unread} new` : ""}`;
 }
 
-function formatTime(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-function ItemSummary({
+/**
+ * The Library detail panel (RS-DF-19c): the lifted r14 detail, filled from
+ * the item and its source. A YouTube clip plays its saved range in the
+ * design's player box; local video, audio and local image originals keep
+ * today's players and relink status below the design's actions.
+ */
+function LibraryDetail({
   request,
   item,
-  detail = false,
-  canWrite = false,
+  canWrite,
   audioFile,
+  ...options
 }: {
   request: ResearchRequest;
   item: LibraryItem;
-  detail?: boolean;
-  canWrite?: boolean;
+  loggedBy: string;
+  index: number;
+  count: number;
+  docked: boolean;
+  canWrite: boolean;
   audioFile?: File | undefined;
+  onClose(): void;
+  onStep(direction: 1 | -1): void;
+  onOpenSource(): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -912,154 +920,159 @@ function ItemSummary({
   const { data: source } = useResearchRead(loadSource);
   const reference = registeredFile(source);
   const filePath = localFilePath(projectId, sourceId);
+  const localMedia =
+    !!reference &&
+    ((item.kind === "clip" && source?.kind === "local_video") ||
+      (item.kind === "still" && source?.kind === "image") ||
+      item.kind === "audio");
   const original = useLocalOriginal(
     request,
     projectId,
-    detail &&
-      reference &&
-      (item.kind === "clip" || item.kind === "audio" || item.kind === "still")
-      ? sourceId
-      : undefined,
+    localMedia ? sourceId : undefined,
   );
-  const localPlayer = useRef<HTMLVideoElement>(null);
-  const sourceName = source && sourceTitle(source);
-  const player = useRef<YouTubePlayerHandle>(null);
-  const [ready, setReady] = useState(false);
+  const picturePath =
+    item.kind !== "still" || !source
+      ? undefined
+      : reference && source.kind === "image"
+        ? `${filePath}/thumbnail`
+        : `${projectPath(projectId)}/stills/${item.id}/assets/display`;
+  const picture = useResearchImage(request, picturePath);
+
+  // A YouTube clip plays from In and stops at Out, as the Video source
+  // view's rail does (RS-DF-13c): seek, play, and pause at the Out.
   const mediaId =
     source?.kind === "youtube"
       ? (source.sourceIdentity?.providerMediaId ?? source.providerMediaId)
       : undefined;
-  const clipVideoId =
+  const videoId =
     mediaId && /^[A-Za-z0-9_-]{11}$/u.test(mediaId) ? mediaId : undefined;
-  const clipText =
-    item.kind === "clip"
-      ? (item.content.text ?? item.content.originalText)
-      : undefined;
-  const quote = item.kind === "quote" ? item.content : undefined;
-  const title = item.content.title ?? sourceName ?? itemKinds[item.kind];
-  const timing =
-    item.kind === "clip" || item.kind === "audio" ? item.content : undefined;
+  const range = item.kind === "clip" ? item.content : undefined;
+  const lifted =
+    !!range && !!source && !(source.kind === "local_video" && reference);
+  const player = useRef<YouTubePlayerHandle>(null);
+  const localPlayer = useRef<HTMLVideoElement>(null);
+  const [status, setStatus] = useState<YouTubePlayerStatus>("loading");
+  const [playback, setPlaybackState] = useState<DetailPlayback>({
+    state: "idle",
+  });
+  const playing = useRef(playback);
+  const setPlayback = useCallback((next: DetailPlayback) => {
+    playing.current = next;
+    setPlaybackState(next);
+  }, []);
+  const section = useRef<HTMLDivElement>(null);
+  // Play moves focus to Pause, and Pause or the Out back to Play (r14 pvPlay).
+  const focusAfter = useRef("");
+  const onTimeChange = useCallback(
+    (ms: number) => {
+      if (!range || playing.current.state !== "playing") return;
+      if (ms < range.endMs) return setPlayback({ state: "playing", ms });
+      player.current?.pause();
+      focusAfter.current = '[data-f="pv-play"]';
+      setPlayback({ state: "done" });
+    },
+    [range, setPlayback],
+  );
+  useEffect(() => {
+    if (!focusAfter.current) return;
+    const target = section.current?.querySelector<HTMLElement>(
+      focusAfter.current,
+    );
+    if (!target) return;
+    target.focus();
+    focusAfter.current = "";
+  }, [playback.state]);
+  const shown: DetailPlayback = !lifted
+    ? { state: "none" }
+    : !videoId || status === "error"
+      ? {
+          state: "unavailable",
+          reason:
+            "This clip’s video can’t play here. The excerpt, range and citation are kept.",
+        }
+      : playback;
+
+  const values = liftedLibraryDetailValues({
+    ...options,
+    item,
+    source,
+    sourceTitle: source ? sourceTitle(source) : "",
+    picture: picture?.path === picturePath ? picture?.url : undefined,
+    playback: shown,
+    onCopy: (text) => void navigator.clipboard?.writeText(text).catch(() => {}),
+    onPlay: (startMs) => {
+      const handle = player.current;
+      if (!handle?.seekTo(startMs) || !handle.play()) return;
+      focusAfter.current = '[data-f="pv-stop"]';
+      setPlayback({ state: "playing", ms: startMs });
+    },
+    onPause: () => {
+      player.current?.pause();
+      const now = playing.current;
+      focusAfter.current = '[data-f="pv-play"]';
+      setPlayback(
+        now.state === "playing" ? { state: "paused", ms: now.ms } : now,
+      );
+    },
+  });
   return (
-    <>
-      <div className="research-item-heading">
-        <span className="research-kind">{itemKinds[item.kind]}</span>
-        {timing && (
-          <span>
-            {formatTime(timing.startMs)}–{formatTime(timing.endMs)}
-          </span>
-        )}
-      </div>
-      {quote ? (
-        <blockquote className={detail ? undefined : "research-excerpt"}>
-          {quote.text}
-        </blockquote>
-      ) : (
-        <strong>{title}</strong>
-      )}
-      {clipText && (
-        <p className={detail ? undefined : "research-excerpt"}>{clipText}</p>
-      )}
-      {quote && (quote.speaker || quote.speakerTitle) && (
-        <p>{[quote.speaker, quote.speakerTitle].filter(Boolean).join(", ")}</p>
-      )}
-      {item.kind === "still" && (
-        <ResearchImage
-          request={request}
-          path={
-            reference && source?.kind === "image"
-              ? filePath + "/thumbnail"
-              : `${projectPath(projectId)}/stills/${item.id}/assets/${detail ? "display" : "thumbnail"}`
-          }
-          alt={title}
-        />
-      )}
-      {item.kind === "still" && item.content.credit && (
-        <p>{item.content.credit}</p>
-      )}
-      {detail &&
-        reference &&
-        ((item.kind === "clip" && source?.kind === "local_video") ||
-          (item.kind === "still" && source?.kind === "image") ||
-          item.kind === "audio") && (
-          <LocalOriginalStatus original={original} canWrite={canWrite} />
-        )}
-      {item.kind === "clip" &&
-        detail &&
-        (clipVideoId ? (
-          <>
-            <YouTubePlayer
-              ref={player}
-              videoId={clipVideoId}
-              onTimeChange={() => {}}
-              onReady={() => setReady(true)}
-            />
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={() =>
-                player.current?.playRange(
-                  item.content.startMs,
-                  item.content.endMs,
-                )
-              }
+    <div ref={section} className="research-library-detail">
+      <LiftedLibraryDetail
+        {...values}
+        itemMenu={null}
+        qpEditor={null}
+        platformActions={null}
+        comments={null}
+        pvFrame={
+          lifted &&
+          videoId && (
+            <div
+              className="library-detail-embed"
+              data-player-state={status}
+              hidden={playback.state === "idle"}
             >
-              Play saved range
-            </button>
+              <YouTubePlayer
+                ref={player}
+                videoId={videoId}
+                bare
+                onTimeChange={onTimeChange}
+                onStatusChange={setStatus}
+              />
+            </div>
+          )
+        }
+        media={
+          <>
+            {localMedia && (
+              <LocalOriginalStatus original={original} canWrite={canWrite} />
+            )}
+            {item.kind === "clip" &&
+              reference &&
+              source?.kind === "local_video" && (
+                <LocalVideoPlayer
+                  request={request}
+                  path={filePath}
+                  originalUrl={original.url}
+                  onOriginalError={original.refresh}
+                  originalChecks={original.checks}
+                  player={localPlayer}
+                  range={item.content}
+                />
+              )}
+            {item.kind === "audio" && (
+              <AudioItemPlayer
+                item={item}
+                request={request}
+                file={audioFile}
+                originalUrl={original.url}
+                onOriginalError={original.refresh}
+                originalChecks={original.checks}
+              />
+            )}
           </>
-        ) : source?.kind === "local_video" && reference ? (
-          <LocalVideoPlayer
-            request={request}
-            path={filePath}
-            originalUrl={original.url}
-            onOriginalError={original.refresh}
-            originalChecks={original.checks}
-            player={localPlayer}
-            range={item.content}
-          />
-        ) : (
-          <p className="muted">Clip preview unavailable.</p>
-        ))}
-      {item.kind === "clip" &&
-        !detail &&
-        source?.kind === "local_video" &&
-        reference && (
-          <ResearchImage
-            request={request}
-            path={filePath + "/thumbnail"}
-            alt={title}
-          />
-        )}
-      {item.kind === "audio" && detail && (
-        <AudioItemPlayer
-          item={item}
-          request={request}
-          file={audioFile}
-          originalUrl={original.url}
-          onOriginalError={original.refresh}
-          originalChecks={original.checks}
-        />
-      )}
-      {item.kind === "audio" && (
-        <>
-          <p>
-            {item.content.role
-              ? audioRoles[item.content.role]
-              : "Audio selection"}
-          </p>
-          {item.content.text && (
-            <p className={detail ? undefined : "research-excerpt"}>
-              {item.content.text}
-            </p>
-          )}
-        </>
-      )}
-      {(quote?.citationOverride || sourceName) && (
-        <p className="muted">{quote?.citationOverride ?? sourceName}</p>
-      )}
-      {!!item.topics.length && (
-        <p className="research-topics">{item.topics.join(" · ")}</p>
-      )}
-    </>
+        }
+      />
+    </div>
   );
 }
 
