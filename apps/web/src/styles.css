@@ -3843,11 +3843,23 @@ h1 {
   line-height: normal;
 }
 
-/* The lifted player, transport and list are the design's own markup: none of
-   the app's element styles (box sizing, labels, controls) reach them. */
-.video-rail :is([data-f="playerblock"], [data-f="transport"], [data-f="list"]),
+/* The lifted player, transport, capture tools and list are the design's own
+   markup: none of the app's element styles (box sizing, labels, controls)
+   reach them. */
 .video-rail
-  :is([data-f="playerblock"], [data-f="transport"], [data-f="list"])
+  :is(
+    [data-f="playerblock"],
+    [data-f="transport"],
+    [data-f="tools"],
+    [data-f="list"]
+  ),
+.video-rail
+  :is(
+    [data-f="playerblock"],
+    [data-f="transport"],
+    [data-f="tools"],
+    [data-f="list"]
+  )
   * {
   all: revert;
 }

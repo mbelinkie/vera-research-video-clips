@@ -69,5 +69,5 @@ export function useVideoRailRecords(
           "Former member"),
     [members],
   );
-  return { clips: clips.data, clipsError: clips.error, memberName };
+  return { clips: clips.data, clipsError: clips.error, memberName, members };
 }

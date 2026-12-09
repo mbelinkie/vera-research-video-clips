@@ -593,6 +593,25 @@ export function ResearchProject({
                   userId,
                   memberName: railRecords.memberName,
                 }}
+                captureTranscript={
+                  transcript.load.state === "ready"
+                    ? transcript.load.transcript
+                    : undefined
+                }
+                captureScope={JSON.stringify([userId, canWrite])}
+                captureLog={{
+                  request,
+                  canWrite,
+                  userId,
+                  providerMediaId:
+                    source.sourceIdentity?.provider === "youtube"
+                      ? source.sourceIdentity.providerMediaId
+                      : source.providerMediaId,
+                  actor: railRecords.members?.find(
+                    ({ user }) => user.id === userId,
+                  )?.user,
+                  onSaved: bump,
+                }}
                 transcript={(playback) => (
                   <VideoTranscript
                     load={transcript.load}
@@ -602,6 +621,7 @@ export function ResearchProject({
                     ph={playback.ph}
                     playing={playback.playing}
                     onSeek={playback.seek}
+                    capture={playback.capture}
                   />
                 )}
                 toolbar={

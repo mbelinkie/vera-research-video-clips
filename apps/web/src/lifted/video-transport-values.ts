@@ -13,12 +13,18 @@ import {
   type RefObject,
 } from "react";
 
+import {
+  completeCaptureRange,
+  type CaptureMarks,
+  type CaptureBound,
+} from "./capture-frame-values.ts";
 import { videoLength } from "./video-source-head-values.ts";
 import type { LiftedVideoTransportProps } from "./video-transport.generated.tsx";
 import { liftedCode } from "./video-transport-code.generated.ts";
 
 type DesignCode = {
   fmt(seconds: number): string;
+  pct(seconds: number): number;
   markStyle(on: boolean): string;
   playerStyle(_: unknown): string;
   scrubPlayed(state: { ph: number }): string;
@@ -51,10 +57,12 @@ export type TransportData = {
   moments: number;
   /** Names the clip playing its range ("Your clip"), as the design's tag. */
   playTag?: string | undefined;
+  marks?: CaptureMarks | undefined;
 };
 
 export type TransportActions = {
   togglePlay(): void;
+  mark?(bound: CaptureBound): void;
   seek(seconds: number): void;
   setVolume(volume: number): void;
   toggleMute(): void;
@@ -112,6 +120,21 @@ export function videoTransportValues(
   // seconds, so 59.97 s would read "0:60.0".
   const elapsed = design.fmt(Math.round(state.ph * 10) / 10);
   const length = known ? videoLength(data.total * 1_000) : "";
+  const { inMs, outMs } = data.marks ?? {};
+  const range = completeCaptureRange(
+    data.marks ?? {},
+    known ? Math.round(data.total * 1000) : undefined,
+  );
+  const validMark = (ms: number | undefined) =>
+    known &&
+    ms !== undefined &&
+    Number.isSafeInteger(ms) &&
+    ms >= 0 &&
+    ms <= data.total * 1000;
+  const markCss = (ms: number | undefined) =>
+    "position:absolute;top:2px;width:2px;height:14px;background:#c49b50;left:calc(" +
+    design.pct((ms ?? 0) / 1000) +
+    "% - 1px)";
   const muted = state.muted || state.vol === 0;
   return {
     isVideo: true,
@@ -151,12 +174,20 @@ export function videoTransportValues(
       actions.seek(target);
     },
     scrubPlayed: design.scrubPlayed(state),
-    // In and Out arrive with Capture Frame (RS#257): no range yet.
-    scrubRange: "display:none",
-    hasIn: false,
-    scrubIn: "",
-    hasOut: false,
-    scrubOut: "",
+    scrubRange: range
+      ? "position:absolute;top:5px;height:8px;border-radius:2px;background:rgb(196 155 80 / 55%);left:" +
+        design.pct(range.startMs / 1000) +
+        "%;width:" +
+        Math.max(
+          0.4,
+          design.pct(range.endMs / 1000) - design.pct(range.startMs / 1000),
+        ) +
+        "%"
+      : "display:none",
+    hasIn: validMark(inMs),
+    scrubIn: markCss(inMs),
+    hasOut: validMark(outMs),
+    scrubOut: markCss(outMs),
     scrubKnob: design.scrubKnob(state),
     playGlyph: state.playing ? "❚❚" : "▶",
     playAria: state.playing ? "Pause" : "Play",
@@ -167,10 +198,10 @@ export function videoTransportValues(
     hasMomLink: data.moments > 0,
     momLink: `${data.moments === 1 ? "1 moment" : `${data.moments} moments`} ↓`,
     goMoments: () => actions.goMoments(),
-    markIn: () => undefined,
-    markInStyle: design.markStyle(false),
-    markOut: () => undefined,
-    markOutStyle: design.markStyle(false),
+    markIn: () => actions.mark?.("in"),
+    markInStyle: design.markStyle(inMs !== undefined),
+    markOut: () => actions.mark?.("out"),
+    markOutStyle: design.markStyle(outMs !== undefined),
     toggleMute: () => actions.toggleMute(),
     muteAria: state.muted ? "Unmute" : "Mute",
     volLabel: muted ? "Muted" : "Vol",

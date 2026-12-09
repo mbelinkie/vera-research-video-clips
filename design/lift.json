@@ -434,6 +434,51 @@
           "expression": "D"
         }
       ]
+    },
+    {
+      "id": "capture-frame-tools",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<sc-if value=\"{{ showForm }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedCaptureFrameTools",
+      "code": [
+        {
+          "name": "BTN2",
+          "start": "const BTN2 = "
+        },
+        {
+          "name": "BTN2_OFF",
+          "start": "const BTN2_OFF = "
+        },
+        {
+          "name": "LOG_ON",
+          "start": "const LOG_ON = "
+        },
+        {
+          "name": "LOG_OFF",
+          "start": "const LOG_OFF = "
+        },
+        {
+          "name": "nudgeStyle",
+          "start": "nudgeStyle: \"flex:0 0 26px;",
+          "expression": "v"
+        },
+        {
+          "name": "inputStyle",
+          "start": "inputStyle: \"flex:1;width:100%;min-width:0;",
+          "expression": "{ bad, v }"
+        },
+        {
+          "name": "excerptBox",
+          "start": "excerptBox: \"max-height:\"",
+          "expression": "{ video, big, cmp }"
+        },
+        {
+          "name": "selTextStyle",
+          "start": "selTextStyle: \"margin:0;padding-left:10px;",
+          "expression": "video"
+        }
+      ]
     }
   ]
 }

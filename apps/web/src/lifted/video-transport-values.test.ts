@@ -168,7 +168,7 @@ describe("video transport model", () => {
     expect(k.stopPropagation).toHaveBeenCalled();
   });
 
-  it("shows In, Out, caption and range as designed but empty for now", () => {
+  it("shows In, Out, caption and range as designed when empty", () => {
     expect(values()).toMatchObject({
       hasPlayTag: false,
       hasCaption: false,
@@ -191,3 +191,27 @@ function textOf(node: unknown): string {
     ?.children;
   return typeof children === "string" ? children : "";
 }
+
+it("shows a zero In, selected Out and range, and calls real mark actions", () => {
+  const mark = vi.fn();
+  const v = values(
+    initialTransport,
+    { total: 10, marks: { inMs: 0, outMs: 5000 } },
+    { ...actions(), mark },
+  );
+  expect(v).toMatchObject({ hasIn: true, hasOut: true });
+  expect(v.scrubIn).toContain("calc(0% - 1px)");
+  expect(v.scrubOut).toContain("calc(50% - 1px)");
+  expect(v.scrubRange).toContain("width:50%");
+  expect(v.markInStyle).toContain("#c49b50");
+  v.markIn?.({} as never);
+  v.markOut?.({} as never);
+  expect(mark.mock.calls).toEqual([["in"], ["out"]]);
+  expect(
+    values(initialTransport, { total: 10, marks: { inMs: 0, outMs: 11000 } })
+      .scrubRange,
+  ).toBe("display:none");
+  expect(values(initialTransport, { total: 0, marks: { inMs: 0 } }).hasIn).toBe(
+    false,
+  );
+});

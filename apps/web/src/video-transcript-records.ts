@@ -43,7 +43,7 @@ export function useVideoTranscript(
           transcript.track.kind !== "english"
         )
           throw new Error("The published transcript is for another video.");
-        return { state: "ready", text: transcriptText(transcript) };
+        return { state: "ready", text: transcriptText(transcript), transcript };
       } catch (error) {
         if (error instanceof ResearchRequestError && error.status === 404)
           return { state: "unavailable" };

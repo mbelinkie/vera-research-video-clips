@@ -379,19 +379,18 @@ describe("project Library API", () => {
     const snapshot = async () => ({
       sources: (
         await database.query(
-          // Columns later migrations add: recent_sort_at (0065) and the hide
-          // pair (0067), which starts empty.
-          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by')::text AS row FROM library_sources s ORDER BY project_id,id",
+          // Preserve every original column. Check the later migration fields separately.
+          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by'-'editorial_actor_id'-'editorial_version'-'youtube_reason_version')::text AS row FROM library_sources s ORDER BY project_id,id",
         )
       ).rows,
       items: (
         await database.query(
-          "SELECT to_jsonb(i)::text AS row FROM library_items i ORDER BY id",
+          "SELECT (to_jsonb(i)-'editorial_actor_id'-'editorial_version')::text AS row FROM library_items i ORDER BY id",
         )
       ).rows,
       clips: (
         await database.query(
-          "SELECT to_jsonb(c)::text AS row FROM clip_candidates c ORDER BY id",
+          "SELECT (to_jsonb(c)-'editorial_actor_id'-'editorial_version')::text AS row FROM clip_candidates c ORDER BY id",
         )
       ).rows,
       captures: (
@@ -422,6 +421,38 @@ describe("project Library API", () => {
     ]);
     await runCloudMigrations(database);
     expect(await snapshot()).toEqual(before);
+    // 0069 must not invent editors for historical rows or lose Why history.
+    const assertHistoricalAttribution = async () => {
+      for (const table of [
+        "library_sources",
+        "library_items",
+        "clip_candidates",
+      ]) {
+        expect(
+          (
+            await database.query(
+              `SELECT count(*)::int AS n FROM ${table} WHERE editorial_actor_id IS NOT NULL OR editorial_version IS NOT NULL`,
+            )
+          ).rows,
+        ).toEqual([{ n: 0 }]);
+      }
+      expect(
+        (
+          await database.query(
+            "SELECT count(*)::int AS n FROM library_sources WHERE youtube_reason_version IS DISTINCT FROM CASE WHEN youtube_reason_updated_by IS NULL THEN 0 ELSE 1 END",
+          )
+        ).rows,
+      ).toEqual([{ n: 0 }]);
+      expect(
+        (
+          await database.query(
+            "SELECT youtube_reason_version FROM library_sources WHERE project_id=$1 AND id=$2",
+            [project.id, reason],
+          )
+        ).rows,
+      ).toEqual([{ youtube_reason_version: 1 }]);
+    };
+    await assertHistoricalAttribution();
     expect(
       (
         await database.query(
@@ -542,6 +573,7 @@ describe("project Library API", () => {
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(await rankSnapshot()).toEqual(ranks);
     expect(await snapshot()).toEqual(before);
+    await assertHistoricalAttribution();
     const fresh = await owner.read("POST", `${base}/sources`, {
       kind: "offline",
       details: { subtype: "book" },
