@@ -103,13 +103,14 @@ describe.skipIf(!adminUrl)("portable export with real PostgreSQL", () => {
       ) => {
         const id = randomUUID();
         await db.query(
-          "INSERT INTO library_sources(project_id,id,kind,bibliography,details,hidden_at) VALUES($1,$2,'offline',$3,$4,CASE WHEN $5::boolean THEN now() ELSE NULL END)",
+          "INSERT INTO library_sources(project_id,id,kind,bibliography,details,hidden_at,hidden_by) VALUES($1,$2,'offline',$3,$4,CASE WHEN $5::boolean THEN now() ELSE NULL END,CASE WHEN $5::boolean THEN $6::uuid ELSE NULL END)",
           [
             projectId,
             id,
             JSON.stringify({ title: { value: title } }),
             JSON.stringify({ subtype: "book" }),
             hidden,
+            actor.userId,
           ],
         );
         return id;
