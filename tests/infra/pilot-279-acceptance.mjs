@@ -262,7 +262,7 @@ async function postgres() {
         VERA268_TEST_PG_ADMIN_URL:
           "postgresql://" +
           encodeURIComponent(userInfo().username) +
-          "@127.0.0.1:" +
+          ":throwaway-pw@127.0.0.1:" +
           port +
           "/postgres",
         VERA53_TEST_PG_BIN: bin,
