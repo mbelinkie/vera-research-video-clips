@@ -14,7 +14,7 @@ CREATE TABLE project_paid_service_policies (
 -- other services, creating grants, or materializing default policy rows.
 INSERT INTO project_paid_service_policies
   (project_id, service, policy, version, updated_by)
-SELECT DISTINCT pm.project_id, access.service, 'producers', 1, NULL
+SELECT DISTINCT pm.project_id, access.service, 'producers', 1, NULL::uuid
 FROM project_members pm
 JOIN cloud_provider_access_requests access ON access.account_id = pm.user_id
 WHERE pm.role IN ('owner', 'administrator')
