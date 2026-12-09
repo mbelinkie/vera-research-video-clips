@@ -1562,7 +1562,7 @@ for (const viewport of [
       const match = /\/api\/projects\/([^/]+)\/members$/.exec(
         new URL(request.url()).pathname,
       );
-      if (match) rosterFetches.push(match[1]);
+      if (match?.[1]) rosterFetches.push(match[1]);
     });
     try {
       const { sources } = await research(page, {
