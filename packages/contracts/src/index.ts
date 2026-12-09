@@ -3605,6 +3605,14 @@ export const CreateClipCandidateRequestSchema = z
       });
     }
   });
+export const CreateHostedClipCandidateRequestSchema = z.strictObject({
+  clip: CreateClipCandidateRequestSchema,
+  transcriptVersionId: IdSchema,
+  preferredTranslationVersionId: IdSchema.optional(),
+});
+export type CreateHostedClipCandidateRequest = z.infer<
+  typeof CreateHostedClipCandidateRequestSchema
+>;
 export const CreateTranscriptClipItemRequestSchema = z.strictObject({
   kind: z.literal("clip"),
   sourceId: IdSchema,

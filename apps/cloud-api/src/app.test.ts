@@ -25,6 +25,7 @@ import {
 } from "@research-video/storage";
 import {
   buildClipLanguageEvidence,
+  deriveTranscriptSelection,
   normalizeTranscriptFixture,
 } from "@research-video/transcript";
 
@@ -3930,12 +3931,177 @@ describe("cloud API", () => {
         )
       ).rows[0]?.count,
     ).toBe("3");
+    const hosted = {
+      clip: {
+        ...clipPayload,
+        idempotencyKey: "hosted:romanian-spanish",
+        selection: deriveTranscriptSelection({
+          transcript: spanish,
+          anchor: { segmentId: spanish.segments[0]!.id },
+          focus: { segmentId: spanish.segments[1]!.id },
+        }),
+      },
+      transcriptVersionId: baseVersionId,
+      preferredTranslationVersionId: published.json().manifest.id as string,
+    };
+    const postHosted = (payload: unknown, auth = authorization) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/clips/hosted`,
+        headers: { authorization: auth },
+        payload: payload as typeof hosted,
+      });
+    const writeCounts = async () =>
+      (
+        await database.query(`
+        SELECT
+          (SELECT count(*)::int FROM clip_candidates) AS clips,
+          (SELECT count(*)::int FROM clip_language_evidence) AS evidence,
+          (SELECT count(*)::int FROM clip_comments) AS comments,
+          (SELECT count(*)::int FROM sync_events WHERE event_type = 'clip_candidate.created') AS events,
+          (SELECT count(*)::int FROM jobs WHERE kind = 'export') AS exports
+      `)
+      ).rows[0];
+    const beforeHosted = await writeCounts();
+    expect(
+      (await postHosted({ ...hosted, preferredLanguage: "es" })).statusCode,
+    ).toBe(400);
+    expect(
+      (await postHosted({ ...hosted, transcriptVersionId: randomUUID() }))
+        .statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await postHosted({
+          ...hosted,
+          preferredTranslationVersionId: randomUUID(),
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await postHosted({
+          ...hosted,
+          clip: {
+            ...hosted.clip,
+            languageEvidence: {
+              ...languageEvidence,
+              english: {
+                ...languageEvidence.english,
+                text: "Different published text",
+              },
+            },
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await postHosted({
+          ...hosted,
+          clip: {
+            ...hosted.clip,
+            selection: {
+              ...hosted.clip.selection,
+              text: "Different selection",
+            },
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+    await catalog.addMember(actor, projectId, viewerId, "viewer");
+    expect((await postHosted(hosted, viewerAuthorization)).statusCode).toBe(
+      403,
+    );
+    expect(await writeCounts()).toEqual(beforeHosted);
+    const hostedCreated = await postHosted(hosted);
+    expect(hostedCreated.statusCode).toBe(201);
+    expect(hostedCreated.json()).toMatchObject({
+      languageEvidence,
+      selection: hosted.clip.selection,
+      exportStatus: "not_requested",
+    });
+    const hostedId = hostedCreated.json().id;
+    const afterHosted = await writeCounts();
+    expect(afterHosted).toMatchObject({
+      clips: 2,
+      evidence: 6,
+      events: 2,
+      exports: 0,
+    });
+    expect((await postHosted(hosted)).json().id).toBe(hostedId);
+    expect(
+      (
+        await postHosted({
+          ...hosted,
+          preferredTranslationVersionId: randomUUID(),
+        })
+      ).json().error.code,
+    ).toBe("idempotency_conflict");
+    expect(await writeCounts()).toEqual(afterHosted);
     await app.inject({
       method: "PATCH",
       url: "/api/session/profile",
       headers: { authorization },
       payload: { preferredLanguage: "en" },
     });
+    expect(
+      (
+        await postHosted({
+          ...hosted,
+          clip: { ...hosted.clip, idempotencyKey: "hosted:stale-preference" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect((await postHosted(hosted)).json().id).toBe(hostedId);
+    const englishHosted = {
+      transcriptVersionId: baseVersionId,
+      clip: {
+        ...hosted.clip,
+        idempotencyKey: "hosted:romanian-english",
+        selection: deriveTranscriptSelection({
+          transcript: english,
+          anchor: { segmentId: english.segments[0]!.id },
+          focus: { segmentId: english.segments[1]!.id },
+        }),
+        languageEvidence: buildClipLanguageEvidence({
+          original,
+          english,
+          startMs: 0,
+          endMs: 4000,
+        }),
+      },
+    };
+    const englishCreated = await postHosted(englishHosted);
+    expect(englishCreated.statusCode).toBe(201);
+    expect(englishCreated.json().languageEvidence).toEqual(
+      englishHosted.clip.languageEvidence,
+    );
+    const afterEnglish = await writeCounts();
+    const newBase = await publishReadFixture(
+      catalog,
+      store,
+      actor,
+      projectId,
+      video.id,
+      { ...english, track: { ...english.track, version: 2 } },
+      "ro",
+      { ...original, track: { ...original.track, version: 2 } },
+    );
+    expect(newBase.id).not.toBe(baseVersionId);
+    expect(
+      (
+        await postHosted({
+          ...englishHosted,
+          clip: { ...englishHosted.clip, idempotencyKey: "hosted:stale-base" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect((await postHosted(englishHosted)).json().id).toBe(
+      englishCreated.json().id,
+    );
+    expect((await postHosted(hosted)).json().id).toBe(hostedId);
+    expect(await writeCounts()).toEqual(afterEnglish);
     const reloaded = await app.inject({
       method: "GET",
       url: `/api/projects/${projectId}/clips/${frozen.id}`,

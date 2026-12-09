@@ -52,6 +52,7 @@ import {
   BatchPreflightRequestSchema,
   BatchPreflightResponseSchema,
   CreateClipCandidateRequestSchema,
+  CreateHostedClipCandidateRequestSchema,
   CreateClipExportRequestSchema,
   ReexportArtifactVersionRequestSchema,
   CreateLoggedExportBatchRequestSchema,
@@ -2241,6 +2242,16 @@ export function createCloudApi(
       await authenticate(request),
       projectId,
       CreateClipCandidateRequestSchema.parse(request.body),
+    );
+    return reply.status(201).send(clip);
+  });
+
+  app.post("/api/projects/:projectId/clips/hosted", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const clip = await catalog.createHostedClipCandidate(
+      await authenticate(request),
+      projectId,
+      CreateHostedClipCandidateRequestSchema.parse(request.body),
     );
     return reply.status(201).send(clip);
   });
