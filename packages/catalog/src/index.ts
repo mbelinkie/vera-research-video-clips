@@ -285,6 +285,7 @@ import {
   type LoggedExportSuccess,
   type LoggedExportSuccessResult,
   type NormalizedTranscript,
+  type PublishedClipEvidenceTracks,
   type ReconcileLoggedExportFailureRequest,
   type ReconcileLoggedExportSuccessRequest,
   type ReconcileLoggedExportCanceledRequest,
@@ -3166,6 +3167,8 @@ export class SharedProjectCatalog {
     if (
       !manifestObject ||
       !normalizedObject ||
+      manifestObject.bytes.byteLength !== Number(manifestRow.byte_size) ||
+      normalizedObject.bytes.byteLength !== Number(normalizedRow.byte_size) ||
       sha256(manifestObject.bytes) !== manifestRow.sha256 ||
       sha256(normalizedObject.bytes) !== normalizedRow.sha256
     ) {
@@ -14280,28 +14283,11 @@ export class SharedProjectCatalog {
         video.catalogVideoId,
         video.activeTranscriptVersionId,
       );
-      const english = FinalizedObjectSchema.parse(
-        manifest.artifacts.find(
-          (artifact) => artifact.type === "english-normalized",
-        ),
+      const transcript = await this.readPublishedNormalizedTrack(
+        manifest,
+        youtubeVideoId,
+        "english",
       );
-      const bytes = await this.verifyObject(english);
-      const decoded = english.objectKey.endsWith(".gz")
-        ? gunzipSync(bytes, { maxOutputLength: 64 * 1024 * 1024 })
-        : bytes;
-      const transcript = NormalizedTranscriptSchema.parse(
-        JSON.parse(new TextDecoder().decode(decoded)),
-      );
-      if (
-        manifest.videoId !== youtubeVideoId ||
-        transcript.track.videoId !== youtubeVideoId ||
-        transcript.track.kind !== "english" ||
-        transcript.track.version !== manifest.version ||
-        transcript.track.schemaVersion !== manifest.normalizationSchemaVersion
-      )
-        throw new TranscriptIntegrityError(
-          "Published transcript identity mismatch.",
-        );
       return { transcriptVersionId: manifest.id.toLowerCase(), transcript };
     } catch (error) {
       if (error instanceof CatalogNotFoundError) throw error;
@@ -14309,6 +14295,178 @@ export class SharedProjectCatalog {
         "Could not verify the published English transcript.",
       );
     }
+  }
+
+  private async readPublishedNormalizedTrack(
+    manifest: ActiveTranscriptBundle["manifest"],
+    youtubeVideoId: string,
+    kind: "english" | "original",
+  ): Promise<NormalizedTranscript> {
+    const descriptor = FinalizedObjectSchema.parse(
+      manifest.artifacts.find(
+        (artifact) => artifact.type === `${kind}-normalized`,
+      ),
+    );
+    const bytes = await this.verifyObject(descriptor);
+    const decoded = descriptor.objectKey.endsWith(".gz")
+      ? gunzipSync(bytes, { maxOutputLength: 64 * 1024 * 1024 })
+      : bytes;
+    const transcript = NormalizedTranscriptSchema.parse(
+      JSON.parse(new TextDecoder().decode(decoded)),
+    );
+    if (
+      manifest.videoId !== youtubeVideoId ||
+      transcript.track.videoId !== youtubeVideoId ||
+      transcript.track.kind !== kind ||
+      transcript.track.version !== manifest.version ||
+      transcript.track.schemaVersion !== manifest.normalizationSchemaVersion
+    ) {
+      throw new TranscriptIntegrityError(
+        "Published transcript identity mismatch.",
+      );
+    }
+    return transcript;
+  }
+
+  async readPublishedClipEvidenceTracks(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<PublishedClipEvidenceTracks> {
+    // Resolve through project membership, never through a global video ID.
+    const states = await this.findProjectVideoTranscriptStates(
+      actor,
+      projectId,
+      [youtubeVideoId],
+    );
+    const video = states.get(youtubeVideoId);
+    if (!video?.activeTranscriptVersionId) {
+      throw new CatalogNotFoundError("No active transcript found.");
+    }
+    const { preferredLanguage } = await this.getCurrentUser(actor);
+    let manifest: ActiveTranscriptBundle["manifest"];
+    let english: NormalizedTranscript;
+    try {
+      ({ manifest } = await this.loadTranscriptBundleByVersion(
+        projectId,
+        video.catalogVideoId,
+        video.activeTranscriptVersionId,
+      ));
+      english = await this.readPublishedNormalizedTrack(
+        manifest,
+        youtubeVideoId,
+        "english",
+      );
+      if (!languagesEquivalent(english.track.language, "en")) {
+        throw new TranscriptIntegrityError(
+          "Published English track language mismatch.",
+        );
+      }
+    } catch (error) {
+      if (error instanceof CatalogNotFoundError) throw error;
+      throw new TranscriptIntegrityError(
+        "Could not verify the published English transcript.",
+      );
+    }
+    const result: PublishedClipEvidenceTracks = {
+      transcriptVersionId: manifest.id.toLowerCase(),
+      preferredLanguage,
+      english,
+    };
+    let original: NormalizedTranscript | undefined;
+    try {
+      if (
+        !english.track.sourceTrackId &&
+        !manifest.artifacts.some(
+          (artifact) => artifact.type === "original-normalized",
+        ) &&
+        languagesEquivalent(manifest.sourceLanguage, "en")
+      ) {
+        // A native English publication can have a single normalized track.
+        original = english;
+      } else if (english.track.sourceTrackId) {
+        const candidate = await this.readPublishedNormalizedTrack(
+          manifest,
+          youtubeVideoId,
+          "original",
+        );
+        if (
+          candidate.track.id === english.track.sourceTrackId &&
+          candidate.track.id !== english.track.id &&
+          !candidate.track.sourceTrackId &&
+          languagesEquivalent(candidate.track.language, manifest.sourceLanguage)
+        ) {
+          original = candidate;
+        }
+      }
+    } catch {
+      // Missing or unreadable native bytes must not make English unreadable.
+    }
+    if (!original) return result;
+    result.original = original;
+    if (
+      languagesEquivalent(preferredLanguage, "en") ||
+      languagesEquivalent(preferredLanguage, original.track.language)
+    ) {
+      return result;
+    }
+
+    // No provider selection or translation generation: only an unambiguous,
+    // already published lineage for this exact native track and base publication.
+    const lineages = await this.database.query<DbRow>(
+      `SELECT * FROM transcript_translation_lineages
+       WHERE project_id = $1 AND video_id = $2
+         AND base_transcript_version_id = $3 AND original_track_id = $4
+         AND original_content_sha256 = $5 AND target_primary_language = $6
+         AND normalization_schema_version = $7 AND active_version_id IS NOT NULL`,
+      [
+        projectId,
+        video.catalogVideoId,
+        manifest.id,
+        original.track.id,
+        original.track.contentSha256,
+        primaryLanguage(preferredLanguage),
+        original.track.schemaVersion,
+      ],
+    );
+    if (lineages.rows.length !== 1) return result;
+    const lineage = lineages.rows[0]!;
+    const identity = DerivedTranslationIdentitySchema.parse({
+      projectId,
+      catalogVideoId: video.catalogVideoId,
+      baseTranscriptVersionId: manifest.id,
+      originalTrackId: original.track.id,
+      originalContentSha256: original.track.contentSha256,
+      targetLanguage: String(lineage.target_language),
+      provider: String(lineage.provider),
+      ...(lineage.model == null ? {} : { model: String(lineage.model) }),
+      normalizationSchemaVersion: original.track.schemaVersion,
+    });
+    const derivative = await this.getDerivedTranslation(
+      actor,
+      projectId,
+      identity,
+    );
+    if (!derivative) return result;
+    const track = derivative.transcript.track;
+    if (
+      derivative.manifest.id !== lineage.active_version_id ||
+      canonicalJson(derivative.manifest.identity) !== canonicalJson(identity) ||
+      derivative.manifest.sourceTrackId !== original.track.id ||
+      derivative.manifest.translatedTrackId !== track.id ||
+      derivative.manifest.translatedTrackVersion !== track.version ||
+      track.kind !== "translation" ||
+      track.videoId !== youtubeVideoId ||
+      track.sourceTrackId !== original.track.id ||
+      track.schemaVersion !== identity.normalizationSchemaVersion ||
+      !languagesEquivalent(track.language, preferredLanguage)
+    )
+      return result;
+    return {
+      ...result,
+      preferred: derivative.transcript,
+      preferredTranslationVersionId: derivative.manifest.id,
+    };
   }
 
   async getActiveTranscriptArtifact(

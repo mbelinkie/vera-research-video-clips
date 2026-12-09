@@ -37,6 +37,7 @@ import {
   ItemListQuerySchema,
   GrantProjectMemberByEmailSchema,
   PublishedEnglishTranscriptSchema,
+  PublishedClipEvidenceTracksSchema,
   AddProjectMemberRequestSchema,
   CreateProjectInvitationRequestSchema,
   DecideProjectInvitationRequestSchema,
@@ -3240,6 +3241,22 @@ export function createCloudApi(
         PublishedTranscriptParamsSchema.parse(request.params);
       return PublishedEnglishTranscriptSchema.parse(
         await catalog.readPublishedEnglishTranscript(
+          await authenticate(request),
+          projectId,
+          youtubeVideoId,
+        ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/clip-evidence/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return PublishedClipEvidenceTracksSchema.parse(
+        await catalog.readPublishedClipEvidenceTracks(
           await authenticate(request),
           projectId,
           youtubeVideoId,

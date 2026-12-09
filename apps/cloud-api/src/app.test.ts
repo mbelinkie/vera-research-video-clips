@@ -7,7 +7,12 @@ import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
-import { HealthResponseSchema } from "@research-video/contracts";
+import {
+  HealthResponseSchema,
+  PublishedClipEvidenceTracksSchema,
+  type TranscriptManifest,
+  type NormalizedTranscript,
+} from "@research-video/contracts";
 import { currentExportWorkerAdvertisement } from "@research-video/export-settings";
 import type {
   SourceSearchProvider,
@@ -35,6 +40,77 @@ async function createApiTestDatabase() {
   const database = await createMigratedCloudTestDatabase();
   databases.add(database);
   return database;
+}
+
+// Exercise the real upload/finalize path, including pinned object bytes.
+async function publishReadFixture(
+  catalog: SharedProjectCatalog,
+  store: MemoryTranscriptObjectStore,
+  actor: { userId: string; externalSubject: string },
+  projectId: string,
+  videoId: string,
+  english: NormalizedTranscript,
+  sourceLanguage: string,
+  original?: NormalizedTranscript,
+) {
+  const grant = await catalog.createTranscriptUpload(actor, {
+    projectId,
+    catalogVideoId: videoId,
+    lineageId: randomUUID(),
+    version: english.track.version,
+    artifactTypes: original
+      ? ["original-normalized", "english-normalized"]
+      : ["english-normalized"],
+  });
+  async function storeJson<
+    T extends "original-normalized" | "english-normalized" | "manifest",
+  >(type: T, value: unknown) {
+    const objectKey = grant.targets.find(
+      (target) => target.type === type,
+    )!.objectKey;
+    const bytes = Buffer.from(JSON.stringify(value));
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const stored = await store.put({
+      key: objectKey,
+      bytes,
+      sha256,
+      contentType: "application/json",
+    });
+    return {
+      type,
+      objectKey,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.length,
+      sha256,
+    };
+  }
+  const manifest: TranscriptManifest = {
+    schemaVersion: 1,
+    id: randomUUID(),
+    projectId,
+    catalogVideoId: videoId,
+    videoId: english.track.videoId,
+    lineageId: grant.lineageId,
+    version: english.track.version,
+    sourceLanguage,
+    targetLanguage: "en",
+    timingPrecision: english.track.timingPrecision,
+    normalizationSchemaVersion: english.track.schemaVersion,
+    provider: "fixture",
+    jobId: grant.jobId,
+    createdBy: actor.userId,
+    createdAt: new Date().toISOString(),
+    artifacts: [
+      ...(original ? [await storeJson("original-normalized", original)] : []),
+      await storeJson("english-normalized", english),
+    ],
+  };
+  await catalog.finalizeTranscript(actor, {
+    uploadId: grant.uploadId,
+    idempotencyKey: manifest.id,
+    manifest: await storeJson("manifest", manifest),
+  });
+  return manifest;
 }
 
 const presetSettings = {
@@ -3420,6 +3496,96 @@ describe("cloud API", () => {
     });
   });
 
+  it("reads published clip evidence for native English and leaves missing translated native evidence unavailable", async () => {
+    const database = await createApiTestDatabase();
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:read-evidence",
+    };
+    const authorization = `Bearer ${actor.userId}|${actor.externalSubject}`;
+    await app.inject({
+      method: "POST",
+      url: "/api/session/register",
+      headers: { authorization },
+      payload: { displayName: "Read evidence owner" },
+    });
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Published read fixture" },
+    });
+    const projectId = project.json<{ id: string }>().id;
+    for (const [youtubeVideoId, sourceLanguage] of [
+      ["English0001", "en"],
+      ["Romanian001", "ro"],
+    ] as const) {
+      const video = await catalog.addVideo(actor, projectId, {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Evidence fixture",
+        sourceLanguage,
+      });
+      const english = normalizeTranscriptFixture({
+        ...multilingualFixture.english,
+        track: {
+          ...multilingualFixture.english.track,
+          videoId: youtubeVideoId,
+          ...(sourceLanguage === "en"
+            ? { sourceTrackId: undefined, source: "fixture" as const }
+            : {}),
+        },
+      });
+      const manifest = await publishReadFixture(
+        catalog,
+        store,
+        actor,
+        projectId,
+        video.id,
+        english,
+        sourceLanguage,
+      );
+      const url = `/api/projects/${projectId}/transcripts/clip-evidence/${youtubeVideoId}`;
+      const response = await app.inject({
+        method: "GET",
+        url,
+        headers: { authorization },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(PublishedClipEvidenceTracksSchema.parse(response.json())).toEqual({
+        transcriptVersionId: manifest.id,
+        preferredLanguage: "en",
+        english,
+        ...(sourceLanguage === "en" ? { original: english } : {}),
+      });
+      const legacy = await app.inject({
+        method: "GET",
+        url: `/api/projects/${projectId}/transcripts/english/${youtubeVideoId}`,
+        headers: { authorization },
+      });
+      expect(legacy.json()).toEqual({
+        transcriptVersionId: manifest.id,
+        transcript: english,
+      });
+    }
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/projects/${projectId}/transcripts/clip-evidence/Unknown0001`,
+          headers: { authorization },
+        })
+      ).statusCode,
+    ).toBe(404);
+  });
+
   it("reuses a project-authorized Spanish derivative and freezes Romanian, English, and Spanish clip evidence", async () => {
     const database = await createApiTestDatabase();
     const store = new MemoryTranscriptObjectStore();
@@ -3480,50 +3646,42 @@ describe("cloud API", () => {
     const original = normalizeTranscriptFixture(multilingualFixture.original);
     const english = normalizeTranscriptFixture(multilingualFixture.english);
     const spanish = normalizeTranscriptFixture(multilingualFixture.spanish);
-    const baseVersionId = randomUUID();
-    const lineageId = randomUUID();
-    const originalBytes = new TextEncoder().encode(JSON.stringify(original));
-    const originalStored = await store.put({
-      key: `fixtures/${baseVersionId}/original.normalized.json`,
-      bytes: originalBytes,
-      contentType: "application/json",
-      sha256: createHash("sha256").update(originalBytes).digest("hex"),
+    const { id: baseVersionId } = await publishReadFixture(
+      catalog,
+      store,
+      actor,
+      projectId,
+      video.id,
+      english,
+      "ro",
+      original,
+    );
+    const evidenceUrl = `/api/projects/${projectId}/transcripts/clip-evidence/Romanian001`;
+    const beforePreferred = await app.inject({
+      method: "GET",
+      url: evidenceUrl,
+      headers: { authorization },
     });
-    await database.query(
-      `INSERT INTO transcript_versions
-         (id, project_id, video_id, lineage_id, version, schema_version,
-          source_language, target_language, timing_precision,
-          manifest_object_key, manifest_object_version_id, manifest_sha256,
-          finalized_at, created_at)
-       VALUES ($1, $2, $3, $4, 1, 1, 'ro', 'en', 'cue', $5, $6, $7, now(), now())`,
-      [
-        baseVersionId,
-        projectId,
-        video.id,
-        lineageId,
-        `fixtures/${baseVersionId}/manifest.json`,
-        "fixture-version",
-        "a".repeat(64),
-      ],
-    );
-    await database.query(
-      `INSERT INTO transcript_artifacts
-         (transcript_version_id, artifact_type, object_key, object_version_id,
-          byte_size, sha256)
-       VALUES ($1, 'original-normalized', $2, $3, $4, $5)`,
-      [
-        baseVersionId,
-        originalStored.key,
-        originalStored.versionId,
-        originalStored.bytes.byteLength,
-        originalStored.sha256,
-      ],
-    );
-    await database.query(
-      `UPDATE project_videos SET active_transcript_version_id = $1
-       WHERE project_id = $2 AND video_id = $3`,
-      [baseVersionId, projectId, video.id],
-    );
+    expect(beforePreferred.statusCode).toBe(200);
+    expect(beforePreferred.headers["cache-control"]).toBe("no-store");
+    expect(
+      PublishedClipEvidenceTracksSchema.parse(beforePreferred.json()),
+    ).toEqual({
+      transcriptVersionId: baseVersionId,
+      preferredLanguage: "es-MX",
+      original,
+      english,
+    });
+    const legacy = await app.inject({
+      method: "GET",
+      url: `/api/projects/${projectId}/transcripts/english/Romanian001`,
+      headers: { authorization },
+    });
+    expect(legacy.statusCode).toBe(200);
+    expect(legacy.json()).toEqual({
+      transcriptVersionId: baseVersionId,
+      transcript: english,
+    });
     const identity = {
       projectId,
       catalogVideoId: video.id,
@@ -3554,6 +3712,55 @@ describe("cloud API", () => {
         },
       },
     });
+    const readPreferred = await app.inject({
+      method: "GET",
+      url: evidenceUrl,
+      headers: { authorization },
+    });
+    expect(readPreferred.statusCode).toBe(200);
+    expect(
+      PublishedClipEvidenceTracksSchema.parse(readPreferred.json()),
+    ).toEqual({
+      transcriptVersionId: baseVersionId,
+      preferredLanguage: "es-MX",
+      original,
+      english,
+      preferred: spanish,
+      preferredTranslationVersionId: published.json().manifest.id,
+    });
+    const viewerId = randomUUID();
+    const viewerAuthorization = `Bearer ${viewerId}|fixture:multilingual-viewer`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers: { authorization: viewerAuthorization },
+          payload: { displayName: "Multilingual Viewer" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const viewerRead = () =>
+      app.inject({
+        method: "GET",
+        url: evidenceUrl,
+        headers: { authorization: viewerAuthorization },
+      });
+    expect((await viewerRead()).statusCode).toBe(403);
+    expect(
+      (await app.inject({ method: "GET", url: evidenceUrl })).statusCode,
+    ).toBe(401);
+    await catalog.addMember(actor, projectId, viewerId, "viewer");
+    const viewer = await viewerRead();
+    expect(viewer.statusCode).toBe(200);
+    expect(viewer.json()).toEqual({
+      transcriptVersionId: baseVersionId,
+      preferredLanguage: "en",
+      original,
+      english,
+    });
+    await catalog.removeMember(actor, projectId, viewerId, 1);
+    expect((await viewerRead()).statusCode).toBe(403);
     const lookedUp = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/videos/${video.id}/derived-translations/lookup`,
