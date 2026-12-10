@@ -162,7 +162,7 @@ describe("monthly project spending", () => {
     };
     expect(
       estimateBatchPaidWork([ready, duplicate, reuse], options, providers),
-    ).toEqual({ estimateMicros: 154 });
+    ).toEqual({ estimateMicros: 82 });
     expect(
       estimateBatchPaidWork(
         [{ ...ready, sourceLanguage: "en-US" }],
@@ -176,6 +176,14 @@ describe("monthly project spending", () => {
     expect(
       estimateBatchPaidWork([{ ...ready, durationMs: 0 }], options, providers),
     ).toEqual({ estimateMicros: null });
+    // 1,001 ms fits 100 remaining micros: 2*2 transcription + 3*ceil(25.025)
+    // translation, not the inflated 154 from rounding duration first.
+    expect(
+      fitsEstimate(
+        computeSpending(200, 100, 0),
+        estimateBatchPaidWork([ready], options, providers)!.estimateMicros,
+      ),
+    ).toBe(true);
     const snapshot = {
       ...computeSpending(200, 100, 0),
       version: 1,

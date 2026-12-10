@@ -352,7 +352,13 @@ export function estimateBatchPaidWork(
       add(
         "translation",
         options.translationConsent.provider,
-        seconds === 0 ? -1 : seconds * ESTIMATED_TRANSLATION_CHARS_PER_SECOND,
+        seconds === 0
+          ? -1
+          : // Exact duration, rounded up once: ceil(durationSeconds * 25).
+            Math.ceil(
+              (item.durationMs! * ESTIMATED_TRANSLATION_CHARS_PER_SECOND) /
+                1000,
+            ),
       );
   }
   return paid ? { estimateMicros: unknown ? null : total } : null;
