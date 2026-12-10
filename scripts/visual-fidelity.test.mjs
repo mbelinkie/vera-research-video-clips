@@ -10,8 +10,11 @@ import { test } from "node:test";
 import {
   FIDELITY_DIRECTORY,
   REPOSITORY_ROOT,
+  acceptedSize,
   blockingFailures,
   compareRgba,
+  compareStructure,
+  cropImage,
   exceptionsFor,
   isSafeRelativePath,
   loadFidelityInputs,
@@ -51,7 +54,11 @@ test("the committed designs match the handoff note and their locked hashes", asy
   const result = await verifyReferences(inputs.references);
   assert.deepEqual(result.problems, []);
   assert.equal(result.pass, true);
-  assert.deepEqual(result.checked, ["research-r14", "research-pages-r5"]);
+  assert.deepEqual(result.checked, [
+    "research-r14",
+    "research-pages-r5",
+    "tl1104-shell-r2",
+  ]);
 });
 
 test("every locked design file is listed in the handoff note", async () => {
@@ -222,6 +229,12 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.capture-tools",
       "research.local-files.web",
       "research.sources.hidden-row",
+      "research.frame.row1",
+      "research.frame.row2",
+      "research.frame.row1.home",
+      "research.frame.row1.role",
+      "research.frame.row1.end",
+      "research.frame.account-menu",
     ],
   );
   for (const region of regions.regions)
@@ -331,6 +344,8 @@ test("exceptions need the Producer's linked approval", () => {
   assert.deepEqual(exceptionsFor(list, regions.regions[0].id, "1280x800"), {
     rectangles: [{ x: 1, y: 2, width: 3, height: 4 }],
     ignoreProperties: [],
+    ignore: [],
+    sizes: [],
     ids: ["example"],
   });
   assert.equal(
@@ -344,6 +359,201 @@ test("exceptions need the Producer's linked approval", () => {
   const wrongRegion = clone(list);
   wrongRegion.exceptions[0].region = "nowhere";
   assert.throws(() => validateExceptions(wrongRegion, regions), /unknown/);
+});
+
+test("a size exception needs its viewport and both exact sizes; crops only on a match", () => {
+  const { regions } = inputs;
+  const exception = {
+    id: "border",
+    region: regions.regions[0].id,
+    viewport: "1280x800",
+    difference: "2 px wider",
+    reason: "window border",
+    approval: { by: "Producer", link: APPROVAL },
+    size: {
+      design: { width: 3, height: 1 },
+      app: { width: 5, height: 1 },
+    },
+    structure: {
+      ignore: [{ path: "div", properties: ["box.width"] }],
+    },
+  };
+  const list = { schemaVersion: 1, exceptions: [exception] };
+  assert.doesNotThrow(() => validateExceptions(list, regions));
+  const allowed = exceptionsFor(list, regions.regions[0].id, "1280x800");
+  assert.deepEqual(allowed.sizes, [exception.size]);
+  const anyViewport = clone(list);
+  delete anyViewport.exceptions[0].viewport;
+  assert.throws(() => validateExceptions(anyViewport, regions), /size/);
+  const fractional = clone(list);
+  fractional.exceptions[0].size.app.width = 4.5;
+  assert.throws(() => validateExceptions(fractional, regions), /size/);
+  const noPath = clone(list);
+  noPath.exceptions[0].structure.ignore = [{ properties: ["text"] }];
+  assert.throws(() => validateExceptions(noPath, regions), /structure.ignore/);
+
+  const image = (width, values) => ({
+    width,
+    height: 1,
+    data: Uint8Array.from(values.flatMap((value) => [value, 0, 0, 255])),
+  });
+  const design = image(3, [1, 2, 3]);
+  const app = image(5, [1, 2, 3, 4, 5]);
+  assert.deepEqual(acceptedSize(allowed.sizes, design, app), exception.size);
+  assert.equal(
+    acceptedSize(allowed.sizes, design, image(4, [1, 2, 3, 4])),
+    undefined,
+  );
+  assert.equal(compareRgba(design, cropImage(app, 3, 1)).pixelIdentical, true);
+});
+
+test("the VERA header is locked with only the five differences the Producer accepted (RS-DF-10)", () => {
+  const { regions, exceptions } = inputs;
+  const frame = regions.regions.filter((region) =>
+    region.id.startsWith("research.frame."),
+  );
+  assert.equal(frame.length, 6);
+  for (const region of frame) {
+    assert.equal(region.status, "locked");
+    // Each TL1104 frame is moved to a whole pixel before it is measured.
+    assert.equal(region.design.frame, "[data-frame]");
+  }
+  const accepted = exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some((part) =>
+      part.region.startsWith("research.frame."),
+    ),
+  );
+  assert.deepEqual(
+    accepted.map((exception) => exception.id),
+    [
+      "tl1104-window-border",
+      "tl1104-subpixel-offset",
+      "tl1104-sample-data",
+      "authoring-gated-in-research",
+      "account-menu-downtime",
+    ],
+  );
+  for (const exception of accepted) {
+    assert.equal(
+      exception.approval.link,
+      "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570",
+    );
+    for (const part of exception.applies)
+      assert.ok(part.region.startsWith("research.frame."), part.region);
+  }
+  // The window border is accepted only at its exact measured sizes.
+  const border = accepted[0].applies.map((part) => [
+    part.region,
+    part.viewport,
+    part.size.design.width,
+    part.size.app.width,
+  ]);
+  assert.deepEqual(border, [
+    ["research.frame.row1", "1280x800", 1250, 1252],
+    ["research.frame.row2", "1280x800", 1250, 1252],
+    ["research.frame.row1", "1024x768", 1002, 1004],
+    ["research.frame.row2", "1024x768", 1002, 1004],
+  ]);
+  // The menu is compared with the design's non-admin menu (no downtime item).
+  const menu = frame.find(
+    (region) => region.id === "research.frame.account-menu",
+  );
+  for (const steps of Object.values(menu.design.setup))
+    assert.ok(steps.some((step) => step.value === "research-viewer"));
+});
+
+test("one accepted difference can apply to several regions and sizes", () => {
+  const { regions } = inputs;
+  const [first, second] = regions.regions;
+  const list = {
+    schemaVersion: 1,
+    exceptions: [
+      {
+        id: "sample",
+        difference: "sample data",
+        reason: "fixture",
+        approval: { by: "Producer", link: APPROVAL },
+        applies: [
+          {
+            region: first.id,
+            viewport: "1280x800",
+            pixels: { rectangles: [{ x: 1, y: 1, width: 1, height: 1 }] },
+          },
+          {
+            region: second.id,
+            structure: { ignore: [{ path: "div", properties: ["text"] }] },
+          },
+        ],
+      },
+    ],
+  };
+  assert.doesNotThrow(() => validateExceptions(list, regions));
+  assert.deepEqual(exceptionsFor(list, first.id, "1280x800").rectangles, [
+    { x: 1, y: 1, width: 1, height: 1 },
+  ]);
+  assert.equal(exceptionsFor(list, first.id, "1024x768").ids.length, 0);
+  assert.deepEqual(exceptionsFor(list, second.id, "1024x768"), {
+    rectangles: [],
+    ignoreProperties: [],
+    ignore: [{ path: "div", properties: ["text"] }],
+    sizes: [],
+    ids: ["sample"],
+  });
+  const both = clone(list);
+  both.exceptions[0].region = first.id;
+  assert.throws(() => validateExceptions(both, regions), /applies/);
+  const unknown = clone(list);
+  unknown.exceptions[0].applies[1].region = "nowhere";
+  assert.throws(() => validateExceptions(unknown, regions), /unknown region/);
+});
+
+test("structure ignores are scoped to one element or its subtree", () => {
+  const element = (path, text, x) => ({
+    path,
+    tag: "span",
+    role: "",
+    text,
+    aria: {},
+    box: { x, y: 0, width: 1, height: 1 },
+    style: {},
+  });
+  const design = [
+    element("div", "", 0),
+    element("div>span:0", "a", 1),
+    element("div>span:0>b:0", "b", 2),
+    element("div>span:1", "c", 3),
+  ];
+  const app = [
+    element("div", "", 0),
+    element("div>span:0", "A", 2),
+    element("div>span:0>b:0", "B", 3),
+    element("div>span:1", "C", 4),
+  ];
+  const scoped = compareStructure(design, app, {
+    ignore: [{ path: "div>span:0", properties: ["text", "box.x"] }],
+  });
+  assert.deepEqual(
+    scoped.differences.map(
+      (difference) => `${difference.path} ${difference.property}`,
+    ),
+    [
+      "div>span:0>b:0 text",
+      "div>span:0>b:0 box.x",
+      "div>span:1 text",
+      "div>span:1 box.x",
+    ],
+  );
+  const subtree = compareStructure(design, app, {
+    ignore: [
+      { path: "div>span:0", subtree: true, properties: ["text", "box.x"] },
+    ],
+  });
+  assert.deepEqual(
+    subtree.differences.map(
+      (difference) => `${difference.path} ${difference.property}`,
+    ),
+    ["div>span:1 text", "div>span:1 box.x"],
+  );
 });
 
 test("pixel comparison is exact, masks only approved rectangles", () => {
@@ -711,5 +921,99 @@ test("a capture that changes the sample records is followed by a fresh app host"
   assert.equal(
     changesAppRecords("POST", "https://elsewhere.test/cloud-api/v1/x", origin),
     false,
+  );
+});
+
+test("RS-DF-10: TL1104 shell r2 is locked with the same bytes as Authoring's lock", () => {
+  const design = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2",
+  );
+  assert.ok(design, "tl1104-shell-r2 is a locked reference");
+  assert.equal(design.role, "feature");
+  // The same hashes vera-script-to-timeline locks for TL#1104 (its
+  // design/fidelity/references.json), so both gates render one file.
+  assert.equal(
+    design.source.files["TL1104 VERA shell r2.dc.html"].sha256,
+    "acab0fe7ff376aef95acee92cca81bb705c920b84225a05295afed3f7c77fb11",
+  );
+  assert.equal(
+    design.source.files["support.js"].sha256,
+    "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe",
+  );
+  assert.equal(design.entries.default, "TL1104 VERA shell r2.dc.html");
+});
+
+test("RS-DF-10: the state book holds every TL1104 state the ticket names", async () => {
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const ids = [
+    "research-producer",
+    "research-invited",
+    "research-viewer",
+    "research-long-name",
+    "research-long-sync-failed",
+    "research-sync-failed",
+    "research-not-member",
+    "research-library",
+    "account-menu",
+    "project-settings",
+    "new-blank",
+  ].map((id) => `tl1104.${id}`);
+  for (const id of ids) {
+    const state = book.states.find((s) => s.id === id);
+    assert.ok(state, `missing ${id}`);
+    assert.equal(state.design, "tl1104-shell-r2");
+    assert.equal(state.governing, "tl1104-shell-r2");
+    assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+    assert.ok(state.region.includes("RS-DF-10"));
+    // The design's own harness: pick the screen, then the state in its select.
+    const wide = state.setup["1280x800"];
+    assert.ok(wide.some((step) => step.action === "select"));
+    // 1024 first presses the harness's own size button.
+    assert.equal(state.setup["1024x768"][0].target.name, "1024 × 768");
+  }
+  const regions = stateBookRegions(book, inputs.references);
+  assert.ok(
+    regions.some((r) => r.id === "state.tl1104.research-producer.1024x768"),
+  );
+});
+
+test("a select step needs the option value", () => {
+  const { references } = inputs;
+  const state = (step) => ({
+    schemaVersion: 1,
+    states: [
+      {
+        id: "x.select",
+        design: "tl1104-shell-r2",
+        entry: "default",
+        screen: "s",
+        name: "n",
+        governing: "tl1104-shell-r2",
+        viewports: ["1280x800"],
+        frame: "[data-frame]",
+        setup: [step],
+        app: null,
+        region: ["RS-DF-10"],
+      },
+    ],
+  });
+  assert.doesNotThrow(() =>
+    stateBookRegions(
+      state({ action: "select", value: "a", target: { selector: "select" } }),
+      references,
+    ),
+  );
+  assert.throws(
+    () =>
+      stateBookRegions(
+        state({ action: "select", target: { selector: "select" } }),
+        references,
+      ),
+    /select needs the option value/,
   );
 });
