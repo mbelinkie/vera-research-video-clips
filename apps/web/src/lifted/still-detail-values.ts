@@ -32,7 +32,21 @@ export type StillDetailState = Omit<
 > & {
   item: Still;
   asset: StillPicture;
+  /** The kept copy's alt text (its asset manifest), once loaded. */
+  altText?: string | undefined;
 };
+
+/** An image source has no publication; r14 names its pixel size instead
+ * ("2400 × 1600"). Who uploaded it is not in the source read model yet.
+ */
+function imageSize(source: StillDetailState["source"]) {
+  if (source?.kind !== "image") return "";
+  const { width, height } = source.details as {
+    width?: number;
+    height?: number;
+  };
+  return width && height ? `${width} × ${height}` : "";
+}
 
 /** The r14 still detail shares the Library detail layout and metadata.
  * Both pending and missing images use its placeholder; the live caller
@@ -44,9 +58,18 @@ export function stillDetailValues(
   LiftedStillDetailProps,
   "itemMenu" | "pvFrame" | "qpEditor" | "platformActions" | "media" | "comments"
 > {
-  return liftedLibraryDetailValues({
+  const values = liftedLibraryDetailValues({
     ...state,
     playback: { state: "none" },
     picture: state.asset.status === "ready" ? state.asset.url : undefined,
   });
+  const size = imageSize(state.source);
+  return {
+    ...values,
+    d: {
+      ...values.d,
+      alt: state.altText || values.d.alt,
+      srcSub: size || values.d.srcSub,
+    },
+  };
 }

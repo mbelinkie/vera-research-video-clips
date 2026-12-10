@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
+  access,
   lstat,
   mkdir,
   open,
@@ -14,6 +15,11 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 
 import {
   deriveReadinessReport,
+  ThisComputerStatusSchema,
+  ClearWorkingFilesResponseSchema,
+  type ClearWorkingFilesResponse,
+  type ThisComputerFolderStatus,
+  type ThisComputerStatus,
   type ComponentHealth,
   type ComponentKind,
   type RecommendedSetupPlan,
@@ -30,6 +36,18 @@ import {
   SpawnMediaCommandRunner,
   type MediaCommandRunner,
 } from "@research-video/media";
+
+import {
+  measureWorkingFiles,
+  clearWorkingFiles,
+  WorkingFilesUnavailableError,
+  type WorkingFilesRoot,
+} from "./working-files.ts";
+
+type StorageProbe = {
+  health: ComponentHealth;
+  folder: ThisComputerFolderStatus;
+};
 
 const ProbeTimeoutMs = 20_000;
 const MaximumProbeOutputCharacters = 64 * 1_024;
@@ -169,6 +187,8 @@ export class LocalDesktopSetupService {
     private readonly dependencies: {
       commandRunner?: MediaCommandRunner;
       statfs?: DesktopSetupStatfs;
+      workingFilesRoot?: WorkingFilesRoot | undefined;
+      invalidateWorkingFiles?: () => void;
       now?: () => Date;
       measuredOperationBytes?: (target: "output_root" | "cache_root") => number;
       recommendedRoots?: () => {
@@ -569,20 +589,61 @@ export class LocalDesktopSetupService {
   }
 
   async getReadinessReport(): Promise<ReadinessReport> {
+    return (await this.readinessAndStorage(false)).report;
+  }
+
+  async getThisComputerStatus(): Promise<ThisComputerStatus> {
+    const root = this.dependencies.workingFilesRoot;
+    if (!root) throw new WorkingFilesUnavailableError();
+    const { report, folders } = await this.readinessAndStorage(true);
+    const skippedSteps = report.components
+      .filter((component) => component.state === "needs_action")
+      .map((component) => component.component);
+    return ThisComputerStatusSchema.parse({
+      schemaVersion: 1,
+      folders,
+      workingFiles: {
+        ...measureWorkingFiles(root),
+        willBeRemade: ["offline_transcript_copies"],
+      },
+      skippedSteps,
+      hasSkippedSteps: skippedSteps.length > 0,
+    });
+  }
+
+  /** Caller holds the runtime's exclusive working-files operation. */
+  async clearWorkingFiles(): Promise<ClearWorkingFilesResponse> {
+    const { workingFilesRoot, invalidateWorkingFiles } = this.dependencies;
+    if (!workingFilesRoot || !invalidateWorkingFiles)
+      throw new WorkingFilesUnavailableError();
+    clearWorkingFiles(workingFilesRoot, invalidateWorkingFiles);
+    return ClearWorkingFilesResponseSchema.parse({
+      clearedAt: (this.dependencies.now ?? (() => new Date()))().toISOString(),
+      status: await this.getThisComputerStatus(),
+    });
+  }
+
+  private async readinessAndStorage(readOnly: boolean): Promise<{
+    report: ReadinessReport;
+    folders: ThisComputerFolderStatus[];
+  }> {
     const checkedAt = (
       this.dependencies.now ?? (() => new Date())
     )().toISOString();
-    const localComponents = await Promise.all([
-      this.componentHealth("output_root", checkedAt),
-      this.componentHealth("cache_root", checkedAt),
-      this.componentHealth("ffmpeg", checkedAt),
-      this.componentHealth("ffprobe", checkedAt),
-      this.componentHealth("yt_dlp", checkedAt),
-      this.componentHealth("whisper_cli", checkedAt),
-      this.componentHealth("whisper_model", checkedAt),
-      this.storageHealth("output_root", checkedAt),
-      this.storageHealth("cache_root", checkedAt),
+    const [health, cache, output] = await Promise.all([
+      Promise.all([
+        this.componentHealth("output_root", checkedAt, readOnly),
+        this.componentHealth("cache_root", checkedAt, readOnly),
+        this.componentHealth("ffmpeg", checkedAt),
+        this.componentHealth("ffprobe", checkedAt),
+        this.componentHealth("yt_dlp", checkedAt),
+        this.componentHealth("whisper_cli", checkedAt),
+        this.componentHealth("whisper_model", checkedAt),
+      ]),
+      this.storageProbe("cache_root", checkedAt),
+      this.storageProbe("output_root", checkedAt),
     ]);
+    const localComponents = [...health, output.health, cache.health];
     const byComponent = new Map(
       localComponents.map((component) => [component.component, component]),
     );
@@ -650,7 +711,7 @@ export class LocalDesktopSetupService {
       }),
       exportWorkerHealth(setup?.workerEnabled, exportWorkerStatus, checkedAt),
     ];
-    return deriveReadinessReport({
+    const report = deriveReadinessReport({
       checkedAt,
       components,
       requirements: {
@@ -691,6 +752,7 @@ export class LocalDesktopSetupService {
         ],
       },
     });
+    return { report, folders: [cache.folder, output.folder] };
   }
 
   /** Main-process-only: do not pass this object over IPC or serialize it. */
@@ -718,12 +780,22 @@ export class LocalDesktopSetupService {
   private async componentHealth(
     target: SetupSelectionTarget,
     checkedAt: string,
+    readOnly = false,
   ): Promise<ComponentHealth> {
     const reference =
       this.repository.getTrustedActiveComponentReference(target);
     if (!reference) return missingHealth(target, checkedAt);
     try {
-      const version = await this.revalidateReference(reference);
+      let version: string | undefined;
+      if (readOnly && (target === "output_root" || target === "cache_root")) {
+        const path = reference.absolutePath;
+        await assertExactAbsolutePath(path);
+        if ((await exactDirectory(path)) !== reference.filesystemIdentity)
+          throw new DesktopSetupValidationError("invalid_root");
+        await access(path, constants.W_OK | constants.X_OK);
+      } else {
+        version = await this.revalidateReference(reference);
+      }
       return {
         component: componentForTarget[target],
         state: "ready",
@@ -755,23 +827,36 @@ export class LocalDesktopSetupService {
     }
   }
 
-  private async storageHealth(
+  private async storageProbe(
     target: "output_root" | "cache_root",
     checkedAt: string,
-  ): Promise<ComponentHealth> {
+  ): Promise<StorageProbe> {
     const reference =
       this.repository.getTrustedActiveComponentReference(target);
     const component =
       target === "output_root" ? "output_storage" : "cache_storage";
+    // An imported/custom display label may itself contain a path. Do not expose it.
+    const displayName = reference?.displayName;
+    const label =
+      displayName && !/[/\\]/.test(displayName) ? { displayName } : {};
+    const result = (
+      state: ComponentHealth["state"],
+      reason: ComponentHealth["reason"],
+      remediation: ComponentHealth["remediation"],
+      folderState: ThisComputerFolderStatus["state"],
+      freeBytes: number | null,
+    ): StorageProbe => ({
+      health: { component, state, reason, remediation, checkedAt },
+      folder: { target, ...label, state: folderState, freeBytes },
+    });
     if (!reference) {
-      return {
-        component,
-        state: "needs_action",
-        reason: "storage_unavailable",
-        remediation:
-          target === "output_root" ? "select_output_root" : "select_cache_root",
-        checkedAt,
-      };
+      return result(
+        "needs_action",
+        "storage_unavailable",
+        remediationForTarget[target],
+        "not_set",
+        null,
+      );
     }
     try {
       const available = await this.availableBytes(reference.absolutePath);
@@ -781,39 +866,31 @@ export class LocalDesktopSetupService {
       }
       const minimum = measured + StorageReserveBytes;
       const recommended = Math.max(StorageRecommendationBytes, minimum);
-      if (available < minimum) {
-        return {
-          component,
-          state: "blocked",
-          reason: "storage_insufficient",
-          remediation: "free_storage",
-          checkedAt,
-        };
-      }
-      if (available < recommended) {
-        return {
-          component,
-          state: "degraded",
-          reason: "storage_recommended",
-          remediation: "free_storage",
-          checkedAt,
-        };
-      }
-      return {
-        component,
-        state: "ready",
-        reason: "ready",
-        remediation: "none",
-        checkedAt,
-      };
+      if (available < minimum)
+        return result(
+          "blocked",
+          "storage_insufficient",
+          "free_storage",
+          "low",
+          available,
+        );
+      if (available < recommended)
+        return result(
+          "degraded",
+          "storage_recommended",
+          "free_storage",
+          "low",
+          available,
+        );
+      return result("ready", "ready", "none", "ready", available);
     } catch {
-      return {
-        component,
-        state: "needs_action",
-        reason: "storage_unavailable",
-        remediation: "free_storage",
-        checkedAt,
-      };
+      return result(
+        "needs_action",
+        "storage_unavailable",
+        "free_storage",
+        "unavailable",
+        null,
+      );
     }
   }
 
