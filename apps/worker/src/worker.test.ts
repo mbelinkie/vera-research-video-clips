@@ -172,21 +172,37 @@ describe("claiming transcription worker", () => {
     ).not.toContain("private-key");
   });
 
-  it("records policy refusal as a safe nonretryable failure", async () => {
-    const api = controlPlane();
-    const worker = new ClaimingTranscriptionWorker(api, async () => {
-      throw Object.assign(new Error("private fixture detail"), {
-        code: "paid_service_not_allowed",
+  it.each([
+    [
+      "paid_service_not_allowed",
+      "This project does not allow this paid service for your role.",
+    ],
+    [
+      "monthly_limit_reached",
+      "This project's monthly limit for paid services is reached. Use the free local route instead.",
+    ],
+    [
+      "paid_estimate_unavailable",
+      "The paid service estimate is unavailable. Use the free local route instead.",
+    ],
+  ] as const)(
+    "records %s as a safe nonretryable failure",
+    async (code, message) => {
+      const api = controlPlane();
+      const worker = new ClaimingTranscriptionWorker(api, async () => {
+        throw Object.assign(new Error("private fixture detail"), {
+          code,
+        });
       });
-    });
-    await expect(worker.runOnce()).resolves.toBe("failed");
-    expect(api.fail).toHaveBeenCalledWith(job.id, {
-      attempt: 1,
-      code: "paid_service_not_allowed",
-      message: "This project does not allow this paid service for your role.",
-      retryable: false,
-    });
-  });
+      await expect(worker.runOnce()).resolves.toBe("failed");
+      expect(api.fail).toHaveBeenCalledWith(job.id, {
+        attempt: 1,
+        code,
+        message,
+        retryable: false,
+      });
+    },
+  );
 
   it("records missing local recognizer as a safe terminal failure", async () => {
     const api = controlPlane();

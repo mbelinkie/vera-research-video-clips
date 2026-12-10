@@ -8,6 +8,10 @@ import {
 } from "@research-video/contracts";
 
 import {
+  isBudgetDenialCode,
+  WorkerBudgetDeniedError,
+} from "./budget-denial.ts";
+import {
   TranscriptPipelineError,
   PaidServiceDeniedError,
   type ClaimedTranslationClient,
@@ -68,6 +72,8 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
         parsed.data.error.code === "paid_service_not_allowed"
       )
         throw new PaidServiceDeniedError();
+      if (parsed.success && isBudgetDenialCode(parsed.data.error.code))
+        throw new WorkerBudgetDeniedError(parsed.data.error.code);
       throw new TranscriptPipelineError(
         parsed.success
           ? parsed.data.error.message
