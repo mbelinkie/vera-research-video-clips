@@ -194,6 +194,20 @@ describe("Research Page wire boundary", () => {
       expect(result.ok).toBe(f.expect.ok);
       if (result.ok) expect(result.revision.revision).toBe(f.expect.revision);
       else expect(result.reason).toBe(f.expect.reason);
+      if (name === "normal-refresh") {
+        const evidence = trustedEvidence(history, review.capture);
+        const remapped = review.regions.find((r) => r.outcome === "remapped")!;
+        const wrongOld = {
+          ...evidence,
+          oldConfirmationByRegion: {
+            ...evidence.oldConfirmationByRegion,
+            [remapped.regionId]: id(99),
+          },
+        };
+        expect(
+          commitRefresh(history, review, commit, time, wrongOld),
+        ).toMatchObject({ ok: false, reason: "invalid_review" });
+      }
     }
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import {
   CreateSourceRequestSchema,
@@ -7,9 +7,15 @@ import {
   ItemListQuerySchema,
 } from "@research-video/contracts";
 import { EditPageRequestSchema } from "@research-video/contracts/page-library";
+import { applyPageEdit } from "@research-video/contracts/page-revision";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import { SharedProjectCatalog } from "./index.ts";
+import {
+  appendPageRevision,
+  loadPageHistory,
+  readPageRaster,
+} from "./library-pages.ts";
 
 const databases: PGlite[] = [];
 afterEach(async () => {
@@ -88,6 +94,19 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
     expectedSourceVersion: source.version,
     idempotencyKey: "create",
   };
+  // Check the read boundary separately from the database's revision foreign keys.
+  await expect(
+    readPageRaster(db, store, project.id, other.id, capture),
+  ).rejects.toThrow("not found");
+  await expect(
+    readPageRaster(db, store, project.id, source.id, { ...capture, height: 2 }),
+  ).rejects.toThrow("capture identity");
+  await expect(
+    readPageRaster(db, store, project.id, source.id, {
+      ...capture,
+      rasterDigest: "sha256:" + "f".repeat(64),
+    }),
+  ).rejects.toThrow("capture identity");
   await expect(
     lib.createPage(owner, project.id, other.id, {
       ...create,
@@ -101,6 +120,13 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
       idempotencyKey: "wrong-height",
     }),
   ).rejects.toThrow();
+  await expect(
+    lib.createPage(owner, project.id, source.id, {
+      ...create,
+      capture: { ...capture, rasterDigest: "sha256:" + "f".repeat(64) },
+      idempotencyKey: "wrong-digest",
+    }),
+  ).rejects.toThrow();
   const first = await lib.createPage(owner, project.id, source.id, create);
   expect(first.revision.groups).toEqual([]);
   expect(await lib.createPage(owner, project.id, source.id, create)).toEqual(
@@ -111,6 +137,12 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
       ...create,
       idempotencyKey: "duplicate",
     }),
+  ).rejects.toThrow();
+  await expect(
+    db.query(
+      "INSERT INTO library_items(id,project_id,source_id,kind,content,created_by) VALUES($1,$2,$3,'page','{}',$4)",
+      [randomUUID(), project.id, source.id, owner.userId],
+    ),
   ).rejects.toThrow();
   expect(
     await lib.listItems(
@@ -131,6 +163,24 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
     idempotencyKey: "stale",
     edit: { kind: "add_group", groupId: randomUUID(), name: "Second" },
   });
+  const candidate = applyPageEdit(
+    await loadPageHistory(db, project.id, first.id),
+    first.head,
+    edit.edit,
+    new Date().toISOString(),
+  );
+  if (!candidate.ok) throw Error(candidate.reason);
+  await expect(
+    db.transaction((tx) =>
+      appendPageRevision(
+        tx,
+        project.id,
+        { ...first.head, revisionHash: "sha256:" + "f".repeat(64) },
+        candidate.revision,
+      ),
+    ),
+  ).rejects.toThrow("Page head changed");
+  expect(await lib.getPage(owner, project.id, first.id)).toEqual(first);
   const next = await lib.editPage(owner, project.id, first.id, edit);
   await expect(
     lib.editPage(second, project.id, first.id, stale),
@@ -198,6 +248,29 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
     ),
   ).toEqual(next.revision);
   expect(await reopened.getPage(owner, project.id, first.id)).toEqual(restored);
+  expect(
+    Buffer.from(
+      (await reopened.getPageRaster(owner, project.id, first.id, 1)).bytes,
+    ),
+  ).toEqual(bytes);
+  // Corruption of the pinned object must not be masked by its stored metadata.
+  const getBounded = store.getBounded.bind(store);
+  const corrupt = vi
+    .spyOn(store, "getBounded")
+    .mockImplementation(async (...args) => {
+      const original = await getBounded(...args);
+      if (!original) return original;
+      const damaged = original.bytes.slice();
+      damaged[damaged.length - 1] = damaged[damaged.length - 1]! ^ 1;
+      return { ...original, bytes: damaged };
+    });
+  try {
+    await expect(
+      reopened.getPageRaster(owner, project.id, first.id, 1),
+    ).rejects.toThrow("Pinned Page raster unavailable");
+  } finally {
+    corrupt.mockRestore();
+  }
   expect(
     Buffer.from(
       (await reopened.getPageRaster(owner, project.id, first.id, 1)).bytes,

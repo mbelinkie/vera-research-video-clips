@@ -160,6 +160,24 @@ it("refuses two valid same-raster confirmations swapped against independently bo
   await expect(
     loadReviewedEvidence(tx, projectId, base, capture, swap),
   ).rejects.toThrow("Region evidence");
+  const wrongOld: PageEvidenceProvider = {
+    load: async (_tx, _scope, id) =>
+      id === first.regionId
+        ? { ...first, oldConfirmationId: second.oldConfirmationId }
+        : bindings.find((b) => b.regionId === id),
+  };
+  await expect(
+    loadReviewedEvidence(tx, projectId, base, capture, wrongOld),
+  ).rejects.toThrow("Region evidence");
+  const wrongScope: PageEvidenceProvider = {
+    load: async (_tx, _scope, id) =>
+      id === first.regionId
+        ? { ...first, scope: { ...scope, projectId: "other-project" } }
+        : bindings.find((b) => b.regionId === id),
+  };
+  await expect(
+    loadReviewedEvidence(tx, projectId, base, capture, wrongScope),
+  ).rejects.toThrow("Region evidence");
   expect(
     (
       await loadReviewedEvidence(tx, projectId, base, capture)

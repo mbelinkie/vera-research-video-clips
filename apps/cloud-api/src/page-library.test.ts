@@ -1,10 +1,17 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { expect, it } from "vitest";
-import { SharedProjectCatalog } from "@research-video/catalog";
+import {
+  SharedProjectCatalog,
+  type RegionEvidence,
+} from "@research-video/catalog";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   refreshConfirmationDigest,
+  oneBoxFromLines,
+  type PageCaptureRef,
+  type PageRect,
+  type SpotlightConfirmation,
   type RefreshReview,
 } from "@research-video/contracts/page-revision";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
@@ -12,11 +19,9 @@ import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
 it("authorizes Page commands, retains exact below-fold pixels and publishes only reviewed decisions", async () => {
   const db = await createMigratedCloudTestDatabase();
-  const catalog = new SharedProjectCatalog(
-    db,
-    new MemoryTranscriptObjectStore(),
-  );
-  const app = createCloudApi({ catalog, authenticate: authenticateDevBearer });
+  const store = new MemoryTranscriptObjectStore();
+  const catalog = new SharedProjectCatalog(db, store);
+  let app = createCloudApi({ catalog, authenticate: authenticateDevBearer });
   try {
     const actor = {
       userId: randomUUID(),
@@ -30,10 +35,15 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
       userId: randomUUID(),
       externalSubject: "fixture:page-http-outsider",
     };
+    const writer = {
+      userId: randomUUID(),
+      externalSubject: "fixture:page-http-writer",
+    };
     for (const [a, n] of [
       [actor, "Owner"],
       [viewer, "Viewer"],
       [outsider, "Outsider"],
+      [writer, "Writer"],
     ] as const)
       await catalog.registerUser(a, n);
     const project = await catalog.createProject(actor, {
@@ -41,6 +51,7 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
       kind: "shared",
     });
     await catalog.addMember(actor, project.id, viewer.userId, "viewer");
+    await catalog.addMember(actor, project.id, writer.userId, "researcher");
     const root = "/api/projects/" + project.id;
     const request = (
       method: "GET" | "POST" | "PATCH" | "DELETE",
@@ -70,6 +81,19 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
       201,
     );
     const src = "/sources/" + source.id;
+    const quote = await post(
+      "/items",
+      {
+        sourceId: source.id,
+        kind: "quote",
+        content: { text: "Independent quote" },
+      },
+      201,
+    );
+    const comment = { id: randomUUID(), body: "Shared source discussion" };
+    expect(
+      (await request("POST", src + "/discussion", comment)).statusCode,
+    ).toBe(201);
     const picture = makePng(20, 2000).toString("base64");
     const upload = {
       expectedSourceVersion: source.version,
@@ -99,6 +123,7 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
       201,
     );
     const path = "/pages/" + page.id;
+    expect(page.revision.groups).toEqual([]);
     const regionId = randomUUID();
     const edit = {
       expected: page.head,
@@ -119,6 +144,19 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
       (await request("POST", path + "/edits", edit, viewer)).statusCode,
     ).toBe(403);
     const added = await post(path + "/edits", edit);
+    expect(
+      (
+        await request(
+          "POST",
+          path + "/edits",
+          {
+            ...edit,
+            idempotencyKey: "second-writer",
+          },
+          writer,
+        )
+      ).statusCode,
+    ).toBe(409);
     expect(added.revision.groups[0].regions[0].box.y).toBe(1800);
     expect((await request("GET", path, undefined, outsider)).statusCode).toBe(
       403,
@@ -266,11 +304,224 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
       ).statusCode,
     ).toBe(409);
     expect((await request("GET", path)).json()).toEqual(renamed);
+    const undone = await post(path + "/edits", {
+      expected: renamed.head,
+      idempotencyKey: "undo-rename",
+      edit: { kind: "restore_revision", ...refreshed.head },
+    });
+    expect(undone.revision.groups).toEqual(refreshed.revision.groups);
+    await app.close();
+    let binding: RegionEvidence | undefined;
+    app = createCloudApi({
+      catalog: new SharedProjectCatalog(db, store),
+      authenticate: authenticateDevBearer,
+      pageEvidenceProvider: {
+        load: async (_tx, _scope, id) =>
+          binding?.regionId === id ? binding : undefined,
+      },
+    });
+    expect((await request("GET", src + "/page")).json()).toEqual(undone);
+    expect(
+      (
+        await request(
+          "GET",
+          path +
+            "/revisions/2?revisionHash=" +
+            encodeURIComponent(added.head.revisionHash),
+        )
+      ).json(),
+    ).toEqual(added.revision);
+    expect(
+      (await request("GET", path + "/revisions/2/raster")).rawPayload.toString(
+        "base64",
+      ),
+    ).toBe(picture);
+    expect(
+      (await request("GET", path + "/revisions/3/raster")).rawPayload.toString(
+        "base64",
+      ),
+    ).toBe(makePng(20, 2000, 0x77).toString("base64"));
+    expect((await request("GET", "/items/" + quote.id)).json()).toEqual(quote);
+    expect((await request("GET", src + "/discussion")).json().comments).toEqual(
+      [expect.objectContaining(comment)],
+    );
+    expect(
+      (await request("GET", "/pages?sourceId=" + source.id)).json(),
+    ).toEqual([undone]);
+
+    // Exercise the server-only evidence seam through real storage and HTTP.
+    // These are independent synthetic records, not a production OCR adapter.
+    const textId = randomUUID();
+    const textGroup = randomUUID();
+    const oldLine = { x: 3, y: 1500, width: 10, height: 12 };
+    const newLine = { x: 4, y: 1600, width: 10, height: 12 };
+    const mixed = await post(path + "/edits", {
+      expected: undone.head,
+      idempotencyKey: "text",
+      edit: {
+        kind: "add_group",
+        groupId: textGroup,
+        name: "Text",
+        region: {
+          id: textId,
+          kind: "text",
+          shape: "lines",
+          lineBoxes: [oldLine],
+          box: oneBoxFromLines([oldLine], undone.revision.capture),
+        },
+      },
+    });
+    const shaped = await post(path + "/edits", {
+      expected: mixed.head,
+      idempotencyKey: "shape",
+      edit: {
+        kind: "set_region_shape",
+        groupId: textGroup,
+        regionId: textId,
+        shape: "box",
+      },
+    });
+    const ordered = await post(path + "/edits", {
+      expected: shaped.head,
+      idempotencyKey: "order",
+      edit: {
+        kind: "reorder_groups",
+        order: [textGroup, shaped.revision.groups[0].id],
+      },
+    });
+    expect(ordered.revision.groups.map((g: { id: string }) => g.id)).toEqual([
+      textGroup,
+      shaped.revision.groups[0].id,
+    ]);
+    const currentSource = (await request("GET", src)).json();
+    const destination = await post(
+      src + "/page-captures",
+      {
+        ...upload,
+        expectedSourceVersion: currentSource.version,
+        pngBase64: makePng(20, 2000, 0x88).toString("base64"),
+      },
+      201,
+    );
+    const oldConfirmation = fixtureConfirmation(
+      ordered.revision.capture,
+      oldLine,
+    );
+    const destinationConfirmation = fixtureConfirmation(destination, newLine);
+    binding = {
+      scope: {
+        projectId: project.id,
+        sourceId: source.id,
+        pageId: page.id,
+        baseHead: ordered.head,
+        capture: destination,
+      },
+      regionId: textId,
+      oldConfirmationId: oldConfirmation.recordId,
+      destinationConfirmationId: destinationConfirmation.recordId,
+      oldConfirmation,
+      destination: {
+        regionId: textId,
+        outcome: "carried_over",
+        confirmation: destinationConfirmation,
+      },
+      proposals: [],
+      decisions: [],
+    };
+    const evidencePrep = {
+      expectedSourceVersion: currentSource.version,
+      expected: ordered.head,
+      capture: destination,
+    };
+    const evidenceReview = await post(path + "/refresh/reviews", evidencePrep);
+    expect(evidenceReview.review.regions).toEqual([
+      binding.destination,
+      { regionId, outcome: "missing" },
+    ]);
+    const evidenceDecisions = [
+      { regionId: textId, decision: "accept" as const },
+      { regionId, decision: "remove" as const },
+    ];
+    const evidenceSave = {
+      ...evidencePrep,
+      action: "save",
+      reviewId: evidenceReview.reviewId,
+      decisions: evidenceDecisions,
+      confirmationDigest: refreshConfirmationDigest(
+        evidenceReview.review,
+        evidenceDecisions,
+      ),
+      idempotencyKey: "accepted-evidence",
+    };
+    const originalBinding = binding;
+    const replacement = fixtureConfirmation(destination, {
+      ...newLine,
+      y: 1700,
+    });
+    binding = {
+      ...originalBinding,
+      destinationConfirmationId: replacement.recordId,
+      destination: {
+        ...originalBinding.destination,
+        confirmation: replacement,
+      },
+    };
+    expect(
+      (await request("POST", path + "/refresh", evidenceSave)).statusCode,
+    ).toBe(409);
+    expect((await request("GET", path)).json()).toEqual(ordered);
+    binding = originalBinding;
+    const accepted = await post(path + "/refresh", evidenceSave);
+    expect(accepted.head.revision).toBe(ordered.head.revision + 1);
+    expect(accepted.revision.groups[0].regions[0]).toMatchObject({
+      id: textId,
+      shape: "box",
+      lineBoxes: [newLine],
+      remap: {
+        evidenceId: destinationConfirmation.recordId,
+        outcome: "carried_over",
+      },
+    });
+    expect(accepted.revision.groups[1].regions).toEqual([]);
+    expect((await request("GET", src + "/page")).json()).toEqual(accepted);
   } finally {
     await app.close();
     await db.close();
   }
 }, 120_000);
+function fixtureConfirmation(
+  capture: PageCaptureRef,
+  line: PageRect,
+): SpotlightConfirmation {
+  const geometry = [
+    { ...line, id: "fixture-line", granularity: "line" as const },
+  ];
+  const canonical = JSON.stringify(
+    geometry.map((rect) =>
+      Object.fromEntries(
+        Object.entries(rect).sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    ),
+  );
+  return {
+    recordId: randomUUID(),
+    recordType: "author_confirmation",
+    source: "ocr_proposal",
+    raster: {
+      captureRevisionId: capture.captureId,
+      rasterDigest: capture.rasterDigest,
+      width: capture.width,
+      height: capture.height,
+    },
+    geometry,
+    geometryDigest:
+      "sha256:" +
+      createHash("sha256")
+        .update(canonical + "\n")
+        .digest("hex"),
+    remapDecisionId: null,
+  };
+}
 function makePng(width: number, height: number, blue = 0x55): Buffer {
   const rows = Buffer.alloc(height * (width * 4 + 1));
   for (let y = 0; y < height; y++) {

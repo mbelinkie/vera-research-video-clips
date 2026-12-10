@@ -150,3 +150,23 @@ production wiring supplies none, so all unproven regions are missing and can
 only be explicitly removed/redrawn. Ordinary manual text selection does not
 establish OCR evidence. Provider fixture tests are synthetic and no real
 OCR verification or browser workspace is claimed.
+
+## Legacy portable export and validation
+
+The legacy four-kind portable CSV export uses the same exclusion as the
+legacy Library list when counting and paging items. It does not serialize
+Page histories or retained Page rasters; the Page-aware API and durable
+catalog/object-store records are the supported access path. A portable
+Page-history export format is a separate follow-up, not a backup claim.
+
+Synthetic acceptance exercises a new HTTP application and catalog instance
+over the same test database and object store, independent writer commands,
+mixed text/box geometry, ordered groups, Undo, reviewed carry-over with
+independent test-only records, changed evidence refusal, redraw/removal,
+and retained old/new rasters and quote/discussion data. The opt-in
+`npm run test:page:postgres` starts a fresh loopback cluster as an
+unprivileged user for the independent-connection race.
+`npm run test:page:mutations` is restricted to Conductor's managed disposable
+checkout; it requires baseline success, assertion failures for named
+guards, restores original files and reruns the baseline. Neither is a
+production OCR or native browser acceptance.
