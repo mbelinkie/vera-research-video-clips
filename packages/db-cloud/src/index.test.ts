@@ -1656,6 +1656,69 @@ describe("cloud migrations", () => {
     expect(
       (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
     ).toEqual([]);
+    const { SharedProjectCatalog } = await import("../../catalog/src/index.ts");
+    const { MemoryTranscriptObjectStore } =
+      await import("../../storage/src/index.ts");
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const actor = { userId: owner, externalSubject: "fixture:phrase-owner" };
+    await database.query(
+      "INSERT INTO project_members (project_id,user_id,role,created_at,updated_at) VALUES ($1,$2,'owner',now(),now())",
+      [project, owner],
+    );
+    expect(
+      (await catalog.listProjectKeywords(actor, project)).phraseConflicts,
+    ).toEqual([
+      { normalizedPhrase: "shared", keywordIds: [first, second].sort() },
+    ]);
+    await catalog.updateProjectKeyword(actor, project, second, {
+      enabled: false,
+      expectedKeywordVersion: 1,
+      expectedKeywordSetVersion: 1,
+      idempotencyKey: "disable-legacy-keyword",
+    });
+    const toggled = await catalog.updateProjectKeywordAlias(
+      actor,
+      project,
+      second,
+      legacyAlias,
+      {
+        enabled: false,
+        expectedAliasVersion: 1,
+        expectedKeywordSetVersion: 1,
+        idempotencyKey: "disable-legacy-alias",
+      },
+    );
+    expect(toggled.alias.enabled).toBe(false);
+    const restored = await catalog.updateProjectKeywordAlias(
+      actor,
+      project,
+      second,
+      legacyAlias,
+      {
+        enabled: true,
+        expectedAliasVersion: 2,
+        expectedKeywordSetVersion: 1,
+        idempotencyKey: "restore-legacy-alias",
+      },
+    );
+    expect(restored.alias.enabled).toBe(true);
+    expect(
+      (await catalog.listProjectKeywords(actor, project)).phraseConflicts,
+    ).toHaveLength(1);
+    await expect(
+      catalog.updateProjectKeywordAlias(actor, project, second, legacyAlias, {
+        phrase: "exclusive",
+        expectedAliasVersion: 3,
+        expectedKeywordSetVersion: 1,
+        idempotencyKey: "resolve-conflict",
+      }),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: first },
+    });
     await database.query(
       "UPDATE project_keyword_aliases SET enabled = false, normalized_phrase = normalized_phrase WHERE id = $1",
       [legacyAlias],
@@ -1683,6 +1746,22 @@ describe("cloud migrations", () => {
         [legacyAlias],
       ),
     ).rejects.toMatchObject({ code: "23505" });
+    const resolved = await catalog.updateProjectKeywordAlias(
+      actor,
+      project,
+      second,
+      legacyAlias,
+      {
+        phrase: "unique",
+        expectedAliasVersion: 3,
+        expectedKeywordSetVersion: 1,
+        idempotencyKey: "resolve-conflict",
+      },
+    );
+    expect(resolved.keywordSetVersion).toBe(5);
+    expect(
+      (await catalog.listProjectKeywords(actor, project)).phraseConflicts,
+    ).toEqual([]);
   });
 
   it("migrates source captions defaults and preserves existing automatic policy buckets", async () => {

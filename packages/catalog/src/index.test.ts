@@ -3012,6 +3012,172 @@ describe("project local processing policy", () => {
     );
   });
 
+  it("uses per-item keyword versions and preserves ownership across maintenance and review", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("item-owner");
+    const admin = authorityActor("item-admin");
+    await catalog.registerUser(owner, "Item Owner", "item_owner");
+    await catalog.registerUser(admin, "Item Admin", "item_admin");
+    const project = await catalog.createProject(owner, { name: "Item edits" });
+    await catalog.addMember(owner, project.id, admin.userId, "administrator");
+    const first = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Climate",
+      idempotencyKey: "first",
+    });
+    const second = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Ocean",
+      idempotencyKey: "second",
+    });
+    const edit = {
+      description: "Edited",
+      expectedKeywordVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit-first",
+    };
+    const left = await catalog.updateProjectKeyword(
+      owner,
+      project.id,
+      first.keyword.id,
+      edit,
+    );
+    const right = await catalog.updateProjectKeyword(
+      admin,
+      project.id,
+      second.keyword.id,
+      {
+        ...edit,
+        enabled: false,
+        idempotencyKey: "edit-second",
+      },
+    );
+    expect([left.keywordSetVersion, right.keywordSetVersion]).toEqual([4, 5]);
+    await expect(
+      catalog.updateProjectKeyword(admin, project.id, first.keyword.id, {
+        ...edit,
+        idempotencyKey: "stale-first",
+      }),
+    ).rejects.toMatchObject({ code: "stale_change", current: left.keyword });
+    // Exercise the pre-count receipt compatibility without updating its historical response.
+    await database.query(
+      "UPDATE project_keyword_commands SET response_json = response_json #- '{keyword,matchCount}' #- '{keyword,sourceCount}' WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3",
+      [project.id, owner.userId, edit.idempotencyKey],
+    );
+    await expect(
+      catalog.updateProjectKeyword(owner, project.id, first.keyword.id, edit),
+    ).resolves.toEqual(left);
+    const alias = first.keyword.aliases[0]!;
+    const aliasCommand = {
+      language: "fr",
+      phrase: "Ocean",
+      expectedAliasVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit-alias",
+    };
+    await expect(
+      catalog.updateProjectKeywordAlias(
+        owner,
+        project.id,
+        first.keyword.id,
+        alias.id,
+        aliasCommand,
+      ),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: second.keyword.id, label: "Ocean" },
+    });
+    const changed = await catalog.updateProjectKeywordAlias(
+      owner,
+      project.id,
+      first.keyword.id,
+      alias.id,
+      {
+        ...aliasCommand,
+        phrase: "Atmosphere",
+      },
+    );
+    expect(changed.keywordSetVersion).toBe(6);
+    await expect(
+      catalog.updateProjectKeywordAlias(
+        admin,
+        project.id,
+        first.keyword.id,
+        alias.id,
+        {
+          ...aliasCommand,
+          idempotencyKey: "stale-alias",
+        },
+      ),
+    ).rejects.toMatchObject({ code: "stale_change", current: changed.keyword });
+    const disabledAlias = await catalog.updateProjectKeywordAlias(
+      admin,
+      project.id,
+      second.keyword.id,
+      second.keyword.aliases[0]!.id,
+      {
+        enabled: false,
+        expectedAliasVersion: 1,
+        expectedKeywordSetVersion: 3,
+        idempotencyKey: "disable-other-alias",
+      },
+    );
+    expect(disabledAlias.keywordSetVersion).toBe(7);
+    for (const target of [
+      { proposedLabel: "New keyword" },
+      { keywordId: first.keyword.id },
+    ]) {
+      const proposed = await catalog.suggestProjectKeyword(admin, project.id, {
+        ...target,
+        language: "de",
+        phrase: "Ocean",
+        idempotencyKey: "suggest-" + Object.keys(target)[0],
+      });
+      if (proposed.resolution === "already_approved")
+        throw new Error("Expected pending suggestion");
+      const before = await catalog.listProjectKeywords(owner, project.id);
+      const review = {
+        action: "approve" as const,
+        expectedSuggestionVersion: 1,
+        expectedKeywordSetVersion: 7,
+        idempotencyKey: "review-" + Object.keys(target)[0],
+      };
+      await expect(
+        catalog.reviewProjectKeywordSuggestion(
+          owner,
+          project.id,
+          proposed.suggestion.id,
+          review,
+        ),
+      ).rejects.toMatchObject({
+        code: "phrase_owned",
+        current: { keywordId: second.keyword.id, label: "Ocean" },
+      });
+      expect(await catalog.listProjectKeywords(owner, project.id)).toEqual(
+        before,
+      );
+      await catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        proposed.suggestion.id,
+        { ...review, action: "reject" },
+      );
+    }
+    expect(
+      (await catalog.listProjectKeywords(owner, project.id)).keywordSetVersion,
+    ).toBe(7);
+    await expect(
+      catalog.updateProjectKeywordAlias(
+        owner,
+        project.id,
+        first.keyword.id,
+        alias.id,
+        {
+          ...aliasCommand,
+          phrase: "Atmosphere",
+        },
+      ),
+    ).resolves.toEqual(changed);
+  });
+
   it("serializes suggestion withdrawal against owner review", async () => {
     const { catalog } = await authorityCatalog();
     const owner = authorityActor("withdraw-review-owner");

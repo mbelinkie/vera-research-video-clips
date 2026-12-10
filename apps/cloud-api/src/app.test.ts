@@ -829,10 +829,109 @@ describe("cloud API", () => {
       keywordSetVersion: 2,
       keywords: [body.keyword],
     });
+    const other = await post(
+      { label: "Ocean", idempotencyKey: "other" },
+      admin.headers,
+    );
+    expect(other.statusCode).toBe(201);
+    const otherKeyword = other.json().keyword;
+    const patch = (suffix: string, payload: object, headers = owner.headers) =>
+      app.inject({ method: "PATCH", url: url + suffix, payload, headers });
+    const edit = {
+      description: "Updated description",
+      expectedKeywordVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit",
+    };
+    const keywordPath = "/" + body.keyword.id;
+    const edited = await patch(keywordPath, edit);
+    expect(edited.statusCode).toBe(200);
+    const otherEdit = await patch(
+      "/" + otherKeyword.id,
+      {
+        ...edit,
+        enabled: false,
+        idempotencyKey: "disable-other",
+      },
+      admin.headers,
+    );
+    expect(otherEdit.statusCode).toBe(200);
+    expect(otherEdit.json().keywordSetVersion).toBe(5);
+    const stale = await patch(
+      keywordPath,
+      { ...edit, idempotencyKey: "stale" },
+      admin.headers,
+    );
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toMatchObject({
+      code: "stale_change",
+      current: edited.json().keyword,
+    });
+    const aliasPath = keywordPath + "/aliases/" + body.keyword.aliases[0].id;
+    const aliasEdit = {
+      language: "fr",
+      phrase: "Ocean",
+      expectedAliasVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit-alias",
+    };
+    const owned = await patch(aliasPath, aliasEdit);
+    expect(owned.statusCode).toBe(409);
+    expect(owned.json().error).toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: otherKeyword.id, label: "Ocean" },
+    });
+    const aliasEdited = await patch(aliasPath, {
+      ...aliasEdit,
+      phrase: "Atmosphere",
+    });
+    expect(aliasEdited.statusCode).toBe(200);
+    expect(aliasEdited.json().keywordSetVersion).toBe(6);
+    const staleAlias = await patch(
+      aliasPath,
+      { ...aliasEdit, idempotencyKey: "stale-alias" },
+      admin.headers,
+    );
+    expect(staleAlias.statusCode).toBe(409);
+    expect(staleAlias.json().error).toMatchObject({
+      code: "stale_change",
+      current: aliasEdited.json().keyword,
+    });
+    expect(
+      (await patch(aliasPath, aliasEdit, researcher.headers)).statusCode,
+    ).toBe(403);
+    const suggestion = await catalog.suggestProjectKeyword(
+      researcher.actor,
+      project.id,
+      {
+        keywordId: body.keyword.id,
+        language: "de",
+        phrase: "Ocean",
+        idempotencyKey: "suggest-owned",
+      },
+    );
+    if (suggestion.resolution === "already_approved")
+      throw new Error("Expected pending suggestion");
+    const review = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/keyword-suggestions/${suggestion.suggestion.id}/review`,
+      headers: owner.headers,
+      payload: {
+        action: "approve",
+        expectedSuggestionVersion: 1,
+        expectedKeywordSetVersion: 6,
+        idempotencyKey: "review-owned",
+      },
+    });
+    expect(review.statusCode).toBe(409);
+    expect(review.json().error).toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: otherKeyword.id },
+    });
     await database.query(
       `INSERT INTO project_keywords (id, project_id, label, normalized_label, created_by, updated_by)
        SELECT gen_random_uuid(), $1, 'Fixture ' || n, 'fixture ' || n, $2, $2
-       FROM generate_series(1,199) n`,
+       FROM generate_series(1,198) n`,
       [project.id, owner.actor.userId],
     );
     const limit = await post({ label: "Keyword 201", idempotencyKey: "limit" });

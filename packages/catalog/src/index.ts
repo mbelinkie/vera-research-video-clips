@@ -8883,6 +8883,8 @@ export class SharedProjectCatalog {
       .update(canonicalJson({ suggestionId, ...command }))
       .digest("hex");
     const now = this.now().toISOString();
+    let attemptedPhrase: string | undefined;
+    let attemptedKeywordId: string | undefined;
     return this.transaction(async () => {
       const membership = await this.database.query<{ role: ProjectRole }>(
         `SELECT role FROM project_members
@@ -8935,6 +8937,14 @@ export class SharedProjectCatalog {
             "The project keyword set changed; reload before approving.",
           );
         }
+        attemptedPhrase = String(suggestion.normalized_phrase);
+        attemptedKeywordId = keywordId;
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          attemptedPhrase,
+          keywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
         if (!keywordId) {
           const label = String(suggestion.proposed_label);
           const normalizedLabel = normalizeProjectKeywordPhrase(label);
@@ -8954,6 +8964,7 @@ export class SharedProjectCatalog {
             );
           }
           keywordId = randomUUID();
+          attemptedKeywordId = keywordId;
           await this.database.query(
             `INSERT INTO project_keywords
                (id, project_id, label, normalized_label, description,
@@ -9075,6 +9086,17 @@ export class SharedProjectCatalog {
         now,
       );
       return response;
+    }).catch(async (error: unknown) => {
+      // Resolve a constraint conflict only after the transaction rolls back.
+      if (attemptedPhrase && isProjectKeywordPhraseOwnerViolation(error)) {
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          attemptedPhrase,
+          attemptedKeywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
+      }
+      throw error;
     });
   }
 
@@ -9197,14 +9219,6 @@ export class SharedProjectCatalog {
         requestSha256,
       );
       if (replay) return UpdateProjectKeywordResponseSchema.parse(replay);
-      if (
-        Number(project.rows[0].keyword_set_version) !==
-        command.expectedKeywordSetVersion
-      ) {
-        throw new CatalogConflictError(
-          "The project keyword set changed; reload before updating it.",
-        );
-      }
       const selected = await this.database.query<DbRow>(
         `SELECT * FROM project_keywords
          WHERE project_id = $1 AND id = $2 FOR UPDATE`,
@@ -9214,8 +9228,10 @@ export class SharedProjectCatalog {
       if (!keyword)
         throw new CatalogNotFoundError("Project keyword not found.");
       if (Number(keyword.version) !== command.expectedKeywordVersion) {
-        throw new CatalogConflictError(
+        const catalog = await this.loadProjectKeywordCatalog(projectId);
+        throw new CatalogStaleChangeError(
           "The project keyword changed; reload before updating it.",
+          catalog.keywords.find((entry) => entry.id === keywordId)!,
         );
       }
       const label = command.label ?? String(keyword.label);
@@ -9279,7 +9295,7 @@ export class SharedProjectCatalog {
         }
         throw error;
       }
-      const keywordSetVersion = command.expectedKeywordSetVersion + 1;
+      const keywordSetVersion = Number(project.rows[0].keyword_set_version) + 1;
       await this.database.query(
         `UPDATE projects SET keyword_set_version = $1, updated_at = $2
          WHERE id = $3`,
@@ -9318,6 +9334,7 @@ export class SharedProjectCatalog {
       .update(canonicalJson({ keywordId, aliasId, ...command }))
       .digest("hex");
     const now = this.now().toISOString();
+    let attemptedPhrase: string | undefined;
     return this.transaction(async () => {
       const membership = await this.database.query<{ role: ProjectRole }>(
         `SELECT role FROM project_members
@@ -9338,14 +9355,6 @@ export class SharedProjectCatalog {
         requestSha256,
       );
       if (replay) return UpdateProjectKeywordAliasResponseSchema.parse(replay);
-      if (
-        Number(project.rows[0].keyword_set_version) !==
-        command.expectedKeywordSetVersion
-      ) {
-        throw new CatalogConflictError(
-          "The project keyword set changed; reload before updating it.",
-        );
-      }
       const selected = await this.database.query<DbRow>(
         `SELECT a.*, k.enabled AS keyword_enabled
          FROM project_keyword_aliases a
@@ -9359,13 +9368,25 @@ export class SharedProjectCatalog {
       if (!alias)
         throw new CatalogNotFoundError("Project keyword alias not found.");
       if (Number(alias.version) !== command.expectedAliasVersion) {
-        throw new CatalogConflictError(
+        const catalog = await this.loadProjectKeywordCatalog(projectId);
+        throw new CatalogStaleChangeError(
           "The project keyword alias changed; reload before updating it.",
+          catalog.keywords.find((entry) => entry.id === keywordId)!,
         );
       }
       const language = command.language ?? String(alias.language);
       const phrase = command.phrase ?? String(alias.phrase);
       const normalizedPhrase = normalizeProjectKeywordPhrase(phrase);
+      // Do not re-claim unchanged legacy phrases when toggling an alias.
+      if (normalizedPhrase !== String(alias.normalized_phrase)) {
+        attemptedPhrase = normalizedPhrase;
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          normalizedPhrase,
+          keywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
+      }
       const enabled = command.enabled ?? Boolean(alias.enabled);
       if (
         Boolean(alias.keyword_enabled) &&
@@ -9414,6 +9435,7 @@ export class SharedProjectCatalog {
           ],
         );
       } catch (error) {
+        if (isProjectKeywordPhraseOwnerViolation(error)) throw error;
         if (isUniqueViolation(error)) {
           throw new CatalogConflictError(
             "That normalized language-specific alias is already reserved in this project.",
@@ -9421,7 +9443,7 @@ export class SharedProjectCatalog {
         }
         throw error;
       }
-      const keywordSetVersion = command.expectedKeywordSetVersion + 1;
+      const keywordSetVersion = Number(project.rows[0].keyword_set_version) + 1;
       await this.database.query(
         `UPDATE projects SET keyword_set_version = $1, updated_at = $2
          WHERE id = $3`,
@@ -9446,6 +9468,16 @@ export class SharedProjectCatalog {
         now,
       );
       return response;
+    }).catch(async (error: unknown) => {
+      if (attemptedPhrase && isProjectKeywordPhraseOwnerViolation(error)) {
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          attemptedPhrase,
+          keywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
+      }
+      throw error;
     });
   }
 
