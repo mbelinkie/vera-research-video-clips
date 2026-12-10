@@ -1548,6 +1548,209 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.library.hide",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": [
+          "div:has(> [role=\"group\"][aria-label=\"Show\"])",
+          "div:has(> [data-f=\"shown\"])"
+        ],
+        "setup": [
+          {
+            "action": "click",
+            "design": {
+              "selector": "button[data-f=\"tab-library\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "library",
+        "selector": [
+          "div:has(> [role=\"group\"][aria-label=\"Show\"])",
+          "div:has(> [data-f=\"shown\"])"
+        ]
+      },
+      "routes": [
+        {
+          "name": "Hide Q-0011, then Undo",
+          "steps": [
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-row=\"Q-0011\"]"
+              },
+              "app": {
+                "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"item-menu\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"item-menu\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"mi-hide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mi-hide\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"lib-undo\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"lib-undo\"]"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Hide Q-0011, Show hidden, then Unhide",
+          "steps": [
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-row=\"Q-0011\"]"
+              },
+              "app": {
+                "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"item-menu\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"item-menu\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"mi-hide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mi-hide\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"lib-showhidden\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"lib-showhidden\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-row=\"Q-0011\"]"
+              },
+              "app": {
+                "selector": "[role=\"option\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"unhide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"unhide\"]"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "research.library.item-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"item-menu-list\"]",
+        "setup": [
+          {
+            "action": "click",
+            "design": {
+              "selector": "button[data-f=\"tab-library\"]"
+            }
+          },
+          {
+            "action": "click",
+            "design": {
+              "selector": "[data-row=\"Q-0011\"]"
+            }
+          },
+          {
+            "action": "click",
+            "design": {
+              "selector": "[data-f=\"item-menu\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "library",
+        "selector": "[data-f=\"item-menu-list\"]",
+        "setup": [
+          {
+            "action": "click",
+            "app": {
+              "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+            }
+          },
+          {
+            "action": "click",
+            "app": {
+              "selector": "[data-f=\"item-menu\"]"
+            }
+          }
+        ]
+      },
+      "routes": [
+        {
+          "name": "ArrowDown to Delete…",
+          "steps": [
+            {
+              "action": "press",
+              "key": "ArrowDown",
+              "design": {
+                "selector": "[data-f=\"mi-hide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mi-hide\"]"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
