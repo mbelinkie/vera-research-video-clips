@@ -12,3 +12,9 @@ outline.md
 .agents/
 docs/design/claude-design/r14/
 design/fidelity/runtime/
+
+# Verbatim Timeline Page contract and conformance fixtures (#245).
+packages/contracts/src/page-revision.ts
+packages/contracts/PAGE-REVISIONS.upstream.md
+packages/contracts/test/fixtures/page-revision/*.json
+packages/contracts/test/fixtures/page-revision/trusted-refresh.ts
