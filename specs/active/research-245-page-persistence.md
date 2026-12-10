@@ -84,3 +84,25 @@ pagination and parsing, not hide them after paging. Existing web renderers
 assume every other kind is clip/audio; do not widen their schema or change
 apps/web/src. Final API, durable storage, authorization, and independent
 evidence verification remain subsequent phases.
+
+## Phase 2 storage implementation
+
+Migration 0070 stores the Page identity in the shared Library item namespace
+and keeps its head, append-only canonical revisions, source-version-bound
+capture receipts and operation retry receipts in companion tables. Page
+capture bytes use independent project-scoped, checksum-addressed keys and
+pinned object versions. The catalog admission seam is restricted to web-page
+sources and requires a trusted server adapter that has decoded the PNG and
+obtained explicit intended-extent confirmation; the catalog checks the
+digest, exact pinned object bytes and PNG header dimensions. The header
+check alone is not a full PNG decoder. Phase 3 must wire the trusted decoder
+and authorization before exposing this seam; do not pass a client JSON flag
+through as trusted confirmation. Existing extension assets are not implicitly
+promoted. Failed object publication may leave an unreachable stored object;
+no Page or receipt becomes visible until the database transaction commits.
+
+Ordinary saves and Undo use the pinned upstream contract and a transactional
+head number/hash CAS. Retry responses refer to the original committed
+revision, not the latest head. The legacy item listing/detail queries exclude
+Pages before pagination. Reviewed refresh, durable region evidence and the
+HTTP adapter remain phase 3 work.
