@@ -702,6 +702,21 @@ async function newAppContext(browser, app) {
   return context;
 }
 
+/**
+ * True when a request from the app could change the host's records: any
+ * non-read method to its cloud API other than sign-in. The gate replaces the
+ * host after such a capture, so every capture starts from the sample records.
+ */
+export function changesAppRecords(method, url, origin) {
+  if (["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) return false;
+  const target = new URL(url);
+  return (
+    target.host === new URL(origin).host &&
+    target.pathname.startsWith("/cloud-api/") &&
+    !target.pathname.startsWith("/cloud-api/auth/")
+  );
+}
+
 const APP_WAIT = { state: "visible", timeout: 30_000 };
 
 async function openSources(page, app, search = "") {
@@ -1106,6 +1121,7 @@ export async function runGate({
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
   let appContext;
+  let appChanged = false;
   const results = [];
   try {
     const font = await fontCheck(browser);
@@ -1118,8 +1134,7 @@ export async function runGate({
       !skipApp &&
       selectedRegions.some((region) => region.app !== null)
     ) {
-      app = await startAppHost();
-      appContext = await newAppContext(browser, app);
+      await startApp();
     }
     const viewportNames = Object.keys(VIEWPORTS).filter(
       (name) => !onlyViewports || onlyViewports.includes(name),
@@ -1174,6 +1189,26 @@ export async function runGate({
     await browser.close();
     await app?.stop();
     await server.close();
+  }
+
+  async function startApp() {
+    app = await startAppHost();
+    appContext = await newAppContext(browser, app);
+    appChanged = false;
+    appContext.on("request", (request) => {
+      if (changesAppRecords(request.method(), request.url(), app.origin))
+        appChanged = true;
+    });
+  }
+
+  /** A capture changed the sample records (e.g. hid a source): replace the host. */
+  async function freshApp() {
+    if (!appChanged) return;
+    await appContext?.close();
+    await app?.stop();
+    appContext = undefined;
+    app = undefined;
+    await startApp();
   }
 
   /** Render the design DESIGN_RENDERS times, compare each repeat with the first, then measure the app. */
@@ -1286,6 +1321,7 @@ export async function runGate({
         let opened;
         let appCapture;
         try {
+          await freshApp();
           opened = await openApp(appContext, app, region, viewportName);
           appCapture = await captureSide(
             opened.page,

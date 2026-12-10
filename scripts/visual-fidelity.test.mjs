@@ -660,3 +660,43 @@ test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
   assert.equal(region.app?.state, "add");
 });
+
+test("a capture that changes the sample records is followed by a fresh app host", async () => {
+  // RS-DF-20 (#361) hides a source in its setup; on a shared host that left the
+  // source hidden for every later region, so the locked source row went missing.
+  const { changesAppRecords } = await import("./visual-fidelity-capture.mjs");
+  const origin = "https://127.0.0.1:4443";
+  const projects = `${origin}/cloud-api/v1/projects/p1`;
+  assert.equal(
+    changesAppRecords("PATCH", `${projects}/sources/s1`, origin),
+    true,
+  );
+  assert.equal(
+    changesAppRecords("POST", `${projects}/sources/s1/comments`, origin),
+    true,
+  );
+  assert.equal(
+    changesAppRecords("DELETE", `${projects}/items/i1`, origin),
+    true,
+  );
+  assert.equal(changesAppRecords("PUT", `${projects}/settings`, origin), true);
+  // Reads, sign-in and other hosts leave the records alone.
+  assert.equal(changesAppRecords("GET", `${projects}/sources`, origin), false);
+  assert.equal(changesAppRecords("HEAD", `${projects}/sources`, origin), false);
+  assert.equal(
+    changesAppRecords("OPTIONS", `${projects}/sources`, origin),
+    false,
+  );
+  assert.equal(
+    changesAppRecords("POST", `${origin}/cloud-api/auth/refresh`, origin),
+    false,
+  );
+  assert.equal(
+    changesAppRecords("POST", `${origin}/index.html`, origin),
+    false,
+  );
+  assert.equal(
+    changesAppRecords("POST", "https://elsewhere.test/cloud-api/v1/x", origin),
+    false,
+  );
+});
