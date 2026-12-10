@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(73);
+    expect(applied).toHaveLength(74);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -231,7 +231,8 @@ describe("cloud migrations", () => {
           "0069_library_source_added_by",
           "0070_project_paid_service_policies",
           "0071_project_source_captions",
-          "0072_pilot_subject_admission",
+          "0072_library_item_hidden",
+          "0073_pilot_subject_admission",
         ]);
         expect(
           (
@@ -269,7 +270,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(73);
+        expect(results.flat()).toHaveLength(74);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -363,7 +364,8 @@ describe("cloud migrations", () => {
       "0069_library_source_added_by",
       "0070_project_paid_service_policies",
       "0071_project_source_captions",
-      "0072_pilot_subject_admission",
+      "0072_library_item_hidden",
+      "0073_pilot_subject_admission",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(

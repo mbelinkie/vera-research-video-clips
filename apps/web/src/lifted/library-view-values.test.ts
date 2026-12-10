@@ -54,9 +54,70 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
     expect(values.ls).toBe("new");
     expect(values.acts[0]?.style).toContain("inset 0 -2px 0 #c49b50");
     expect(values.acts[1]?.style).toContain("border-left:1px solid #2f3540");
-    // Hidden items and the Hide note are later slices.
+    // No hidden items and no note: neither Show hidden nor the note shows.
     expect(values.hasHiddenItems).toBe(false);
     expect(values.hasLibNote).toBe(false);
+  });
+
+  it("offers Show hidden with its count, and lists only hidden items when on (r14 libHidden)", () => {
+    const off = liftedLibraryViewValues(state({ hiddenCount: 2 }));
+    expect(off.hasHiddenItems).toBe(true);
+    expect(off.libHiddenLabel).toBe("Show hidden (2)");
+    expect(off.libHiddenAttr).toBe("false");
+    expect(off.libHiddenStyle).toContain("border:1px solid #2f3540");
+    const onShowHidden = vi.fn();
+    liftedLibraryViewValues(
+      state({ hiddenCount: 2, onShowHidden }),
+    ).toggleLibHidden?.(click);
+    expect(onShowHidden).toHaveBeenLastCalledWith(true);
+    const on = liftedLibraryViewValues(
+      state({ hiddenCount: 2, showHidden: true, matched: 2, onShowHidden }),
+    );
+    expect(on.libHiddenLabel).toBe("← Back to Library");
+    expect(on.libHiddenAttr).toBe("true");
+    expect(on.libHiddenStyle).toContain("border:1px solid #c49b50");
+    expect(on.shownLabel).toBe("2 hidden items");
+    expect(on.anyFilter).toBe(true);
+    expect(on.acts[0]?.on).toBe("false");
+    expect(on.chips.map((c) => [c.label, c.aria])).toEqual([
+      ["Hidden items", "Leave hidden items"],
+    ]);
+    on.toggleLibHidden?.(click);
+    expect(onShowHidden).toHaveBeenLastCalledWith(false);
+    on.chips[0]?.clear?.(click);
+    expect(onShowHidden).toHaveBeenLastCalledWith(false, true);
+    expect(
+      liftedLibraryViewValues(
+        state({ hiddenCount: 1, showHidden: true, matched: 1 }),
+      ).shownLabel,
+    ).toBe("1 hidden item");
+    expect(
+      liftedLibraryViewValues(
+        state({ hiddenCount: 1, showHidden: true, matched: undefined }),
+      ).shownLabel,
+    ).toBe("Counting items…");
+  });
+
+  it("shows the Hide note with Undo, or a note alone", () => {
+    const onUndo = vi.fn();
+    const hidden = liftedLibraryViewValues(
+      state({
+        note: "Quote hidden from Library and Authoring pickers.",
+        onUndo,
+      }),
+    );
+    expect(hidden.hasLibNote).toBe(true);
+    expect(hidden.libNote).toBe(
+      "Quote hidden from Library and Authoring pickers.",
+    );
+    expect(hidden.hasLibUndo).toBe(true);
+    hidden.libUndo?.(click);
+    expect(onUndo).toHaveBeenCalled();
+    const back = liftedLibraryViewValues(
+      state({ note: "Quote is back in Library." }),
+    );
+    expect(back.hasLibNote).toBe(true);
+    expect(back.hasLibUndo).toBe(false);
   });
 
   it("labels the chips as the design does, with the app's Topic and Logger", () => {

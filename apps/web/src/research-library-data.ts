@@ -35,7 +35,7 @@ export function researchCloudFetch(
 }
 
 export function jsonWrite(
-  method: "POST" | "PATCH",
+  method: "POST" | "PATCH" | "PUT",
   body: unknown,
 ): RequestInit {
   return {
@@ -176,6 +176,21 @@ export async function setSourceHidden(
     verifySource(saved, source.projectId, source.id),
     hidden,
   );
+}
+
+/** Hide an item from the default Library view for the whole project, or show it. */
+export async function setItemHidden(
+  request: ResearchRequest,
+  item: { id: string; projectId: string },
+  hidden: boolean,
+) {
+  const saved = await readResearch(
+    request,
+    `${projectPath(item.projectId)}/items/${item.id}/hidden`,
+    LibraryItemSchema,
+    jsonWrite("PUT", { hidden }),
+  );
+  return verifyItem(saved, item.projectId);
 }
 
 export async function getResearchSource(
