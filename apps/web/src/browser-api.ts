@@ -1,3 +1,7 @@
+import type {
+  PlannedDowntimeProjection,
+  PlannedDowntimeRequest,
+} from "@research-video/contracts";
 /** Production browsers never receive or send bearer credentials. */
 export const browserMode =
   import.meta.env.PROD || import.meta.env.VITE_BROWSER_AUTH === "true";
@@ -30,6 +34,7 @@ export type BrowserSession =
       authenticated: true;
       registered: boolean;
       csrfToken: string;
+      plannedDowntime?: PlannedDowntimeProjection;
       user: { id: string; displayName: string } | null;
     };
 
@@ -92,4 +97,24 @@ export async function cloudFetch(
       auth.onUnavailable?.();
     throw error;
   }
+}
+
+export async function savePlannedDowntime(
+  command: PlannedDowntimeRequest | null,
+  auth: Parameters<typeof cloudFetch>[2],
+): Promise<PlannedDowntimeProjection> {
+  const response = await cloudFetch(
+    "/cloud-api/api/planned-downtime",
+    command
+      ? {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(command),
+        }
+      : { method: "DELETE" },
+    auth,
+  );
+  if (!response.ok)
+    throw new Error("Unable to update planned downtime. Try again.");
+  return (await response.json()) as PlannedDowntimeProjection;
 }

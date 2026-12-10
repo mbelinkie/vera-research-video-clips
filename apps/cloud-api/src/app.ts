@@ -1,3 +1,4 @@
+import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -211,6 +212,7 @@ import { registerLibraryReferencePictureRoutes } from "./library-reference-pictu
 export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   browserAuth?: BrowserAuth;
+  plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
   publicApiOrigin?: string;
@@ -431,7 +433,7 @@ export function createCloudApi(
       return payload;
     });
   }
-  browserAuth?.routes(app);
+  browserAuth?.routes(app, dependencies.plannedDowntime);
 
   if (dependencies.localArtifacts) {
     const { store, issuer, objectRoot } = dependencies.localArtifacts;

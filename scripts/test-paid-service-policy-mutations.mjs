@@ -27,7 +27,7 @@ const api = "apps/cloud-api/src/app.ts";
 const apiTests = "apps/cloud-api/src/language-services.test.ts";
 const catalogTests = "packages/catalog/src/language-services.test.ts";
 const migration =
-  "packages/db-cloud/migrations/0069_project_paid_service_policies.sql";
+  "packages/db-cloud/migrations/0070_project_paid_service_policies.sql";
 const migrationTests = "packages/db-cloud/src/index.test.ts";
 const policyTest =
   "reads defaults and independent policies, restricts edits, and refuses stale saves";

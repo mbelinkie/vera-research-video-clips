@@ -162,6 +162,28 @@ async function createWebPageSource(projectId: string, owner: string) {
   return response.json<{ id: string }>().id;
 }
 
+async function expectSourceCreator(
+  projectId: string,
+  sourceId: string,
+  reader: string,
+  creator: string,
+) {
+  const response = await cloud.inject({
+    url: `/api/projects/${projectId}/sources/${sourceId}`,
+    headers: auth(reader),
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json()).toMatchObject({ id: sourceId, addedBy: creator });
+  expect(
+    (
+      await database.query(
+        "SELECT added_by FROM library_sources WHERE project_id=$1 AND id=$2",
+        [projectId, sourceId],
+      )
+    ).rows,
+  ).toEqual([{ added_by: creator }]);
+}
+
 describe("retained Library still HTTP API", () => {
   it("imports a supplied file, verifies pinned private bytes, and preserves metadata", async () => {
     const owner = await register("file owner");
@@ -175,6 +197,7 @@ describe("retained Library still HTTP API", () => {
       topics: string[];
       content: Record<string, unknown>;
     }>();
+    await expectSourceCreator(projectId, item.sourceId, owner, owner);
     expect(item).toMatchObject({
       kind: "still",
       topics: ["Research", "Synthetic"],
@@ -246,7 +269,8 @@ describe("retained Library still HTTP API", () => {
     });
     expect(result.statusCode, result.body).toBe(201);
     expect(reader).toHaveBeenCalledTimes(1);
-    const item = result.json<{ id: string }>();
+    const item = result.json<{ id: string; sourceId: string }>();
+    await expectSourceCreator(projectId, item.sourceId, owner, owner);
     const manifest = await cloud.inject({
       method: "GET",
       url: `/api/projects/${projectId}/stills/${item.id}/assets`,
@@ -280,6 +304,14 @@ describe("retained Library still HTTP API", () => {
     const owner = await register("page owner");
     const projectId = await project(owner);
     const sourceId = await createWebPageSource(projectId, owner);
+    const researcher = await register("Page picture researcher");
+    const grant = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/members`,
+      headers: auth(owner),
+      payload: { userId: researcher, role: "researcher" },
+    });
+    expect(grant.statusCode, grant.body).toBe(204);
     const pageCrop = {
       ...metadata("page-1", "Page screenshot"),
       sourceId,
@@ -290,12 +322,13 @@ describe("retained Library still HTTP API", () => {
     const page = await cloud.inject({
       method: "POST",
       url: `/api/projects/${projectId}/stills/from-page-picture`,
-      headers: { ...auth(owner), ...pageForm.headers },
+      headers: { ...auth(researcher), ...pageForm.headers },
       payload: pageForm.payload,
     });
     expect(page.statusCode, page.body).toBe(201);
     const pageItem = page.json<{ id: string; sourceId: string }>();
     expect(pageItem.sourceId).toBe(sourceId);
+    await expectSourceCreator(projectId, sourceId, researcher, owner);
     const pageManifest = await cloud.inject({
       method: "GET",
       url: `/api/projects/${projectId}/stills/${pageItem.id}/assets`,
@@ -634,6 +667,14 @@ describe("retained Library still HTTP API", () => {
       [projectId],
     );
     expect(after.rows[0]?.count).toBe(before.rows[0]?.count);
+    expect(
+      (
+        await database.query(
+          "SELECT id,added_by FROM library_sources WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows,
+    ).toEqual([]);
 
     const malformed = await cloud.inject({
       method: "POST",

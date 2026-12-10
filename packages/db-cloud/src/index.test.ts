@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(70);
+    expect(applied).toHaveLength(71);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -228,7 +228,8 @@ describe("cloud migrations", () => {
           "0066_library_local_file_assets",
           "0067_library_source_hidden",
           "0068_library_video_link_clock",
-          "0069_project_paid_service_policies",
+          "0069_library_source_added_by",
+          "0070_project_paid_service_policies",
         ]);
         expect(
           (
@@ -266,7 +267,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(70);
+        expect(results.flat()).toHaveLength(71);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -357,7 +358,8 @@ describe("cloud migrations", () => {
       "0066_library_local_file_assets",
       "0067_library_source_hidden",
       "0068_library_video_link_clock",
-      "0069_project_paid_service_policies",
+      "0069_library_source_added_by",
+      "0070_project_paid_service_policies",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1329,7 +1331,7 @@ describe("cloud migrations", () => {
       const migrations = join(directory, "migrations");
       mkdirSync(migrations);
       for (const filename of readdirSync(cloudMigrationDirectory)) {
-        if (filename < "0069")
+        if (filename < "0070")
           copyFileSync(
             join(cloudMigrationDirectory, filename),
             join(migrations, filename),
@@ -1419,13 +1421,13 @@ describe("cloud migrations", () => {
           `INSERT INTO cloud_provider_operations (id, provider_id, service, account_id, policy_snapshot, configuration_revision, capability_revision, input_mode, state) VALUES ($1, 'fixture-transcription', 'transcription', $2, '{}'::jsonb, 'v1', 'v1', 'object_uri', 'staging')`,
           [operation, owner],
         );
-        const filename = "0069_project_paid_service_policies.sql";
+        const filename = "0070_project_paid_service_policies.sql";
         copyFileSync(
           join(cloudMigrationDirectory, filename),
           join(migrations, filename),
         );
         expect(await runCloudMigrations(database, migrations)).toEqual([
-          "0069_project_paid_service_policies",
+          "0070_project_paid_service_policies",
         ]);
         const { rows } = await database.query(
           `SELECT project_id, service, policy, version, updated_by FROM project_paid_service_policies`,
