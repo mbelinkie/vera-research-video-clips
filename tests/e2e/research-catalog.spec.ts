@@ -1823,6 +1823,10 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
 test("Sources shows exact totals above 100 and restores one while others remain", async ({
   page,
 }) => {
+  // This scenario filters, restores, switches views and loads four pages.
+  // Allow time for the complete sequence on the shared single-worker runner;
+  // keep the normal per-action and assertion deadlines.
+  test.setTimeout(90_000);
   const { sources } = await research(page, { manyHidden: true });
   const catalog = page.getByRole("region", { name: "Research sources" });
   await expect(catalog.getByText("108 sources", { exact: true })).toBeVisible();
@@ -1855,18 +1859,22 @@ test("Sources shows exact totals above 100 and restores one while others remain"
   await expect(
     catalog.getByRole("button", { name: "Show hidden (102)" }),
   ).toBeVisible();
-  await catalog.getByRole("button", { name: "Next" }).click();
-  await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
-    "More source 23",
-  );
-  await catalog.getByRole("button", { name: "Next" }).click();
-  await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
-    "More source 53",
-  );
-  await catalog.getByRole("button", { name: "Next" }).click();
+  const visibleTitles = sources
+    .filter((source) => !source.hidden)
+    .map((source) => source.bibliography.title!.value);
+  expect(visibleTitles).toHaveLength(109);
+  expect(visibleTitles.at(-1)).toBe("Hidden source 1");
+  for (let index = 0; index < 4; index += 1) {
+    if (index > 0)
+      await catalog.getByRole("button", { name: "Next" }).click();
+    await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
+      visibleTitles.slice(index * 30, (index + 1) * 30),
+    );
+  }
   await expect(
     catalog.getByRole("button", { name: "Hidden source 1", exact: true }),
   ).toBeVisible();
+  await expect(catalog.getByRole("button", { name: "Next" })).toBeDisabled();
 });
 
 test("Sources per-source logged counts refresh without project item GETs; unknown added date is omitted", async ({
