@@ -399,7 +399,7 @@ describe("project Library API", () => {
       ).rows,
       clips: (
         await database.query(
-          // Migration 0071 adds the range-revision columns; every pre-existing
+          // Migration 0072 adds the range-revision columns; every pre-existing
           // column must be untouched (the new ones are checked below).
           `SELECT (to_jsonb(c) - 'range_revision' - 'range_revision_first_version'
                    - 'range_revised_by' - 'range_revised_at')::text AS row

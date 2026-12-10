@@ -4702,6 +4702,281 @@ describe("cloud API", () => {
     ).toBe(403);
   });
 
+  it("uses the versioned source captions setting for omitted manual batch policy and preserves explicit choices", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const resolve = vi.fn(async (videoId: string) => ({
+      videoId,
+      title: `Fixture ${videoId}`,
+      channel: "Fixture channel",
+      durationMs: 90_000,
+      sourceLanguage: "en",
+    }));
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: { resolve },
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: `fixture:captions-${label}`,
+      };
+      await catalog.registerUser(actor, label);
+      return {
+        actor,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+      };
+    };
+    const owner = await user("owner");
+    const administrator = await user("administrator");
+    const editor = await user("editor");
+    const researcher = await user("researcher");
+    const viewer = await user("viewer");
+    const outsider = await user("outsider");
+    const project = await catalog.createProject(owner.actor, {
+      name: "Captions fixture",
+    });
+    const other = await catalog.createProject(owner.actor, {
+      name: "Other captions fixture",
+    });
+    for (const [member, role] of [
+      [administrator, "administrator"],
+      [editor, "editor"],
+      [researcher, "researcher"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(
+        owner.actor,
+        project.id,
+        member.actor.userId,
+        role,
+      );
+    }
+    const settings = `/api/projects/${project.id}/settings/source-captions`;
+    const read = (headers = owner.headers) =>
+      app.inject({ method: "GET", url: settings, headers });
+    const patch = (payload: object, headers = owner.headers) =>
+      app.inject({ method: "PATCH", url: settings, headers, payload });
+    const off = { preferred: false, expectedVersion: 1, idempotencyKey: "off" };
+    const initial = { preferred: true, version: 1 };
+    expect((await read()).json()).toEqual(initial);
+    expect((await read(viewer.headers)).json()).toEqual(initial);
+    expect((await read(outsider.headers)).statusCode).toBe(403);
+    expect(
+      (await app.inject({ method: "GET", url: settings })).statusCode,
+    ).toBe(401);
+    expect(
+      (await app.inject({ method: "PATCH", url: settings, payload: off }))
+        .statusCode,
+    ).toBe(401);
+    expect((await patch(off, editor.headers)).statusCode).toBe(403);
+    expect((await patch(off, researcher.headers)).statusCode).toBe(403);
+    expect((await patch(off, viewer.headers)).statusCode).toBe(403);
+    expect((await patch(off, outsider.headers)).statusCode).toBe(403);
+    expect((await patch({ ...off, extra: true })).statusCode).toBe(400);
+    expect((await patch({ ...off, expectedVersion: 0 })).statusCode).toBe(400);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/projects/not-a-uuid/settings/source-captions",
+          headers: owner.headers,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect((await read()).json()).toEqual(initial);
+    const videoId = "Existing001";
+    const existing = await catalog.addVideo(owner.actor, project.id, {
+      youtubeVideoId: videoId,
+      canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      title: "Existing fixture",
+    });
+    const transcriptVersionId = randomUUID();
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_sha256, finalized_at)
+       VALUES ($1, $2, $3, $4, 1, 1, 'en', 'en', 'cue', $5, $6, now())`,
+      [
+        transcriptVersionId,
+        project.id,
+        existing.id,
+        randomUUID(),
+        "fixture/manifest.json",
+        "a".repeat(64),
+      ],
+    );
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3`,
+      [transcriptVersionId, project.id, existing.id],
+    );
+    const preflight = (
+      payload: object = {},
+      projectId = project.id,
+      headers = owner.headers,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/videos/preflight`,
+        headers,
+        payload: { inputs: [videoId], ...payload },
+      });
+    const create = (
+      name: string,
+      payload: object = {},
+      projectId = project.id,
+      headers = owner.headers,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/transcription-batches`,
+        headers,
+        payload: { name, inputs: [videoId], ...payload },
+      });
+    const expectPreflight = async (
+      response: Awaited<ReturnType<typeof preflight>>,
+      policy: string,
+      status: string,
+    ) => {
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        options: { sourcePolicy: policy },
+        items: [{ status }],
+      });
+    };
+    await expectPreflight(
+      await preflight(),
+      "prefer-existing",
+      "existing-transcript",
+    );
+    const before = await create("Default on");
+    expect(before.statusCode).toBe(201);
+    expect(before.json()).toMatchObject({
+      batch: { sourcePolicy: "prefer-existing" },
+      items: [
+        {
+          state: "ready_for_review",
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+      ],
+    });
+    const changed = await patch(off, administrator.headers);
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({
+      preferred: false,
+      version: 2,
+      updatedBy: { userId: administrator.actor.userId },
+      updatedAt: expect.any(String),
+    });
+    expect((await read()).json()).toEqual(changed.json());
+    const stale = await patch({
+      preferred: true,
+      expectedVersion: 1,
+      idempotencyKey: "stale",
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({
+      error: {
+        code: "stale_change",
+        retryable: false,
+        current: changed.json(),
+      },
+    });
+    expect((await read()).json()).toEqual(changed.json());
+    expect((await patch(off, administrator.headers)).json()).toEqual(
+      changed.json(),
+    );
+    await expectPreflight(await preflight(), "force-generate", "ready");
+    await expectPreflight(
+      await preflight({ sourcePolicy: "prefer-existing" }),
+      "prefer-existing",
+      "existing-transcript",
+    );
+    await expectPreflight(
+      await preflight({ sourcePolicy: "captions-then-generate" }),
+      "captions-then-generate",
+      "existing-transcript",
+    );
+    await expectPreflight(
+      await preflight({}, other.id),
+      "prefer-existing",
+      "ready",
+    );
+    expect((await preflight({}, project.id, outsider.headers)).statusCode).toBe(
+      403,
+    );
+    expect(
+      (await create("Forbidden", {}, project.id, outsider.headers)).statusCode,
+    ).toBe(403);
+    const forced = await create("Default off");
+    expect(forced.statusCode).toBe(201);
+    expect(forced.json()).toMatchObject({
+      batch: { sourcePolicy: "force-generate" },
+      items: [{ state: "queued", status: "ready" }],
+    });
+    const override = await create("Explicit reuse", {
+      sourcePolicy: "prefer-existing",
+    });
+    expect(override.statusCode).toBe(201);
+    expect(override.json()).toMatchObject({
+      batch: { sourcePolicy: "prefer-existing" },
+      items: [{ state: "ready_for_review" }],
+    });
+    const enabled = await patch({
+      preferred: true,
+      expectedVersion: 2,
+      idempotencyKey: "on",
+    });
+    expect(enabled.statusCode).toBe(200);
+    await expectPreflight(
+      await preflight({ sourcePolicy: "force-generate" }),
+      "force-generate",
+      "ready",
+    );
+    const explicitForce = await create("Explicit force", {
+      sourcePolicy: "force-generate",
+    });
+    expect(explicitForce.statusCode).toBe(201);
+    expect(explicitForce.json()).toMatchObject({
+      batch: { sourcePolicy: "force-generate" },
+      items: [{ state: "queued" }],
+    });
+    const persisted = await database.query<{
+      source_policy: string;
+      job_policy: string;
+    }>(
+      `SELECT b.source_policy, j.payload->>'sourcePolicy' AS job_policy
+       FROM transcription_batches b JOIN transcription_batch_items i ON i.batch_id=b.id
+       JOIN jobs j ON j.id=i.job_id WHERE b.id=$1`,
+      [forced.json().batch.id],
+    );
+    expect(persisted.rows).toEqual([
+      { source_policy: "force-generate", job_policy: "force-generate" },
+    ]);
+    const historical = await app.inject({
+      method: "GET",
+      url: `/api/projects/${project.id}/transcription-batches/${before.json().batch.id}`,
+      headers: owner.headers,
+    });
+    expect(historical.json()).toMatchObject({
+      batch: { sourcePolicy: "prefer-existing" },
+      items: [{ state: "ready_for_review" }],
+    });
+    const receipts = await database.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM project_settings_commands WHERE project_id=$1",
+      [project.id],
+    );
+    expect(receipts.rows[0]?.count).toBe("2");
+  });
+
   it("queues work when verified preflight rejects a stale active transcript pointer", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(

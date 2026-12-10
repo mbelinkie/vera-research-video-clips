@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(72);
+    expect(applied).toHaveLength(73);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -230,7 +230,8 @@ describe("cloud migrations", () => {
           "0068_library_video_link_clock",
           "0069_library_source_added_by",
           "0070_project_paid_service_policies",
-          "0071_clip_range_revisions",
+          "0071_project_source_captions",
+          "0072_clip_range_revisions",
         ]);
         expect(
           (
@@ -268,7 +269,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(72);
+        expect(results.flat()).toHaveLength(73);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -361,7 +362,8 @@ describe("cloud migrations", () => {
       "0068_library_video_link_clock",
       "0069_library_source_added_by",
       "0070_project_paid_service_policies",
-      "0071_clip_range_revisions",
+      "0071_project_source_captions",
+      "0072_clip_range_revisions",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1498,6 +1500,122 @@ describe("cloud migrations", () => {
     },
     60_000,
   );
+
+  it("migrates source captions defaults and preserves existing automatic policy buckets", async () => {
+    const directory = mkdtempSync(
+      join(tmpdir(), "research-video-pglite-0071-captions-"),
+    );
+    temporaryDirectories.add(directory);
+    const migrations = join(directory, "migrations");
+    mkdirSync(migrations);
+    for (const filename of readdirSync(cloudMigrationDirectory)) {
+      if (filename < "0071")
+        copyFileSync(
+          resolve(cloudMigrationDirectory, filename),
+          join(migrations, filename),
+        );
+    }
+    const database = new PGlite();
+    databases.add(database);
+    await runCloudMigrations(database, migrations);
+    const owner = randomUUID();
+    const project = randomUUID();
+    const original = randomUUID();
+    const createdAt = "2026-12-09T00:00:00.000Z";
+    await database.query(
+      `INSERT INTO users (id, external_subject, handle, normalized_handle, display_name, preferred_language, created_at, updated_at)
+      VALUES ($1, 'fixture:captions-owner', 'captions_owner', 'captions_owner', 'Captions Owner', 'en', $2, $2)`,
+      [owner, createdAt],
+    );
+    const createProject = (id: string) =>
+      database.query(
+        `INSERT INTO projects (id, name, created_by, kind, visibility, created_at, updated_at)
+      VALUES ($1, 'Captions migration', $2, 'shared', 'invitation_only', $3, $3)`,
+        [id, owner, createdAt],
+      );
+    await createProject(project);
+    const insertBatch = (
+      id: string,
+      policy: string,
+      origin = "project_local",
+    ) =>
+      database.query(
+        `INSERT INTO transcription_batches (id, project_id, name, target_language, execution_location, created_by, hosted_approval_state, processing_origin, source_policy, created_at, updated_at)
+      VALUES ($1, $2, 'Batch', 'en', 'local', $3, 'not_required', $4, $5, $6, $6)`,
+        [id, project, owner, origin, policy, createdAt],
+      );
+    await insertBatch(original, "captions-then-generate");
+    copyFileSync(
+      resolve(cloudMigrationDirectory, "0071_project_source_captions.sql"),
+      join(migrations, "0071_project_source_captions.sql"),
+    );
+    expect(await runCloudMigrations(database, migrations)).toEqual([
+      "0071_project_source_captions",
+    ]);
+    const fresh = randomUUID();
+    await createProject(fresh);
+    for (const id of [project, fresh]) {
+      expect(
+        (
+          await database.query(
+            "SELECT source_captions_preferred, source_captions_version, source_captions_updated_by, source_captions_updated_at FROM projects WHERE id = $1",
+            [id],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          source_captions_preferred: true,
+          source_captions_version: 1,
+          source_captions_updated_by: null,
+          source_captions_updated_at: null,
+        },
+      ]);
+    }
+    expect(
+      (
+        await database.query(
+          "SELECT source_policy FROM transcription_batches WHERE id = $1",
+          [original],
+        )
+      ).rows,
+    ).toEqual([{ source_policy: "captions-then-generate" }]);
+    await insertBatch(randomUUID(), "force-generate");
+    await insertBatch(randomUUID(), "captions-then-generate", "manual");
+    await expect(
+      insertBatch(randomUUID(), "captions-then-generate"),
+    ).rejects.toThrow();
+    await expect(insertBatch(randomUUID(), "force-generate")).rejects.toThrow();
+    await expect(
+      database.query(
+        "UPDATE projects SET source_captions_version = 0 WHERE id = $1",
+        [project],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      database.query(
+        "UPDATE projects SET source_captions_updated_by = $1 WHERE id = $2",
+        [owner, project],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      database.query(
+        "UPDATE projects SET source_captions_updated_at = $1 WHERE id = $2",
+        [createdAt, project],
+      ),
+    ).rejects.toThrow();
+    expect(
+      (await database.query("SELECT * FROM project_settings_commands")).rows,
+    ).toEqual([]);
+    const insertReceipt = (id: string) =>
+      database.query(
+        `INSERT INTO project_settings_commands (id, project_id, actor_id, setting, idempotency_key, request_sha256, response_json)
+      VALUES ($1, $2, $3, 'source_captions', 'one', $4, '{}'::jsonb)`,
+        [id, project, owner, "a".repeat(64)],
+      );
+    await insertReceipt(randomUUID());
+    await expect(insertReceipt(randomUUID())).rejects.toThrow();
+    expect(await runCloudMigrations(database, migrations)).toEqual([]);
+  });
 
   it("backfills automatic local processing without fabricating policy authority", async () => {
     const directory = mkdtempSync(

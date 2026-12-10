@@ -13,6 +13,7 @@
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
 
 import { addedDay, sourceRowData } from "../source-row-data.ts";
+import { clipDisplaySeconds } from "./clip-display-time.ts";
 import { libraryRowText } from "./library-row-values.ts";
 import type { LiftedLibraryDetailProps } from "./library-detail.generated.tsx";
 import { liftedCode } from "./library-detail-code.generated.ts";
@@ -72,7 +73,13 @@ export const detailNotAvailable = [
   '[data-f="qp-edit"]',
 ];
 
-const at = (ms: number) => code.fmtL(ms / 1000);
+const at = (ms: number) => {
+  const seconds = clipDisplaySeconds(ms);
+  // #370 requires total minutes for the first-hour carry, while actual
+  // hour-plus timestamps retain the design's existing hour-aware display.
+  if (ms < 3_600_000 && seconds === 3_600) return "60:00.0";
+  return code.fmtL(seconds);
+};
 
 export function liftedLibraryDetailValues(
   state: LibraryDetailState,
