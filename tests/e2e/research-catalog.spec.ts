@@ -1891,10 +1891,61 @@ for (const viewport of [
     await page.mouse.move(2, 2);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     // Each pasted link goes to the existing intake for its kind.
-    for (const [pasted, field, close] of [
-      ["https://example.org/source", "Web page URL", "Cancel"],
-      ["https://example.org/map.png", "Public image URL", "Close stills"],
-      ["https://example.org/interview.m4a", "Audio URL", "Cancel"],
+    for (const [pasted, expected, field, close] of [
+      [
+        "example.org/news/cooling-centers",
+        "https://example.org/news/cooling-centers",
+        "Web page URL",
+        "Cancel",
+      ],
+      [
+        "http://example.org/news/cooling-centers",
+        "http://example.org/news/cooling-centers",
+        "Web page URL",
+        "Cancel",
+      ],
+      [
+        "https://example.org/news/cooling-centers",
+        "https://example.org/news/cooling-centers",
+        "Web page URL",
+        "Cancel",
+      ],
+      [
+        "example.org/map.png",
+        "https://example.org/map.png",
+        "Public image URL",
+        "Close stills",
+      ],
+      [
+        "http://example.org/map.png",
+        "http://example.org/map.png",
+        "Public image URL",
+        "Close stills",
+      ],
+      [
+        "https://example.org/map.png",
+        "https://example.org/map.png",
+        "Public image URL",
+        "Close stills",
+      ],
+      [
+        "example.org/interview.m4a",
+        "https://example.org/interview.m4a",
+        "Audio URL",
+        "Cancel",
+      ],
+      [
+        "http://example.org/interview.m4a",
+        "http://example.org/interview.m4a",
+        "Audio URL",
+        "Cancel",
+      ],
+      [
+        "https://example.org/interview.m4a",
+        "https://example.org/interview.m4a",
+        "Audio URL",
+        "Cancel",
+      ],
     ] as const) {
       if (!(await dialog.isVisible())) await add.click();
       await dialog.getByLabel("Link", { exact: true }).fill(pasted);
@@ -1903,7 +1954,10 @@ for (const viewport of [
         .click();
       await expect(dialog).toBeHidden();
       const input = page.getByLabel(field, { exact: true });
-      await expect(input).toHaveValue(pasted);
+      await expect(input).toHaveValue(expected);
+      expect(
+        await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
+      ).toBe(true);
       // Leaving that intake closes it and returns focus to + Add source.
       await page
         .locator("section, form, .research-intake")
@@ -1916,6 +1970,129 @@ for (const viewport of [
       await expect(add).toBeFocused();
     }
     expect(writes).toEqual([]);
+  });
+}
+
+for (const fixture of [
+  {
+    kind: "web",
+    pasted: "example.org/news/cooling-centers",
+    field: "Web page URL",
+    endpoint: "/sources",
+    submit: "Add web page",
+  },
+  {
+    kind: "image",
+    pasted: "example.org/map.png",
+    field: "Public image URL",
+    endpoint: "/stills/from-url",
+    submit: "Save new still",
+  },
+  {
+    kind: "audio",
+    pasted: "example.org/interview.m4a",
+    field: "Audio URL",
+    endpoint: "/audio/from-url",
+    submit: "Add audio",
+  },
+] as const) {
+  test(`Add source scheme-less URLs submit through the existing intakes: ${fixture.kind}`, async ({
+    page,
+  }) => {
+    const { sources } = await research(page);
+    const expected = `https://${fixture.pasted}`;
+    const writes: string[] = [];
+    const bodies: unknown[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        request.url().includes(`/api/projects/${projectId}/`)
+      )
+        writes.push(new URL(request.url()).pathname);
+    });
+    const endpoint = `/cloud-api/api/projects/${projectId}${fixture.endpoint}`;
+    const receipt = LibrarySourceSchema.parse({
+      id: id(375),
+      projectId,
+      version: 1,
+      kind: "web_page",
+      bibliography: {
+        title: confirmed("New fixture article"),
+        url: confirmed(expected),
+      },
+      details: {
+        submittedUrl: expected,
+        extraction: { status: "failed", reason: "unavailable" },
+      },
+    });
+    await page.route(`**${endpoint}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      bodies.push(route.request().postDataJSON());
+      if (fixture.kind === "web") {
+        sources.push(receipt);
+        return route.fulfill({ status: 201, json: receipt });
+      }
+      // A controlled refusal proves that the real intake accepted its URL
+      // and issued the request, not that a provider imported any media.
+      return route.fulfill({ status: 503, json: {} });
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByLabel("Link", { exact: true }).fill(fixture.pasted);
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await expect(dialog).toBeHidden();
+    const input = page.getByLabel(fixture.field, { exact: true });
+    await expect(input).toHaveValue(expected);
+    expect(
+      await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
+    ).toBe(true);
+    if (fixture.kind === "image")
+      await input
+        .locator("xpath=ancestor::form")
+        .getByLabel("Title", { exact: true })
+        .fill("Fixture image");
+    if (fixture.kind === "audio")
+      await page
+        .getByLabel("Source name", { exact: true })
+        .fill("Fixture audio");
+    expect(writes).toEqual([]);
+    expect(bodies).toEqual([]);
+    const response = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === endpoint &&
+        r.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: fixture.submit, exact: true })
+      .click();
+    expect((await response).status()).toBe(fixture.kind === "web" ? 201 : 503);
+    if (fixture.kind === "web") {
+      expect(bodies).toEqual([
+        expect.objectContaining({
+          kind: "web_page",
+          bibliography: { url: confirmed(expected) },
+          details: expect.objectContaining({ submittedUrl: expected }),
+        }),
+      ]);
+      await expect(input).toHaveCount(0);
+      await expect(
+        page.getByRole("heading", { level: 2, name: "New fixture article" }),
+      ).toBeVisible();
+    } else {
+      expect(bodies).toEqual([
+        expect.objectContaining({
+          url: expected,
+          title: fixture.kind === "image" ? "Fixture image" : "Fixture audio",
+        }),
+      ]);
+      await expect(
+        input.locator("xpath=ancestor::form").getByRole("alert"),
+      ).toBeVisible();
+    }
+    expect(writes).toEqual([endpoint]);
   });
 }
 
