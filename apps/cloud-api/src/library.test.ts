@@ -2094,6 +2094,17 @@ describe("project Library API", () => {
     expect(shown).toMatchObject({ version: hidden.version + 1, hidden: false });
     expect(await totals()).toEqual({ visible: 105, hidden: 102 });
     expect(await totals(otherBase)).toEqual({ visible: 1, hidden: 0 });
+    // The project's item total comes from the server, not an item scan.
+    expect(await owner.read("GET", `${base}/item-count`)).toEqual({ total: 0 });
+    expect(await viewer.read("GET", `${base}/item-count`)).toEqual({
+      total: 0,
+    });
+    expect(
+      (await outsider.request("GET", `${base}/item-count`)).statusCode,
+    ).toBe(403);
+    expect(
+      (await owner.request("GET", `${base}/item-count?limit=1`)).statusCode,
+    ).toBe(400);
   }, 120_000);
 
   it("shares YouTube source identity and transcript-backed clips with the legacy API", async () => {

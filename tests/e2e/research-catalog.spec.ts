@@ -371,6 +371,8 @@ async function research(
             },
           ];
     const scopedItems = scope === projectId ? items : [];
+    if (path === "/item-count" && method === "GET")
+      return route.fulfill({ json: { total: scopedItems.length } });
     if (path === "/source-counts" && method === "GET") {
       const hidden = scopedSources.filter(
         (source) => source.hidden === true,

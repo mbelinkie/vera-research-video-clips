@@ -2151,6 +2151,13 @@ export function createCloudApi(
     return catalog.library.sourceCounts(await authenticate(request), projectId);
   });
 
+  app.get("/api/projects/:projectId/item-count", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    z.strictObject({}).parse(request.query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemCount(await authenticate(request), projectId);
+  });
+
   app.get(
     "/api/projects/:projectId/sources/:sourceId/youtube-details",
     async (request, reply) => {

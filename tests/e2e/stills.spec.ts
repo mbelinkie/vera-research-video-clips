@@ -150,6 +150,8 @@ async function connectSavedStill(
           version: 1,
         },
       });
+    if (path === `/api/projects/${projectId}/item-count`)
+      return route.fulfill({ json: { total: 1 } });
     if (path === `/api/projects/${projectId}/source-counts`)
       return route.fulfill({
         json: { visible: options.pagePictures ? sources.length : 0, hidden: 0 },

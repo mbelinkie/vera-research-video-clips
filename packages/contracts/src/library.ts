@@ -73,6 +73,12 @@ export const SourceCountsSchema = z.strictObject({
 });
 export type SourceCounts = z.infer<typeof SourceCountsSchema>;
 
+/** Every logged item in a project (hidden ones included), counted by the server. */
+export const ItemCountSchema = z.strictObject({
+  total: z.number().int().nonnegative(),
+});
+export type ItemCount = z.infer<typeof ItemCountSchema>;
+
 const CitationStateSchema = z.enum(["automatic", "confirmed"]);
 function citationField<T extends z.ZodType>(value: T) {
   return z.strictObject({ value, state: CitationStateSchema });

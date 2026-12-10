@@ -220,6 +220,8 @@ async function fixture(
         ),
       });
     }
+    if (path === `/api/projects/${projectId}/item-count` && method === "GET")
+      return route.fulfill({ json: { total: 0 } });
     if (path === `/api/projects/${projectId}/source-counts` && method === "GET")
       return route.fulfill({ json: { visible: sources.length, hidden: 0 } });
     if (path === `/api/projects/${projectId}/sources` && method === "GET") {

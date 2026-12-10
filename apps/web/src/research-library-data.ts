@@ -3,6 +3,7 @@ import {
   ApiErrorSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
+  ItemCountSchema,
   SourceCountsSchema,
   type SourceLoggedCounts,
   type LibraryItem,
@@ -139,6 +140,19 @@ export async function listCountedSources(
       throw new Error("Logged counts were missing from the Sources response.");
     return { ...row, loggedCounts: row.loggedCounts };
   });
+}
+
+export function readItemCount(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  return readResearch(
+    request,
+    `${projectPath(projectId)}/item-count`,
+    ItemCountSchema,
+    { signal },
+  );
 }
 
 export function readSourceCounts(

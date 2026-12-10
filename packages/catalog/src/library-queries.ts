@@ -1,6 +1,7 @@
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  ItemCountSchema,
   SourceCountsSchema,
   type ItemListQuery,
   type SourceListQuery,
@@ -158,6 +159,19 @@ export async function readLibrarySourceCounts(
     [projectId],
   );
   return SourceCountsSchema.parse(row);
+}
+
+export async function readLibraryItemCount(
+  db: LibraryQueryDatabase,
+  projectId: string,
+) {
+  const {
+    rows: [row],
+  } = await db.query(
+    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1`,
+    [projectId],
+  );
+  return ItemCountSchema.parse(row);
 }
 
 const itemWithTopics = `SELECT i.*, ARRAY(

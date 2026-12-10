@@ -85,6 +85,7 @@ import {
   readLibrarySource,
   readLibraryItemRow,
   listLibrarySources,
+  readLibraryItemCount,
   readLibrarySourceCounts,
   listLibraryItems,
 } from "./library-queries.ts";
@@ -415,6 +416,10 @@ export class ProjectLibrary {
   async sourceCounts(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
     return readLibrarySourceCounts(this.db, projectId);
+  }
+  async itemCount(actor: Actor, projectId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryItemCount(this.db, projectId);
   }
   async sourceDiscussionCounts(
     actor: Actor,

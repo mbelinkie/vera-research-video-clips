@@ -3,6 +3,7 @@ import { LibrarySourceSchema } from "@research-video/contracts";
 import {
   listCountedSources,
   listSources,
+  readItemCount,
   readSourceCounts,
 } from "./research-library-data.ts";
 
@@ -80,6 +81,21 @@ describe("Sources list reads", () => {
         projectId,
         signal,
       ),
+    ).rejects.toThrow();
+  });
+
+  it("reads the exact project item total from the server", async () => {
+    const request = vi.fn(async () => Response.json({ total: 203 }));
+    expect(await readItemCount(request, projectId, signal)).toEqual({
+      total: 203,
+    });
+    expect(request).toHaveBeenCalledWith(
+      `/api/projects/${projectId}/item-count`,
+      { signal },
+      undefined,
+    );
+    await expect(
+      readItemCount(async () => Response.json({}), projectId, signal),
     ).rejects.toThrow();
   });
 });
