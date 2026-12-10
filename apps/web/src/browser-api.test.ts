@@ -132,3 +132,31 @@ describe("host laptop unavailable behind Cloudflare", () => {
     expect(onUnavailable).toHaveBeenCalledTimes(1);
   });
 });
+
+it("sends planned downtime changes through the existing cookie and CSRF boundary", async () => {
+  vi.stubEnv("PROD", true);
+  const projection = { canManage: true, notice: null };
+  const fetchMock = vi
+    .fn()
+    .mockImplementation(async () => new Response(JSON.stringify(projection)));
+  vi.stubGlobal("fetch", fetchMock);
+  const { savePlannedDowntime } = await import("./browser-api.ts");
+  const auth = { authorization: "private", csrfToken };
+  await expect(
+    savePlannedDowntime(
+      { message: "offline", endsAt: "2026-12-10T16:00:00Z" },
+      auth,
+    ),
+  ).resolves.toEqual(projection);
+  await expect(savePlannedDowntime(null, auth)).resolves.toEqual(projection);
+  for (const [path, init] of fetchMock.mock.calls) {
+    expect(path).toBe("/cloud-api/api/planned-downtime");
+    expect(init.credentials).toBe("same-origin");
+    expect(new Headers(init.headers).get("x-vera-csrf")).toBe(csrfToken);
+    expect(new Headers(init.headers).has("authorization")).toBe(false);
+  }
+  expect(fetchMock.mock.calls.map((call) => call[1].method)).toEqual([
+    "PUT",
+    "DELETE",
+  ]);
+});
