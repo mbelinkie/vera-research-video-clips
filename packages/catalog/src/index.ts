@@ -17247,7 +17247,7 @@ export class SharedProjectCatalog {
     // Pre-count receipts are immutable historical responses. They have no
     // recorded aggregates; project stable zero values rather than live counts.
     if (
-      response.keyword &&
+      response?.keyword &&
       typeof response.keyword === "object" &&
       !Array.isArray(response.keyword)
     ) {
