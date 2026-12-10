@@ -1865,8 +1865,9 @@ test("Sources shows exact totals above 100 and restores one while others remain"
   expect(visibleTitles).toHaveLength(109);
   expect(visibleTitles.at(-1)).toBe("Hidden source 1");
   for (let index = 0; index < 4; index += 1) {
-    if (index > 0)
+    if (index > 0) {
       await catalog.getByRole("button", { name: "Next" }).click();
+    }
     await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
       visibleTitles.slice(index * 30, (index + 1) * 30),
     );
