@@ -48,6 +48,10 @@ import {
   type MonitorConfig,
 } from "./monitor.ts";
 import { tunnelReady as probeTunnelReady } from "./reachability.ts";
+import {
+  publicProofState,
+  type PublicProofState,
+} from "./public-proof-status.ts";
 import { backupName, backupsToPrune, parseBackupName } from "./retention.ts";
 
 const run = promisify(execFile);
@@ -962,6 +966,25 @@ const hours = (value?: number) =>
         ? `${Math.round(value)} hours ago`
         : `${Math.round(value / 24)} days ago`;
 
+function friendReachabilitySummary(
+  locallyReady: boolean,
+  proof: PublicProofState,
+): string {
+  if (!locallyReady) return "NO positive proof";
+  switch (proof) {
+    case "passed":
+      return "recent protected public probe passed (not a friend sign-in)";
+    case "not-configured":
+      return "tunnel and API are up; no external public probe configured (not a friend sign-in)";
+    case "unverified":
+      return "UNVERIFIED — tunnel and API are up, but the configured protected public check has not passed recently (not a friend sign-in)";
+    case "invalid":
+      return "UNVERIFIED — tunnel and API are up, but the external reachability monitor configuration is invalid (not a friend sign-in)";
+    case "unknown":
+      return "UNVERIFIED — tunnel and API are up, but external monitoring status is unknown (not a friend sign-in)";
+  }
+}
+
 export function formatStatus(status: PilotStatus): string {
   const yes = (v: boolean) => (v ? "yes" : "NO");
   const gb = (bytes: number | null) =>
@@ -978,7 +1001,7 @@ export function formatStatus(status: PilotStatus): string {
       ? `\nNeeds attention:\n${status.problems.map((p) => `  • ${p}`).join("\n")}`
       : "\nNothing needs attention.",
     ...status.warnings.map((w) => `Warning: ${w}`),
-    `Friends can reach it right now: ${status.reachableByFriends ? (status.monitor.publicProof ? "recent protected public probe passed (not a friend sign-in)" : "tunnel and API are up; no external public probe configured (not a friend sign-in)") : "NO positive proof"}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
+    `Friends can reach it right now: ${friendReachabilitySummary(status.reachableByFriends, publicProofState(status.monitor))}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
     `External monitor command: ${status.monitor.access ? status.monitor.access.action + " " + status.monitor.access.result + " at " + status.monitor.access.at : "unverified"}; last heartbeat receipt: ${status.monitor.reach ? status.monitor.reach.result + " at " + status.monitor.reach.at : "none"}; backup report: ${status.monitor.backup ? status.monitor.backup.result + " at " + status.monitor.backup.at : "none"}. Provider receipts do not prove phone delivery.`,
     `Expected access: API ${status.access.intent.api ? "on" : "off"}, remote ${status.access.intent.tunnel ? "open" : "closed"} (${status.access.kind}); external monitor: ${status.monitor.configuration}; AC assertion: ${status.monitor.assertion}.`,
     "FileVault: after a reboot, the Producer must log in at the Mac before services can start.",
