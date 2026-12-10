@@ -16,6 +16,24 @@ export const PILOT_JOBS: readonly PilotJob[] = [
 ];
 export const labelFor = (job: PilotJob) => `${LABEL_PREFIX}.${job}`;
 
+/** launchctl print-disabled uses boolean or enabled/disabled spelling
+ * depending on macOS version. Missing, duplicate or unfamiliar output is
+ * not an explicit enable override. */
+export function hasEnabledOverride(
+  output: string,
+  job: "api" | "tunnel",
+): boolean {
+  const label = labelFor(job);
+  const matches = output
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(`"${label}" =>`));
+  return (
+    matches.length === 1 &&
+    [`"${label}" => false`, `"${label}" => enabled`].includes(matches[0]!)
+  );
+}
+
 export type LaunchdSettings = {
   nodePath: string;
   repoRoot: string;
@@ -81,6 +99,8 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
     job === "api" ? "run-api" : job === "tunnel" ? "run-tunnel" : job,
   );
   const always = job === "api" || job === "tunnel";
+  // No first-login access without an explicit persistent enable override.
+  const disabled = always ? "<key>Disabled</key><true/>" : "";
   const schedule =
     job === "backup"
       ? `<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${settings.backupHour}</integer><key>Minute</key><integer>15</integer></dict>`
@@ -101,6 +121,7 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
 <key>StandardOutPath</key><string>${escapeXml(log)}</string>
 <key>StandardErrorPath</key><string>${escapeXml(log)}</string>
 <key>Umask</key><integer>63</integer>
+${disabled}
 ${
   always
     ? "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer><key>ExitTimeOut</key><integer>40</integer><key>ProcessType</key><string>Standard</string>"

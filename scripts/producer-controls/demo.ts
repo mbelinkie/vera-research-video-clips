@@ -84,6 +84,15 @@ export function readySnapshot(now = new Date()): Snapshot {
       apiSince: hoursAgo(now, 5),
       databaseReachable: true,
       remoteLoaded: false,
+      expectedRemote: "closed",
+      expectedApi: "on",
+      monitoring: {
+        configuration: "configured",
+        backupConfigured: true,
+        publicProof: false,
+        assertion: "unverified",
+        backupReport: "accepted",
+      },
       remoteConnected: false,
       reachableByFriends: false,
       restartsLast24h: 1,
@@ -136,8 +145,10 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
         backupKey: { exists: false, private: false },
         service: {
           apiRunning: false,
+          expectedApi: "off",
           databaseReachable: false,
           remoteLoaded: false,
+          expectedRemote: "closed",
           remoteConnected: false,
           reachableByFriends: false,
           restartsLast24h: 0,
@@ -158,8 +169,10 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
         service: {
           ...s.service,
           remoteLoaded: true,
+          expectedRemote: "open",
           remoteConnected: true,
           reachableByFriends: true,
+          monitoring: { ...s.service.monitoring!, publicProof: true },
         },
       };
     case "paused":
@@ -191,6 +204,7 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
         service: {
           ...s.service,
           remoteLoaded: true,
+          expectedRemote: "open",
           remoteConnected: false,
           reachableByFriends: false,
         },
@@ -201,7 +215,9 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
         service: {
           ...s.service,
           apiRunning: false,
+          expectedApi: "on",
           remoteLoaded: true,
+          expectedRemote: "open",
           remoteConnected: false,
           reachableByFriends: false,
         },
@@ -275,6 +291,25 @@ export class DemoProvider implements Provider {
   async snapshot(): Promise<Snapshot> {
     return {
       ...this.current,
+      service: {
+        ...this.current.service,
+        ...(this.current.service.monitoring
+          ? {
+              monitoring: {
+                ...this.current.service.monitoring,
+                publicProof: this.current.service.reachableByFriends,
+                assertion: this.current.service.remoteConnected
+                  ? "observed"
+                  : "unverified",
+                accessReport: "accepted",
+                reachAction:
+                  this.current.service.expectedRemote === "open"
+                    ? "resume"
+                    : "pause",
+              },
+            }
+          : {}),
+      },
       checkedAt: new Date().toISOString(),
       confirmations: this.controls.confirmations,
     };
@@ -313,18 +348,19 @@ export class DemoProvider implements Provider {
           };
         service({
           remoteLoaded: true,
+          expectedRemote: "open",
           remoteConnected: true,
           reachableByFriends: true,
         });
         return {
           ok: true,
-          message:
-            "Tunnel started: invited friends can reach Research while this Mac is awake.",
+          message: "Tunnel requested: check status for observed reachability.",
         };
       }
       case "pause-access":
         service({
           remoteLoaded: false,
+          expectedRemote: "closed",
           remoteConnected: false,
           reachableByFriends: false,
         });
@@ -336,6 +372,7 @@ export class DemoProvider implements Provider {
       case "start-research":
         service({
           apiRunning: true,
+          expectedApi: "on",
           apiSince: now,
           databaseReachable: true,
           ...(this.current.service.remoteLoaded
@@ -346,7 +383,9 @@ export class DemoProvider implements Provider {
       case "stop-research":
         service({
           apiRunning: false,
+          expectedApi: "off",
           remoteLoaded: false,
+          expectedRemote: "closed",
           remoteConnected: false,
           reachableByFriends: false,
         });

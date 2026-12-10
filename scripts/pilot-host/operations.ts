@@ -40,6 +40,14 @@ import { pilotBackupGatePath } from "../../packages/db-cloud/src/maintenance.ts"
 import { readLauncherRepoPath } from "../producer-controls/launcher.ts";
 import { ensurePrivateDir, readState, writeState } from "./files.ts";
 import { labelFor, PILOT_JOBS, type PilotJob } from "./launchd.ts";
+import { readAccessIntent } from "./access-intent.ts";
+import {
+  Monitor,
+  monitorConfig,
+  readMonitorStatus,
+  type MonitorConfig,
+} from "./monitor.ts";
+import { tunnelReady as probeTunnelReady } from "./reachability.ts";
 import { backupName, backupsToPrune, parseBackupName } from "./retention.ts";
 
 const run = promisify(execFile);
@@ -55,6 +63,7 @@ export type HostSettings = {
   keyFile: string;
   drillPgUrl?: string;
   publicOrigin?: string;
+  monitor?: MonitorConfig;
 };
 
 export const BACKUP_STALE_HOURS = 36;
@@ -84,6 +93,7 @@ export function hostSettings(
   };
   const settings: HostSettings = {
     home: absolute("PILOT_HOME"),
+    monitor: monitorConfig(env),
     pgUrl: need("PILOT_PG_URL"),
     objectRoot: absolute("PILOT_OBJECT_ROOT"),
     operatorPort: Number(env.OPERATOR_PORT ?? 43_114),
@@ -353,10 +363,21 @@ export async function runBackup(
     retry?: boolean;
     waitForRetry?: (milliseconds: number) => Promise<void>;
     sendNotification?: typeof notify;
+    reportMonitor?: (state: RunState) => Promise<void>;
   } = {},
 ): Promise<BackupResult> {
   return withLock(s, "backup", async () => {
     const attempt = () => runBackupAttempt(s, now, options.offline ?? false);
+    const report = async () => {
+      const state = (await readState<RunState>(stateFile(s, "backup"))) ?? {};
+      await (
+        options.reportMonitor ??
+        ((state) => new Monitor(s.home, s.monitor).reportBackup(state))
+      )(state);
+    };
+    // Retry any unacknowledged latest outcome before a new run, while
+    // holding the backup lock. Notification errors never change the backup.
+    if (s.monitor?.backup) await report().catch(() => undefined);
     try {
       const result = await attempt().catch(async (error) => {
         if (options.retry === false) throw error;
@@ -370,14 +391,16 @@ export async function runBackup(
         { ok: true, detail: { name, bytes, sha256, pruned: pruned.length } },
         now,
       );
+      await report().catch(() => undefined);
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await recordRun(s, "backup", { ok: false, message }, now);
+      await report().catch(() => undefined);
       await (options.sendNotification ?? notify)(
         "VERA Research backup FAILED",
         message,
-      );
+      ).catch(() => undefined);
       throw error;
     }
   });
@@ -750,14 +773,14 @@ export async function collectStatus(
     | {
         process: { startedAt: string; counts: Record<string, number> };
         release?: string | null;
+        publicOrigin?: string | null;
+        publicPort?: number | null;
         maintenance: { writesBlocked: boolean; diskPaused: boolean } | null;
       }
     | undefined;
-  const tunnelReady = (await fetch(`http://127.0.0.1:${s.metricsPort}/ready`, {
-    signal: AbortSignal.timeout(2_000),
-  })
-    .then((r) => r.ok)
-    .catch(() => false)) as boolean;
+  const tunnelReady = await probeTunnelReady(s.metricsPort);
+  const access = await readAccessIntent(s.home);
+  const monitor = await readMonitorStatus(s.home, s.monitor, now);
   const pgUrl = new URL(s.pgUrl);
   const database = await tcpOpen(
     Number(pgUrl.port || 5432),
@@ -828,11 +851,82 @@ export async function collectStatus(
     await controlsRepoPath().catch(() => undefined),
   );
   const warnings = controlsWarning ? [controlsWarning] : [];
+  if (access.kind !== "known")
+    warnings.push(
+      "Saved access intent is missing or invalid; login restoration stays closed.",
+    );
+  if (access.intent.tunnel !== jobs.tunnel.loaded)
+    problems.push(
+      "Expected remote access differs from the loaded tunnel; check access controls.",
+    );
+  if (access.intent.api && !jobs.api.running)
+    problems.push("API is expected on but not running.");
+  if (!access.intent.api && jobs.api.loaded)
+    warnings.push("API is loaded but saved intent is off or unknown.");
+  if (
+    access.intent.tunnel &&
+    jobs.tunnel.running &&
+    tunnelReady &&
+    !monitor.publicProof
+  )
+    warnings.push(
+      "Tunnel connected but protected public reachability is unverified.",
+    );
+  if (monitor.configuration !== "configured")
+    warnings.push(
+      "External reachability monitoring is not configured correctly.",
+    );
+  if (monitor.access?.result === "failed" || monitor.reach?.result === "failed")
+    warnings.push(
+      "Latest heartbeat or monitor command was not acknowledged; check the external dashboard.",
+    );
+  if (
+    access.intent.tunnel &&
+    monitor.configuration === "configured" &&
+    (monitor.access?.action !== "resume" ||
+      monitor.access.result !== "accepted")
+  )
+    warnings.push(
+      "External monitor arming has not been confirmed; explicitly connect and check its dashboard.",
+    );
+  if (
+    !access.intent.tunnel &&
+    monitor.configuration === "configured" &&
+    (monitor.access?.action !== "pause" || monitor.access.result !== "accepted")
+  )
+    warnings.push(
+      "External monitor pause has not been confirmed; alerts may still arrive. Check its dashboard.",
+    );
+  if (!monitor.backupConfigured)
+    warnings.push("External backup monitoring is not configured.");
+  if (monitor.backup?.result === "failed")
+    warnings.push(
+      "Backup monitor report not acknowledged; check the external dashboard.",
+    );
+
   return {
     checkedAt: now.toISOString(),
     publicOrigin: s.publicOrigin ?? null,
+    access,
+    monitor: {
+      ...monitor,
+      publicProof:
+        access.intent.tunnel &&
+        jobs.tunnel.running &&
+        tunnelReady &&
+        monitor.publicProof,
+      assertion:
+        access.intent.tunnel && jobs.tunnel.running && tunnelReady
+          ? monitor.assertion
+          : ("unverified" as const),
+    },
     reachableByFriends:
-      Boolean(diagnostics) && jobs.tunnel.running && tunnelReady,
+      access.intent.tunnel &&
+      diagnostics?.publicOrigin === s.publicOrigin &&
+      diagnostics?.publicPort === s.publicPort &&
+      database &&
+      jobs.tunnel.running &&
+      tunnelReady,
     api: diagnostics
       ? {
           running: true,
@@ -884,7 +978,10 @@ export function formatStatus(status: PilotStatus): string {
       ? `\nNeeds attention:\n${status.problems.map((p) => `  • ${p}`).join("\n")}`
       : "\nNothing needs attention.",
     ...status.warnings.map((w) => `Warning: ${w}`),
-    `Friends can reach it right now: ${yes(status.reachableByFriends)}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
+    `Friends can reach it right now: ${status.reachableByFriends ? (status.monitor.publicProof ? "recent protected public probe passed (not a friend sign-in)" : "tunnel and API are up; no external public probe configured (not a friend sign-in)") : "NO positive proof"}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
+    `External monitor command: ${status.monitor.access ? status.monitor.access.action + " " + status.monitor.access.result + " at " + status.monitor.access.at : "unverified"}; last heartbeat receipt: ${status.monitor.reach ? status.monitor.reach.result + " at " + status.monitor.reach.at : "none"}; backup report: ${status.monitor.backup ? status.monitor.backup.result + " at " + status.monitor.backup.at : "none"}. Provider receipts do not prove phone delivery.`,
+    `Expected access: API ${status.access.intent.api ? "on" : "off"}, remote ${status.access.intent.tunnel ? "open" : "closed"} (${status.access.kind}); external monitor: ${status.monitor.configuration}; AC assertion: ${status.monitor.assertion}.`,
+    "FileVault: after a reboot, the Producer must log in at the Mac before services can start.",
     "  (No uptime guarantee: while this Mac sleeps, restarts or is offline, friends see a Cloudflare error page.)",
     `Research API running: ${yes(status.api.running)}${status.api.running ? ` since ${status.api.since}` : ""}`,
     ...(status.api.running && status.api.release
@@ -892,7 +989,7 @@ export function formatStatus(status: PilotStatus): string {
       : []),
     `PostgreSQL reachable: ${yes(status.database.reachable)}`,
     `Tunnel: ${status.tunnel.loaded ? (status.tunnel.connected ? "connected" : "loaded, NOT connected") : "disconnected (not loaded)"}`,
-    `API restarts in last 24h: ${status.restartsLast24h}`,
+    `API starts (including intentional) in last 24h: ${status.restartsLast24h}`,
     counts
       ? `Since start: ${counts.accessDenied ?? 0} blocked by Access, ${counts.signedOut ?? 0} signed-out requests, ${counts.callbackFailed ?? 0} failed sign-ins, ${counts.forbidden ?? 0} refused, ${counts.serverErrors ?? 0} server errors, ${counts.writesPaused ?? 0} paused saves`
       : "Sign-in/auth counters: unavailable (API not running)",
