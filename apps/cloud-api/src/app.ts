@@ -1,3 +1,4 @@
+import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -128,7 +129,10 @@ import {
   SourceProviderCapabilitiesResponseSchema,
   SourceSearchRequestSchema,
   SourceSearchResponseSchema,
-  UpdatePreferredLanguageRequestSchema,
+  UpdateSessionProfileRequestSchema,
+  SessionProfileSchema,
+  UserHandleValidationMessage,
+  hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
   CreateManualTimedTranscriptImportRequestSchema,
@@ -202,6 +206,7 @@ import { registerLibraryReferencePictureRoutes } from "./library-reference-pictu
 export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   browserAuth?: BrowserAuth;
+  plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
   publicApiOrigin?: string;
@@ -419,7 +424,7 @@ export function createCloudApi(
       return payload;
     });
   }
-  browserAuth?.routes(app);
+  browserAuth?.routes(app, dependencies.plannedDowntime);
 
   if (dependencies.localArtifacts) {
     const { store, issuer, objectRoot } = dependencies.localArtifacts;
@@ -1155,16 +1160,34 @@ export function createCloudApi(
     },
   );
 
-  app.get("/api/session/profile", async (request) =>
-    catalog.getCurrentUser(await authenticate(request)),
-  );
+  app.get("/api/session/profile", async (request) => {
+    const actor = await authenticate(request);
+    return SessionProfileSchema.parse({
+      ...(await catalog.getCurrentUser(actor)),
+      platformAdministrator: hasPlatformCapability(
+        actor,
+        "manage_language_services",
+      ),
+    });
+  });
 
-  app.patch("/api/session/profile", async (request) =>
-    catalog.updatePreferredLanguage(
-      await authenticate(request),
-      UpdatePreferredLanguageRequestSchema.parse(request.body),
-    ),
-  );
+  app.patch("/api/session/profile", async (request) => {
+    const actor = await authenticate(request);
+    const parsed = UpdateSessionProfileRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      if (parsed.error.issues.some((issue) => issue.path[0] === "handle")) {
+        throw new CatalogInvalidRequestError(UserHandleValidationMessage);
+      }
+      throw parsed.error;
+    }
+    return SessionProfileSchema.parse({
+      ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      platformAdministrator: hasPlatformCapability(
+        actor,
+        "manage_language_services",
+      ),
+    });
+  });
 
   app.get("/api/export-presets", async (request) =>
     catalog.listPersonalExportPresets(await authenticate(request)),

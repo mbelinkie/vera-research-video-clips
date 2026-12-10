@@ -2,6 +2,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent,
   type SyntheticEvent,
 } from "react";
@@ -10,11 +11,13 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
 } from "@research-video/contracts";
+import { desktopBridge } from "./api-client.ts";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
 import { localFileAddValues } from "./lifted/local-file-add-values.ts";
 import { LiftedAddSourceLink } from "./lifted/add-source-link.generated.tsx";
+import { LiftedAddSourceWebFile } from "./lifted/add-source-web-file.generated.tsx";
 import { LiftedAddSourceWhy } from "./lifted/add-source-why.generated.tsx";
 import { LiftedAddSourceWhyHelp } from "./lifted/add-source-why-help.generated.tsx";
 import {
@@ -201,6 +204,55 @@ export function AddSourceActions({
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * The File panel when this window has no Mac file picker (RS-DF-21). In VERA
+ * Web (the browser, "pilot") it is the design's lifted panel, whose words
+ * replace the pilot sentence; Open in Desktop is not wired yet and the dialog
+ * says so only on hover or focus. The existing copy and preview action stays
+ * below the panel: the design does not show it. Desktop without the picker
+ * keeps its own wording, since it is not VERA Web.
+ */
+export function AddFileWebPanel({
+  web,
+  canWrite,
+  busy,
+  launch,
+  onOpenDesktop,
+}: {
+  web: boolean;
+  canWrite: boolean;
+  busy: boolean;
+  launch(action: AddAction): void;
+  onOpenDesktop: ComponentProps<"button">["onClick"];
+}) {
+  const actions = (
+    <AddSourceActions
+      kind="file"
+      canWrite={canWrite}
+      busy={busy}
+      pilot={false}
+      canChooseFile={false}
+      launch={launch}
+    />
+  );
+  if (!web)
+    return (
+      <div data-f="add-file-web">
+        {actions}
+        <p>
+          Open Research desktop to register an original by reference, or keep a
+          copy or preview.
+        </p>
+      </div>
+    );
+  return (
+    <>
+      <LiftedAddSourceWebFile addOpenDesktop={onOpenDesktop} addDeskNote="" />
+      {actions}
+    </>
   );
 }
 
@@ -453,7 +505,9 @@ export function AddSourceDialog({
   }, [search]);
   // "Not available yet" shows only while Why this? is hovered or focused.
   const pointTo = (event: SyntheticEvent) => {
-    const why = (event.target as Element).closest?.('[data-f="addwhy"]');
+    const why = (event.target as Element).closest?.(
+      '[data-f="addwhy"], [data-f="add-open-desktop"]',
+    );
     const frame = root.current?.getBoundingClientRect();
     if (!why || !frame) return undefined;
     const at = why.getBoundingClientRect();
@@ -547,15 +601,14 @@ export function AddSourceDialog({
           <LiftedLocalFileAdd {...localFileAddValues(actions)} />
         }
         webFilePanel={
-          <div data-f="add-file-web">
-            {actions}
-            {!pilot && !canChooseFile && (
-              <p>
-                Open Research desktop to register an original by reference, or
-                keep a copy or preview.
-              </p>
-            )}
-          </div>
+          <AddFileWebPanel
+            // VERA Web is any window without the desktop bridge.
+            web={pilot || (typeof window !== "undefined" && !desktopBridge())}
+            canWrite={canWrite}
+            busy={busy || fileBusy}
+            launch={launch}
+            onOpenDesktop={values.addOpenDesktop}
+          />
         }
         whyPanel={
           <>

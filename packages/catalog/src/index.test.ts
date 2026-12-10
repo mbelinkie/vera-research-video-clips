@@ -130,6 +130,89 @@ describe("identity and project authority foundation", () => {
     ).toBeInstanceOf(CatalogConflictError);
   });
 
+  it("updates only the registered profile atomically, preserving unrelated fields and rejecting conflicting claims", async () => {
+    let now = new Date("2026-01-01T00:00:00Z");
+    const { catalog, database } = await authorityCatalog(() => now);
+    const first = authorityActor("profile-first");
+    const second = authorityActor("profile-second");
+    const original = await catalog.registerUser(
+      first,
+      "First",
+      "first_profile",
+    );
+    const other = await catalog.registerUser(
+      second,
+      "Second",
+      "second_profile",
+    );
+    now = new Date("2026-01-02T00:00:00Z");
+    await expect(
+      catalog.updateSessionProfile(first, { handle: " @FIRST_PROFILE " }),
+    ).resolves.toEqual({
+      ...original,
+      updatedAt: now.toISOString(),
+    });
+    await expect(
+      catalog.updateSessionProfile(first, {
+        displayName: "Changed",
+        handle: "SECOND_PROFILE",
+        preferredLanguage: "fr",
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "That handle is already in use.",
+    });
+    await expect(catalog.getCurrentUser(first)).resolves.toEqual({
+      ...original,
+      updatedAt: now.toISOString(),
+    });
+    await expect(catalog.getCurrentUser(second)).resolves.toEqual(other);
+    for (const actor of [
+      { ...first, externalSubject: second.externalSubject },
+      { ...second, externalSubject: first.externalSubject },
+      authorityActor("profile-unregistered"),
+    ]) {
+      await expect(
+        catalog.updateSessionProfile(actor, { displayName: "Wrong" }),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    }
+    await Promise.all([
+      catalog.updateSessionProfile(first, { displayName: "  Renamed  " }),
+      catalog.updateSessionProfile(first, { preferredLanguage: "es-MX" }),
+    ]);
+    await expect(catalog.getCurrentUser(first)).resolves.toMatchObject({
+      displayName: "Renamed",
+      preferredLanguage: "es-MX",
+      handle: "first_profile",
+    });
+    const results = await Promise.allSettled([
+      catalog.updateSessionProfile(first, { handle: "@Claimed_Handle" }),
+      catalog.updateSessionProfile(second, { handle: "claimed_handle" }),
+    ]);
+    expect(
+      results.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toEqual([
+      expect.objectContaining({
+        reason: expect.objectContaining({
+          code: "conflict",
+          message: "That handle is already in use.",
+        }),
+      }),
+    ]);
+    const rows = await database.query<{
+      handle: string;
+      normalized_handle: string;
+    }>("SELECT handle, normalized_handle FROM users ORDER BY handle");
+    expect(rows.rows).toHaveLength(2);
+    expect(rows.rows.filter((row) => row.handle === "claimed_handle")).toEqual([
+      { handle: "claimed_handle", normalized_handle: "claimed_handle" },
+    ]);
+    expect(rows.rows.every((row) => row.handle === row.normalized_handle)).toBe(
+      true,
+    );
+  });
+
   it("creates valid personal/shared projects and returns membership-bounded summaries", async () => {
     const { catalog } = await authorityCatalog();
     const owner = authorityActor("summary-owner");
@@ -4190,6 +4273,113 @@ describe("project governance lifecycle", () => {
 });
 
 describe("clip comment authority and atomic first comment", () => {
+  it("preserves historical author and mention snapshots across a profile rename and handle reuse", async () => {
+    const { catalog } = await authorityCatalog();
+    const owner = authorityActor("rename-owner");
+    const member = authorityActor("rename-member");
+    const replacement = authorityActor("rename-replacement");
+    await catalog.registerUser(owner, "Owner", "rename_owner");
+    await catalog.registerUser(member, "Old Name", "old_handle");
+    await catalog.registerUser(
+      replacement,
+      "Replacement",
+      "replacement_handle",
+    );
+    const project = await catalog.createProject(owner, {
+      name: "Profile snapshots",
+    });
+    await catalog.addMember(owner, project.id, member.userId, "researcher");
+    await catalog.addMember(
+      owner,
+      project.id,
+      replacement.userId,
+      "researcher",
+    );
+    const clip = await catalog.createClipCandidate(
+      owner,
+      project.id,
+      clipCandidateFixtureInput("profile-snapshots"),
+    );
+    const beforeAuthor = await catalog.createClipComment(
+      member,
+      project.id,
+      clip.id,
+      {
+        idempotencyKey: "before-author",
+        body: "Original comment",
+      },
+    );
+    const beforeMention = await catalog.createClipComment(
+      owner,
+      project.id,
+      clip.id,
+      {
+        idempotencyKey: "before-mention",
+        body: "Ask @old_handle.",
+      },
+    );
+    const oldIdentity = {
+      id: member.userId,
+      handle: "old_handle",
+      displayName: "Old Name",
+    };
+    expect(beforeAuthor.author).toEqual(oldIdentity);
+    expect(beforeMention.mentions).toEqual([oldIdentity]);
+    await catalog.updateSessionProfile(member, {
+      displayName: "New Name",
+      handle: "new_handle",
+    });
+    await expect(
+      catalog.createClipComment(owner, project.id, clip.id, {
+        idempotencyKey: "old-unclaimed",
+        body: "Ask @old_handle.",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_request" });
+    const afterMention = await catalog.createClipComment(
+      owner,
+      project.id,
+      clip.id,
+      {
+        idempotencyKey: "new-mention",
+        body: "Ask @new_handle.",
+      },
+    );
+    const afterAuthor = await catalog.createClipComment(
+      member,
+      project.id,
+      clip.id,
+      {
+        idempotencyKey: "new-author",
+        body: "New comment",
+      },
+    );
+    const newIdentity = {
+      id: member.userId,
+      handle: "new_handle",
+      displayName: "New Name",
+    };
+    expect(afterMention.mentions).toEqual([newIdentity]);
+    expect(afterAuthor.author).toEqual(newIdentity);
+    await catalog.updateSessionProfile(replacement, { handle: "old_handle" });
+    const reused = await catalog.createClipComment(owner, project.id, clip.id, {
+      idempotencyKey: "reused-mention",
+      body: "Ask @old_handle.",
+    });
+    expect(reused.mentions).toEqual([
+      {
+        id: replacement.userId,
+        handle: "old_handle",
+        displayName: "Replacement",
+      },
+    ]);
+    await expect(
+      catalog.readClipComment(owner, project.id, clip.id, beforeAuthor.id),
+    ).resolves.toEqual(beforeAuthor);
+    await expect(
+      catalog.readClipComment(owner, project.id, clip.id, beforeMention.id),
+    ).resolves.toEqual(beforeMention);
+  });
+
   it("resolves member mentions, follows safely, searches comments and Topics, and freezes authoring snapshots", async () => {
     const { catalog } = await authorityCatalog();
     const owner = authorityActor("collaboration-owner");
@@ -12500,6 +12690,15 @@ describe("local video transcript excerpt authority", () => {
       new Uint8Array([1]),
       new Uint8Array([2]),
     );
+    expect(source.addedBy).toBe(actor.userId);
+    expect(
+      (
+        await database.query(
+          "SELECT added_by,create_actor_id FROM library_sources WHERE project_id=$1 AND id=$2",
+          [project.id, source.id],
+        )
+      ).rows,
+    ).toEqual([{ added_by: actor.userId, create_actor_id: actor.userId }]);
     const publish = () =>
       catalog.library.publishLocalVideoTranscript(
         actor,

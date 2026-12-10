@@ -13,6 +13,7 @@ import {
   type BrowserContext,
   type Browser,
   type Page,
+  type Locator,
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
@@ -2244,3 +2245,201 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await context.close();
   }
 });
+
+// Optional locked reference is supplied by the isolated #279 acceptance
+// runner. Ordinary browser regressions still use the real hosted UI.
+async function noticeStyle(element: Locator, keys: string[]) {
+  return element.evaluate((el, names) => {
+    const css = getComputedStyle(el);
+    return Object.fromEntries(
+      names.map((key) => [key, css.getPropertyValue(key)]),
+    );
+  }, keys);
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`host admin can publish a global notice; dismissal stays scoped to the member and revision (${viewport.width}×${viewport.height})`, async ({
+    browser,
+  }, testInfo) => {
+    const a = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+    const b = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+    const reference = process.env.VERA279_R2_REFERENCE
+      ? await browser.newContext({ viewport })
+      : undefined;
+    try {
+      const ref = reference ? await reference.newPage() : undefined;
+      if (ref) {
+        await ref.route(/^https?:\/\//u, (route) => route.abort());
+        await ref.goto(process.env.VERA279_R2_REFERENCE!);
+        await ref
+          .locator("[data-harness]")
+          .getByRole("button", {
+            name: `${viewport.width} × ${viewport.height}`,
+            exact: true,
+          })
+          .click();
+        await ref
+          .locator("[data-harness]")
+          .getByRole("button", { name: "Sign-in", exact: true })
+          .click();
+        await ref
+          .locator("[data-hstate]")
+          .selectOption("signin-downtime-setting");
+      }
+      const alice = await signIn(a, "alice");
+      const bob = await signIn(b, "bob");
+      await expect(
+        bob.getByRole("button", { name: "Account options" }),
+      ).toHaveCount(0);
+      const open = async () => {
+        await alice.getByRole("button", { name: "Account options" }).click();
+        await alice
+          .getByRole("button", { name: /Planned downtime notice/ })
+          .click();
+      };
+      await open();
+      await expect(alice.getByLabel("Message")).toBeFocused();
+      const dialog = alice.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      await expect(dialog).toHaveCSS("background-color", "rgb(23, 26, 32)");
+      await expect(dialog).toHaveCSS("border-top-color", "rgb(42, 47, 56)");
+      await expect(dialog).toHaveCSS("width", "480px");
+      await expect(
+        dialog.getByRole("button", { name: "Show notice" }),
+      ).toHaveCSS("background-color", "rgb(196, 155, 80)");
+      if (ref) {
+        const design = ref.locator('[data-pop="dt"]');
+        await expect(design).toBeVisible();
+        const keys = [
+          "background-color",
+          "border-top-color",
+          "border-radius",
+          "width",
+          "padding-top",
+          "padding-left",
+        ];
+        const actual = await noticeStyle(dialog, keys);
+        const expected = await noticeStyle(design, keys);
+        console.log("r2 dialog style comparison", viewport, {
+          actual,
+          expected,
+        });
+        expect(actual).toEqual(expected);
+        await testInfo.attach("locked-r2-setting", {
+          body: await design.screenshot(),
+          contentType: "image/png",
+        });
+      }
+      const rect = await dialog.boundingBox();
+      expect(rect).not.toBeNull();
+      expect(rect!.x).toBeGreaterThanOrEqual(0);
+      expect(rect!.x + rect!.width).toBeLessThanOrEqual(viewport.width);
+      expect(rect!.y + rect!.height).toBeLessThanOrEqual(viewport.height);
+      await alice.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        alice.getByRole("button", { name: "Account options" }),
+      ).toBeFocused();
+      await open();
+      await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(
+        alice.getByRole("alert").filter({ hasText: "Write the message" }),
+      ).toBeVisible();
+      const until = new Date(Date.now() + 3600000).toISOString();
+      await alice
+        .getByLabel("Message")
+        .fill("VERA will be offline Thursday 2–4 pm");
+      await alice.getByLabel("Show until").fill(until);
+      await testInfo.attach("r2-notice-setting", {
+        body: await dialog.screenshot(),
+        contentType: "image/png",
+      });
+      await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(
+        alice.getByText("VERA will be offline Thursday 2–4 pm", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await bob.reload();
+      await expect(
+        bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
+      ).toBeVisible();
+      const strip = bob.locator("[data-downtime='1']");
+      await expect(strip).toHaveCSS("background-color", "rgb(38, 33, 23)");
+      await expect(strip).toHaveCSS("border-bottom-color", "rgb(58, 48, 22)");
+      await expect(strip).toHaveCSS("color", "rgb(244, 225, 185)");
+      await expect(strip).toHaveCSS("font-size", "12.5px");
+      await expect(strip.getByRole("button", { name: "Dismiss" })).toHaveCSS(
+        "height",
+        "26px",
+      );
+      if (ref) {
+        await ref
+          .locator("[data-hstate]")
+          .selectOption("signin-downtime-notice");
+        const design = ref.locator("[data-downtime='1']");
+        await expect(design).toBeVisible();
+        const keys = [
+          "background-color",
+          "border-bottom-color",
+          "color",
+          "font-size",
+          "font-weight",
+          "line-height",
+          "gap",
+          "padding-top",
+          "padding-left",
+        ];
+        const actual = await noticeStyle(strip, keys);
+        const expected = await noticeStyle(design, keys);
+        console.log("r2 banner style comparison", viewport, {
+          actual,
+          expected,
+        });
+        expect(actual).toEqual(expected);
+        await testInfo.attach("locked-r2-banner", {
+          body: await design.screenshot(),
+          contentType: "image/png",
+        });
+      }
+      const stripRect = await strip.boundingBox();
+      expect(stripRect).not.toBeNull();
+      expect(stripRect!.x + stripRect!.width).toBeLessThanOrEqual(
+        viewport.width,
+      );
+      await testInfo.attach("r2-notice-banner", {
+        body: await strip.screenshot(),
+        contentType: "image/png",
+      });
+      await bob.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await bob.reload();
+      await expect(
+        bob.getByText("VERA will be offline Thursday 2–4 pm", { exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        alice.getByRole("button", { name: "Dismiss", exact: true }),
+      ).toBeVisible();
+      await open();
+      await alice.getByLabel("Message").fill("Updated downtime");
+      await alice.getByRole("button", { name: "Show notice" }).click();
+      await bob.reload();
+      await expect(
+        bob.getByText("Updated downtime", { exact: true }),
+      ).toBeVisible();
+      await open();
+      await alice.getByRole("button", { name: "Remove notice" }).click();
+      await bob.reload();
+      await expect(
+        bob.getByText("Updated downtime", { exact: true }),
+      ).toHaveCount(0);
+    } finally {
+      await a.close();
+      await b.close();
+      await reference?.close();
+    }
+  });
+}

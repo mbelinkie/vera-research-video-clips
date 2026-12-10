@@ -1,3 +1,7 @@
+import {
+  PlannedDowntimeAccount,
+  PlannedDowntimeBanner,
+} from "./planned-downtime.tsx";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, {
   useCallback,
@@ -60,6 +64,7 @@ import {
   cloudFetch,
   managedResearch,
   managedResearchSession,
+  savePlannedDowntime,
   type BrowserSession,
 } from "./browser-api.ts";
 import {
@@ -153,6 +158,7 @@ function App() {
   const [selectionError, setSelectionError] = useState<string>();
   const [previewingSelection, setPreviewingSelection] = useState(false);
   const [devAuthorization, setDevAuthorization] = useState("");
+  const sessionRead = useRef(0);
   const [session, setSession] = useState<BrowserSession>();
   const [sessionIssue, setSessionIssue] = useState<string>();
   const [sessionBusy, setSessionBusy] = useState(false);
@@ -231,6 +237,7 @@ function App() {
     setProjectMessage(undefined);
   }, []);
   const loseSession = useCallback(() => {
+    sessionRead.current++;
     clearPrivateState();
     setSession(undefined);
     setSessionIssue(
@@ -255,6 +262,7 @@ function App() {
     if (managedResearch) void connectManaged();
   }, []);
   async function loadSession() {
+    const read = ++sessionRead.current;
     try {
       const response = await fetch("/cloud-api/api/session", {
         credentials: "same-origin",
@@ -262,6 +270,7 @@ function App() {
       });
       if (!response.ok) throw new Error();
       const loaded = (await response.json()) as BrowserSession;
+      if (read !== sessionRead.current) return;
       setSession((previous) => {
         if (
           previous?.authenticated &&
@@ -272,7 +281,7 @@ function App() {
       });
       setSessionIssue(undefined);
     } catch {
-      loseSession();
+      if (read === sessionRead.current) loseSession();
     }
   }
   useEffect(() => {
@@ -325,6 +334,7 @@ function App() {
       );
       const result = (await response.json()) as { logoutUrl?: string };
       if (!response.ok || !result.logoutUrl) throw new Error();
+      sessionRead.current++;
       clearPrivateState();
       setSession({ authenticated: false, registered: false });
       window.location.assign(result.logoutUrl);
@@ -1252,6 +1262,27 @@ function App() {
           >
             Sign out
           </button>
+          {session.user && session.plannedDowntime && (
+            <PlannedDowntimeAccount
+              key={session.user.id}
+              projection={session.plannedDowntime}
+              save={async (command) => {
+                const updated = await savePlannedDowntime(command, {
+                  authorization,
+                  csrfToken,
+                  onUnavailable: loseSession,
+                });
+                sessionRead.current++;
+                setSession((current) =>
+                  current?.authenticated &&
+                  current.user?.id === session.user?.id &&
+                  current.csrfToken === session.csrfToken
+                    ? { ...current, plannedDowntime: updated }
+                    : current,
+                );
+              }}
+            />
+          )}
           {sessionIssue && <p role="alert">{sessionIssue}</p>}
         </div>
       )}
@@ -1262,6 +1293,16 @@ function App() {
           </h1>
         </div>
       </header>
+      {browserMode &&
+        session?.authenticated &&
+        session.user &&
+        session.plannedDowntime && (
+          <PlannedDowntimeBanner
+            key={session.user.id}
+            userId={session.user.id}
+            projection={session.plannedDowntime}
+          />
+        )}
 
       {managedResearch && managedIssue && (
         <div className="session-panel" role="alert">

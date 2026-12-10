@@ -119,6 +119,14 @@ describe("browser extension project capture ingress", () => {
       itemId: string;
       assets: Array<Record<string, unknown>>;
     }>();
+    expect(
+      (
+        await database.query(
+          "SELECT added_by FROM library_sources WHERE project_id=$1 AND id=$2",
+          [projectId, receipt.sourceId],
+        )
+      ).rows,
+    ).toEqual([{ added_by: owner }]);
     expect(receipt).toMatchObject({
       captureId: requestId,
       kind: "quote",
@@ -328,6 +336,14 @@ describe("browser extension project capture ingress", () => {
     const owner = await register("page owner");
     const outsider = await register("page outsider");
     const projectId = await createProject(owner);
+    const researcher = await register("Page researcher");
+    const grant = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/members`,
+      headers: auth(owner),
+      payload: { userId: researcher, role: "researcher" },
+    });
+    expect(grant.statusCode, grant.body).toBe(204);
     const pageId = crypto.randomUUID();
     const page = await cloud.inject({
       method: "POST",
@@ -354,7 +370,7 @@ describe("browser extension project capture ingress", () => {
     const quote = await cloud.inject({
       method: "POST",
       url: `/api/projects/${projectId}/extension-captures`,
-      headers: auth(owner),
+      headers: auth(researcher),
       payload: repeated,
     });
     expect(quote.statusCode, quote.body).toBe(201);
@@ -376,6 +392,23 @@ describe("browser extension project capture ingress", () => {
     });
     expect(audio.statusCode, audio.body).toBe(201);
     expect(audio.json<{ itemId?: string }>().itemId).toBeUndefined();
+    const audioSourceId = audio.json<{ sourceId: string }>().sourceId;
+    for (const sourceId of [pageReceipt.sourceId, audioSourceId]) {
+      const response = await cloud.inject({
+        url: `/api/projects/${projectId}/sources/${sourceId}`,
+        headers: auth(researcher),
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toMatchObject({ addedBy: owner });
+    }
+    expect(
+      (
+        await database.query(
+          "SELECT added_by FROM library_sources WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows,
+    ).toEqual([{ added_by: owner }, { added_by: owner }]);
 
     const denied = await cloud.inject({
       method: "GET",

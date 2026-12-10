@@ -27,6 +27,7 @@ function mapSource(row: DbRow) {
       row.added_at === null || row.added_at === undefined
         ? null
         : new Date(row.added_at as string | Date).toISOString(),
+    addedBy: row.added_by ?? null,
     hidden: row.hidden === true,
   });
 }
@@ -55,7 +56,7 @@ export async function readLibrarySource(
   const {
     rows: [row],
   } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at,
+    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1 AND s.id = $2`,
@@ -86,7 +87,7 @@ export async function listLibrarySources(
   query: SourceListQuery,
 ) {
   const { rows } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at,
+    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1

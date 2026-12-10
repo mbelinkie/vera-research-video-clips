@@ -112,6 +112,17 @@ describe("desktop private setup route policy", () => {
         "/api/desktop-setup/public/../runtime-config?ignored=1",
       ),
     ).toBe(true);
+    expect(
+      isPrivateDesktopSetupPath("/api/desktop-setup/working-files/clear"),
+    ).toBe(true);
+    expect(
+      isPrivateDesktopSetupPath(
+        "/api/desktop-setup/public/../working-files/clear?ignored=1",
+      ),
+    ).toBe(true);
+    expect(isPrivateDesktopSetupPath("/api/desktop-setup/this-computer")).toBe(
+      false,
+    );
     expect(isPrivateDesktopSetupPath("/api/projects?limit=25")).toBe(false);
   });
 });

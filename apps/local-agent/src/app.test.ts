@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   HealthResponseSchema,
+  ThisComputerStatusSchema,
   deriveReadinessReport,
   type LoggedExportDelivery,
   type LoggedExportCanceledResult,
@@ -111,7 +112,64 @@ describe("desktop launch session", () => {
       }
       return snapshot;
     });
+    const runtime = new LocalRuntimeCoordinator(() => ({
+      pendingAcceptance: 0,
+      accepted: 0,
+      executing: 0,
+      complete: 0,
+      failed: 0,
+      canceled: 0,
+      needsAttention: 0,
+      recoveryRequired: 0,
+      activeSourceLifecycleCount: 0,
+    }));
+    const status = ThisComputerStatusSchema.parse({
+      schemaVersion: 1,
+      folders: [
+        { target: "cache_root", state: "not_set", freeBytes: null },
+        { target: "output_root", state: "not_set", freeBytes: null },
+      ],
+      workingFiles: {
+        bytes: 3,
+        bytesIsLowerBound: false,
+        willBeRemade: ["offline_transcript_copies"],
+      },
+      skippedSteps: [],
+      hasSkippedSteps: false,
+    });
+    let finishClear!: () => void;
+    let startedClear!: () => void;
+    const clearStarted = new Promise<void>((resolve) => {
+      startedClear = resolve;
+    });
+    const clearWorkingFiles = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishClear = resolve;
+        startedClear();
+      });
+      return {
+        clearedAt: now,
+        status: {
+          ...status,
+          workingFiles: { ...status.workingFiles, bytes: 0 },
+        },
+      };
+    });
+    let finishRead!: () => void;
+    let startedRead!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      startedRead = resolve;
+    });
+    const resolveTranscript = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRead = resolve;
+        startedRead();
+      });
+      throw new Error("synthetic transcript failure");
+    });
     const desktopSetup = {
+      getThisComputerStatus: vi.fn(async () => status),
+      clearWorkingFiles,
       getSnapshot: vi.fn(() => snapshot),
       updateSetup: vi.fn(() => snapshot),
       getReadinessReport: vi.fn(async () =>
@@ -255,6 +313,8 @@ describe("desktop launch session", () => {
       desktopNativeActionSecret: nativeSecret,
       desktopSetup,
       exportSupervisor,
+      runtime,
+      resolveTranscript,
     });
     const sessionHeaders = {
       origin: "rvc://app",
@@ -268,6 +328,140 @@ describe("desktop launch session", () => {
     });
     expect(publicSnapshot.statusCode).toBe(200);
     expect(JSON.stringify(publicSnapshot.json())).not.toContain("/validated");
+
+    const statusUrl = "/api/desktop-setup/this-computer";
+    const clearUrl = "/api/desktop-setup/working-files/clear";
+    const nativeHeaders = {
+      ...sessionHeaders,
+      "x-research-video-native-action": nativeSecret,
+    };
+    const readUrl =
+      "/api/projects/019fbb95-cd76-7920-93fa-e23ba755e391/videos/019fbb95-cd76-7920-93fa-e23ba755e392/transcript?preferredLanguage=en";
+    const readHeaders = {
+      ...sessionHeaders,
+      authorization: "Bearer fixture",
+      "x-research-video-offline-review": "c".repeat(43),
+    };
+    expect(
+      (await app.inject({ method: "GET", url: statusUrl })).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: statusUrl,
+          headers: sessionHeaders,
+        })
+      ).json(),
+    ).toEqual(status);
+    for (const headers of [
+      sessionHeaders,
+      { ...nativeHeaders, "x-research-video-session": "wrong" },
+      { ...nativeHeaders, "x-research-video-native-action": "wrong" },
+    ]) {
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: clearUrl,
+            headers,
+            payload: { confirm: true },
+          })
+        ).statusCode,
+      ).toBe(401);
+    }
+    for (const payload of [
+      {},
+      { confirm: false },
+      { confirm: true, path: "/private" },
+    ]) {
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: clearUrl,
+            headers: nativeHeaders,
+            payload,
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+    expect(clearWorkingFiles).not.toHaveBeenCalled();
+
+    // A live workspace GET can resolve or download cache bytes asynchronously.
+    const read = app
+      .inject({ method: "GET", url: readUrl, headers: readHeaders })
+      .then((response) => response);
+    await readStarted;
+    expect(runtime.getQuiescence().activeOperations.transcript).toBe(1);
+    const busy = await app.inject({
+      method: "POST",
+      url: clearUrl,
+      headers: nativeHeaders,
+      payload: { confirm: true },
+    });
+    expect(busy.statusCode).toBe(409);
+    expect(busy.json()).toMatchObject({
+      error: { code: "working_files_busy" },
+    });
+    expect(clearWorkingFiles).not.toHaveBeenCalled();
+    finishRead();
+    expect((await read).statusCode).toBe(500);
+    expect(runtime.getQuiescence().activeOperationCount).toBe(0);
+
+    const clearing = app
+      .inject({
+        method: "POST",
+        url: clearUrl,
+        headers: nativeHeaders,
+        payload: { confirm: true },
+      })
+      .then((response) => response);
+    await clearStarted;
+    const secondClear = await app.inject({
+      method: "POST",
+      url: clearUrl,
+      headers: nativeHeaders,
+      payload: { confirm: true },
+    });
+    expect(secondClear.statusCode).toBe(409);
+    expect(secondClear.json()).toMatchObject({
+      error: { code: "working_files_busy" },
+    });
+    const blockedRead = await app.inject({
+      method: "GET",
+      url: readUrl,
+      headers: readHeaders,
+    });
+    expect(blockedRead.statusCode).toBe(409);
+    expect(resolveTranscript).toHaveBeenCalledTimes(1);
+    expect(clearWorkingFiles).toHaveBeenCalledTimes(1);
+    finishClear();
+    const cleared = await clearing;
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json()).toMatchObject({
+      clearedAt: now,
+      status: { workingFiles: { bytes: 0 } },
+    });
+    expect(runtime.getQuiescence().activeOperationCount).toBe(0);
+    clearWorkingFiles.mockRejectedValueOnce(
+      Object.assign(new Error("/private/path"), {
+        code: "working_files_unavailable",
+        statusCode: 503,
+      }),
+    );
+    const failedClear = await app.inject({
+      method: "POST",
+      url: clearUrl,
+      headers: nativeHeaders,
+      payload: { confirm: true },
+    });
+    expect(failedClear.statusCode).toBe(503);
+    expect(failedClear.json()).toMatchObject({
+      error: { code: "working_files_unavailable" },
+    });
+    expect(failedClear.body).not.toContain("/private/path");
+    expect(runtime.getQuiescence().activeOperationCount).toBe(0);
 
     const deniedSelection = await app.inject({
       method: "POST",

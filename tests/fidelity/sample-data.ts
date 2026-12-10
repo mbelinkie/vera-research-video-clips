@@ -5,7 +5,10 @@
  * Later RS-DF tickets extend it state by state; change it only with the
  * region it serves.
  */
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { SharedProjectCatalog } from "@research-video/catalog";
+import { prepareStill } from "@research-video/media/still-images";
 import type {
   CreateItemRequest,
   CreateSourceRequest,
@@ -27,9 +30,11 @@ export const SAMPLE_PROJECT = {
 export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   key: string;
   addedAt: string;
+  creator: "self" | "jun" | "maya";
 })[] = [
   {
     key: "cooling-centers",
+    creator: "jun",
     addedAt: "2026-11-19T22:10:00.000Z",
     kind: "web_page",
     bibliography: {
@@ -43,6 +48,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "watering-contract",
+    creator: "maya",
     addedAt: "2026-11-18T13:40:00.000Z",
     kind: "web_page",
     bibliography: {
@@ -57,6 +63,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "council-hearing",
+    creator: "maya",
     addedAt: "2026-11-17T21:00:00.000Z",
     kind: "youtube",
     sourceIdentity: {
@@ -74,6 +81,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "photo-essay",
+    creator: "self",
     addedAt: "2026-11-17T14:50:00.000Z",
     kind: "web_page",
     bibliography: {
@@ -85,6 +93,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "shade-came-back",
+    creator: "maya",
     addedAt: "2026-11-15T16:00:00.000Z",
     kind: "web_page",
     bibliography: {
@@ -97,6 +106,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "civic-history",
+    creator: "self",
     addedAt: "2026-11-13T18:40:00.000Z",
     kind: "offline",
     bibliography: {
@@ -111,6 +121,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   // reads "10 sources" on both sides.
   {
     key: "thermal-map",
+    creator: "self",
     addedAt: "2026-11-14T14:00:00.000Z",
     kind: "image",
     bibliography: {
@@ -120,6 +131,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "ortiz-interview",
+    creator: "self",
     addedAt: "2026-11-12T17:50:00.000Z",
     kind: "audio",
     bibliography: { title: confirmed("Interview, Dr. Lena Ortiz (raw).m4a") },
@@ -127,6 +139,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "heat-wave-interview",
+    creator: "jun",
     addedAt: "2026-08-26T15:30:00.000Z",
     kind: "youtube",
     sourceIdentity: {
@@ -142,6 +155,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
   },
   {
     key: "reflective-roofs",
+    creator: "self",
     addedAt: "2026-08-21T14:00:00.000Z",
     kind: "youtube",
     sourceIdentity: {
@@ -319,6 +333,24 @@ export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
   },
 ];
 
+/**
+ * Kept stills, as r14 ITEMS S-0003 (the Library still detail, RS-DF-17,
+ * #260): the design's own picture, kept through the app's still pipeline
+ * (prepareStill, then the catalog's checksummed publish) on the image source.
+ */
+export const SAMPLE_STILLS = [
+  {
+    source: "thermal-map",
+    loggedAt: "2026-11-14T14:02:00.000Z",
+    file: new URL(
+      "../../docs/design/claude-design/r14/assets/research-thermal-fairmount-july.png",
+      import.meta.url,
+    ),
+    title: "Thermal map, Fairmount block, July.png",
+    altText: "Thermal map of the Fairmount block",
+  },
+] as const;
+
 /** Create the sample project for `actor`. Runs once, in order, at host start. */
 export async function seedSampleProject(
   catalog: SharedProjectCatalog,
@@ -332,18 +364,6 @@ export async function seedSampleProject(
     ...SAMPLE_PROJECT,
     kind: "shared",
   });
-  const ids = new Map<string, string>();
-  // Listed as the design shows them, newest first; created oldest first.
-  for (const { key, addedAt, ...source } of [...SAMPLE_SOURCES].reverse()) {
-    pinClock(addedAt);
-    const created = await catalog.library.createSource(
-      actor,
-      project.id,
-      source,
-    );
-    ids.set(key, created.id);
-  }
-  pinClock(null);
   const member = await catalog.registerVerifiedSubject(
     SAMPLE_MEMBER.subject,
     SAMPLE_MEMBER.name,
@@ -362,6 +382,28 @@ export async function seedSampleProject(
     },
   );
   await catalog.addMember(actor, project.id, momentAuthor.id, "researcher");
+  const creators: Record<(typeof SAMPLE_SOURCES)[number]["creator"], Actor> = {
+    self: actor,
+    jun: { userId: member.id, externalSubject: SAMPLE_MEMBER.subject },
+    maya: {
+      userId: momentAuthor.id,
+      externalSubject: SAMPLE_MOMENT_AUTHOR.subject,
+    },
+  };
+  const ids = new Map<string, string>();
+  // Listed as the design shows them, newest first; created oldest first.
+  for (const { key, addedAt, creator, ...source } of [
+    ...SAMPLE_SOURCES,
+  ].reverse()) {
+    pinClock(addedAt);
+    const created = await catalog.library.createSource(
+      creators[creator],
+      project.id,
+      source,
+    );
+    ids.set(key, created.id);
+  }
+  pinClock(null);
   const authors = new Map<string, string>([
     [SAMPLE_MEMBER.subject, member.id],
     [SAMPLE_MOMENT_AUTHOR.subject, momentAuthor.id],
@@ -420,6 +462,25 @@ export async function seedSampleProject(
       ...item,
       sourceId,
     } as CreateItemRequest);
+  }
+  for (const still of SAMPLE_STILLS) {
+    const bytes = readFileSync(still.file);
+    pinClock(still.loggedAt);
+    await catalog.library.publishStill(actor, project.id, {
+      metadata: {
+        title: still.title,
+        altText: still.altText,
+        topics: [],
+        idempotencyKey: `fidelity-still:${still.title}`,
+      },
+      images: await prepareStill(bytes),
+      provenance: {
+        kind: "file",
+        altText: still.altText,
+        inputSha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+      source: { id: ids.get(still.source)! },
+    });
   }
   pinClock(null);
   return project;

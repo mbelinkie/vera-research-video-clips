@@ -4,7 +4,12 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  rmdirSync,
   realpathSync,
+  renameSync,
+  readFileSync,
+  readdirSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -15,6 +20,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   LocalDesktopSetupRepository,
+  clearVerifiedTranscriptCache,
+  LocalTranscriptCacheAuthorizationRepository,
   openLocalDatabase,
   runLocalMigrations,
 } from "@research-video/db-local";
@@ -27,6 +34,15 @@ import {
   type DesktopSetupStatfs,
   type RecommendedToolCandidate,
 } from "./desktop-setup.ts";
+
+import {
+  captureWorkingFilesRoot,
+  clearWorkingFiles,
+  measureWorkingFiles,
+  WorkingFilesUnavailableError,
+} from "./working-files.ts";
+import { createLocalAgent } from "./app.ts";
+import { LocalRuntimeCoordinator } from "./local-runtime.ts";
 
 const directories = new Set<string>();
 const now = () => new Date("2026-08-23T12:00:00.000Z");
@@ -41,6 +57,7 @@ function fixture(
   options: {
     runner?: MediaCommandRunner;
     statfs?: DesktopSetupStatfs;
+    useRealStatfs?: boolean;
     measuredOperationBytes?: (target: "output_root" | "cache_root") => number;
     recommendedRoots?: () => { outputRoot: string; cacheRoot: string };
     recommendedToolCandidates?: (
@@ -58,14 +75,24 @@ function fixture(
   const database = openLocalDatabase(join(root, "local.sqlite"));
   runLocalMigrations(database);
   const repository = new LocalDesktopSetupRepository(database, now);
+  const workingFiles = join(root, "actual-transcript-cache");
+  mkdirSync(workingFiles);
+  const workingFilesRoot = captureWorkingFilesRoot(workingFiles);
   return {
     root,
+    workingFiles,
+    workingFilesRoot,
+    database,
     repository,
     service: new LocalDesktopSetupService(repository, {
       ...(options.runner ? { commandRunner: options.runner } : {}),
-      statfs:
-        options.statfs ??
-        (async () => ({ bavail: 32n * 1024n * 1024n, bsize: 1024n })),
+      ...(!options.useRealStatfs
+        ? {
+            statfs:
+              options.statfs ??
+              (async () => ({ bavail: 32n * 1024n * 1024n, bsize: 1024n })),
+          }
+        : {}),
       ...(options.measuredOperationBytes
         ? { measuredOperationBytes: options.measuredOperationBytes }
         : {}),
@@ -79,6 +106,8 @@ function fixture(
         ? { exportWorkerStatus: options.exportWorkerStatus }
         : {}),
       now,
+      workingFilesRoot,
+      invalidateWorkingFiles: () => clearVerifiedTranscriptCache(database),
     }),
   };
 }
@@ -669,5 +698,411 @@ describe("local desktop setup service", () => {
       reason: "cloud_unavailable",
       remediation: "retry",
     });
+  });
+});
+
+describe("this-computer status", () => {
+  it("reports independent capacity, uses the captured cache and projects only needs_action", async () => {
+    let available = 0n;
+    let unavailable = false;
+    const statfs = vi.fn(async () => {
+      if (unavailable) throw new Error("/private/must-not-leak");
+      return { bavail: available, bsize: 1n };
+    });
+    const { root, service, workingFiles } = fixture({ statfs });
+    const output = join(root, "exports");
+    const cache = join(root, "newly-selected-cache");
+    mkdirSync(output);
+    mkdirSync(cache);
+    writeFileSync(join(workingFiles, "transcript"), "abc");
+    writeFileSync(join(cache, "unrelated"), "ignore this");
+    const emptyFolders = await service.getThisComputerStatus();
+    expect(emptyFolders.folders).toEqual([
+      { target: "cache_root", state: "not_set", freeBytes: null },
+      { target: "output_root", state: "not_set", freeBytes: null },
+    ]);
+    expect(emptyFolders.workingFiles).toEqual({
+      bytes: 3,
+      bytesIsLowerBound: false,
+      willBeRemade: ["offline_transcript_copies"],
+    });
+    expect(emptyFolders.skippedSteps).toEqual(
+      expect.arrayContaining([
+        "cache_root",
+        "cache_storage",
+        "output_root",
+        "output_storage",
+      ]),
+    );
+    expect(emptyFolders.hasSkippedSteps).toBe(true);
+    expect(statfs).not.toHaveBeenCalled();
+
+    await service.selectRoot({
+      target: "output_root",
+      absolutePath: output,
+      displayName: output,
+    });
+    await service.selectRoot({ target: "cache_root", absolutePath: cache });
+    const cacheMtime = statSync(cache).mtimeMs;
+    const outputMtime = statSync(output).mtimeMs;
+    for (const capacity of [0n, 5n * 1024n ** 3n, 12n * 1024n ** 3n]) {
+      available = capacity;
+      statfs.mockClear();
+      const status = await service.getThisComputerStatus();
+      const state = capacity < 10n * 1024n ** 3n ? "low" : "ready";
+      expect(status.folders).toEqual([
+        {
+          target: "cache_root",
+          displayName: "newly-selected-cache",
+          state,
+          freeBytes: Number(capacity),
+        },
+        { target: "output_root", state, freeBytes: Number(capacity) },
+      ]);
+      expect(statfs).toHaveBeenCalledTimes(2);
+      expect(status.skippedSteps).not.toContain("cache_storage");
+      expect(status.skippedSteps).not.toContain("output_storage");
+      expect(status.skippedSteps).not.toContain("cache_root");
+      expect(status.skippedSteps).not.toContain("output_root");
+      expect(status.workingFiles.bytes).toBe(3);
+      expect(JSON.stringify(status)).not.toContain(root);
+    }
+    expect(statSync(cache).mtimeMs).toBe(cacheMtime);
+    expect(statSync(output).mtimeMs).toBe(outputMtime);
+    unavailable = true;
+    const status = await service.getThisComputerStatus();
+    expect(
+      status.folders.map(({ state, freeBytes }) => ({ state, freeBytes })),
+    ).toEqual([
+      { state: "unavailable", freeBytes: null },
+      { state: "unavailable", freeBytes: null },
+    ]);
+    expect(status.skippedSteps).toEqual(
+      expect.arrayContaining(["cache_storage", "output_storage"]),
+    );
+    expect(JSON.stringify(status)).not.toContain("/private/");
+    expect(readFileSync(join(workingFiles, "transcript"), "utf8")).toBe("abc");
+  });
+
+  it("projects exactly the readiness needs_action components, not blocked or degraded ones", async () => {
+    const { root, service } = fixture({
+      statfs: async () => ({ bavail: 5n * 1024n ** 3n, bsize: 1n }),
+    });
+    await service.selectRoot({ target: "cache_root", absolutePath: root });
+    const status = await service.getThisComputerStatus();
+    const report = await service.getReadinessReport();
+    expect(status.skippedSteps).toEqual(
+      report.components
+        .filter((c) => c.state === "needs_action")
+        .map((c) => c.component),
+    );
+    expect(
+      report.components.find((c) => c.component === "cache_storage")?.state,
+    ).toBe("degraded");
+    expect(status.skippedSteps).not.toContain("cache_storage");
+  });
+});
+
+describe("bounded working-files measurement", () => {
+  it("counts nested regular files only; symlinks are entries but never followed", () => {
+    const { root, workingFiles, workingFilesRoot } = fixture();
+    const nested = join(workingFiles, "nested");
+    mkdirSync(nested);
+    writeFileSync(join(workingFiles, "a"), "abc");
+    writeFileSync(join(nested, "b"), "12345");
+    writeFileSync(join(root, "outside"), "outside bytes");
+    symlinkSync(join(root, "outside"), join(workingFiles, "file-link"));
+    symlinkSync(root, join(nested, "directory-link"));
+    symlinkSync(join(root, "missing"), join(workingFiles, "dangling"));
+    expect(measureWorkingFiles(workingFilesRoot, 6)).toEqual({
+      bytes: 8,
+      bytesIsLowerBound: false,
+    });
+    expect(measureWorkingFiles(workingFilesRoot, 5).bytesIsLowerBound).toBe(
+      true,
+    );
+    expect(measureWorkingFiles(workingFilesRoot, 0)).toEqual({
+      bytes: 0,
+      bytesIsLowerBound: true,
+    });
+    expect(readFileSync(join(root, "outside"), "utf8")).toBe("outside bytes");
+  });
+
+  it("distinguishes empty or absent roots from replacement and symlink roots", async () => {
+    const { root, workingFiles, workingFilesRoot, service } = fixture();
+    expect(measureWorkingFiles(workingFilesRoot, 0)).toEqual({
+      bytes: 0,
+      bytesIsLowerBound: false,
+    });
+    renameSync(workingFiles, join(root, "old-cache"));
+    expect(measureWorkingFiles(workingFilesRoot)).toEqual({
+      bytes: 0,
+      bytesIsLowerBound: false,
+    });
+    mkdirSync(workingFiles);
+    expect(() => measureWorkingFiles(workingFilesRoot)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    await expect(service.getThisComputerStatus()).rejects.toThrow(
+      "Working-files storage is unavailable.",
+    );
+    rmdirSync(workingFiles);
+    symlinkSync(join(root, "old-cache"), workingFiles);
+    expect(() => measureWorkingFiles(workingFilesRoot)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    expect(() => captureWorkingFilesRoot(workingFiles)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+  });
+
+  it("bounds open directory depth and rejects redirected ancestors", () => {
+    const { root, workingFiles, workingFilesRoot } = fixture();
+    let deep = workingFiles;
+    for (let i = 0; i < 70; i++) {
+      deep = join(deep, "d");
+      mkdirSync(deep);
+    }
+    writeFileSync(join(deep, "deep"), "not measured");
+    expect(measureWorkingFiles(workingFilesRoot)).toEqual({
+      bytes: 0,
+      bytesIsLowerBound: true,
+    });
+    const parent = join(root, "parent");
+    mkdirSync(parent);
+    mkdirSync(join(parent, "cache"));
+    const captured = captureWorkingFilesRoot(join(parent, "cache"));
+    renameSync(parent, join(root, "moved"));
+    symlinkSync(join(root, "moved"), parent);
+    expect(() => measureWorkingFiles(captured)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+  });
+});
+
+describe("confirmed working-files maintenance", () => {
+  it("round-trips the real local route, temporary filesystem and SQLite grants", async () => {
+    const { root, workingFiles, service, database } = fixture({
+      useRealStatfs: true,
+    });
+    const runtime = new LocalRuntimeCoordinator(() => ({
+      pendingAcceptance: 0,
+      accepted: 0,
+      executing: 0,
+      complete: 0,
+      failed: 0,
+      canceled: 0,
+      needsAttention: 0,
+      recoveryRequired: 0,
+      activeSourceLifecycleCount: 0,
+    }));
+    const secret = "s".repeat(64);
+    const nativeSecret = "n".repeat(64);
+    const app = createLocalAgent({
+      desktopSession: { secret, origin: "rvc://app" },
+      desktopNativeActionSecret: nativeSecret,
+      desktopSetup: service,
+      runtime,
+    });
+    const session = { origin: "rvc://app", "x-research-video-session": secret };
+    const native = {
+      ...session,
+      "x-research-video-native-action": nativeSecret,
+    };
+    const get = () =>
+      app.inject({
+        method: "GET",
+        url: "/api/desktop-setup/this-computer",
+        headers: session,
+      });
+    const clear = (headers = native, payload = { confirm: true }) =>
+      app.inject({
+        method: "POST",
+        url: "/api/desktop-setup/working-files/clear",
+        headers,
+        payload,
+      });
+    try {
+      const output = join(root, "output");
+      const models = join(root, "models");
+      const nested = join(workingFiles, "nested");
+      for (const directory of [output, models, nested]) mkdirSync(directory);
+      writeFileSync(join(output, "keep"), "export");
+      writeFileSync(join(models, "keep"), "model");
+      writeFileSync(join(nested, "copy"), "abc");
+      symlinkSync(output, join(nested, "outside"));
+      await service.selectRoot({ target: "cache_root", absolutePath: root });
+      await service.selectRoot({ target: "output_root", absolutePath: output });
+      database
+        .prepare(
+          `INSERT INTO verified_transcript_cache
+           (project_id, video_id, transcript_version_id, manifest_sha256, cache_path, sync_state, server_version, verified_at)
+           VALUES ('project', 'video', 'version', ?, ?, 'verified', 1, ?)`,
+        )
+        .run("a".repeat(64), nested, now().toISOString());
+      const grant = {
+        projectId: "project",
+        catalogVideoId: "video",
+        transcriptVersionId: "version",
+        authorizationScopeSha256: "b".repeat(64),
+      };
+      const grants = new LocalTranscriptCacheAuthorizationRepository(
+        database,
+        now,
+      );
+      grants.authorize(grant);
+      const initial = await get();
+      expect(initial.statusCode).toBe(200);
+      expect(initial.json().workingFiles).toEqual({
+        bytes: 3,
+        bytesIsLowerBound: false,
+        willBeRemade: ["offline_transcript_copies"],
+      });
+      for (const folder of initial.json().folders) {
+        expect(Number.isSafeInteger(folder.freeBytes)).toBe(true);
+        expect(folder.freeBytes).toBeGreaterThanOrEqual(0);
+      }
+      expect(initial.body).not.toContain(root);
+      expect(
+        (await clear({ ...native, "x-research-video-native-action": "wrong" }))
+          .statusCode,
+      ).toBe(401);
+      expect((await clear(native, { confirm: false })).statusCode).toBe(400);
+      const operation = runtime.beginOperation("transcript");
+      try {
+        expect((await clear()).statusCode).toBe(409);
+        expect(grants.hasAuthorization(grant)).toBe(true);
+        expect(readFileSync(join(nested, "copy"), "utf8")).toBe("abc");
+      } finally {
+        operation.finish();
+      }
+      const inode = statSync(workingFiles).ino;
+      const cleared = await clear();
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json().status.workingFiles.bytes).toBe(0);
+      expect(grants.hasAuthorization(grant)).toBe(false);
+      expect(readdirSync(workingFiles)).toEqual([]);
+      expect(statSync(workingFiles).ino).toBe(inode);
+      expect(readFileSync(join(output, "keep"), "utf8")).toBe("export");
+      expect(readFileSync(join(models, "keep"), "utf8")).toBe("model");
+      renameSync(workingFiles, join(root, "old-cache"));
+      symlinkSync(output, workingFiles);
+      expect((await clear()).statusCode).toBe(503);
+      expect(readFileSync(join(output, "keep"), "utf8")).toBe("export");
+    } finally {
+      await app.close();
+      database.close();
+    }
+  });
+
+  it("clears only the captured cache children and returns fresh path-free status", async () => {
+    const { root, workingFiles, service, database } = fixture();
+    const nested = join(workingFiles, "nested");
+    mkdirSync(nested);
+    writeFileSync(join(nested, "copy"), "abc");
+    writeFileSync(join(root, "outside"), "keep");
+    symlinkSync(root, join(nested, "outside-dir"));
+    symlinkSync(join(root, "outside"), join(workingFiles, "outside-file"));
+    const newlySelected = join(root, "new-cache");
+    mkdirSync(newlySelected);
+    writeFileSync(join(newlySelected, "keep"), "safe");
+    await service.selectRoot({
+      target: "cache_root",
+      absolutePath: newlySelected,
+    });
+    const inode = statSync(workingFiles).ino;
+    database
+      .prepare(
+        `INSERT INTO verified_transcript_cache
+      (project_id, video_id, transcript_version_id, manifest_sha256, cache_path, sync_state, server_version, verified_at)
+      VALUES ('project', 'video', 'version', ?, ?, 'verified', 1, ?)`,
+      )
+      .run("a".repeat(64), nested, now().toISOString());
+    const grant = {
+      projectId: "project",
+      catalogVideoId: "video",
+      transcriptVersionId: "version",
+      authorizationScopeSha256: "b".repeat(64),
+    };
+    const grants = new LocalTranscriptCacheAuthorizationRepository(
+      database,
+      now,
+    );
+    grants.authorize(grant);
+    expect(grants.hasAuthorization(grant)).toBe(true);
+    const response = await service.clearWorkingFiles();
+    expect(grants.hasAuthorization(grant)).toBe(false);
+    expect(
+      database
+        .prepare("SELECT count(*) AS count FROM verified_transcript_cache")
+        .get(),
+    ).toEqual({ count: 0 });
+    expect(response.clearedAt).toBe(now().toISOString());
+    expect(response.status.workingFiles).toEqual({
+      bytes: 0,
+      bytesIsLowerBound: false,
+      willBeRemade: ["offline_transcript_copies"],
+    });
+    expect(JSON.stringify(response)).not.toContain(root);
+    expect(readdirSync(workingFiles)).toEqual([]);
+    expect(statSync(workingFiles).ino).toBe(inode);
+    expect(readFileSync(join(root, "outside"), "utf8")).toBe("keep");
+    expect(readFileSync(join(newlySelected, "keep"), "utf8")).toBe("safe");
+    await expect(service.clearWorkingFiles()).resolves.toMatchObject({
+      status: { workingFiles: { bytes: 0 } },
+    });
+    database.close();
+  });
+
+  it("rejects replaced roots before invalidation and never follows symlinks", () => {
+    const { root, workingFiles, workingFilesRoot, database } = fixture();
+    const invalidate = vi.fn();
+    const old = join(root, "old-cache");
+    renameSync(workingFiles, old);
+    writeFileSync(join(old, "keep"), "safe");
+    mkdirSync(workingFiles);
+    writeFileSync(join(workingFiles, "replacement"), "safe");
+    expect(() => clearWorkingFiles(workingFilesRoot, invalidate)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(readFileSync(join(workingFiles, "replacement"), "utf8")).toBe(
+      "safe",
+    );
+    rmSync(workingFiles, { recursive: true });
+    symlinkSync(old, workingFiles);
+    expect(() => clearWorkingFiles(workingFilesRoot, invalidate)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(readFileSync(join(old, "keep"), "utf8")).toBe("safe");
+    database.close();
+  });
+
+  it("does not touch bytes if database invalidation fails; reports incomplete traversal as failure", () => {
+    const { workingFiles, workingFilesRoot, database } = fixture();
+    const file = join(workingFiles, "copy");
+    writeFileSync(file, "abc");
+    expect(() =>
+      clearWorkingFiles(workingFilesRoot, () => {
+        throw new Error("private detail");
+      }),
+    ).toThrow(WorkingFilesUnavailableError);
+    expect(readFileSync(file, "utf8")).toBe("abc");
+    let deep = workingFiles;
+    for (let i = 0; i < 65; i++) {
+      deep = join(deep, "d");
+      mkdirSync(deep);
+    }
+    const invalidate = vi.fn();
+    expect(() => clearWorkingFiles(workingFilesRoot, invalidate)).toThrow(
+      WorkingFilesUnavailableError,
+    );
+    expect(invalidate).toHaveBeenCalledOnce();
+    // Removing the synthetic obstacle permits retry without restoring authority.
+    rmSync(join(workingFiles, "d"), { recursive: true });
+    clearWorkingFiles(workingFilesRoot, invalidate);
+    expect(readdirSync(workingFiles)).toEqual([]);
+    database.close();
   });
 });

@@ -20,6 +20,7 @@ import {
 import {
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
+  StillAssetManifestSchema,
   type LibraryItem,
   type LibrarySource,
   type SourceKind,
@@ -59,7 +60,7 @@ import {
   liftedSourcesListValues,
   matchesKind,
 } from "./lifted/sources-list-values.ts";
-import { sourceRowData } from "./source-row-data.ts";
+import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
   listAllItems,
@@ -334,11 +335,7 @@ export function ResearchCatalog({
     [projectId, request],
   );
   const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
-  const memberList = useResearchRead(
-    loadMembers,
-    active && !sources,
-    refresh,
-  ).data;
+  const memberList = useResearchRead(loadMembers, active, refresh).data;
   const members = memberList ?? [];
   // What each source has logged ("1 quote"), and how many sources are hidden.
   const loadLogged = useCallback(
@@ -657,6 +654,7 @@ export function ResearchCatalog({
                     source,
                     sourceTitle(source),
                     loggedBySource.get(source.id) ?? [],
+                    sourceCreatorName(source, userId, memberList),
                   );
                   const options = {
                     wide,
@@ -952,6 +950,19 @@ function LibraryDetail({
         ? `${filePath}/thumbnail`
         : `${projectPath(projectId)}/stills/${item.id}/assets/display`;
   const picture = useResearchImage(request, picturePath);
+  // A kept still's manifest carries its alt text (r14 D.alt).
+  const keptStill = item.kind === "still" && !!source && !reference;
+  const loadManifest = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(
+        request,
+        `${projectPath(projectId)}/stills/${item.id}/assets`,
+        StillAssetManifestSchema,
+        { signal },
+      ),
+    [item.id, projectId, request],
+  );
+  const { data: manifest } = useResearchRead(loadManifest, keptStill);
 
   // A YouTube clip plays from In and stops at Out, as the Video source
   // view's rail does (RS-DF-13c): seek, play, and pause at the Out.
@@ -1044,7 +1055,12 @@ function LibraryDetail({
     : stillPictureForPath(picturePath, picture);
   const values =
     item.kind === "still"
-      ? stillDetailValues({ ...detailState, item, asset })
+      ? stillDetailValues({
+          ...detailState,
+          item,
+          asset,
+          altText: manifest?.provenance.altText,
+        })
       : liftedLibraryDetailValues(detailState);
   const Detail =
     item.kind === "still" ? LiftedStillDetail : LiftedLibraryDetail;

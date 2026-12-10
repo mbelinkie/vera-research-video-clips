@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   HealthResponseSchema,
+  SessionProfileSchema,
+  UserHandleValidationMessage,
   PublishedClipEvidenceTracksSchema,
   type TranscriptManifest,
   type NormalizedTranscript,
@@ -3587,6 +3589,172 @@ describe("cloud API", () => {
     ).toBe(404);
   });
 
+  it("edits only the signed-in profile and derives platform administrator from each authenticated actor", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const first = randomUUID();
+    const second = randomUUID();
+    let administrator = true;
+    const app = createCloudApi({
+      catalog,
+      authenticate: async (request) => {
+        const actor = await authenticateDevBearer(request);
+        return actor.userId === first && administrator
+          ? { ...actor, platformCapabilities: ["manage_language_services"] }
+          : actor;
+      },
+    });
+    apps.add(app);
+    const headers = { authorization: `Bearer ${first}|fixture:profile-first` };
+    const otherHeaders = {
+      authorization: `Bearer ${second}|fixture:profile-second`,
+    };
+    const path = "/api/session/profile";
+    const register = (
+      headers: { authorization: string },
+      displayName: string,
+      handle: string,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers,
+        payload: { displayName, handle },
+      });
+    const patch = (payload: Record<string, unknown>, actorHeaders = headers) =>
+      app.inject({
+        method: "PATCH",
+        url: path,
+        headers: actorHeaders,
+        payload,
+      });
+    const get = (actorHeaders = headers) =>
+      app.inject({ method: "GET", url: path, headers: actorHeaders });
+    expect((await app.inject({ method: "GET", url: path })).statusCode).toBe(
+      401,
+    );
+    expect(
+      (
+        await app.inject({
+          method: "PATCH",
+          url: path,
+          payload: { displayName: "No" },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect((await get()).statusCode).toBe(404);
+    expect((await patch({ displayName: "No" })).statusCode).toBe(404);
+    const registered = await register(headers, "Original", "original_profile");
+    expect(registered.statusCode).toBe(200);
+    expect(registered.json()).not.toHaveProperty("platformAdministrator");
+    expect(
+      (await register(otherHeaders, "Private Other Name", "other_profile"))
+        .statusCode,
+    ).toBe(200);
+    const firstProfile = SessionProfileSchema.parse((await get()).json());
+    expect(firstProfile).toMatchObject({
+      id: first,
+      platformAdministrator: true,
+      displayName: "Original",
+      handle: "original_profile",
+    });
+    const otherProfile = SessionProfileSchema.parse(
+      (await get(otherHeaders)).json(),
+    );
+    expect(otherProfile).toMatchObject({
+      id: second,
+      platformAdministrator: false,
+    });
+    const name = await patch({ displayName: "  New Name  " });
+    expect(name.statusCode).toBe(200);
+    expect(name.json()).toMatchObject({
+      displayName: "New Name",
+      handle: "original_profile",
+      preferredLanguage: "en",
+      platformAdministrator: true,
+    });
+    const handle = await patch({ handle: "@New_Name" });
+    expect(handle.statusCode).toBe(200);
+    expect(handle.json()).toMatchObject({
+      displayName: "New Name",
+      handle: "new_name",
+    });
+    const both = await patch({ handle: "NEW_NAME", displayName: "Final Name" });
+    expect(both.statusCode).toBe(200);
+    expect(both.json()).toMatchObject({
+      displayName: "Final Name",
+      handle: "new_name",
+    });
+    administrator = false;
+    const language = await patch({ preferredLanguage: "ES_mx" });
+    expect(language.statusCode).toBe(200);
+    expect(language.json()).toMatchObject({
+      preferredLanguage: "es-MX",
+      displayName: "Final Name",
+      handle: "new_name",
+      platformAdministrator: false,
+    });
+    expect((await get()).json()).toEqual(language.json());
+    const duplicate = await patch({
+      handle: "@OTHER_PROFILE",
+      displayName: "Must not change",
+      preferredLanguage: "fr",
+    });
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json()).toEqual({
+      error: {
+        code: "conflict",
+        message: "That handle is already in use.",
+        retryable: false,
+      },
+    });
+    for (const invalidHandle of ["ab", "a".repeat(34), "bad-handle", null]) {
+      const invalid = await patch({ handle: invalidHandle });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json()).toMatchObject({
+        error: {
+          code: "invalid_request",
+          message: UserHandleValidationMessage,
+        },
+      });
+    }
+    for (const invalid of [
+      {},
+      { displayName: " " },
+      { preferredLanguage: "not a language" },
+      { displayName: "Spoof", userId: second },
+      { displayName: "Spoof", platformAdministrator: true },
+      {
+        displayName: "Spoof",
+        platformCapabilities: ["manage_language_services"],
+      },
+    ]) {
+      expect((await patch(invalid)).statusCode).toBe(400);
+    }
+    expect(
+      (
+        await patch(
+          { displayName: "Wrong" },
+          { authorization: `Bearer ${first}|fixture:profile-second` },
+        )
+      ).statusCode,
+    ).toBe(404);
+    expect((await get()).json()).toEqual(language.json());
+    expect((await get(otherHeaders)).json()).toEqual(otherProfile);
+    const ordinary = await patch(
+      { displayName: "Other Updated" },
+      otherHeaders,
+    );
+    expect(ordinary.statusCode).toBe(200);
+    expect(ordinary.json()).toMatchObject({
+      id: second,
+      platformAdministrator: false,
+    });
+  });
+
   it("reuses a project-authorized Spanish derivative and freezes Romanian, English, and Spanish clip evidence", async () => {
     const database = await createApiTestDatabase();
     const store = new MemoryTranscriptObjectStore();
@@ -4413,6 +4581,19 @@ describe("cloud API", () => {
         { state: "blocked" },
       ],
     });
+    const attribution = await database.query(
+      `SELECT v.youtube_video_id, s.added_by, pv.added_by AS link_creator
+       FROM library_sources s JOIN project_videos pv ON pv.project_id=s.project_id AND pv.video_id=s.id
+       JOIN videos v ON v.id=pv.video_id WHERE s.project_id=$1 ORDER BY v.youtube_video_id`,
+      [projectId],
+    );
+    expect(attribution.rows).toEqual(
+      ["Existing001", "RaceVideo01", "ReadyVideo1"].map((youtube_video_id) => ({
+        youtube_video_id,
+        added_by: userId,
+        link_creator: userId,
+      })),
+    );
     const batchId = created.json<{ batch: { id: string } }>().batch.id;
     const loaded = await app.inject({
       method: "GET",

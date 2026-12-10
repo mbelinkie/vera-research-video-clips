@@ -198,6 +198,18 @@ export function runLocalMigrations(
   return newlyApplied;
 }
 
+/** Invalidate only rebuildable transcript bundles and their cascading grants. */
+export function clearVerifiedTranscriptCache(database: DatabaseSync): void {
+  database.exec("BEGIN IMMEDIATE;");
+  try {
+    database.exec("DELETE FROM verified_transcript_cache;");
+    database.exec("COMMIT;");
+  } catch (error) {
+    database.exec("ROLLBACK;");
+    throw error;
+  }
+}
+
 /**
  * Stores only a hash of a volatile desktop login capability. It is deliberately
  * separate from transcript bytes so multiple authorized login sessions can
