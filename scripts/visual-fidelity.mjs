@@ -397,7 +397,7 @@ export async function verifyReferences(
 // ---------------------------------------------------------------------------
 // Region map and exception list
 
-const STEP_ACTIONS = new Set(["click", "hover", "press", "focus"]);
+const STEP_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
 /** App states the gate can open; scripts/visual-fidelity-capture.mjs opens each. */
 export const APP_STATES = new Set([
   "sources",
@@ -431,6 +431,12 @@ function validateStep(label, step) {
     );
   if (step.action === "press")
     invariant(typeof step.key === "string", `${label}: press needs a key`);
+  // A design's own <select>, such as TL1104's state picker (RS-DF-10).
+  if (step.action === "select")
+    invariant(
+      typeof step.value === "string" && step.value.length > 0,
+      `${label}: select needs the option value`,
+    );
   if (step.design !== undefined) validateTarget(`${label} design`, step.design);
   if (step.app !== undefined && step.app !== null)
     validateTarget(`${label} app`, step.app);

@@ -51,7 +51,11 @@ test("the committed designs match the handoff note and their locked hashes", asy
   const result = await verifyReferences(inputs.references);
   assert.deepEqual(result.problems, []);
   assert.equal(result.pass, true);
-  assert.deepEqual(result.checked, ["research-r14", "research-pages-r5"]);
+  assert.deepEqual(result.checked, [
+    "research-r14",
+    "research-pages-r5",
+    "tl1104-shell-r2",
+  ]);
 });
 
 test("every locked design file is listed in the handoff note", async () => {
@@ -611,4 +615,98 @@ test("the still detail is measured in the app's library-still state", () => {
     'section[aria-label="Library item detail"]',
   );
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+});
+
+test("RS-DF-10: TL1104 shell r2 is locked with the same bytes as Authoring's lock", () => {
+  const design = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2",
+  );
+  assert.ok(design, "tl1104-shell-r2 is a locked reference");
+  assert.equal(design.role, "feature");
+  // The same hashes vera-script-to-timeline locks for TL#1104 (its
+  // design/fidelity/references.json), so both gates render one file.
+  assert.equal(
+    design.source.files["TL1104 VERA shell r2.dc.html"].sha256,
+    "acab0fe7ff376aef95acee92cca81bb705c920b84225a05295afed3f7c77fb11",
+  );
+  assert.equal(
+    design.source.files["support.js"].sha256,
+    "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe",
+  );
+  assert.equal(design.entries.default, "TL1104 VERA shell r2.dc.html");
+});
+
+test("RS-DF-10: the state book holds every TL1104 state the ticket names", async () => {
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const ids = [
+    "research-producer",
+    "research-invited",
+    "research-viewer",
+    "research-long-name",
+    "research-long-sync-failed",
+    "research-sync-failed",
+    "research-not-member",
+    "research-library",
+    "account-menu",
+    "project-settings",
+    "new-blank",
+  ].map((id) => `tl1104.${id}`);
+  for (const id of ids) {
+    const state = book.states.find((s) => s.id === id);
+    assert.ok(state, `missing ${id}`);
+    assert.equal(state.design, "tl1104-shell-r2");
+    assert.equal(state.governing, "tl1104-shell-r2");
+    assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+    assert.ok(state.region.includes("RS-DF-10"));
+    // The design's own harness: pick the screen, then the state in its select.
+    const wide = state.setup["1280x800"];
+    assert.ok(wide.some((step) => step.action === "select"));
+    // 1024 first presses the harness's own size button.
+    assert.equal(state.setup["1024x768"][0].target.name, "1024 × 768");
+  }
+  const regions = stateBookRegions(book, inputs.references);
+  assert.ok(
+    regions.some((r) => r.id === "state.tl1104.research-producer.1024x768"),
+  );
+});
+
+test("a select step needs the option value", () => {
+  const { references } = inputs;
+  const state = (step) => ({
+    schemaVersion: 1,
+    states: [
+      {
+        id: "x.select",
+        design: "tl1104-shell-r2",
+        entry: "default",
+        screen: "s",
+        name: "n",
+        governing: "tl1104-shell-r2",
+        viewports: ["1280x800"],
+        frame: "[data-frame]",
+        setup: [step],
+        app: null,
+        region: ["RS-DF-10"],
+      },
+    ],
+  });
+  assert.doesNotThrow(() =>
+    stateBookRegions(
+      state({ action: "select", value: "a", target: { selector: "select" } }),
+      references,
+    ),
+  );
+  assert.throws(
+    () =>
+      stateBookRegions(
+        state({ action: "select", target: { selector: "select" } }),
+        references,
+      ),
+    /select needs the option value/,
+  );
 });

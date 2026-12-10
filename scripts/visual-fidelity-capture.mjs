@@ -313,6 +313,7 @@ async function runStep(page, step, side, viewport) {
   if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
+  else if (step.action === "select") await locator.selectOption(step.value);
   return "done";
 }
 

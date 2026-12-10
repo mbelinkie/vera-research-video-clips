@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's top bar is governed by shell r1, which supersedes r14 and r5 for the top bar only (Producer, 2026-12-07) and is not locked yet; `app` is the app state that reproduces it, or null while the app has none.",
+  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's header is governed by TL1104 shell r2 (`tl1104-shell-r2`, locked 2026-12-10), which supersedes r14 and r5 for the header only (Producer, 2026-12-07); its `tl1104.*` states are the TL state book's own (same ids, same harness steps, 1024 reached with the harness's size button); `app` is the app state that reproduces it, or null while the app has none.",
   "states": [
     {
       "id": "research-r14.desktop.failed",
@@ -1252,6 +1252,702 @@
       "setup": [],
       "app": null,
       "region": ["RS-DF-23"]
+    },
+    {
+      "id": "tl1104.research-producer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Producer",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.research-invited",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Invited Researcher · Authoring not available yet (focused)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-invited",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-invited",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.research-viewer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Viewer",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-viewer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-viewer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.research-long-name",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Very long project name",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-long-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-long-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.research-long-sync-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Long name · sync failed",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-long-sync-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-long-sync-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.research-sync-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Sync failed",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-sync-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-sync-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.research-not-member",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Not a member",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-not-member",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-not-member",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.research-library",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Research",
+      "name": "Research row 2: Library selected",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-restab=\"library\"]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "research-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-restab=\"library\"]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.account-menu",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Account menu open (dark)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Authoring",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "authoring-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-acct-btn]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Authoring",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "authoring-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-acct-btn]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.project-settings",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Project settings open on Members (dark)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Authoring",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "authoring-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-gear]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Header in Authoring",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "authoring-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-gear]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.new-blank",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 New project",
+      "name": "Blank (dark dialog)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-blank",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-blank",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-10"]
     }
   ]
 }
