@@ -316,6 +316,48 @@ async function runStep(page, step, side, viewport) {
   return "done";
 }
 
+/**
+ * How far to move a design frame so its page box starts on a whole pixel: to
+ * the nearest one, never further. A real window starts at 0, 0; the r14 review
+ * page puts #F1280 at y = 938.265625, so borders and text rows inside it snap
+ * to other pixel rows than in the app (RS-DF-21, #264).
+ */
+export function frameShift(box) {
+  const shift = (value) => Math.round(value) - value;
+  return { x: shift(box.x) || 0, y: shift(box.y) || 0 };
+}
+
+/**
+ * Move the design frame to a whole pixel with a relative offset (layout only:
+ * no transform, so nothing inside gains a containing block or a new layer).
+ * Inline styles are not compared, and the frame's contents keep their layout.
+ */
+async function alignFrame(page, selector) {
+  const box = await page
+    .locator(selector)
+    .first()
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + window.scrollX, y: rect.y + window.scrollY };
+    });
+  const shift = frameShift(box);
+  if (shift.x === 0 && shift.y === 0) return;
+  await page
+    .locator(selector)
+    .first()
+    .evaluate((element, { x, y }) => {
+      const style = getComputedStyle(element);
+      if (style.position !== "static" && style.position !== "relative")
+        throw new Error(
+          `design frame must be static or relative, not ${style.position}`,
+        );
+      const offset = (value) => Number.parseFloat(value) || 0;
+      element.style.position = "relative";
+      element.style.left = `${offset(style.left) + x}px`;
+      element.style.top = `${offset(style.top) + y}px`;
+    }, shift);
+}
+
 /** One block's box, in page coordinates. */
 async function blockBox(page, selector) {
   return page
@@ -622,6 +664,7 @@ export async function openDesign(
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
+  if (region.design.frame) await alignFrame(page, region.design.frame);
   return { context, page, log };
 }
 
