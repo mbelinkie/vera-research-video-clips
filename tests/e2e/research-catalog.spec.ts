@@ -2361,12 +2361,16 @@ for (const viewport of [
       ),
     ).toBe(true);
     expect(items.filter((item) => item.sourceId === id(951))).toHaveLength(2);
-    // A catalog poll must not steal focus after the receipt has been consumed.
+    // A catalog refresh must not steal focus after the receipt has been
+    // consumed. Window focus triggers the same refresh as the 4 s poll, so the
+    // test does not sit idle waiting for the interval.
     const type = workspace.getByRole("button", { name: "Type a quote" });
     await type.focus();
+    const readsBefore = offlineReadCount.value;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect
-      .poll(() => offlineReadCount.value, { timeout: 8_000 })
-      .toBeGreaterThan(1);
+      .poll(() => offlineReadCount.value)
+      .toBeGreaterThan(readsBefore);
     await expect(type).toBeFocused();
     await workspace.getByRole("button", { name: "Back to Sources" }).click();
     await page
@@ -2374,25 +2378,36 @@ for (const viewport of [
       .click();
     await expect(row).toBeVisible();
     await expect(row).not.toBeFocused();
+    console.log(
+      `RS-DF-16 synthetic live-app acceptance ${viewport.width}x${viewport.height}: exact receipt focus, same-source reuse, no horizontal overflow`,
+    );
+  });
 
+  test(`Offline source Type a quote creates, focuses and edits the newest quote at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items, sent } = await research(page);
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
     // The lifted status and row actions still use the existing versioned editor.
     await workspace.getByRole("button", { name: "Type a quote" }).click();
     const editor = workspace.getByRole("region", { name: "Typed quotes" });
-    await editor.getByLabel("Quote text *").fill("A third exact quote");
+    await editor.getByLabel("Quote text *").fill("A newest exact quote");
     await editor.getByRole("button", { name: "Save", exact: true }).click();
-    const third = workspace.locator(`[data-lq="${id(353)}"]`);
-    await expect(third).toBeFocused();
-    await expect(third.getByText("A third exact quote")).toBeVisible();
-    await third.getByRole("button", { name: "Add quoted person" }).click();
+    expect(sent).toHaveLength(1);
+    const newest = workspace.locator(`[data-lq="${id(351)}"]`);
+    await expect(newest).toBeFocused();
+    await expect(newest.getByText("A newest exact quote")).toBeVisible();
+    await newest.getByRole("button", { name: "Add quoted person" }).click();
     await editor.getByLabel("Speaker name").fill("Corrected witness");
     await editor.getByRole("button", { name: "Save changes" }).click();
-    await expect(third).toBeFocused();
-    await expect(third.getByText("— Corrected witness")).toBeVisible();
-    expect(items.filter((item) => item.sourceId === id(951))).toHaveLength(3);
-    expect(items.find((item) => item.id === id(353))?.version).toBe(2);
-    console.log(
-      `RS-DF-16 synthetic live-app acceptance ${viewport.width}x${viewport.height}: exact receipt focus, same-source reuse, editor create/update, no horizontal overflow`,
-    );
+    await expect(newest).toBeFocused();
+    await expect(newest.getByText("— Corrected witness")).toBeVisible();
+    expect(items.find((item) => item.id === id(351))?.version).toBe(2);
   });
 }
 
