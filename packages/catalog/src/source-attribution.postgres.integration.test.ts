@@ -32,7 +32,7 @@ async function migrateBeforeAttribution(db: ConnectionAffineDatabase) {
       // schema; leave attribution itself unapplied for the historical fixture.
       if (
         /^\d{4}_.*\.sql$/u.test(name) &&
-        (name < "0069_" || name === "0071_pilot_subject_admission.sql")
+        (name < "0069_" || name === "0072_pilot_subject_admission.sql")
       ) {
         await copyFile(join(migrations, name), join(dir, name));
       }

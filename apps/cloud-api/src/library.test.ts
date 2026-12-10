@@ -152,7 +152,7 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
     const names = (await readdir(migrations)).filter(
       (name) =>
         /^\d{4}_.*\.sql$/u.test(name) &&
-        (name < upperExclusive || name === "0071_pilot_subject_admission.sql"),
+        (name < upperExclusive || name === "0072_pilot_subject_admission.sql"),
     );
     // These fixtures use today's catalog API to write historical Library
     // data. Its registration checks require the independent admission schema
@@ -1797,7 +1797,7 @@ describe("project Library API", () => {
     const { database, register } = createFixture(new PGlite());
     const applied = await migrateBefore(database, "0053_");
     expect(applied).toContain("0052_cloud_provider_account_preferences");
-    expect(applied).toContain("0071_pilot_subject_admission");
+    expect(applied).toContain("0072_pilot_subject_admission");
     expect(applied).not.toContain("0053_project_library");
 
     // Permit current clip creation solely to prepare pre-Library fixtures.
