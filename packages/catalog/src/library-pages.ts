@@ -96,7 +96,7 @@ export async function retainPageRaster(
     conflict("Source changed.");
   if (raster.intendedPageExtent !== true)
     conflict("Confirm the intended Page raster.");
-  const bytes = raster.bytes.slice();
+  const bytes = Uint8Array.from(raster.bytes);
   const sha256 = digest(bytes);
   const capture = PageCaptureRefSchema.parse({
     captureId: randomUUID(),

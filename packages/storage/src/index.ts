@@ -76,12 +76,12 @@ export class MemoryTranscriptObjectStore implements TranscriptObjectStore {
     const stored = {
       ...input,
       versionId: crypto.randomUUID(),
-      bytes: input.bytes.slice(),
+      bytes: Uint8Array.from(input.bytes),
     };
     const versions = this.#objects.get(input.key) ?? [];
     versions.push(stored);
     this.#objects.set(input.key, versions);
-    return { ...stored, bytes: stored.bytes.slice() };
+    return { ...stored, bytes: Uint8Array.from(stored.bytes) };
   }
 
   async get(
@@ -92,7 +92,7 @@ export class MemoryTranscriptObjectStore implements TranscriptObjectStore {
     const value = versionId
       ? versions.find((candidate) => candidate.versionId === versionId)
       : versions.at(-1);
-    return value ? { ...value, bytes: value.bytes.slice() } : undefined;
+    return value ? { ...value, bytes: Uint8Array.from(value.bytes) } : undefined;
   }
 
   async head(

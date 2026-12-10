@@ -260,7 +260,7 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
     .mockImplementation(async (...args) => {
       const original = await getBounded(...args);
       if (!original) return original;
-      const damaged = original.bytes.slice();
+      const damaged = Uint8Array.from(original.bytes);
       damaged[damaged.length - 1] = damaged[damaged.length - 1]! ^ 1;
       return { ...original, bytes: damaged };
     });
