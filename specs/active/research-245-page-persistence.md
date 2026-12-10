@@ -87,7 +87,7 @@ evidence verification remain subsequent phases.
 
 ## Phase 2 storage implementation
 
-Migration 0070 stores the Page identity in the shared Library item namespace
+Migration 0071 stores the Page identity in the shared Library item namespace
 and keeps its head, append-only canonical revisions, source-version-bound
 capture receipts and operation retry receipts in companion tables. Page
 capture bytes use independent project-scoped, checksum-addressed keys and

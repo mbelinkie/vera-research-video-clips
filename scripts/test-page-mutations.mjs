@@ -108,7 +108,7 @@ const cases = [
   ],
   [
     "one Page per source",
-    "packages/db-cloud/migrations/0070_library_pages.sql",
+    "packages/db-cloud/migrations/0071_library_pages.sql",
     "CREATE UNIQUE INDEX library_one_page_per_source",
     "CREATE INDEX library_one_page_per_source",
     catalog,

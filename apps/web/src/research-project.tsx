@@ -494,7 +494,18 @@ export function ResearchProject({
               <button type="button" onClick={onCloseSource}>
                 Back to Sources
               </button>
-              <h2 ref={sourceHeading} tabIndex={-1}>
+              <h2
+                ref={sourceHeading}
+                tabIndex={-1}
+                className={
+                  source?.kind === "web_page" &&
+                  "extraction" in source.details &&
+                  source.details.extraction?.status === "ready" &&
+                  source.details.extraction.text
+                    ? "research-web-page-heading"
+                    : undefined
+                }
+              >
                 {source ? sourceTitle(source) : "Source workspace"}
               </h2>
               {source && (
@@ -523,16 +534,24 @@ export function ResearchProject({
               key={source.id}
               request={request}
               source={source}
+              userId={userId}
               canWrite={canWrite}
               refresh={refresh}
               onSourceChange={sourceChanged}
               onLogged={bump}
-              onManualQuote={(quote) =>
+              onManualQuote={(quote) => {
+                if (
+                  !canWrite ||
+                  (quote &&
+                    (quote.projectId !== projectId ||
+                      quote.sourceId !== source.id))
+                )
+                  return;
                 setManualQuote({
                   sourceId: source.id,
                   ...(quote ? { quote } : {}),
-                })
-              }
+                });
+              }}
               recentQuote={
                 recentQuote?.sourceId === source.id ? recentQuote : undefined
               }
@@ -687,9 +706,9 @@ export function ResearchProject({
                 onSaved={bump}
               />
             )}
-          {source && manualQuote?.sourceId === source.id && (
+          {canWrite && source && manualQuote?.sourceId === source.id && (
             <TypedQuotesWorkspace
-              key={manualQuote.quote?.id ?? source.id}
+              key={`manual-quote:${manualQuote.quote?.id ?? source.id}`}
               {...sharedIntake}
               initialOpen
               initialSource={source}

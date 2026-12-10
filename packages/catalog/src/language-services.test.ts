@@ -8,8 +8,11 @@ import type {
   CloudProviderDescriptor,
 } from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { SharedProjectCatalog } from "./index.ts";
 
 import {
+  deterministicProviderOperationId,
   LanguageServiceConflictError,
   LanguageServiceControlPlane,
   LanguageServiceIdempotencyError,
@@ -291,11 +294,66 @@ describe("language-service control plane", () => {
       expectedAccessVersion: approved.version,
       idempotencyKey: "grant-operation-provider",
     });
-    const operationId = randomUUID();
-    await catalog.beginProviderOperation({
+    const jobId = randomUUID();
+    const batchId = randomUUID();
+    const operationId = deterministicProviderOperationId(
+      jobId,
+      "translation",
+      "fixture-translate",
+    );
+    const projectId = randomUUID();
+    await database.query(
+      "INSERT INTO projects (id,name,created_by) VALUES ($1,'Paid fixture',$2)",
+      [projectId, user.userId],
+    );
+    await database.query(
+      "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'owner')",
+      [projectId, user.userId],
+    );
+    await database.query(
+      `INSERT INTO transcription_batches
+         (id,project_id,name,execution_location,created_by,translation_provider,
+          translation_disclosure_version,translation_consent_accepted_at,translation_grant_id)
+       VALUES ($1,$2,'Claimed fixture','local',$3,'fixture-translate',1,now(),$4)`,
+      [batchId, projectId, user.userId, grant.id],
+    );
+    await database.query(
+      `INSERT INTO jobs (id,project_id,kind,state,idempotency_key,attempt,payload)
+       VALUES ($1,$2,'transcription','claimed',$3,1,$4)`,
+      [jobId, projectId, `fixture:${jobId}`, JSON.stringify({ batchId })],
+    );
+    await database.query(
+      `INSERT INTO worker_leases (job_id,worker_id,attempt,claimed_at,heartbeat_at,expires_at)
+       VALUES ($1,$2,1,'2026-08-26T15:00:00Z','2026-08-26T15:00:00Z','2026-08-26T16:00:00Z')`,
+      [jobId, admin.userId],
+    );
+    const projectCatalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-08-26T15:00:00Z"),
+    );
+    await expect(
+      projectCatalog.requireClaimedTranslationGrant(
+        admin,
+        jobId,
+        1,
+        "fixture-translate",
+      ),
+    ).resolves.toEqual({ grantId: grant.id, projectId });
+    await expect(
+      projectCatalog.requireClaimedTranslationGrant(
+        user,
+        jobId,
+        1,
+        "fixture-translate",
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const operation = {
       operationId,
+      jobId,
+      projectId,
       providerId: "fixture-translate",
-      service: "translation",
+      service: "translation" as const,
       grantId: grant.id,
       attempt: 1,
       policySnapshot: {
@@ -304,8 +362,118 @@ describe("language-service control plane", () => {
         providerId: "fixture-translate",
         fallback: "local",
       },
-      inputMode: "text_segments",
+      inputMode: "text_segments" as const,
+    };
+    await expect(
+      catalog.beginProviderOperation(operation),
+    ).rejects.toMatchObject({
+      code: "paid_service_not_allowed",
+      decision: "approval_required",
     });
+    await database.query(
+      "INSERT INTO project_paid_service_policies (project_id,service,policy,version) VALUES ($1,'translation','producers',1)",
+      [projectId],
+    );
+    await catalog.checkProviderOperation(operation);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM cloud_provider_operations WHERE id=$1",
+          [operationId],
+        )
+      ).rows,
+    ).toEqual([]);
+    await database.query(
+      "UPDATE project_paid_service_policies SET policy='off' WHERE project_id=$1",
+      [projectId],
+    );
+    await expect(
+      catalog.beginProviderOperation(operation),
+    ).rejects.toMatchObject({
+      code: "paid_service_not_allowed",
+      decision: "off",
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT operation_id FROM cloud_provider_operation_attempts WHERE operation_id=$1",
+          [operationId],
+        )
+      ).rows,
+    ).toEqual([]);
+    await database.query(
+      "UPDATE project_paid_service_policies SET policy='producers' WHERE project_id=$1",
+      [projectId],
+    );
+    const otherProjectId = randomUUID();
+    await database.query(
+      "INSERT INTO projects (id,name,created_by) VALUES ($1,'Other fixture',$2)",
+      [otherProjectId, admin.userId],
+    );
+    await expect(
+      catalog.beginProviderOperation({
+        ...operation,
+        operationId: randomUUID(),
+        projectId: otherProjectId,
+      }),
+    ).rejects.toMatchObject({
+      code: "paid_service_not_allowed",
+      decision: "not_for_viewers",
+    });
+    await catalog.beginProviderOperation(operation);
+    await database.query(
+      "UPDATE project_paid_service_policies SET policy='off' WHERE project_id=$1",
+      [projectId],
+    );
+    await catalog.beginProviderOperation(operation);
+    await expect(
+      catalog.beginProviderOperation({
+        ...operation,
+        projectId: otherProjectId,
+      }),
+    ).rejects.toBeInstanceOf(LanguageServiceConflictError);
+    await expect(
+      catalog.beginProviderOperation({
+        ...operation,
+        policySnapshot: { ...operation.policySnapshot, fallback: "none" },
+      }),
+    ).rejects.toBeInstanceOf(LanguageServiceConflictError);
+    await expect(
+      catalog.beginProviderOperation({
+        ...operation,
+        inputMode: "direct_upload",
+      }),
+    ).rejects.toBeInstanceOf(LanguageServiceConflictError);
+    expect(
+      (
+        await database.query(
+          "SELECT project_id FROM cloud_provider_operations WHERE id=$1",
+          [operationId],
+        )
+      ).rows[0],
+    ).toEqual({ project_id: projectId });
+    // Simulate a pre-migration active operation. An exact job/batch lineage
+    // permits retry but leaves historical project attribution untouched.
+    await database.query(
+      "UPDATE cloud_provider_operations SET project_id=NULL WHERE id=$1",
+      [operationId],
+    );
+    await expect(
+      catalog.beginProviderOperation({ ...operation, jobId: randomUUID() }),
+    ).rejects.toBeInstanceOf(LanguageServiceConflictError);
+    await catalog.beginProviderOperation(operation);
+    expect(
+      (
+        await database.query(
+          "SELECT project_id FROM cloud_provider_operations WHERE id=$1",
+          [operationId],
+        )
+      ).rows[0],
+    ).toEqual({ project_id: null });
+    await database.query(
+      "UPDATE cloud_provider_operations SET project_id=$2 WHERE id=$1",
+      [operationId, projectId],
+    );
     await catalog.finishProviderOperation({
       operationId,
       attempt: 1,
@@ -314,6 +482,12 @@ describe("language-service control plane", () => {
       quantity: 250,
     });
 
+    await expect(
+      catalog.beginProviderOperation(operation),
+    ).rejects.toMatchObject({
+      code: "paid_service_not_allowed",
+      decision: "off",
+    });
     await expect(catalog.listUsage()).resolves.toEqual([
       expect.objectContaining({
         providerId: "fixture-translate",

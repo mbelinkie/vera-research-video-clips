@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(72);
+    expect(applied).toHaveLength(73);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -229,8 +229,9 @@ describe("cloud migrations", () => {
           "0067_library_source_hidden",
           "0068_library_video_link_clock",
           "0069_library_source_added_by",
-          "0070_library_pages",
-          "0071_library_page_reviews",
+          "0070_project_paid_service_policies",
+          "0071_library_pages",
+          "0072_library_page_reviews",
         ]);
         expect(
           (
@@ -268,7 +269,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(72);
+        expect(results.flat()).toHaveLength(73);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -360,8 +361,9 @@ describe("cloud migrations", () => {
       "0067_library_source_hidden",
       "0068_library_video_link_clock",
       "0069_library_source_added_by",
-      "0070_library_pages",
-      "0071_library_page_reviews",
+      "0070_project_paid_service_policies",
+      "0071_library_pages",
+      "0072_library_page_reviews",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1324,6 +1326,180 @@ describe("cloud migrations", () => {
     ).rejects.toThrow();
     expect(await runCloudMigrations(database, migrations)).toEqual([]);
   });
+
+  it.each(["embedded", ...(postgresIntegrationUrl ? ["postgres"] : [])])(
+    "seeds paid service policies only for approved project Producers and preserves historical operations (%s)",
+    async (mode) => {
+      const directory = mkdtempSync(join(tmpdir(), "research-paid-policy-"));
+      temporaryDirectories.add(directory);
+      const migrations = join(directory, "migrations");
+      mkdirSync(migrations);
+      for (const filename of readdirSync(cloudMigrationDirectory)) {
+        if (filename < "0070")
+          copyFileSync(
+            join(cloudMigrationDirectory, filename),
+            join(migrations, filename),
+          );
+      }
+      const embedded = mode === "embedded" ? new PGlite() : undefined;
+      const schema = `paid_migration_${randomUUID().replaceAll("-", "")}`;
+      const administrator = embedded
+        ? undefined
+        : new Pool({ connectionString: postgresIntegrationUrl });
+      if (embedded) databases.add(embedded);
+      if (administrator) await administrator.query(`CREATE SCHEMA ${schema}`);
+      const database = embedded
+        ? asCloudDatabase(embedded)
+        : createPostgresCloudDatabase({
+            connectionString: postgresIntegrationUrl,
+            options: `-c search_path=${schema},public`,
+          });
+      try {
+        await runCloudMigrations(database, migrations);
+        const [owner, admin, researcher, other] = [
+          randomUUID(),
+          randomUUID(),
+          randomUUID(),
+          randomUUID(),
+        ] as const;
+        const [first, second, third] = [
+          randomUUID(),
+          randomUUID(),
+          randomUUID(),
+        ] as const;
+        for (const [index, user] of [
+          owner,
+          admin,
+          researcher,
+          other,
+        ].entries()) {
+          await database.query(
+            `INSERT INTO users (id, external_subject, handle, normalized_handle, display_name, preferred_language, created_at, updated_at) VALUES ($1, $2, $3, $3, $3, 'en', now(), now())`,
+            [user, `fixture:paid-policy-${index}`, `paid_policy_${index}`],
+          );
+        }
+        for (const [project, creator] of [
+          [first, owner],
+          [second, other],
+          [third, other],
+        ]) {
+          await database.query(
+            `INSERT INTO projects (id, name, created_by, kind, visibility, created_at, updated_at) VALUES ($1, 'Paid policy fixture', $2, 'shared', 'invitation_only', now(), now())`,
+            [project, creator],
+          );
+          await database.query(
+            `INSERT INTO project_members (project_id, user_id, role, created_at, updated_at) VALUES ($1, $2, 'owner', now(), now())`,
+            [project, creator],
+          );
+        }
+        for (const [project, user, role] of [
+          [first, admin, "administrator"],
+          [second, researcher, "researcher"],
+          [second, owner, "researcher"],
+          [third, admin, "administrator"],
+        ]) {
+          await database.query(
+            `INSERT INTO project_members (project_id, user_id, role, created_at, updated_at) VALUES ($1, $2, $3, now(), now())`,
+            [project, user, role],
+          );
+        }
+        for (const service of ["translation", "transcription"]) {
+          await database.query(
+            `INSERT INTO language_service_providers (id, service, display_name, adapter_contract_version, configuration_revision, capability_revision, disclosure, pricing) VALUES ($1, $2, 'Fixture', 1, 'v1', 'v1', '{}'::jsonb, '{}'::jsonb)`,
+            [`fixture-${service}`, service],
+          );
+        }
+        for (const [account, service, state] of [
+          [owner, "transcription", "approved"],
+          [admin, "translation", "approved"],
+          [researcher, "translation", "approved"],
+          [other, "transcription", "denied"],
+        ]) {
+          await database.query(
+            `INSERT INTO cloud_provider_access_requests (id, provider_id, service, account_id, disclosure_version, consent_accepted_at, state, decision_by, decision_at) VALUES ($1, $2, $3, $4, 1, now(), $5, $4, now())`,
+            [randomUUID(), `fixture-${service}`, service, account, state],
+          );
+        }
+        const operation = randomUUID();
+        await database.query(
+          `INSERT INTO cloud_provider_operations (id, provider_id, service, account_id, policy_snapshot, configuration_revision, capability_revision, input_mode, state) VALUES ($1, 'fixture-transcription', 'transcription', $2, '{}'::jsonb, 'v1', 'v1', 'object_uri', 'staging')`,
+          [operation, owner],
+        );
+        const filename = "0070_project_paid_service_policies.sql";
+        copyFileSync(
+          join(cloudMigrationDirectory, filename),
+          join(migrations, filename),
+        );
+        expect(await runCloudMigrations(database, migrations)).toEqual([
+          "0070_project_paid_service_policies",
+        ]);
+        const { rows } = await database.query(
+          `SELECT project_id, service, policy, version, updated_by FROM project_paid_service_policies`,
+        );
+        expect(rows).toHaveLength(3);
+        expect(rows).toEqual(
+          expect.arrayContaining(
+            [
+              [first, "translation"],
+              [first, "transcription"],
+              [third, "translation"],
+            ].map(([project_id, service]) => ({
+              project_id,
+              service,
+              policy: "producers",
+              version: 1,
+              updated_by: null,
+            })),
+          ),
+        );
+        expect(
+          (
+            await database.query(
+              `SELECT project_id FROM cloud_provider_operations WHERE id = $1`,
+              [operation],
+            )
+          ).rows,
+        ).toEqual([{ project_id: null }]);
+        const insert = (
+          project: string,
+          service: string,
+          policy: string,
+          version: number,
+        ) =>
+          database.query(
+            `INSERT INTO project_paid_service_policies (project_id, service, policy, version) VALUES ($1, $2, $3, $4)`,
+            [project, service, policy, version],
+          );
+        await expect(insert(first, "translation", "off", 1)).rejects.toThrow();
+        await expect(insert(second, "narration", "off", 0)).rejects.toThrow();
+        await expect(insert(second, "unknown", "off", 1)).rejects.toThrow();
+        await expect(
+          insert(second, "narration", "unknown", 1),
+        ).rejects.toThrow();
+        await expect(
+          insert(randomUUID(), "narration", "off", 1),
+        ).rejects.toThrow();
+        await insert(second, "narration", "off", 1);
+        await database.query(`DELETE FROM projects WHERE id = $1`, [second]);
+        expect(
+          (
+            await database.query(
+              `SELECT project_id FROM project_paid_service_policies WHERE project_id = $1`,
+              [second],
+            )
+          ).rows,
+        ).toEqual([]);
+        expect(await runCloudMigrations(database, migrations)).toEqual([]);
+      } finally {
+        if (administrator) {
+          await database.close();
+          await administrator.query(`DROP SCHEMA ${schema} CASCADE`);
+          await administrator.end();
+        }
+      }
+    },
+    60_000,
+  );
 
   it("backfills automatic local processing without fabricating policy authority", async () => {
     const directory = mkdtempSync(
