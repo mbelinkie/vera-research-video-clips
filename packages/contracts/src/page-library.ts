@@ -151,6 +151,12 @@ const Decisions = z
     (v) => new Set(v.map((d) => d.regionId)).size === v.length,
     "Each region needs at most one decision.",
   );
+export const PreparePageRefreshSchema = z.strictObject({
+  expectedSourceVersion: Positive,
+  expected: PageHeadSchema,
+  capture: PageCaptureRefSchema,
+});
+export type PreparePageRefresh = z.infer<typeof PreparePageRefreshSchema>;
 export const RefreshPageRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("save"),

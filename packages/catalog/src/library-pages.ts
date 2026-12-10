@@ -3,6 +3,10 @@ import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
 import {
   CreatePageRequestSchema,
+  PreparePageRefreshSchema,
+  RefreshPageRequestSchema,
+  type PreparePageRefresh,
+  type RefreshPageRequest,
   EditPageRequestSchema,
   PageLibraryItemSchema,
   PageCaptureRefSchema,
@@ -12,6 +16,9 @@ import {
 } from "@research-video/contracts/page-library";
 import {
   applyPageEdit,
+  commitRefresh,
+  refreshConfirmationDigest,
+  type RefreshReview,
   createPage,
   pageHead,
   readPageHistory,
@@ -24,6 +31,11 @@ import {
   CatalogConflictError,
   CatalogNotFoundError,
 } from "./catalog-errors.ts";
+
+import {
+  loadReviewedEvidence,
+  type PageEvidenceProvider,
+} from "./page-evidence.ts";
 
 type Session = Pick<SqlDatabase, "query">;
 const digest = (bytes: Uint8Array | string) =>
@@ -520,5 +532,159 @@ export async function editLibraryPage(
     fingerprint,
     result.revision,
   );
+  return item(projectId, result.revision);
+}
+
+export async function preparePageRefresh(
+  tx: Session,
+  store: TranscriptObjectStore,
+  projectId: string,
+  pageId: string,
+  actorId: string,
+  input: PreparePageRefresh,
+  provider?: PageEvidenceProvider,
+) {
+  const request = PreparePageRefreshSchema.parse(input);
+  await lockWrites(tx, projectId);
+  const base = (await loadPageHistory(tx, projectId, pageId)).revisions.at(-1)!;
+  if (
+    base.revision !== request.expected.revision ||
+    base.revisionHash !== request.expected.revisionHash
+  )
+    conflict("Page head changed.");
+  if (
+    (await lockSource(tx, projectId, base.sourceId)) !==
+    request.expectedSourceVersion
+  )
+    conflict("Source changed.");
+  if (base.capture.captureId === request.capture.captureId)
+    conflict("Capture unchanged.");
+  await readPageRaster(
+    tx,
+    store,
+    projectId,
+    base.sourceId,
+    request.capture,
+    request.expectedSourceVersion,
+  );
+  const { review } = await loadReviewedEvidence(
+    tx,
+    projectId,
+    base,
+    request.capture,
+    provider,
+  );
+  const reviewId = randomUUID();
+  await tx.query(
+    `INSERT INTO library_page_reviews(project_id,page_id,review_id,actor_id,base_revision,base_hash,source_version,body)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [
+      projectId,
+      pageId,
+      reviewId,
+      actorId,
+      base.revision,
+      base.revisionHash,
+      request.expectedSourceVersion,
+      JSON.stringify(review),
+    ],
+  );
+  return {
+    reviewId,
+    expectedSourceVersion: request.expectedSourceVersion,
+    review,
+  };
+}
+
+export async function refreshLibraryPage(
+  tx: Session,
+  store: TranscriptObjectStore,
+  projectId: string,
+  pageId: string,
+  actorId: string,
+  input: RefreshPageRequest,
+  now: string,
+  provider?: PageEvidenceProvider,
+) {
+  const request = RefreshPageRequestSchema.parse(input);
+  await lockWrites(tx, projectId);
+  const fingerprint = digest(JSON.stringify({ pageId, request }));
+  if (request.action === "save") {
+    const prior = await replay(
+      tx,
+      projectId,
+      actorId,
+      "refresh",
+      request.idempotencyKey,
+      fingerprint,
+    );
+    if (prior) return prior;
+  }
+  const { rows } = await tx.query<{
+    body: RefreshReview;
+    source_version: number;
+  }>(
+    "SELECT body,source_version FROM library_page_reviews WHERE project_id=$1 AND page_id=$2 AND review_id=$3 AND actor_id=$4 FOR UPDATE",
+    [projectId, pageId, request.reviewId, actorId],
+  );
+  const stored = rows[0] ?? missing();
+  const consume = () =>
+    tx.query(
+      "DELETE FROM library_page_reviews WHERE project_id=$1 AND page_id=$2 AND review_id=$3 AND actor_id=$4",
+      [projectId, pageId, request.reviewId, actorId],
+    );
+  if (request.action === "cancel") {
+    await consume();
+    return { cancelled: true as const };
+  }
+  const history = await loadPageHistory(tx, projectId, pageId);
+  const base = history.revisions.at(-1)!;
+  if (
+    stored.source_version !== request.expectedSourceVersion ||
+    (await lockSource(tx, projectId, base.sourceId)) !==
+      request.expectedSourceVersion
+  )
+    conflict("Source changed.");
+  if (
+    base.revision !== request.expected.revision ||
+    base.revisionHash !== request.expected.revisionHash ||
+    base.revision !== stored.body.baseHead.revision ||
+    base.revisionHash !== stored.body.baseHead.revisionHash
+  )
+    conflict("Page head changed.");
+  if (!same(request.capture, stored.body.capture)) conflict("Capture changed.");
+  await readPageRaster(
+    tx,
+    store,
+    projectId,
+    base.sourceId,
+    request.capture,
+    request.expectedSourceVersion,
+  );
+  const { review, evidence } = await loadReviewedEvidence(
+    tx,
+    projectId,
+    base,
+    request.capture,
+    provider,
+  );
+  if (
+    refreshConfirmationDigest(review, request.decisions) !==
+    refreshConfirmationDigest(stored.body, request.decisions)
+  )
+    conflict("Review evidence changed.");
+  const result = commitRefresh(history, stored.body, request, now, evidence);
+  if (!result.ok) return conflict("Page refresh refused: " + result.reason);
+  await appendPageRevision(tx, projectId, request.expected, result.revision);
+  await receipt(
+    tx,
+    projectId,
+    actorId,
+    "refresh",
+    request.idempotencyKey,
+    fingerprint,
+    result.revision,
+  );
+  await consume();
   return item(projectId, result.revision);
 }

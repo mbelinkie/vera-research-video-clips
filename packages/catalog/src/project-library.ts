@@ -1,5 +1,7 @@
 import {
   createLibraryPage,
+  preparePageRefresh,
+  refreshLibraryPage,
   editLibraryPage,
   getPage,
   getPageRevision,
@@ -11,7 +13,10 @@ import {
 import type {
   CreatePageRequest,
   EditPageRequest,
+  PreparePageRefresh,
+  RefreshPageRequest,
 } from "@research-video/contracts/page-library";
+import type { PageEvidenceProvider } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { AuthorizationError, requirePermission } from "@research-video/auth";
@@ -599,6 +604,45 @@ export class ProjectLibrary {
         actor.userId,
         input,
         this.now().toISOString(),
+      ),
+    );
+  }
+  async preparePageRefresh(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: PreparePageRefresh,
+    provider?: PageEvidenceProvider,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      preparePageRefresh(
+        tx,
+        this.store,
+        projectId,
+        pageId,
+        actor.userId,
+        input,
+        provider,
+      ),
+    );
+  }
+  async refreshPage(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: RefreshPageRequest,
+    provider?: PageEvidenceProvider,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      refreshLibraryPage(
+        tx,
+        this.store,
+        projectId,
+        pageId,
+        actor.userId,
+        input,
+        this.now().toISOString(),
+        provider,
       ),
     );
   }

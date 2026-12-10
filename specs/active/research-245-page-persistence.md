@@ -106,3 +106,47 @@ head number/hash CAS. Retry responses refer to the original committed
 revision, not the latest head. The legacy item listing/detail queries exclude
 Pages before pagination. Reviewed refresh, durable region evidence and the
 HTTP adapter remain phase 3 work.
+
+## Phase 3 HTTP and reviewed refresh
+
+The registered Page routes are the proposed routes above, plus
+`POST /sources/:sourceId/page-captures` with
+`{expectedSourceVersion, extent:"confirmed_page_picture", pngBase64}`
+(canonical base64, author explicitly asserts intended extent, server decodes
+PNG using the existing still decoder, bounded to its limits).
+This verifies actual image bytes and dimensions, not that a webpage was
+completely captured or that the author owns its copyright. No extension
+top/passage promotion, remote capture, or paid service. Capture upload is
+an independent retention action; a cancelled review does not delete bytes.
+`GET /pages/:pageId/revisions/:revision/raster?revisionHash=...` serves
+the exact retained PNG. `GET /sources/:sourceId/page` returns the Page or
+null; `GET /pages?sourceId=...&limit=...&offset=...` opts into Page discovery.
+All paths above are relative to /api/projects/:projectId and use the
+existing authentication, maintenance and project authorization boundaries.
+
+`POST /pages/:pageId/refresh/reviews` takes expectedSourceVersion, expected
+head and capture; returns reviewId, expectedSourceVersion and the review.
+The stored review is actor-bound and linked to its immutable base revision.
+Save uses the contract confirmation digest over the returned review and the
+decisions; the server reloads independent evidence in the write transaction,
+checks the review has not changed, checks source version and head and pinned
+bytes, calls the upstream commit, then atomically appends, projects, records
+the retry receipt and consumes the review. Cancel consumes only the review.
+Refused saves retain the review for correction; stale reviews cannot publish.
+No review/evidence object is accepted in a Save payload.
+
+PageEvidenceProvider is a server-only transaction-bound interface. Its
+implementation must load independent authoritative per-region bindings and
+records, including old/destination confirmation IDs, exact project/source/
+page/head/raster/region scope and verified original #41 provenance, never
+derive those associations from the client or from rectangle equality.
+The consumer independently validates binding IDs, old geometry, destination
+geometry and raster identity, old remap association and duplicate evidence;
+the pinned contract validates remap proposal/decision linkage. Accepted
+refresh markers are stored in immutable revision bodies; ordinary geometry
+changes clear them and revision Undo restores the historical marker through
+the upstream contract. No production #41 adapter exists in Research; HTTP accepts only a server-configured provider dependency and the current
+production wiring supplies none, so all unproven regions are missing and can
+only be explicitly removed/redrawn. Ordinary manual text selection does not
+establish OCR evidence. Provider fixture tests are synthetic and no real
+OCR verification or browser workspace is claimed.
