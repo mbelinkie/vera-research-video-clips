@@ -1,0 +1,35 @@
+import { expect, it } from "vitest";
+import {
+  activeNotice,
+  dismissalKey,
+  noticeCommand,
+} from "./planned-downtime.tsx";
+
+const now = Date.parse("2026-12-09T12:00:00Z");
+it("validates exact future time, explicit zone and message", () => {
+  expect(noticeCommand(" ", "", now)).toEqual({
+    error: "Write the message people will see.",
+  });
+  for (const value of [
+    "tomorrow",
+    "2026-12-10T16:00:00",
+    "2026-12-09T12:00:00Z",
+  ]) {
+    expect(noticeCommand("offline", value, now)).toHaveProperty("error");
+  }
+  expect(noticeCommand(" offline ", "2026-12-10T16:00:00-05:00", now)).toEqual({
+    command: { message: "offline", endsAt: "2026-12-10T16:00:00-05:00" },
+  });
+});
+it("scopes dismissal by account and revision and expires at the exact instant", () => {
+  const key = dismissalKey("alice", "revision1");
+  expect(key).not.toBe(dismissalKey("bob", "revision1"));
+  expect(key).not.toBe(dismissalKey("alice", "revision2"));
+  const notice = {
+    message: "offline",
+    endsAt: "2026-12-09T12:00:00Z",
+    revision: "revision1",
+  };
+  expect(activeNotice(notice, now - 1)).toBe(notice);
+  expect(activeNotice(notice, now)).toBeNull();
+});
