@@ -1,3 +1,4 @@
+import { createElement, Fragment, type ReactNode } from "react";
 import {
   audioRoles,
   type AudioRange,
@@ -71,4 +72,19 @@ export function audioSelectionCardValues(input: AudioSelectionCardInput) {
     transcriptLabel,
     note: "The audio role describes the sound. The speaker is attribution.",
   };
+}
+
+/**
+ * The design's card holds literal text, not template slots, so each value is
+ * passed as a fragment: the lift runtime then adds no sc-interp span.
+ */
+export function plainCardText<T extends Record<string, string>>(
+  values: T,
+): Record<keyof T, ReactNode> {
+  return Object.fromEntries(
+    Object.entries(values).map(([key, text]) => [
+      key,
+      createElement(Fragment, null, text),
+    ]),
+  ) as Record<keyof T, ReactNode>;
 }

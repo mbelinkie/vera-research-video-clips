@@ -137,7 +137,10 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
     addedAt: "2026-11-12T17:50:00.000Z",
     kind: "audio",
     bibliography: { title: confirmed("Interview, Dr. Lena Ortiz (raw).m4a") },
-    details: { durationMs: 2_530_000 },
+    // The design says 42:10, over Research's 30-minute kept-audio limit
+    // (MaxAudioDurationMs). RS-DF-18 keeps it at that limit so the audio can
+    // be published and opened; the difference is named for the Producer.
+    details: { durationMs: 1_800_000 },
   },
   {
     key: "heat-wave-interview",
