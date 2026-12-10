@@ -919,6 +919,104 @@ test("an admin's planned downtime control stays below the VERA header", async ({
   }
 });
 
+test("a link to someone else's project shows Not a member, and New project opens a new one (RS-DF-10)", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(owner, "alice");
+    const project = await json<{ id: string }>(
+      await api(owner, "/cloud-api/api/projects", "POST", {
+        name: "Private to Alice",
+      }),
+    );
+    const page = await signIn(outsider, "bob");
+    await page.goto(
+      `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
+    );
+    await expect(
+      page.getByRole("heading", {
+        name: "You don’t have access to this project",
+      }),
+    ).toBeVisible();
+    await expect(page.getByText(/You’re signed in as bob \(@/)).toBeVisible();
+    // The page names neither the project nor anything in it.
+    await expect(page.getByText("Private to Alice")).toHaveCount(0);
+    const header = page.locator("[data-product-nav]");
+    await expect(
+      header.getByRole("heading", { name: "Projects" }),
+    ).toBeVisible();
+    await expect(header.locator("[data-topline2]")).toHaveCount(0);
+
+    // New project: the design's dark dialog, focused on Name, Escape closes.
+    await page.locator("[data-newp-btn]").click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await expect(dialog.locator("[data-np-name]")).toBeFocused();
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "Enter a name for the project.",
+    );
+    await expect(dialog.locator("[data-np-name]")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-newp-btn]")).toBeFocused();
+
+    await page.locator("[data-newp-btn]").click();
+    await dialog.locator("[data-np-name]").fill("Bob's own project");
+    await dialog.locator("[data-np-desc]").fill("Started from a link.");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    // It opens in Research, and the link to Alice's project is gone.
+    await expect(header.locator("[data-toptitle]")).toHaveText(
+      "Bob's own project",
+    );
+    await expect(page).not.toHaveURL(/projectId=/);
+    const mine = await json<{ name: string; description: string }[]>(
+      await api(outsider, "/cloud-api/api/projects"),
+    );
+    expect(mine.map((p) => [p.name, p.description])).toContainEqual([
+      "Bob's own project",
+      "Started from a link.",
+    ]);
+  } finally {
+    await owner.close();
+    await outsider.close();
+  }
+});
+
+test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(owner, "alice");
+    const project = await json<{ id: string }>(
+      await api(owner, "/cloud-api/api/projects", "POST", {
+        name: "Also private to Alice",
+      }),
+    );
+    const page = await signIn(outsider, "carol");
+    await page.goto(
+      `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
+    );
+    await page.getByRole("button", { name: "Go to your projects" }).click();
+    await expect(
+      page.getByRole("heading", {
+        name: "You don’t have access to this project",
+      }),
+    ).toHaveCount(0);
+    await expect(page).not.toHaveURL(/projectId=/);
+    await expect(page.getByText("Also private to Alice")).toHaveCount(0);
+  } finally {
+    await owner.close();
+    await outsider.close();
+  }
+});
+
 test("Capture Frame logs a scoped native-English clip and refreshes the rail", async ({
   browser,
 }) => {

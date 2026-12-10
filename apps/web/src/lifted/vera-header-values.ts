@@ -45,6 +45,13 @@ export type VeraHeaderInput = {
   onSyncRetry(): void;
   ui?: VeraHeaderUi;
   onUi?(next: Partial<VeraHeaderUi>): void;
+  /**
+   * The header outside a project (design line 711, `hdrHome`): "Projects" and
+   * New project in place of the project's title, switch, status and settings,
+   * and no row 2. The design shows it on Home and to someone who is not a
+   * member of the project they opened.
+   */
+  home?: { onNew(): void } | undefined;
 };
 
 export type VeraHeaderValues = Omit<
@@ -88,12 +95,12 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
     : [input.account.name];
   type AnchorClick = NonNullable<ComponentProps<"a">["onClick"]>;
   return {
-    hdrHome: false,
-    hdrProj: true,
-    isRes: true,
+    hdrHome: Boolean(input.home),
+    hdrProj: !input.home,
+    isRes: !input.home,
     isAuth: false,
     goHome: prevent as AnchorClick,
-    openNew: undefined,
+    openNew: input.home ? () => input.home?.onNew() : undefined,
     navStyle:
       "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;row-gap:6px;column-gap:8px;padding:" +
       (wide ? "8px 14px" : "7px 10px") +

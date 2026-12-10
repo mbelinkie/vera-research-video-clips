@@ -2825,7 +2825,10 @@
           ]
         }
       },
-      "app": null,
+      "app": {
+        "state": "not-member",
+        "selector": ".research-frame-page > main > div"
+      },
       "routes": []
     },
     {
@@ -2967,7 +2970,11 @@
           ]
         }
       },
-      "app": null,
+      "app": {
+        "state": "new-project",
+        "selector": "[data-pop=\"newp\"]",
+        "setup": [{ "action": "click", "target": { "selector": "#np-h" } }]
+      },
       "routes": []
     }
   ]

@@ -450,6 +450,8 @@ export const APP_STATES = new Set([
   "add",
   "library-still",
   "source-audio",
+  "not-member",
+  "new-project",
 ]);
 
 function validateTarget(label, target) {

@@ -31,6 +31,11 @@ export type ResearchFrameHeaderProps = Readonly<{
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
+  /**
+   * The header outside a project ("Projects" and New project, no row 2), as
+   * the design shows it to someone who is not a member of the project.
+   */
+  home?: { onNew(): void } | undefined;
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
