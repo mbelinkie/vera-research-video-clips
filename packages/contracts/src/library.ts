@@ -52,6 +52,27 @@ export const SourceKindSchema = z.enum([
 
 export const ItemKindSchema = z.enum(["clip", "quote", "still", "audio"]);
 
+/** Positive counts, in first-occurrence order of the source's newest-first items. */
+export const SourceLoggedCountsSchema = z
+  .array(
+    z.strictObject({
+      kind: ItemKindSchema,
+      count: z.number().int().positive(),
+    }),
+  )
+  .max(ItemKindSchema.options.length)
+  .refine(
+    (counts) => new Set(counts.map(({ kind }) => kind)).size === counts.length,
+    "Duplicate logged item kind.",
+  );
+export type SourceLoggedCounts = z.infer<typeof SourceLoggedCountsSchema>;
+
+export const SourceCountsSchema = z.strictObject({
+  visible: z.number().int().nonnegative(),
+  hidden: z.number().int().nonnegative(),
+});
+export type SourceCounts = z.infer<typeof SourceCountsSchema>;
+
 const CitationStateSchema = z.enum(["automatic", "confirmed"]);
 function citationField<T extends z.ZodType>(value: T) {
   return z.strictObject({ value, state: CitationStateSchema });
@@ -300,6 +321,8 @@ export const LibrarySourceSchema = z
     addedBy: IdSchema.nullable().optional(),
     /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
     hidden: z.boolean().optional(),
+    /** Returned only on opted-in list reads; [] means no logged items. */
+    loggedCounts: SourceLoggedCountsSchema.optional(),
   })
   .refine(
     ({ kind, sourceIdentity, providerMediaId }) =>
@@ -635,6 +658,7 @@ export const SourceListQuerySchema = z.strictObject({
   sort: z.literal("recent").optional(),
   /** Leave hidden sources out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
+  includeLoggedCounts: z.literal("true").optional(),
 });
 
 export const ItemListQuerySchema = z.strictObject({
