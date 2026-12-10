@@ -67,6 +67,9 @@ import {
   DesktopApiRequestSchema,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopStatusSchema,
+  ThisComputerStatusSchema,
+  ClearWorkingFilesRequestSchema,
+  ClearWorkingFilesResponseSchema,
   ComponentHealthSchema,
   ReadinessReportSchema,
   RecommendedSetupPlanSchema,
@@ -182,7 +185,8 @@ import {
   UpdateProjectMemberRequestSchema,
   UpdateHostedTranscriptionApprovalRequestSchema,
   UpdateReviewStatusRequestSchema,
-  UpdatePreferredLanguageRequestSchema,
+  UpdateSessionProfileRequestSchema,
+  SessionProfileSchema,
   WorkerTranslateTranscriptRequestSchema,
   WorkerObserveLanguageEvidenceRequestSchema,
   DesktopNotificationNavigationTargetSchema,
@@ -3358,9 +3362,65 @@ describe("shared contracts", () => {
     }
   });
 
+  it("accepts only nonempty editable profile fields and requires the derived response flag", () => {
+    expect(
+      UpdateSessionProfileRequestSchema.parse({ displayName: "  New Name  " }),
+    ).toEqual({ displayName: "New Name" });
+    expect(
+      UpdateSessionProfileRequestSchema.parse({ handle: " @New_Name " }),
+    ).toEqual({ handle: "new_name" });
+    expect(
+      UpdateSessionProfileRequestSchema.parse({
+        displayName: "New",
+        handle: "NEW",
+        preferredLanguage: "ES_mx",
+      }),
+    ).toEqual({
+      displayName: "New",
+      handle: "new",
+      preferredLanguage: "es-MX",
+    });
+    for (const invalid of [
+      {},
+      { displayName: undefined },
+      { displayName: " " },
+      { displayName: "x".repeat(161) },
+      { handle: "ab" },
+      { handle: "a".repeat(34) },
+      { handle: "bad-name" },
+      { handle: null },
+      { displayName: "New", userId: id },
+      { handle: "new", platformAdministrator: true },
+      {
+        preferredLanguage: "en",
+        platformCapabilities: ["manage_language_services"],
+      },
+    ]) {
+      expect(UpdateSessionProfileRequestSchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
+    const user = {
+      id,
+      externalSubject: "fixture:profile",
+      handle: "new",
+      displayName: "New",
+      preferredLanguage: "en",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    expect(SessionProfileSchema.safeParse(user).success).toBe(false);
+    expect(
+      SessionProfileSchema.parse({ ...user, platformAdministrator: false }),
+    ).toEqual({ ...user, platformAdministrator: false });
+    expect(
+      SessionProfileSchema.parse({ ...user, platformAdministrator: true }),
+    ).toEqual({ ...user, platformAdministrator: true });
+  });
+
   it("normalizes BCP-47 account preferences and compares primary languages", () => {
     expect(
-      UpdatePreferredLanguageRequestSchema.parse({
+      UpdateSessionProfileRequestSchema.parse({
         preferredLanguage: "ES_mx",
       }),
     ).toEqual({ preferredLanguage: "es-MX" });
@@ -3368,7 +3428,7 @@ describe("shared contracts", () => {
     expect(primaryLanguage("und")).toBe("und");
     expect(primaryLanguage("mul")).toBe("mul");
     expect(
-      UpdatePreferredLanguageRequestSchema.safeParse({
+      UpdateSessionProfileRequestSchema.safeParse({
         preferredLanguage: "not a language",
       }).success,
     ).toBe(false);
@@ -4636,3 +4696,81 @@ function successResultContractFixture() {
     ],
   };
 }
+
+describe("this-computer status and clear contracts", () => {
+  const status = {
+    schemaVersion: 1,
+    folders: [
+      {
+        target: "cache_root",
+        state: "low",
+        freeBytes: 0,
+        displayName: "Cache",
+      },
+      { target: "output_root", state: "not_set", freeBytes: null },
+    ],
+    workingFiles: {
+      bytes: 0,
+      bytesIsLowerBound: false,
+      willBeRemade: ["offline_transcript_copies"],
+    },
+    skippedSteps: ["output_root"],
+    hasSkippedSteps: true,
+  };
+  it("accepts zero capacity and explicit unknown capacity, plus strict confirmation", () => {
+    expect(ThisComputerStatusSchema.parse(status)).toEqual(status);
+    expect(ClearWorkingFilesRequestSchema.parse({ confirm: true })).toEqual({
+      confirm: true,
+    });
+    expect(
+      ClearWorkingFilesResponseSchema.safeParse({
+        clearedAt: "2026-08-23T12:00:00.000Z",
+        status,
+      }).success,
+    ).toBe(true);
+    for (const body of [
+      {},
+      { confirm: false },
+      { confirm: true, path: "/tmp/elsewhere" },
+    ])
+      expect(ClearWorkingFilesRequestSchema.safeParse(body).success).toBe(
+        false,
+      );
+  });
+  it("rejects invalid or path-bearing status, duplicate targets and inconsistent skipped steps", () => {
+    const [cache, output] = status.folders;
+    for (const candidate of [
+      { ...status, path: "/secret" },
+      { ...status, folders: [cache, cache] },
+      { ...status, folders: [cache] },
+      { ...status, folders: [{ ...cache, path: "/secret" }, output] },
+      {
+        ...status,
+        folders: [{ ...cache, displayName: "/secret/cache" }, output],
+      },
+      { ...status, folders: [{ ...cache, freeBytes: null }, output] },
+      { ...status, folders: [cache, { ...output, freeBytes: 0 }] },
+      { ...status, folders: [{ ...cache, freeBytes: -1 }, output] },
+      {
+        ...status,
+        workingFiles: {
+          ...status.workingFiles,
+          bytes: Number.MAX_SAFE_INTEGER + 1,
+        },
+      },
+      { ...status, workingFiles: { ...status.workingFiles, willBeRemade: [] } },
+      { ...status, workingFiles: { ...status.workingFiles, path: "/secret" } },
+      { ...status, skippedSteps: ["output_root", "output_root"] },
+      { ...status, skippedSteps: ["unrecognized"] },
+      { ...status, hasSkippedSteps: false },
+    ])
+      expect(ThisComputerStatusSchema.safeParse(candidate).success).toBe(false);
+    expect(
+      ClearWorkingFilesResponseSchema.safeParse({
+        clearedAt: "2026-08-23T12:00:00.000Z",
+        status,
+        path: "/secret",
+      }).success,
+    ).toBe(false);
+  });
+});

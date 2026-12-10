@@ -389,7 +389,7 @@ import {
   type UpdateProjectLocalProcessingRequest,
   type UpdateProjectLocalProcessingResponse,
   type UpdateClipCandidateRequest,
-  type UpdatePreferredLanguageRequest,
+  type UpdateSessionProfileRequest,
   type TranscriptSourcePlan,
   type LanguageDecisionSnapshot,
   type LanguageGate,
@@ -2611,21 +2611,41 @@ export class SharedProjectCatalog {
     }
   }
 
-  async updatePreferredLanguage(
+  async updateSessionProfile(
     actor: AuthenticatedActor,
-    input: UpdatePreferredLanguageRequest,
+    input: UpdateSessionProfileRequest,
   ): Promise<User> {
     await this.requireRegistered(actor);
     const now = this.now().toISOString();
-    const result = await this.database.query<DbRow>(
-      `UPDATE users
-       SET preferred_language = $1, updated_at = $2
-       WHERE id = $3 AND external_subject = $4
-       RETURNING id, external_subject, handle, display_name, preferred_language,
-                 created_at, updated_at`,
-      [input.preferredLanguage, now, actor.userId, actor.externalSubject],
-    );
-    return mapUser(result.rows[0]);
+    const handle =
+      input.handle === undefined ? null : normalizeUserHandle(input.handle);
+    try {
+      const result = await this.database.query<DbRow>(
+        `UPDATE users
+         SET display_name = COALESCE($1, display_name),
+             handle = COALESCE($2, handle),
+             normalized_handle = COALESCE($2, normalized_handle),
+             preferred_language = COALESCE($3, preferred_language),
+             updated_at = $4
+         WHERE id = $5 AND external_subject = $6
+         RETURNING id, external_subject, handle, display_name, preferred_language,
+                   created_at, updated_at`,
+        [
+          input.displayName?.trim() ?? null,
+          handle,
+          input.preferredLanguage ?? null,
+          now,
+          actor.userId,
+          actor.externalSubject,
+        ],
+      );
+      return mapUser(result.rows[0]);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new CatalogConflictError("That handle is already in use.");
+      }
+      throw error;
+    }
   }
 
   async listPersonalExportPresets(

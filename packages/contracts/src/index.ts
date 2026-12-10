@@ -110,6 +110,9 @@ export const ProjectVisibilitySchema = z.enum([
   "open_to_join",
 ]);
 
+export const UserHandleValidationMessage =
+  "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.";
+
 export function normalizeUserHandle(value: string): string {
   const normalized = value
     .trim()
@@ -117,9 +120,7 @@ export function normalizeUserHandle(value: string): string {
     .normalize("NFKC")
     .toLocaleLowerCase("en-US");
   if (!/^[a-z][a-z0-9_]{2,31}$/u.test(normalized)) {
-    throw new Error(
-      "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.",
-    );
+    throw new Error(UserHandleValidationMessage);
   }
   return normalized;
 }
@@ -419,6 +420,75 @@ export const ComponentKindSchema = z.enum([
   "whisper_cli",
   "whisper_model",
 ]);
+const ComputerByteCountSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER);
+export const ThisComputerFolderStatusSchema = z
+  .strictObject({
+    target: z.enum(["cache_root", "output_root"]),
+    displayName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(160)
+      .regex(/^[^/\\]+$/)
+      .optional(),
+    state: z.enum(["ready", "low", "unavailable", "not_set"]),
+    freeBytes: ComputerByteCountSchema.nullable(),
+  })
+  .refine(
+    (folder) =>
+      (folder.state === "ready" || folder.state === "low") ===
+      (folder.freeBytes !== null),
+  );
+export const ThisComputerStatusSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    folders: z.array(ThisComputerFolderStatusSchema).length(2),
+    workingFiles: z.strictObject({
+      bytes: ComputerByteCountSchema,
+      bytesIsLowerBound: z.boolean(),
+      willBeRemade: z.tuple([z.literal("offline_transcript_copies")]),
+    }),
+    skippedSteps: z.array(ComponentKindSchema).max(21),
+    hasSkippedSteps: z.boolean(),
+  })
+  .superRefine((status, ctx) => {
+    if (new Set(status.folders.map((folder) => folder.target)).size !== 2)
+      ctx.addIssue({
+        code: "custom",
+        path: ["folders"],
+        message: "Each folder target must appear once.",
+      });
+    if (
+      new Set(status.skippedSteps).size !== status.skippedSteps.length ||
+      status.hasSkippedSteps !== status.skippedSteps.length > 0
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["skippedSteps"],
+        message: "Inconsistent skipped steps.",
+      });
+  });
+export const ClearWorkingFilesRequestSchema = z.strictObject({
+  confirm: z.literal(true),
+});
+export const ClearWorkingFilesResponseSchema = z.strictObject({
+  clearedAt: UtcTimestampSchema,
+  status: ThisComputerStatusSchema,
+});
+export type ThisComputerFolderStatus = z.infer<
+  typeof ThisComputerFolderStatusSchema
+>;
+export type ThisComputerStatus = z.infer<typeof ThisComputerStatusSchema>;
+export type ClearWorkingFilesRequest = z.infer<
+  typeof ClearWorkingFilesRequestSchema
+>;
+export type ClearWorkingFilesResponse = z.infer<
+  typeof ClearWorkingFilesResponseSchema
+>;
 export const ComponentHealthStateSchema = z.enum([
   "ready",
   "blocked",
@@ -798,9 +868,23 @@ export const UserSchema = z.object({
   updatedAt: UtcTimestampSchema,
 });
 
-export const UpdatePreferredLanguageRequestSchema = z.object({
-  preferredLanguage: LanguageTagSchema,
+export const SessionProfileSchema = UserSchema.extend({
+  platformAdministrator: z.boolean(),
 });
+
+export const UpdateSessionProfileRequestSchema = z
+  .strictObject({
+    displayName: z.string().trim().min(1).max(160).optional(),
+    handle: UserHandleSchema.optional(),
+    preferredLanguage: LanguageTagSchema.optional(),
+  })
+  .refine(
+    (input) =>
+      input.displayName !== undefined ||
+      input.handle !== undefined ||
+      input.preferredLanguage !== undefined,
+    "At least one profile field is required.",
+  );
 
 export const RegisterUserRequestSchema = z.strictObject({
   displayName: z.string().trim().min(1).max(160),
@@ -9063,8 +9147,9 @@ export type PlatformCapabilityGuard = z.infer<
   typeof PlatformCapabilityGuardSchema
 >;
 export type User = z.infer<typeof UserSchema>;
-export type UpdatePreferredLanguageRequest = z.infer<
-  typeof UpdatePreferredLanguageRequestSchema
+export type SessionProfile = z.infer<typeof SessionProfileSchema>;
+export type UpdateSessionProfileRequest = z.infer<
+  typeof UpdateSessionProfileRequestSchema
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type ProjectMemberSummary = z.infer<typeof ProjectMemberSummarySchema>;
