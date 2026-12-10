@@ -2,7 +2,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent,
+  type ReactNode,
   type SyntheticEvent,
 } from "react";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -15,6 +17,7 @@ import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
 import { localFileAddValues } from "./lifted/local-file-add-values.ts";
 import { LiftedAddSourceLink } from "./lifted/add-source-link.generated.tsx";
+import { LiftedAddSourceWebFile } from "./lifted/add-source-web-file.generated.tsx";
 import { LiftedAddSourceWhy } from "./lifted/add-source-why.generated.tsx";
 import { LiftedAddSourceWhyHelp } from "./lifted/add-source-why-help.generated.tsx";
 import {
@@ -201,6 +204,30 @@ export function AddSourceActions({
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * VERA Web's File panel (RS-DF-21): the design's lifted panel, then the
+ * existing copy and preview actions, which the design does not show. Open in
+ * Desktop is not wired yet; the dialog says so only on hover or focus. The
+ * pilot keeps its own wording, since it registers no originals at all.
+ */
+export function AddFileWebPanel({
+  pilot,
+  actions,
+  onOpenDesktop,
+}: {
+  pilot: boolean;
+  actions: ReactNode;
+  onOpenDesktop: ComponentProps<"button">["onClick"];
+}) {
+  if (pilot) return <div data-f="add-file-web">{actions}</div>;
+  return (
+    <>
+      <LiftedAddSourceWebFile addOpenDesktop={onOpenDesktop} addDeskNote="" />
+      {actions}
+    </>
   );
 }
 
@@ -453,7 +480,9 @@ export function AddSourceDialog({
   }, [search]);
   // "Not available yet" shows only while Why this? is hovered or focused.
   const pointTo = (event: SyntheticEvent) => {
-    const why = (event.target as Element).closest?.('[data-f="addwhy"]');
+    const why = (event.target as Element).closest?.(
+      '[data-f="addwhy"], [data-f="add-open-desktop"]',
+    );
     const frame = root.current?.getBoundingClientRect();
     if (!why || !frame) return undefined;
     const at = why.getBoundingClientRect();
@@ -547,15 +576,11 @@ export function AddSourceDialog({
           <LiftedLocalFileAdd {...localFileAddValues(actions)} />
         }
         webFilePanel={
-          <div data-f="add-file-web">
-            {actions}
-            {!pilot && !canChooseFile && (
-              <p>
-                Open Research desktop to register an original by reference, or
-                keep a copy or preview.
-              </p>
-            )}
-          </div>
+          <AddFileWebPanel
+            pilot={pilot}
+            actions={actions}
+            onOpenDesktop={values.addOpenDesktop}
+          />
         }
         whyPanel={
           <>

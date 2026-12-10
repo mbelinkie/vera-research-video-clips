@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AddFileWebPanel,
   AddSourceActions,
   AddSourceDialog,
   dispatchAddAction,
@@ -182,6 +183,48 @@ describe("Add source controller", () => {
       expect(launch).not.toHaveBeenCalled();
       dispatchAddAction(true, true, "file", launch);
       expect(launch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "VERA Web shows the design's File panel and keeps copies and previews (pilot=%s)",
+    (pilot) => {
+      const launch = vi.fn();
+      const openDesktop = vi.fn();
+      const actions = createElement(AddSourceActions, {
+        kind: "file",
+        canWrite: true,
+        busy: false,
+        pilot,
+        canChooseFile: false,
+        launch,
+      });
+      const markup = renderToStaticMarkup(
+        createElement(AddFileWebPanel, {
+          pilot,
+          actions,
+          onOpenDesktop: openDesktop,
+        }),
+      );
+      expect(markup).toContain("File copy or preview");
+      expect(markup).not.toContain("Open Research desktop");
+      expect(launch).not.toHaveBeenCalled();
+      expect(openDesktop).not.toHaveBeenCalled();
+      if (pilot) {
+        expect(markup).not.toContain("Open in Desktop");
+        expect(markup).toContain(
+          "Registering originals by reference is unavailable in the pilot.",
+        );
+      } else {
+        expect(markup).toContain(
+          "Files from your computer are added in VERA Desktop, which keeps the original on that Mac. VERA Web can’t read local files.",
+        );
+        expect(markup).toContain(
+          '<button type="button" data-f="add-open-desktop"',
+        );
+        expect(markup).toContain('<span role="status"');
+        expect(markup).not.toContain("(simulated)");
+      }
     },
   );
 

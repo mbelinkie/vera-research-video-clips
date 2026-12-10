@@ -1618,6 +1618,26 @@ for (const viewport of [
       }),
     ).toBeVisible();
     await expect(dialog.getByText("fixture picker")).toHaveCount(0);
+    // VERA Web (RS-DF-21): the design's web File panel. Open in Desktop is
+    // not wired yet: it says so only on hover or focus, and a click changes
+    // nothing.
+    const webFile = dialog.locator('[data-f="add-file-web"]');
+    await expect(webFile).toContainText(
+      "Files from your computer are added in VERA Desktop, which keeps the original on that Mac. VERA Web can’t read local files.",
+    );
+    const openDesktop = webFile.getByRole("button", {
+      name: "Open in Desktop",
+      exact: true,
+    });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await openDesktop.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await page.mouse.move(2, 2);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await openDesktop.focus();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await openDesktop.click();
+    await expect(webFile.getByRole("status")).toHaveText("");
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(
       dialog.getByRole("button", { name: "Save", exact: true }),
