@@ -1385,7 +1385,7 @@ test.describe("Research #274 native PostgreSQL", () => {
       await Promise.all(
         [a, b].map(async (actor) => {
           await actor.page
-            .getByRole("button", { name: "Sources", exact: true })
+            .locator('[data-restab="sources"], button:text-is("Sources")')
             .click();
           await actor.page
             .getByRole("button", { name: "+ Add source" })
