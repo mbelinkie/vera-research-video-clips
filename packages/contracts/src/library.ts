@@ -296,6 +296,8 @@ export const LibrarySourceSchema = z
      * Optional so payloads from older servers still parse.
      */
     addedAt: TimestampSchema.nullable().optional(),
+    /** Authenticated original creator; null for historical sources. Optional for older servers. */
+    addedBy: IdSchema.nullable().optional(),
     /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
     hidden: z.boolean().optional(),
   })

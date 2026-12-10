@@ -322,8 +322,8 @@ async function insertLibrarySource(
     `INSERT INTO library_sources(
       project_id,id,kind,source_identity,bibliography,details,
       create_actor_id,create_idempotency_key,create_fingerprint,
-      created_at,recent_sort_at
-    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) ON CONFLICT DO NOTHING RETURNING id`,
+      created_at,recent_sort_at,added_by
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
     [
       projectId,
       id,
@@ -335,6 +335,7 @@ async function insertLibrarySource(
       retry?.key ?? null,
       retry?.fingerprint ?? null,
       now,
+      actorId,
     ],
   );
   return rows.length > 0;
