@@ -354,6 +354,7 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
             fallback: "local",
           },
           inputMode: "text_segments" as const,
+          estimatedQuantity: 150_000,
         };
         await control.checkProviderOperation(operation);
         let markWritten!: () => void;
@@ -425,6 +426,126 @@ describe.skipIf(!process.env.CLOUD_DATABASE_TEST_URL)(
             )
           ).rows,
         ).toEqual([]);
+
+        const { readSpending, updateMonthlyLimit } =
+          await import("./paid-service-limit.ts");
+        await a.updateProjectPaidService(owner, project.id, "translation", {
+          policy: "producers",
+          expectedVersion: 2,
+        });
+        const now = new Date();
+        await updateMonthlyLimit(
+          first,
+          project.id,
+          owner.userId,
+          { limitMicros: 200_000, expectedVersion: 0 },
+          now.toISOString(),
+        );
+        let markReserved!: () => void;
+        let releaseReservation!: () => void;
+        const reserved = new Promise<void>((resolve) => {
+          markReserved = resolve;
+        });
+        const reservationReleased = new Promise<void>((resolve) => {
+          releaseReservation = resolve;
+        });
+        const pausedStart: CloudDatabase = {
+          query: first.query.bind(first),
+          execute: first.execute.bind(first),
+          close: first.close.bind(first),
+          transaction: (action, options) =>
+            first.transaction(async () => {
+              const result = await action();
+              markReserved();
+              await reservationReleased;
+              return result;
+            }, options),
+        };
+        const winner = new LanguageServiceControlPlane(pausedStart);
+        const losingId = randomUUID();
+        const winningStart = winner.beginProviderOperation(operation).then(
+          () => ({ state: "started" }),
+          (error: unknown) => error,
+        );
+        let losingStart: Promise<unknown> | undefined;
+        try {
+          await Promise.race([
+            reserved,
+            winningStart.then((result) => {
+              throw new Error(
+                "Reservation exited before barrier: " + String(result),
+              );
+            }),
+          ]);
+          losingStart = control
+            .beginProviderOperation({ ...operation, operationId: losingId })
+            .then(
+              () => ({ state: "started" }),
+              (error: unknown) => error,
+            );
+          let waiting = false;
+          for (let i = 0; i < 100; i++) {
+            const result = await adminPool.query(
+              "SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'",
+              [schema],
+            );
+            if (result.rowCount) {
+              waiting = true;
+              break;
+            }
+            await sleep(25);
+          }
+          expect(waiting).toBe(true);
+        } finally {
+          releaseReservation();
+          await winningStart;
+          if (losingStart) await losingStart;
+        }
+        expect(await winningStart).toEqual({ state: "started" });
+        expect(await losingStart).toMatchObject({
+          code: "monthly_limit_reached",
+        });
+        expect(
+          (
+            await first.query(
+              "SELECT id FROM cloud_provider_operations WHERE project_id=$1",
+              [project.id],
+            )
+          ).rows,
+        ).toEqual([{ id: operationId }]);
+        expect(
+          (
+            await first.query(
+              "SELECT operation_id FROM cloud_provider_operation_attempts",
+            )
+          ).rows,
+        ).toEqual([{ operation_id: operationId }]);
+        expect(await readSpending(first, project.id, now)).toMatchObject({
+          heldMicros: 150_000,
+          spentMicros: 0,
+        });
+        await control.finishProviderOperation({
+          operationId,
+          attempt: 1,
+          state: "succeeded",
+          cleanup: "completed",
+          quantity: 100_000,
+        });
+        expect(await readSpending(first, project.id, now)).toMatchObject({
+          heldMicros: 0,
+          spentMicros: 100_000,
+        });
+        await control.finishProviderOperation({
+          operationId,
+          attempt: 1,
+          state: "succeeded",
+          cleanup: "completed",
+          quantity: 100_000,
+        });
+        expect(await readSpending(first, project.id, now)).toMatchObject({
+          heldMicros: 0,
+          spentMicros: 100_000,
+        });
       } finally {
         await Promise.all([first.close(), second.close()]);
         await adminPool.query(`DROP SCHEMA ${schema} CASCADE`);
