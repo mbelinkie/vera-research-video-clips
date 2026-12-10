@@ -26,6 +26,10 @@ import {
   createOperatorApi,
   OperatorCounters,
 } from "../../apps/cloud-api/src/pilot-operations.ts";
+import {
+  changeAccess,
+  writeAccessIntent,
+} from "../../scripts/pilot-host/access-intent.ts";
 import { createKeyFile } from "../../scripts/pilot-host/backup-crypto.ts";
 import { writeAtomicFile, writeState } from "../../scripts/pilot-host/files.ts";
 import {
@@ -199,11 +203,16 @@ it.skipIf(!adminUrl || !pgBin)(
     const plist = (job: PilotJob) => join(plistDir, `${labelFor(job)}.plist`);
     const commit = "a".repeat(40);
     const jobs = new Set<PilotJob>();
+    const disabled = new Set<PilotJob>();
     let operator: ReturnType<typeof createOperatorApi> | undefined;
     let failHealth = true;
     let migratedCandidate: Awaited<ReturnType<typeof snapshot>> | undefined;
     const launchd = {
       loaded: async (job: PilotJob) => jobs.has(job),
+      setEnabled: async (job: "api" | "tunnel", enabled: boolean) => {
+        if (enabled) disabled.delete(job);
+        else disabled.add(job);
+      },
       unload: async (job: PilotJob) => {
         if (job === "api") {
           await operator?.close();
@@ -212,6 +221,7 @@ it.skipIf(!adminUrl || !pgBin)(
         jobs.delete(job);
       },
       load: async (job: PilotJob) => {
+        if (disabled.has(job)) throw new Error("Disabled fixture job");
         if (job === "api") {
           const candidate = !(await readFile(plist(job), "utf8")).includes(
             previousRoot,
@@ -316,6 +326,7 @@ it.skipIf(!adminUrl || !pgBin)(
         );
         await launchd.load(job);
       }
+      await writeAccessIntent(home, { version: 1, api: true, tunnel: true });
       await expect(updatePilot(options, plists, stage)).rejects.toThrow(
         /rolled back:.*loopback health check/u,
       );
@@ -337,7 +348,7 @@ it.skipIf(!adminUrl || !pgBin)(
       }
 
       failHealth = false;
-      await launchd.unload("tunnel");
+      await changeAccess(home, launchd, "disconnect");
       await updatePilot(options, plists, stage);
       const after = await readCatalog();
       expect(after.migrations).toEqual(migratedCandidate!.migrations);

@@ -64,7 +64,7 @@ import {
   liftedSourcesListValues,
   matchesKind,
 } from "./lifted/sources-list-values.ts";
-import { sourceRowData } from "./source-row-data.ts";
+import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
   listAllItems,
@@ -350,11 +350,7 @@ export function ResearchCatalog({
     [projectId, request],
   );
   const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
-  const memberList = useResearchRead(
-    loadMembers,
-    active && !sources,
-    refresh,
-  ).data;
+  const memberList = useResearchRead(loadMembers, active, refresh).data;
   const members = memberList ?? [];
   // What each source has logged ("1 quote"), and how many sources are hidden.
   const loadLogged = useCallback(
@@ -703,6 +699,7 @@ export function ResearchCatalog({
                     source,
                     sourceTitle(source),
                     loggedBySource.get(source.id) ?? [],
+                    sourceCreatorName(source, userId, memberList),
                   );
                   const options = {
                     wide,
