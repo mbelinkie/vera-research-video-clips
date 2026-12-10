@@ -667,15 +667,36 @@ test("a capture that changes the sample records is followed by a fresh app host"
   const { changesAppRecords } = await import("./visual-fidelity-capture.mjs");
   const origin = "https://127.0.0.1:4443";
   const projects = `${origin}/cloud-api/v1/projects/p1`;
-  assert.equal(changesAppRecords("PATCH", `${projects}/sources/s1`, origin), true);
-  assert.equal(changesAppRecords("POST", `${projects}/sources/s1/comments`, origin), true);
-  assert.equal(changesAppRecords("DELETE", `${projects}/items/i1`, origin), true);
+  assert.equal(
+    changesAppRecords("PATCH", `${projects}/sources/s1`, origin),
+    true,
+  );
+  assert.equal(
+    changesAppRecords("POST", `${projects}/sources/s1/comments`, origin),
+    true,
+  );
+  assert.equal(
+    changesAppRecords("DELETE", `${projects}/items/i1`, origin),
+    true,
+  );
   assert.equal(changesAppRecords("PUT", `${projects}/settings`, origin), true);
   // Reads, sign-in and other hosts leave the records alone.
   assert.equal(changesAppRecords("GET", `${projects}/sources`, origin), false);
   assert.equal(changesAppRecords("HEAD", `${projects}/sources`, origin), false);
-  assert.equal(changesAppRecords("OPTIONS", `${projects}/sources`, origin), false);
-  assert.equal(changesAppRecords("POST", `${origin}/cloud-api/auth/refresh`, origin), false);
-  assert.equal(changesAppRecords("POST", `${origin}/index.html`, origin), false);
-  assert.equal(changesAppRecords("POST", "https://elsewhere.test/cloud-api/v1/x", origin), false);
+  assert.equal(
+    changesAppRecords("OPTIONS", `${projects}/sources`, origin),
+    false,
+  );
+  assert.equal(
+    changesAppRecords("POST", `${origin}/cloud-api/auth/refresh`, origin),
+    false,
+  );
+  assert.equal(
+    changesAppRecords("POST", `${origin}/index.html`, origin),
+    false,
+  );
+  assert.equal(
+    changesAppRecords("POST", "https://elsewhere.test/cloud-api/v1/x", origin),
+    false,
+  );
 });
