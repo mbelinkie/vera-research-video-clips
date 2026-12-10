@@ -3,7 +3,10 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { loadConfig } from "@research-video/config";
-import { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
+import {
+  durationSeconds,
+  LanguageServiceControlPlane,
+} from "@research-video/catalog/language-services";
 import { createPostgresCloudDatabase } from "@research-video/db-cloud";
 import {
   openLocalDatabase,
@@ -203,9 +206,11 @@ if (!config.workerAuthorization) {
         const state = await cloudOperationDatabase.query<{
           region?: string;
           protected_credential_reference?: string;
+          duration_ms?: string | number | null;
         }>(
           `SELECT configuration.region,
-                  configuration.protected_credential_reference
+                  configuration.protected_credential_reference,
+                  item.duration_ms
            FROM language_service_providers provider
            LEFT JOIN language_service_provider_server_configurations configuration
              ON configuration.provider_id = provider.id
@@ -216,13 +221,23 @@ if (!config.workerAuthorization) {
            JOIN transcription_batches batch
              ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
             AND batch.transcription_grant_id = launch_grant.id AND batch.created_by = launch_grant.account_id
+           LEFT JOIN transcription_batch_items item
+             ON item.job_id = job.id AND item.batch_id = batch.id
            WHERE provider.id = $1 AND provider.service = 'transcription'
              AND launch_grant.id = $2
              `,
           [providerId, context.grantId, context.operationId, context.projectId],
         );
         if (!state.rows[0]) throw new PaidServiceDeniedError();
-        await languageServiceOperations.checkProviderOperation(operation);
+        const startOperation = {
+          ...operation,
+          // Prefer the duration measured from the downloaded audio; the
+          // batch item's duration is only known for some sources.
+          estimatedQuantity:
+            context.audioSeconds ??
+            durationSeconds(Number(state.rows[0].duration_ms)),
+        };
+        await languageServiceOperations.checkProviderOperation(startOperation);
         let adapter;
         try {
           adapter = transcriptionProviders.resolveTranscription(providerId, {
@@ -238,7 +253,9 @@ if (!config.workerAuthorization) {
           return undefined;
         }
         if (adapter && context.start)
-          await languageServiceOperations.beginProviderOperation(operation);
+          await languageServiceOperations.beginProviderOperation(
+            startOperation,
+          );
         return adapter;
       },
       finishCloudSpeechToText: async (outcome) =>
