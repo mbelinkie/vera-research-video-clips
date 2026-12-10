@@ -16,3 +16,9 @@
 .type-quote-panel {
   display: contents;
 }
+/* The panel is the design's: the old frame's control styles
+   (.research-project button, label, input, select, textarea) must not
+   reach it. Its inline styles and generated focus rules still apply. */
+.type-quote-panel [data-f="tq"] :is(button, label, input, select, textarea) {
+  all: revert;
+}

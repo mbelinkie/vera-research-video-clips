@@ -2762,6 +2762,121 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.source.offline.typequote",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"tq\"]",
+          "1024x768": "#F1024 [data-f=\"tq\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo-more\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo-more\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "[data-f=\"tq\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": {
+              "selector": "[data-f=\"addt-title\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": {
+              "selector": "[data-f=\"addt-text\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addgo-more\"]"
+            }
+          }
+        ]
+      }
     }
   ]
 }
