@@ -746,6 +746,59 @@
       }
     },
     {
+      "id": "type-quote-panel",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ tqOpen }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedTypeQuotePanel",
+      "code": [
+        { "name": "GOLD", "start": "const GOLD = " },
+        { "name": "OFF", "start": "const OFF = " },
+        { "name": "LOC_PH", "start": "const LOC_PH = " },
+        {
+          "name": "tqTextBorder",
+          "start": "tqTextBorder: T && T.bad ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqTextHelp",
+          "start": "tqTextHelp: T && T.bad ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqTextHelpStyle",
+          "start": "tqTextHelpStyle: \"font:400 11.5px/1.4",
+          "expression": "T"
+        },
+        {
+          "name": "tqPicLabel",
+          "start": "tqPicLabel: T && T.pic ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqPicNote",
+          "start": "tqPicNote: T && T.pic ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqSaveStyle",
+          "start": "tqSaveStyle: ok ?",
+          "expression": "ok",
+          "from": "ok"
+        },
+        {
+          "name": "tqMoreStyle",
+          "start": "tqMoreStyle: ok ?",
+          "expression": "ok",
+          "from": "ok"
+        }
+      ]
+    },
+    {
       "id": "vera-no-access",
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
