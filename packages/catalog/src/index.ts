@@ -294,9 +294,11 @@ import {
   type LoggedExportProgressStage,
   type LoggedExportSuccess,
   type LoggedExportSuccessResult,
+  type ClipLanguageEvidenceV2,
   type NormalizedTranscript,
   type PublishedClipEvidenceTracks,
   type ReconcileLoggedExportFailureRequest,
+  type TranscriptSelection,
   type ReconcileLoggedExportSuccessRequest,
   type ReconcileLoggedExportCanceledRequest,
   type RetryLoggedExportRequest,
@@ -441,6 +443,7 @@ import {
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
   normalizeManualTimedBilingualImport,
+  normalizeSelectionText,
 } from "@research-video/transcript";
 
 import {
@@ -796,6 +799,23 @@ const LoggedExportProgressStageRank: Record<LoggedExportProgressStage, number> =
     cleaning_source: 9,
     local_complete: 10,
   };
+
+/**
+ * The track a user reads: native when it is their language, English when they
+ * prefer English, otherwise the published translation. Shared by hosted
+ * logging and range revisions so both honor the same preference rule.
+ */
+function selectDisplayTrack(
+  tracks: PublishedClipEvidenceTracks,
+): NormalizedTranscript | undefined {
+  const original = tracks.original;
+  if (!original) return undefined;
+  return languagesEquivalent(tracks.preferredLanguage, original.track.language)
+    ? original
+    : languagesEquivalent(tracks.preferredLanguage, "en")
+      ? tracks.english
+      : tracks.preferred;
+}
 
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
 const loggedExportRequestSelect = `SELECT er.*, j.state,
@@ -4569,14 +4589,20 @@ export class SharedProjectCatalog {
           "This clip has an export in progress or awaiting retry. Wait for it to finish or cancel it before saving a new range.",
         );
       }
-      const selection = parsed.selection;
-      if (
-        selection.selectionType !== "player_time_range" ||
-        selection.transcriptAttachment ||
-        parsed.languageEvidence
-      ) {
+      const selection =
+        parsed.selection.selectionType === "player_time_range"
+          ? parsed.selection
+          : {
+              ...parsed.selection,
+              selectionType: "transcript_range" as const,
+            };
+      const requestedTranscript =
+        selection.selectionType === "player_time_range"
+          ? selection.transcriptAttachment
+          : selection;
+      if (Boolean(requestedTranscript) !== Boolean(parsed.languageEvidence)) {
         throw new CatalogValidationError(
-          "Transcript-backed range revisions are not available yet; save a player range without transcript evidence.",
+          "Transcript selection and language evidence must be present together.",
         );
       }
       const duration = await this.database.query<DbRow>(
@@ -4593,7 +4619,14 @@ export class SharedProjectCatalog {
           "The saved range must end inside the source video.",
         );
       }
-      if (selection.speechStatus === "no_speech") {
+      const speechStatus =
+        selection.selectionType === "player_time_range"
+          ? selection.speechStatus
+          : "speech";
+      if (
+        selection.selectionType === "player_time_range" &&
+        speechStatus === "no_speech"
+      ) {
         const attester = selection.noSpeechAttestation?.actor;
         if (
           attester?.id !== user.id ||
@@ -4605,7 +4638,7 @@ export class SharedProjectCatalog {
           );
         }
       }
-      if (selection.speechStatus !== "speech" && !String(row.notes).trim()) {
+      if (speechStatus !== "speech" && !String(row.notes).trim()) {
         const comments = await this.database.query(
           "SELECT 1 FROM clip_comments WHERE project_id = $1 AND clip_id = $2 AND deleted_at IS NULL LIMIT 1",
           [projectId, clipId],
@@ -4616,6 +4649,20 @@ export class SharedProjectCatalog {
           );
         }
       }
+      // Evidence is derived from the active published bundle; the request's
+      // copy is only compared against it, never stored.
+      const verified = requestedTranscript
+        ? await this.verifyRevisionTranscript(
+            actor,
+            projectId,
+            row,
+            requestedTranscript,
+            parsed.languageEvidence!,
+            durationMs === null || durationMs === undefined
+              ? undefined
+              : Number(durationMs),
+          )
+        : undefined;
       const [tags, evidence] = await Promise.all([
         this.loadClipTags(clipId),
         this.loadClipLanguageEvidence(clipId),
@@ -4649,18 +4696,29 @@ export class SharedProjectCatalog {
         "DELETE FROM clip_language_evidence WHERE clip_id = $1",
         [clipId],
       );
-      const attestation = selection.noSpeechAttestation;
+      const evidenceV2 = verified?.evidence;
+      const legacy =
+        selection.selectionType === "transcript_range" ? selection : undefined;
+      const stored = verified
+        ? selection.selectionType === "transcript_range"
+          ? verified.selection
+          : { ...selection, transcriptAttachment: verified.selection }
+        : selection;
+      const attestation =
+        selection.selectionType === "player_time_range"
+          ? selection.noSpeechAttestation
+          : undefined;
       const updated = await this.database.query<DbRow>(
         `UPDATE clip_candidates
-         SET transcript_track_id = NULL, transcript_version = NULL,
-             first_segment_id = NULL, last_segment_id = NULL,
-             first_token_id = NULL, last_token_id = NULL,
-             transcript_start_ms = NULL, transcript_end_ms = NULL,
-             timing_precision = NULL, end_timing = NULL,
-             english_text = NULL, original_text = NULL, selection_text = NULL,
-             language_evidence_schema_version = 3,
+         SET transcript_track_id = $14, transcript_version = $15,
+             first_segment_id = $16, last_segment_id = $17,
+             first_token_id = $18, last_token_id = $19,
+             transcript_start_ms = $20, transcript_end_ms = $21,
+             timing_precision = $22, end_timing = $23,
+             english_text = $24, original_text = $25, selection_text = $26,
+             language_evidence_schema_version = $27,
              export_start_ms = $3, export_end_ms = $4,
-             selection_kind = 'player_time_range', speech_status = $5,
+             selection_kind = $28, speech_status = $5,
              selection_snapshot = $6,
              no_speech_attested_by = $7, no_speech_attested_handle = $8,
              no_speech_attested_display_name = $9, no_speech_attested_at = $10,
@@ -4676,8 +4734,10 @@ export class SharedProjectCatalog {
           clipId,
           selection.exportStartMs,
           selection.exportEndMs,
-          selection.speechStatus,
-          JSON.stringify(selection),
+          selection.selectionType === "player_time_range"
+            ? selection.speechStatus
+            : null,
+          JSON.stringify(stored),
           attestation?.actor.id ?? null,
           attestation?.actor.handle ?? null,
           attestation?.actor.displayName ?? null,
@@ -4685,8 +4745,49 @@ export class SharedProjectCatalog {
           attestation?.schemaVersion ?? null,
           actor.userId,
           now,
+          legacy ? verified!.selection.trackId : null,
+          legacy ? verified!.selection.transcriptVersion : null,
+          legacy ? verified!.selection.firstSegmentId : null,
+          legacy ? verified!.selection.lastSegmentId : null,
+          legacy ? (verified!.selection.firstTokenId ?? null) : null,
+          legacy ? (verified!.selection.lastTokenId ?? null) : null,
+          legacy ? verified!.selection.transcriptStartMs : null,
+          legacy ? verified!.selection.transcriptEndMs : null,
+          legacy ? verified!.selection.timingPrecision : null,
+          legacy ? (verified!.selection.endTiming ?? null) : null,
+          evidenceV2?.english.text ?? null,
+          evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
+            ? null
+            : (evidenceV2?.native.text ?? null),
+          verified?.selection.text ?? null,
+          evidenceV2 ? 2 : 3,
+          selection.selectionType,
         ],
       );
+      for (const snapshot of evidenceV2
+        ? [
+            evidenceV2.native,
+            evidenceV2.english,
+            ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
+          ]
+        : []) {
+        await this.database.query(
+          `INSERT INTO clip_language_evidence
+             (clip_id, role, language, text, track_id, track_version,
+              source_track_id, timing_precision)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            clipId,
+            snapshot.role,
+            snapshot.language,
+            snapshot.text,
+            snapshot.trackId,
+            snapshot.trackVersion,
+            snapshot.sourceTrackId ?? null,
+            snapshot.timingPrecision,
+          ],
+        );
+      }
       await this.database.query(
         `INSERT INTO sync_events
            (project_id, event_type, entity_id, server_version, payload, created_at)
@@ -4704,6 +4805,101 @@ export class SharedProjectCatalog {
       );
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /**
+   * Validates a revision's transcript selection and role evidence against the
+   * project's active published transcript (design E1-E4). Everything stored is
+   * derived server-side; any mismatch fails closed with a validation error.
+   */
+  private async verifyRevisionTranscript(
+    actor: AuthenticatedActor,
+    projectId: string,
+    row: DbRow,
+    requested: TranscriptSelection,
+    languageEvidence: ClipLanguageEvidenceV2,
+    sourceDurationMs: number | undefined,
+  ): Promise<{
+    selection: TranscriptSelection;
+    evidence: ClipLanguageEvidenceV2;
+  }> {
+    const invalid = (reason: string) =>
+      new CatalogValidationError(
+        `Range evidence does not match the published transcript: ${reason}`,
+      );
+    if (row.source_provider !== "youtube") throw invalid("unsupported source.");
+    // Hold the active-publication pointer so a publish cannot interleave.
+    await this.database.query(
+      `SELECT 1 FROM project_videos
+       WHERE project_id = $1 AND video_id = $2 FOR SHARE`,
+      [projectId, row.video_id],
+    );
+    let tracks: PublishedClipEvidenceTracks;
+    try {
+      tracks = await this.readPublishedClipEvidenceTracks(
+        actor,
+        projectId,
+        String(row.youtube_video_id),
+      );
+    } catch (error) {
+      if (
+        error instanceof CatalogNotFoundError ||
+        error instanceof TranscriptIntegrityError
+      ) {
+        throw invalid("no verified published transcript.");
+      }
+      throw error;
+    }
+    const display = selectDisplayTrack(tracks);
+    if (!tracks.original || !display) throw invalid("tracks unavailable.");
+    try {
+      const derived = deriveTranscriptSelection({
+        transcript: display,
+        anchor: {
+          segmentId: requested.firstSegmentId,
+          ...(requested.firstTokenId
+            ? { tokenId: requested.firstTokenId }
+            : {}),
+        },
+        focus: {
+          segmentId: requested.lastSegmentId,
+          ...(requested.lastTokenId ? { tokenId: requested.lastTokenId } : {}),
+        },
+        paddingBeforeMs: requested.transcriptStartMs - requested.exportStartMs,
+        paddingAfterMs: requested.exportEndMs - requested.transcriptEndMs,
+        ...(sourceDurationMs ? { sourceDurationMs } : {}),
+      });
+      // Text is compared after whitespace normalization; every other field
+      // must equal the server-derived interval exactly.
+      const selection = {
+        ...derived,
+        text:
+          normalizeSelectionText(requested.text) ===
+          normalizeSelectionText(derived.text)
+            ? requested.text
+            : derived.text,
+      };
+      if (
+        canonicalJson(selection) !==
+        canonicalJson({ ...requested, selectionType: "transcript_range" })
+      ) {
+        throw invalid("selection is not the exact transcript interval.");
+      }
+      const evidence = buildClipLanguageEvidence({
+        original: tracks.original,
+        english: tracks.english,
+        ...(tracks.preferred ? { preferred: tracks.preferred } : {}),
+        startMs: derived.transcriptStartMs,
+        endMs: derived.transcriptEndMs,
+      });
+      if (canonicalJson(evidence) !== canonicalJson(languageEvidence)) {
+        throw invalid("language evidence differs from the published tracks.");
+      }
+      return { selection, evidence };
+    } catch (error) {
+      if (error instanceof CatalogValidationError) throw error;
+      throw invalid("selection could not be derived.");
+    }
   }
 
   /** Every saved range of a clip, oldest first, from one consistent snapshot. */
@@ -15178,14 +15374,7 @@ export class SharedProjectCatalog {
         ))
     )
       throw stale();
-    const display = languagesEquivalent(
-      tracks.preferredLanguage,
-      tracks.original.track.language,
-    )
-      ? tracks.original
-      : languagesEquivalent(tracks.preferredLanguage, "en")
-        ? tracks.english
-        : tracks.preferred;
+    const display = selectDisplayTrack(tracks);
     if (!display) throw stale();
 
     try {
