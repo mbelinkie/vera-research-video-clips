@@ -102,6 +102,19 @@ that differs comes from outside it, measured on 2026-12-09:
 Each is listed for the Producer in the RS-DF-12 PR; none is in
 `exceptions.json`.
 
+Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
+state book gives it. `research.local-files.web` is VERA Web's File panel
+(r14 review, Web, `add-file`; in the app, Add a source on File in any window
+without the desktop bridge). It is the lifted `add-source-web-file` panel and
+stays `pending` for one reason, measured on 2026-12-10: the review page's
+sub-pixel offset above. The design's panel sits at y = 1308.640625 and the
+app's at 344.375 (1280×800), so the second text line and the Open in Desktop
+button land on different pixel rows (3,787 px at both sizes). Moved by that
+0.265625 px in a scratch run, the app matched with 0 px at both sizes.
+`research.local-files.add` is the desktop panel (`local-file-add`) and has no
+app side: the gate's app is the browser, and the design's fixture picker list
+needs a pick-then-add Mac flow the app does not have yet.
+
 There are also three overview regions, all `pending`:
 
 | Region                            | Design                               | App                         |
