@@ -56,6 +56,7 @@ import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
+import { researchTabCounts } from "./research-tab-counts.ts";
 import { useVideoTranscript } from "./video-transcript-records.ts";
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
@@ -79,6 +80,7 @@ export function ResearchProject({
   onReviewVideo,
   legacyLibrary,
   userId,
+  onCounts,
 }: {
   project: Project;
   auth: ResearchAuth;
@@ -98,6 +100,8 @@ export function ResearchProject({
   legacyLibrary?: ReactNode;
   /** The signed-in member, whom the Library calls "you". */
   userId?: string | undefined;
+  /** Sources and Library counts for the header's row 2 (RS-DF-10). */
+  onCounts?(counts: { sources: number; library: number }): void;
 }) {
   const { authorization, csrfToken, onUnavailable } = auth;
   const request = useMemo(
@@ -145,6 +149,22 @@ export function ResearchProject({
     document.querySelector<HTMLElement>('[data-f="addsrc"]')?.focus();
   const bump = useCallback(() => setRefresh((value) => value + 1), []);
   const projectId = project.id;
+  const loadTabCounts = useCallback(
+    (signal: AbortSignal) => researchTabCounts(request, projectId, signal),
+    [projectId, request],
+  );
+  const tabCounts = useResearchRead(
+    loadTabCounts,
+    Boolean(onCounts),
+    refresh,
+    true,
+  ).data;
+  // Report each new read once; the callback may change on every render.
+  const reportCounts = useRef(onCounts);
+  reportCounts.current = onCounts;
+  useEffect(() => {
+    if (tabCounts) reportCounts.current?.(tabCounts);
+  }, [tabCounts]);
   const loadSource = useCallback(
     (signal: AbortSignal) =>
       sourceId

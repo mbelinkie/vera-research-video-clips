@@ -10,6 +10,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import ReactDOM from "react-dom/client";
 
 import {
@@ -24,6 +25,7 @@ import {
   ExportPresetSnapshotSchema,
   ExportSourceRightsSnapshotSchema,
   ExportRequestSchema,
+  ProjectRoleSchema,
   ProjectSchema,
   PublishedClipEvidenceTracksSchema,
   CreateHostedClipCandidateRequestSchema,
@@ -115,6 +117,10 @@ function formatPreciseTime(milliseconds: number) {
 
 function App() {
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
+  const [tabCounts, setTabCounts] = useState<{
+    projectId: string;
+    counts: { sources: number; library: number };
+  }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
     () => parseYouTubeSourceReceipt(window.location.search),
   );
@@ -1196,6 +1202,32 @@ function App() {
   const hideResearchTools =
     researchTab !== "sources" || Boolean(activeProject && activeReceipt);
 
+  // RS-DF-10 (#253): the VERA header from TL1104 r2 replaces the interim top
+  // bar, Sign out line and tabs once a signed-in member has a project open.
+  const frameHeader =
+    browserMode && session?.authenticated && session.user && activeProject ? (
+      <ResearchFrameHeader
+        projectName={activeProject.name}
+        role={
+          ("currentUserRole" in activeProject &&
+            ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
+          "owner"
+        }
+        account={{
+          name: session.user.displayName,
+        }}
+        tab={researchTab}
+        counts={
+          tabCounts?.projectId === activeProject.id ? tabCounts.counts : {}
+        }
+        sync={sessionIssue ? "failed" : "synced"}
+        signOutBusy={sessionBusy}
+        onTab={(tab) => setResearchTab(tab)}
+        onSyncRetry={() => window.location.reload()}
+        onSignOut={() => void signOut()}
+      />
+    ) : null;
+
   if (browserMode && (!session?.authenticated || !session.registered)) {
     return (
       <main className="shell">
@@ -1252,47 +1284,58 @@ function App() {
   }
   return (
     <main className="shell">
-      {browserMode && session?.authenticated && (
-        <div className="session-panel" role="status">
-          Signed in as {session.user?.displayName ?? "Invited member"}.
-          <button
-            type="button"
-            disabled={sessionBusy}
-            onClick={() => void signOut()}
-          >
-            Sign out
-          </button>
-          {session.user && session.plannedDowntime && (
-            <PlannedDowntimeAccount
-              key={session.user.id}
-              projection={session.plannedDowntime}
-              save={async (command) => {
-                const updated = await savePlannedDowntime(command, {
-                  authorization,
-                  csrfToken,
-                  onUnavailable: loseSession,
-                });
-                sessionRead.current++;
-                setSession((current) =>
-                  current?.authenticated &&
-                  current.user?.id === session.user?.id &&
-                  current.csrfToken === session.csrfToken
-                    ? { ...current, plannedDowntime: updated }
-                    : current,
-                );
-              }}
-            />
-          )}
-          {sessionIssue && <p role="alert">{sessionIssue}</p>}
-        </div>
+      {frameHeader}
+      {browserMode &&
+        session?.authenticated &&
+        (!frameHeader ||
+          (session.user && session.plannedDowntime) ||
+          sessionIssue) && (
+          <div className="session-panel" role="status">
+            {!frameHeader && (
+              <>
+                Signed in as {session.user?.displayName ?? "Invited member"}.
+                <button
+                  type="button"
+                  disabled={sessionBusy}
+                  onClick={() => void signOut()}
+                >
+                  Sign out
+                </button>
+              </>
+            )}
+            {session.user && session.plannedDowntime && (
+              <PlannedDowntimeAccount
+                key={session.user.id}
+                projection={session.plannedDowntime}
+                save={async (command) => {
+                  const updated = await savePlannedDowntime(command, {
+                    authorization,
+                    csrfToken,
+                    onUnavailable: loseSession,
+                  });
+                  sessionRead.current++;
+                  setSession((current) =>
+                    current?.authenticated &&
+                    current.user?.id === session.user?.id &&
+                    current.csrfToken === session.csrfToken
+                      ? { ...current, plannedDowntime: updated }
+                      : current,
+                  );
+                }}
+              />
+            )}
+            {sessionIssue && <p role="alert">{sessionIssue}</p>}
+          </div>
+        )}
+      {!frameHeader && (
+        <header className="topbar">
+          <div>
+            <h1>
+              {explicitFixture ? "Navigate video by transcript" : "Research"}
+            </h1>
+          </div>
+        </header>
       )}
-      <header className="topbar">
-        <div>
-          <h1>
-            {explicitFixture ? "Navigate video by transcript" : "Research"}
-          </h1>
-        </div>
-      </header>
       {browserMode &&
         session?.authenticated &&
         session.user &&
@@ -1332,28 +1375,31 @@ function App() {
           </select>
         </label>
       )}
-      <nav className="research-tabs" aria-label="Research">
-        <button
-          type="button"
-          aria-current={researchTab === "sources" ? "page" : undefined}
-          onClick={() => setResearchTab("sources")}
-        >
-          Sources
-        </button>
-        <button
-          type="button"
-          disabled={!activeProject}
-          aria-current={researchTab === "library" ? "page" : undefined}
-          onClick={() => setResearchTab("library")}
-        >
-          Library
-        </button>
-      </nav>
+      {!frameHeader && (
+        <nav className="research-tabs" aria-label="Research">
+          <button
+            type="button"
+            aria-current={researchTab === "sources" ? "page" : undefined}
+            onClick={() => setResearchTab("sources")}
+          >
+            Sources
+          </button>
+          <button
+            type="button"
+            disabled={!activeProject}
+            aria-current={researchTab === "library" ? "page" : undefined}
+            onClick={() => setResearchTab("library")}
+          >
+            Library
+          </button>
+        </nav>
+      )}
       {activeProject && (
         <ResearchProject
           key={JSON.stringify([projectId, authorization, csrfToken])}
           project={activeProject}
           userId={session?.authenticated ? session.user?.id : undefined}
+          onCounts={(counts) => setTabCounts({ projectId, counts })}
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}
