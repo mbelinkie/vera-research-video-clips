@@ -1,8 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { PGlite } from "@electric-sql/pglite";
+import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
-import { asCloudDatabase, type CloudDatabase } from "@research-video/db-cloud";
+import {
+  asCloudDatabase,
+  createPostgresCloudDatabase,
+  runCloudMigrations,
+  type CloudDatabase,
+  type CloudQueryRow,
+} from "@research-video/db-cloud";
 
 import {
   CreateItemRequestSchema,
@@ -15013,6 +15019,181 @@ describe("clip range revisions", () => {
     expect(history.currentClipVersion).toBe(revised.version);
     expect(revised.version).toBeGreaterThan(logged.version);
   });
+
+  async function checkInterleavedRangeRead(
+    mode: "open" | "list",
+    writerDb: CloudDatabase,
+    readerDb: CloudDatabase,
+  ) {
+    const store = new MemoryTranscriptObjectStore();
+    const writer = new SharedProjectCatalog(writerDb, store);
+    const owner = authorityActor("interleave-" + mode + "-owner");
+    const editor = authorityActor("interleave-" + mode + "-editor");
+    await writer.registerUser(owner, "Snapshot Owner");
+    await writer.registerUser(editor, "Snapshot Editor");
+    const project = await writer.createProject(owner, {
+      name: "Snapshot " + mode,
+    });
+    await writer.addMember(owner, project.id, editor.userId, "editor");
+    const original = await writer.createClipCandidate(
+      owner,
+      project.id,
+      clipCandidateFixtureInput("snapshot-" + mode),
+    );
+    expect(original.languageEvidence.schemaVersion).toBe(2);
+    const nextSelection = {
+      selectionType: "player_time_range" as const,
+      sourceStartMs: 60_000,
+      sourceEndMs: 62_000,
+      exportStartMs: 59_750,
+      exportEndMs: 62_250,
+      origin: "manual_player" as const,
+      speechStatus: "speech" as const,
+    };
+    let hit = 0;
+    let revised:
+      Awaited<ReturnType<SharedProjectCatalog["reviseClipRange"]>> | undefined;
+    const observed: CloudDatabase = {
+      transaction: (action, options) => readerDb.transaction(action, options),
+      execute: (sql) => readerDb.execute(sql),
+      close: () => readerDb.close(),
+      async query<Row extends CloudQueryRow>(
+        sql: string,
+        values?: readonly unknown[],
+      ) {
+        const result = await readerDb.query<Row>(sql, values);
+        if (
+          sql.startsWith("SELECT c.* FROM clip_candidates c") &&
+          values?.[0] === project.id &&
+          result.rows.some((row) => row.id === original.id)
+        ) {
+          hit += 1;
+          expect(hit).toBe(1);
+          // Real old row has been fetched; the catalog cannot yet fetch tags or evidence.
+          revised = await writer.reviseClipRange(
+            editor,
+            project.id,
+            original.id,
+            {
+              expectedVersion: original.version,
+              selection: nextSelection,
+            },
+          );
+          expect(revised.version).toBe(original.version + 1);
+          expect(revised.rangeRevision).toBe(2);
+          expect(revised.languageEvidence?.schemaVersion).toBe(3);
+          expect(revised.selection).toMatchObject(nextSelection);
+          // Save returns only after its write transaction committed and fresh read completed.
+        }
+        return result;
+      },
+    };
+    const reader = new SharedProjectCatalog(observed, store);
+    const actual =
+      mode === "open"
+        ? await reader.getClipCandidate(owner, project.id, original.id)
+        : (await reader.listClipCandidates(owner, project.id)).find(
+            (clip) => clip.id === original.id,
+          );
+    expect(hit).toBe(1);
+    expect(revised).toBeDefined();
+    expect(actual).toBeDefined();
+    expect(actual?.selection).toEqual(original.selection);
+    expect(actual?.languageEvidence).toEqual(original.languageEvidence);
+    expect(actual?.version).toBe(original.version);
+    expect(actual?.rangeRevision).toBe(original.rangeRevision);
+    expect(
+      await writer.getClipCandidate(owner, project.id, original.id),
+    ).toEqual(revised);
+  }
+
+  // Deterministic CI model: use real migrated PGlite for writes, but a separate
+  // populated clone for the reader's repeatable-read transaction. Never await
+  // a writer while holding a transaction on the SAME PGlite instance.
+  function snapshotModel(live: PGlite): CloudDatabase {
+    const latest = asCloudDatabase(live);
+    let active: CloudDatabase | undefined;
+    return {
+      query: (sql, values) => (active ?? latest).query(sql, values),
+      execute: (sql) => (active ?? latest).execute(sql),
+      close: async () => {}, // live is owned by the file's existing afterEach
+      async transaction(action, options) {
+        if (active) throw new Error("Nested test reader transaction");
+        if (!options?.repeatableRead || !options.readOnly) {
+          // Model read-committed queries as independent live statements.
+          // Holding a real live PGlite transaction here would deadlock the
+          // deliberately interleaved writer during the isolation mutation.
+          return action();
+        }
+        const copy = await PGlite.create({
+          loadDataDir: await live.dumpDataDir("none"),
+        });
+        try {
+          active = asCloudDatabase(copy);
+          return await active.transaction(action, options);
+        } finally {
+          active = undefined;
+          await copy.close();
+        }
+      },
+    };
+  }
+
+  it.each(["open", "list"] as const)(
+    "keeps the range and evidence together across an interleaved save (snapshot model: %s)",
+    async (mode) => {
+      const live = await createCatalogTestDatabase();
+      await checkInterleavedRangeRead(
+        mode,
+        asCloudDatabase(live),
+        snapshotModel(live),
+      );
+    },
+    60_000,
+  );
+
+  const rangePgUrl = process.env.VERA388_TEST_PG_URL;
+  const rangePgEnabled =
+    Boolean(rangePgUrl) &&
+    process.env.VERA388_TEST_PG_ALLOW_SCHEMA_CREATE === "1";
+
+  it.skipIf(!rangePgEnabled)(
+    "keeps the range and evidence together across an interleaved save (real PostgreSQL)",
+    async () => {
+      const url = new URL(rangePgUrl!);
+      if (
+        !["postgres:", "postgresql:"].includes(url.protocol) ||
+        url.search !== "" ||
+        !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+        !decodeURIComponent(url.pathname.slice(1)).startsWith("vera388_test_")
+      )
+        throw new Error(
+          "A disposable local vera388_test_ database is required",
+        );
+      const config = {
+        connectionString: url.toString(),
+        max: 2,
+        statement_timeout: 8_000,
+        lock_timeout: 3_000,
+      };
+      const writerDb = createPostgresCloudDatabase(config);
+      const readerDb = createPostgresCloudDatabase(config);
+      try {
+        const existing = await writerDb.query(
+          "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+        );
+        if (existing.rows.length)
+          throw new Error("A brand-new empty test database is required");
+        await runCloudMigrations(writerDb);
+        for (const mode of ["open", "list"] as const) {
+          await checkInterleavedRangeRead(mode, writerDb, readerDb);
+        }
+      } finally {
+        await Promise.all([readerDb.close(), writerDb.close()]);
+      }
+    },
+    60_000,
+  );
 
   it("runs every query behind a clip's range and evidence read inside one read-only repeatable-read transaction", async () => {
     // PGlite runs one transaction at a time, so a second editor cannot commit

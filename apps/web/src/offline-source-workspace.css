@@ -1,0 +1,9 @@
+/* The r14 app frame's background, text colour and font, which the lifted
+   offline source body shows through and inherits (as the Sources and Library
+   views do). The tooltip is positioned from this box. */
+.research-detail.offline-source-workspace {
+  position: relative;
+  background: #0f1116;
+  color: #e7e4dd;
+  font-family: Inter, system-ui, sans-serif;
+}

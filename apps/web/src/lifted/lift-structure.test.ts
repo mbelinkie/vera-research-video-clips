@@ -27,6 +27,7 @@ import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
 import { LiftedLocalFileAdd } from "./local-file-add.generated.tsx";
 import { LiftedStillDetail } from "./still-detail.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
+import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
 import { LiftedWebPageArticle } from "./web-page-article.generated.tsx";
 import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
 
@@ -238,4 +239,27 @@ test("web-page failed region matches the independent status and logged layout", 
   expect(markup).toContain('data-f="other-logged"');
   expect(markup).not.toContain('data-f="tq"');
   expect(markup).not.toContain('data-text="1"');
+});
+
+test("offline quote list matches the complete conditional design subtree", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "offline-source-quotes",
+  );
+  if (!region) throw new Error("no offline-source-quotes region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const props = sampleValues(liftRegion(html, region).shape);
+  const expected = designStructure(html, region);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedOfflineSourceQuotes, props as never),
+  );
+  expect(expected.length).toBeGreaterThan(20);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain('data-f="other-logged"');
+  expect(markup).toContain('tabindex="-1"');
 });
