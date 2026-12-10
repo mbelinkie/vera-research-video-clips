@@ -14170,15 +14170,30 @@ describe("clip range revisions", () => {
     expect(revised.version).toBeGreaterThan(logged.version);
   });
 
-  it("reads a clip's range and evidence in one read-only repeatable-read transaction", async () => {
+  it("runs every query behind a clip's range and evidence read inside one read-only repeatable-read transaction", async () => {
+    // PGlite runs one transaction at a time, so a second editor cannot commit
+    // between two reads of an open transaction here. The regression this can
+    // catch is structural: a row, tag or evidence query issued outside the
+    // snapshot (before it opens or after it closes), or in a second one.
     const f = await revisionFixture("revise-one-snapshot");
     const inner = asCloudDatabase(f.database);
-    const seen: unknown[] = [];
+    const transactions: unknown[] = [];
+    const outside: string[] = [];
+    let open = 0;
     const wrapped: CloudDatabase = {
       ...inner,
+      async query(sql, values) {
+        if (open === 0) outside.push(sql.slice(0, 60));
+        return inner.query(sql, values);
+      },
       async transaction(action, options) {
-        seen.push(options);
-        return inner.transaction(action, options);
+        transactions.push(options);
+        open += 1;
+        try {
+          return await inner.transaction(action, options);
+        } finally {
+          open -= 1;
+        }
       },
     };
     const reader = new SharedProjectCatalog(wrapped, f.store);
@@ -14193,9 +14208,11 @@ describe("clip range revisions", () => {
       () => reader.listClipRangeRevisions(f.owner, f.project.id, f.clip.id),
     ];
     for (const call of calls) {
-      seen.length = 0;
+      transactions.length = 0;
+      outside.length = 0;
       await call();
-      expect(seen).toEqual([{ repeatableRead: true, readOnly: true }]);
+      expect(transactions).toEqual([{ repeatableRead: true, readOnly: true }]);
+      expect(outside).toEqual([]);
     }
   });
 });
