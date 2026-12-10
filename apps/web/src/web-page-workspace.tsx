@@ -455,6 +455,11 @@ export function WebPageWorkspace({
             draft={pending?.span}
             onSelectWords={selectWords}
             onClear={clearDraft}
+            onReleaseKeys={() =>
+              setPending(
+                (current) => current && { ...current, fromKeys: false },
+              )
+            }
             onOpenQuote={(quote) => {
               setSelectedQuote(quote);
               setTopPicture(false);

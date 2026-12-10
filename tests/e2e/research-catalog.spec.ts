@@ -2401,6 +2401,9 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
   await expect(excerpt).toHaveText("Literal");
   await text.press("Shift+ArrowRight");
   await expect(excerpt).toHaveText("Literal <strong>markup</strong>");
+  // What is typed in the form stays when a drag changes the words.
+  const speaker = page.getByRole("textbox", { name: "Speaker", exact: true });
+  await speaker.fill("Kept speaker");
 
   // A drag from inside one word to inside another takes both whole words,
   // and Shift+arrow then extends the dragged words.
@@ -2411,12 +2414,25 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
   await page.mouse.move(to.x, to.y, { steps: 5 });
   await page.mouse.up();
   await expect(excerpt).toHaveText("<strong>markup</strong> followed");
+  await expect(speaker).toHaveValue("Kept speaker");
   // The browser's highlight shows the whole words it will log.
   await expect
     .poll(() => page.evaluate(() => window.getSelection()!.toString()))
     .toBe("<strong>markup</strong> followed");
   await text.press("Shift+ArrowRight");
   await expect(excerpt).toHaveText("<strong>markup</strong> followed by");
+
+  // A drag right to left anchors where it was pressed: Shift+← grows it.
+  const end = await pointAt("quote.", 2);
+  const start = await pointAt(" by", 2);
+  await page.mouse.move(end.x, end.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, start.y, { steps: 5 });
+  await page.mouse.up();
+  await expect(excerpt).toHaveText("by a quote.");
+  await text.press("Shift+ArrowLeft");
+  await expect(excerpt).toHaveText("followed by a quote.");
+  await expect(speaker).toHaveValue("Kept speaker");
 });
 
 test("discards cancelled quote metadata but retains the next draft on failed save and retry", async ({

@@ -82,6 +82,24 @@ function selectSpan(root: Element, span: { start: number; end: number }) {
   if (start && end) window.getSelection()?.setBaseAndExtent(...start, ...end);
 }
 
+/** The clean text offset under a point, if it is in the article's runs. */
+function pointOffset(root: Element, x: number, y: number) {
+  const range = document.caretRangeFromPoint?.(x, y);
+  if (range) return runOffset(root, range.startContainer, range.startOffset);
+  // Firefox has only caretPositionFromPoint.
+  const position = (
+    document as Document & {
+      caretPositionFromPoint?(
+        x: number,
+        y: number,
+      ): { offsetNode: Node; offset: number } | null;
+    }
+  ).caretPositionFromPoint?.(x, y);
+  return position
+    ? runOffset(root, position.offsetNode, position.offset)
+    : undefined;
+}
+
 /** The browser's selection inside the article, as whole words, if any. */
 export function readWordSelection(root: Element, words: ArticleWords) {
   const selection = window.getSelection();
@@ -101,6 +119,7 @@ export function WebPageBody({
   draft,
   onSelectWords,
   onClear,
+  onReleaseKeys,
   onOpenQuote,
   tools,
   ...data
@@ -121,6 +140,8 @@ export function WebPageBody({
   draft?: { start: number; end: number } | undefined;
   onSelectWords(range: [number, number], fromKeys: boolean): void;
   onClear(): void;
+  /** The keyboard's selection becomes an ordinary one (the form stays). */
+  onReleaseKeys(): void;
   onOpenQuote(quote: WebPageQuote): void;
   tools: ReactNode;
 }) {
@@ -210,20 +231,18 @@ export function WebPageBody({
       textDown: (event) => {
         const element = textRoot.current;
         if (event.button !== 0 || !element) return;
-        const point = document.caretRangeFromPoint?.(
-          event.clientX,
-          event.clientY,
-        );
-        const c = point
-          ? runOffset(element, point.startContainer, point.startOffset)
-          : undefined;
-        // A press starts a new selection: drop a keyboard one now, so the
-        // runs redraw before the browser's selection starts, not under it.
+        const c = pointOffset(element, event.clientX, event.clientY);
+        const pressed =
+          c === undefined
+            ? undefined
+            : wordAt(data.words.WC, data.words.W, c).i;
+        // The words drawn for a keyboard selection give way to the browser's
+        // own; the form and what is typed in it stay.
         pressing.current = true;
-        if (keyboardSelection) onClear();
-        if (c !== undefined) {
+        if (keyboardSelection) onReleaseKeys();
+        if (pressed !== undefined) {
           anchor.current = undefined;
-          patch({ caret: wordAt(data.words.WC, data.words.W, c).i });
+          patch({ caret: pressed });
         }
         const up = () => {
           window.removeEventListener("mouseup", up);
@@ -231,8 +250,10 @@ export function WebPageBody({
           setReleased((n) => n + 1);
           const range = readWordSelection(element, data.words);
           if (!range) return;
-          anchor.current = range[0];
-          patch({ caret: range[1] });
+          // The anchor is where the press was, as in the design.
+          const backwards = pressed !== undefined && pressed >= range[1];
+          anchor.current = backwards ? range[1] : range[0];
+          patch({ caret: backwards ? range[0] : range[1] });
         };
         window.addEventListener("mouseup", up);
       },
