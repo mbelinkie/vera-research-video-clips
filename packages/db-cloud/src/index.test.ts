@@ -228,7 +228,8 @@ describe("cloud migrations", () => {
           "0066_library_local_file_assets",
           "0067_library_source_hidden",
           "0068_library_video_link_clock",
-          "0069_project_source_captions",
+          "0069_library_source_added_by",
+          "0070_project_source_captions",
         ]);
         expect(
           (
@@ -357,7 +358,8 @@ describe("cloud migrations", () => {
       "0066_library_local_file_assets",
       "0067_library_source_hidden",
       "0068_library_video_link_clock",
-      "0069_project_source_captions",
+      "0069_library_source_added_by",
+      "0070_project_source_captions",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1323,13 +1325,13 @@ describe("cloud migrations", () => {
 
   it("migrates source captions defaults and preserves existing automatic policy buckets", async () => {
     const directory = mkdtempSync(
-      join(tmpdir(), "research-video-pglite-0069-captions-"),
+      join(tmpdir(), "research-video-pglite-0070-captions-"),
     );
     temporaryDirectories.add(directory);
     const migrations = join(directory, "migrations");
     mkdirSync(migrations);
     for (const filename of readdirSync(cloudMigrationDirectory)) {
-      if (filename < "0069")
+      if (filename < "0070")
         copyFileSync(
           resolve(cloudMigrationDirectory, filename),
           join(migrations, filename),
@@ -1366,11 +1368,11 @@ describe("cloud migrations", () => {
       );
     await insertBatch(original, "captions-then-generate");
     copyFileSync(
-      resolve(cloudMigrationDirectory, "0069_project_source_captions.sql"),
-      join(migrations, "0069_project_source_captions.sql"),
+      resolve(cloudMigrationDirectory, "0070_project_source_captions.sql"),
+      join(migrations, "0070_project_source_captions.sql"),
     );
     expect(await runCloudMigrations(database, migrations)).toEqual([
-      "0069_project_source_captions",
+      "0070_project_source_captions",
     ]);
     const fresh = randomUUID();
     await createProject(fresh);

@@ -4581,6 +4581,19 @@ describe("cloud API", () => {
         { state: "blocked" },
       ],
     });
+    const attribution = await database.query(
+      `SELECT v.youtube_video_id, s.added_by, pv.added_by AS link_creator
+       FROM library_sources s JOIN project_videos pv ON pv.project_id=s.project_id AND pv.video_id=s.id
+       JOIN videos v ON v.id=pv.video_id WHERE s.project_id=$1 ORDER BY v.youtube_video_id`,
+      [projectId],
+    );
+    expect(attribution.rows).toEqual(
+      ["Existing001", "RaceVideo01", "ReadyVideo1"].map((youtube_video_id) => ({
+        youtube_video_id,
+        added_by: userId,
+        link_creator: userId,
+      })),
+    );
     const batchId = created.json<{ batch: { id: string } }>().batch.id;
     const loaded = await app.inject({
       method: "GET",

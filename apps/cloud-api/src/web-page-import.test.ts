@@ -136,6 +136,7 @@ describe("web page imports through the Mac agent and project catalog", () => {
     const result = await add({ mode: "public_url", url: address });
     expect(result.statusCode, result.body).toBe(200);
     const source = result.json();
+    expect(source.addedBy).toBe(owner);
     expect(source.bibliography).toEqual({
       title: { value: "Fixture article", state: "automatic" },
       authors: { value: ["Example Author"], state: "automatic" },
@@ -166,14 +167,34 @@ describe("web page imports through the Mac agent and project catalog", () => {
       },
       details: source.details,
     });
-    const reused = await add({
+    const researcher = await register();
+    const grant = await cloud.inject({
+      method: "POST",
+      url: project + "/members",
+      headers: headers(owner),
+      payload: { userId: researcher, role: "researcher" },
+    });
+    expect(grant.statusCode, grant.body).toBe(204);
+    const reusePayload = {
       mode: "extension",
       url: "https://fixture.example/story?utm_source=sample",
       html: article,
+      idempotencyKey: "second-researcher",
       metadata: { title: "Later automatic title" },
-    });
+    };
+    const reused = await add(reusePayload, researcher);
+    expect((await add(reusePayload, researcher)).json()).toEqual(reused.json());
     expect(reused.statusCode, reused.body).toBe(200);
     expect(reused.json()).toEqual(edited.json());
+    expect(reused.json().addedBy).toBe(owner);
+    expect(
+      (
+        await database.query(
+          "SELECT added_by FROM library_sources WHERE id=$1",
+          [source.id],
+        )
+      ).rows,
+    ).toEqual([{ added_by: owner }]);
     expect(reader).toHaveBeenCalledTimes(1);
   });
 
@@ -190,6 +211,7 @@ describe("web page imports through the Mac agent and project catalog", () => {
     });
     expect(result.statusCode, result.body).toBe(200);
     expect(result.json()).toMatchObject({
+      addedBy: owner,
       bibliography: {
         title: { value: "Title from the extension", state: "automatic" },
       },

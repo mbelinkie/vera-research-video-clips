@@ -3423,10 +3423,10 @@ export class SharedProjectCatalog {
         );
       await this.database.query(
         `INSERT INTO project_videos
-           (project_id, video_id, version, created_at, updated_at)
-         VALUES ($1, $2, 1, $3, $3)
+           (project_id, video_id, version, created_at, updated_at, added_by)
+         VALUES ($1, $2, 1, $3, $3, $4)
          ON CONFLICT (project_id, video_id) DO NOTHING`,
-        [projectId, catalogVideoId, now],
+        [projectId, catalogVideoId, now, actor.userId],
       );
       await this.database.query(
         `INSERT INTO project_video_review_cycles
@@ -16931,10 +16931,10 @@ export class SharedProjectCatalog {
     const id = String(insertedVideo.rows[0]!.id);
     await this.database.query(
       `INSERT INTO project_videos
-         (project_id, video_id, version, created_at, updated_at)
-       VALUES ($1, $2, 1, $3, $3)
+         (project_id, video_id, version, created_at, updated_at, added_by)
+       VALUES ($1, $2, 1, $3, $3, $4)
        ON CONFLICT (project_id, video_id) DO NOTHING`,
-      [projectId, id, now],
+      [projectId, id, now, actorId],
     );
     await this.database.query(
       `INSERT INTO project_video_review_cycles

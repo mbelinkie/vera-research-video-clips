@@ -95,7 +95,7 @@ const apiTest = "apps/cloud-api/src/app.test.ts";
 const manualTest =
   "uses the versioned source captions setting for omitted manual batch policy and preserves explicit choices";
 const migration =
-  "packages/db-cloud/migrations/0069_project_source_captions.sql";
+  "packages/db-cloud/migrations/0070_project_source_captions.sql";
 const migrationTest = "packages/db-cloud/src/index.test.ts";
 const schemaTest =
   "migrates source captions defaults and preserves existing automatic policy buckets";
