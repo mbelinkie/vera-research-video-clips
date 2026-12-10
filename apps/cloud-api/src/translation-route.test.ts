@@ -236,9 +236,13 @@ describe("claimed transcription translation route", () => {
     expect(refused.statusCode).toBe(409);
     expect(refused.json().error).toMatchObject({
       code: "monthly_limit_reached",
-      details: { freeRoute: "local", estimateMicros: 18, fits: false },
+      details: {
+        freeRoute: "local",
+        estimateMicros: 18,
+        fits: false,
+        remainingMicros: 5,
+      },
     });
-    expect(refused.json().error.details).not.toHaveProperty("remainingMicros");
     expect(translate).not.toHaveBeenCalled();
     await app.close();
   });

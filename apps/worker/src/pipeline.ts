@@ -611,11 +611,9 @@ async function resolveSourceTranscript(
     signal: context.signal,
   };
   let transcript: NormalizedTranscript;
-  let cloudSettled = false;
   try {
     transcript = await selectedSpeechToText.transcribe(transcriptionInput);
     if (payload.transcriptionExecutionPolicy?.execution === "cloud") {
-      cloudSettled = true;
       await options.finishCloudSpeechToText?.({
         operationId: claimed.job.id,
         attempt: claimed.lease.attempt,
@@ -626,23 +624,11 @@ async function resolveSourceTranscript(
       });
     }
   } catch (error) {
-    const cloud = payload.transcriptionExecutionPolicy?.execution === "cloud";
-    const fallsBack =
-      error instanceof ProviderExecutionError &&
-      cloud &&
-      payload.transcriptionExecutionPolicy?.fallback === "local";
-    if (!fallsBack) {
-      // Release the reservation on every terminal path; never hold it forever.
-      if (cloud && !cloudSettled)
-        await options.finishCloudSpeechToText?.({
-          operationId: claimed.job.id,
-          attempt: claimed.lease.attempt,
-          state: "failed",
-          sanitizedFailureCode:
-            error instanceof ProviderExecutionError
-              ? error.code
-              : "provider_execution_failed",
-        });
+    if (
+      !(error instanceof ProviderExecutionError) ||
+      payload.transcriptionExecutionPolicy?.execution !== "cloud" ||
+      payload.transcriptionExecutionPolicy.fallback !== "local"
+    ) {
       throw error;
     }
     await options.finishCloudSpeechToText?.({

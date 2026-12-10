@@ -1406,7 +1406,7 @@ describe("transcript pipeline", () => {
     },
   );
 
-  it("releases the cloud reservation and passes measured seconds when transcription fails without fallback", async () => {
+  it("passes measured seconds and leaves the cloud operation open when transcription fails without fallback", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
     temporaryDirectories.add(scratchRoot);
     const publication = publicationFixture();
@@ -1473,13 +1473,9 @@ describe("transcript pipeline", () => {
       "provider-beta",
       expect.objectContaining({ start: true, audioSeconds: 90 }),
     );
-    expect(finishCloudSpeechToText).toHaveBeenCalledOnce();
-    expect(finishCloudSpeechToText).toHaveBeenCalledWith(
-      expect.objectContaining({
-        operationId: claimed.job.id,
-        state: "failed",
-      }),
-    );
+    // A non-definitive failure leaves the operation open so Retry failed can
+    // recover the result; the hold is not released here.
+    expect(finishCloudSpeechToText).not.toHaveBeenCalled();
   });
 
   it("observes conflicting Korean automatic caption evidence before any provider work", async () => {
