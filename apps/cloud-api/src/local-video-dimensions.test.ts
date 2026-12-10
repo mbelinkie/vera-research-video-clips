@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
+import type { SqlDatabase } from "@research-video/db-cloud";
+import type { Transaction } from "@electric-sql/pglite";
+import { ProjectLibrary } from "../../../packages/catalog/src/project-library.ts";
 import {
   CreateSourceRequestSchema,
   type LibrarySource,
@@ -241,6 +244,60 @@ describe("registered video display dimension repair", () => {
     const otherBefore = await raw(other);
     expect((await repair(other)).statusCode).toBe(409);
     expect(await raw(other)).toEqual(otherBefore);
+  });
+
+  it("rejects a version change between the read and conditional update", async () => {
+    const current = await catalog.library.getSource(owner, project, stale.id);
+    const before = await raw(current);
+    let tx: Transaction | undefined;
+    let intervened = false;
+    // Simulate a competing version advance at the exact SQL boundary. The
+    // synthetic intervening write rolls back together with the failed repair.
+    const boundary: SqlDatabase = {
+      query: async <Row extends Record<string, unknown>>(
+        statement: string,
+        parameters?: unknown[],
+      ) => {
+        if (!tx) throw new Error("Expected transaction");
+        if (statement.includes("SET details=details || $4::jsonb")) {
+          await tx.query(
+            "UPDATE library_sources SET version=version+1 WHERE project_id=$1 AND id=$2",
+            [project, current.id],
+          );
+          intervened = true;
+        }
+        return tx.query<Row>(statement, parameters);
+      },
+      exec: async () => {
+        throw new Error("Unexpected exec");
+      },
+      withTransaction: (action) =>
+        db.transaction(async (transaction) => {
+          tx = transaction;
+          try {
+            return await action();
+          } finally {
+            tx = undefined;
+          }
+        }),
+    };
+    const library = new ProjectLibrary(
+      boundary,
+      new MemoryTranscriptObjectStore(),
+      () => new Date(),
+      async () => {},
+      async () => {
+        throw new Error("Unexpected clip");
+      },
+    );
+    await expect(
+      library.repairLocalVideoDisplayDimensions(owner, project, current.id, {
+        ...input(current),
+        width: 900,
+      }),
+    ).rejects.toThrow("Reload the updated source");
+    expect(intervened).toBe(true);
+    expect(await raw(current)).toEqual(before);
   });
 
   it("preserves generic geometry guards and rejects a stale repair after unrelated edits", async () => {
