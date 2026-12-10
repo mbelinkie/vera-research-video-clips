@@ -2762,6 +2762,213 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.frame.not-member",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-app] > main > div",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "research-not-member",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "research-not-member",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null,
+      "routes": []
+    },
+    {
+      "id": "research.frame.project-settings",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Authoring",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "authoring-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-gear]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Authoring",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "authoring-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-gear]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null,
+      "routes": []
+    },
+    {
+      "id": "research.frame.new-project",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null,
+      "routes": []
     }
   ]
 }
