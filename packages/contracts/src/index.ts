@@ -3764,6 +3764,8 @@ export const ClipCandidateSchema = z.object({
   exportStatus: ClipExportStatusSchema,
   createdBy: IdSchema,
   version: z.number().int().positive(),
+  /** Saved-range counter; absent on pre-revision payloads (read as 1). */
+  rangeRevision: z.number().int().positive().optional(),
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
@@ -3775,6 +3777,67 @@ export const UpdateClipCandidateRequestSchema = z.object({
   expectedVersion: z.number().int().positive(),
   notes: z.string().trim().max(20_000),
   tags: z.array(ClipTagNameSchema).max(50),
+});
+/**
+ * One explicit save of a new in/out range for an existing logged clip. The
+ * clip id, source identity, notes, topics and comments are untouched; only the
+ * selection and its language evidence are replaced, behind the clip version
+ * guard. The superseded range stays readable as its own revision.
+ */
+export const ReviseClipRangeRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    selection: ClipSelectionSchema,
+    languageEvidence: ClipLanguageEvidenceV2Schema.optional(),
+  })
+  .strict()
+  .superRefine((request, context) => {
+    const transcriptSelection =
+      request.selection.selectionType !== "player_time_range";
+    const attached =
+      request.selection.selectionType === "player_time_range" &&
+      Boolean(request.selection.transcriptAttachment);
+    if (
+      (transcriptSelection || attached) !== Boolean(request.languageEvidence)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["languageEvidence"],
+        message:
+          "Exact language evidence is required exactly when transcript evidence is selected or attached.",
+      });
+    }
+  });
+export const ClipRangeRevisionSchema = z.object({
+  clipId: IdSchema,
+  projectId: IdSchema,
+  rangeRevision: z.number().int().positive(),
+  /** Clip versions for which this revision was the saved range. */
+  firstClipVersion: z.number().int().positive(),
+  /** Absent for the current revision, which is still open-ended. */
+  lastClipVersion: z.number().int().positive().optional(),
+  current: z.boolean(),
+  video: ClipVideoSnapshotSchema,
+  selection: ClipSelectionSchema,
+  languageEvidence: ClipLanguageEvidenceSchema,
+  englishText: z.string().min(1).optional(),
+  originalText: z.string().min(1).optional(),
+  createdBy: IdSchema,
+  createdAt: UtcTimestampSchema,
+  supersededBy: IdSchema.optional(),
+  supersededAt: UtcTimestampSchema.optional(),
+});
+export const ClipRangeRevisionListSchema = z.object({
+  projectId: IdSchema,
+  clipId: IdSchema,
+  /** Oldest first; the last entry is the current saved range. */
+  revisions: z.array(ClipRangeRevisionSchema).min(1),
+  /**
+   * The clip's version in the same snapshot as the revisions. A pin above it,
+   * or below 1, names a version that never existed.
+   */
+  currentClipVersion: z.number().int().positive(),
+  fetchedAt: UtcTimestampSchema,
 });
 
 export const ExportSourceLanguageClassSchema = z.enum([
@@ -5379,6 +5442,69 @@ export const PaidServiceEntrySchema = z
       entry.provider === null || entry.provider.service === entry.service,
     { path: ["provider"], message: "Provider must match the paid service." },
   );
+export const UpdatePaidServicePolicySchema = z
+  .object({
+    policy: PaidServicePolicySchema,
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+const PaidMicrosSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const RemainingPaidMicrosSchema = z
+  .number()
+  .int()
+  .min(Number.MIN_SAFE_INTEGER)
+  .max(Number.MAX_SAFE_INTEGER);
+export const UpdatePaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+export const MonthlyPaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    currency: z.literal("USD"),
+    version: PaidServiceVersionSchema,
+    canEdit: z.boolean(),
+  })
+  .strict();
+const PaidServiceAmountsSchema = z
+  .object({
+    spentMicros: PaidMicrosSchema,
+    heldMicros: PaidMicrosSchema,
+  })
+  .strict();
+export const PaidServiceSpendingSchema = PaidServiceAmountsSchema.extend({
+  limitMicros: PaidMicrosSchema.nullable(),
+  remainingMicros: RemainingPaidMicrosSchema.nullable(),
+  warning: z.boolean(),
+  byService: z
+    .object({
+      transcription: PaidServiceAmountsSchema,
+      translation: PaidServiceAmountsSchema,
+      narration: PaidServiceAmountsSchema,
+    })
+    .strict()
+    .optional(),
+}).strict();
+export const PaidServiceEstimateSchema = z
+  .object({
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.boolean(),
+    // Aggregate warning is Producer-only.
+    warning: z.boolean().optional(),
+  })
+  .strict();
+export const PaidServiceBudgetDenialDetailsSchema = z
+  .object({
+    freeRoute: z.literal("local"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.literal(false),
+    remainingMicros: RemainingPaidMicrosSchema.optional(),
+  })
+  .strict();
+
 export const ProjectPaidServicesSchema = z
   .object({
     services: z
@@ -5388,12 +5514,8 @@ export const ProjectPaidServicesSchema = z
         (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
       ),
     canEdit: z.boolean(),
-  })
-  .strict();
-export const UpdatePaidServicePolicySchema = z
-  .object({
-    policy: PaidServicePolicySchema,
-    expectedVersion: PaidServiceVersionSchema,
+    monthlyLimit: MonthlyPaidServiceLimitSchema.optional(),
+    spending: PaidServiceSpendingSchema.optional(),
   })
   .strict();
 export const AccountPaidServiceProjectSchema = z
@@ -6329,6 +6451,9 @@ export const BatchPreflightResponseSchema = z.object({
   options: BatchOptionsSchema,
   items: z.array(BatchPreflightItemSchema),
   summary: BatchPreflightSummarySchema,
+  paidEstimate: PaidServiceEstimateSchema.nullable().optional(),
+  limitMicros: PaidMicrosSchema.nullable().optional(),
+  spending: PaidServiceSpendingSchema.optional(),
 });
 
 export const SourceSearchRequestSchema = z
@@ -9405,6 +9530,12 @@ export type CreateClipCandidateResponse = z.infer<
 export type UpdateClipCandidateRequest = z.infer<
   typeof UpdateClipCandidateRequestSchema
 >;
+export type ReviseClipRangeRequest = z.infer<
+  typeof ReviseClipRangeRequestSchema
+>;
+export type ClipRangeRevision = z.infer<typeof ClipRangeRevisionSchema>;
+export type ClipRangeRevisionList = z.infer<typeof ClipRangeRevisionListSchema>;
+
 export type ExportSettings = z.infer<typeof ExportSettingsSchema>;
 export type ExportSourceLanguageClass = z.infer<
   typeof ExportSourceLanguageClassSchema
@@ -10031,6 +10162,17 @@ export type PaidServiceEntry = z.infer<typeof PaidServiceEntrySchema>;
 export type ProjectPaidServices = z.infer<typeof ProjectPaidServicesSchema>;
 export type UpdatePaidServicePolicy = z.infer<
   typeof UpdatePaidServicePolicySchema
+>;
+export type UpdatePaidServiceLimit = z.infer<
+  typeof UpdatePaidServiceLimitSchema
+>;
+export type MonthlyPaidServiceLimit = z.infer<
+  typeof MonthlyPaidServiceLimitSchema
+>;
+export type PaidServiceSpending = z.infer<typeof PaidServiceSpendingSchema>;
+export type PaidServiceEstimate = z.infer<typeof PaidServiceEstimateSchema>;
+export type PaidServiceBudgetDenialDetails = z.infer<
+  typeof PaidServiceBudgetDenialDetailsSchema
 >;
 export type AccountPaidServiceProject = z.infer<
   typeof AccountPaidServiceProjectSchema

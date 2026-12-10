@@ -21,7 +21,7 @@ const enabled =
   Boolean(pgUrl) && process.env.VERA49_TEST_PG_ALLOW_SCHEMA_CREATE === "1";
 
 describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
-  it("locks current Owner authority, competing demotions and transfer/revoke on independent connections", async () => {
+  it("locks current Owner authority, competing transfers and transfer/revoke on independent connections", async () => {
     const parsed = new URL(pgUrl!);
     if (
       !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname) ||
@@ -63,7 +63,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         return actor;
       };
       const owner = await register("Owner");
-      const otherOwner = await register("Other Owner");
+      const otherTarget = await register("Other Target");
       const target = await register("Target");
       const countOwners = async (projectId: string) => {
         const count = await second.query<{ count: string }>(
@@ -104,7 +104,13 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
           params?: readonly unknown[],
         ) => {
           const result = await firstCloud.query<Row>(sql, params);
-          if (sql.startsWith("SELECT 1 FROM users WHERE id =")) {
+          // addMember checks the acting account before opening its transaction.
+          // Pause at the target lookup, which follows the project FOR UPDATE,
+          // rather than at that earlier, unrelated account query.
+          if (
+            sql === "SELECT id FROM users WHERE id = $1" &&
+            params?.[0] === target.userId
+          ) {
             reached();
             await held;
           }
@@ -134,41 +140,54 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         await pendingGrant;
       }
 
-      const project = await left.createProject(owner, { name: "Two owners" });
-      // Only test setup may inject a second Owner: public grants never do so.
-      await first.query(
-        `INSERT INTO project_members(project_id,user_id,role,version,created_at,updated_at)
-         VALUES($1,$2,'owner',1,now(),now())`,
-        [project.id, otherOwner.userId],
-      );
-      const competingDemotions = await Promise.allSettled([
-        left.changeMemberRole(
-          owner,
-          project.id,
-          otherOwner.userId,
-          "editor",
-          1,
+      const project = await left.createProject(owner, {
+        name: "Competing ownership transfers",
+      });
+      await left.addMember(owner, project.id, target.userId, "viewer");
+      await left.addMember(owner, project.id, otherTarget.userId, "viewer");
+      // Verify the single-Owner constraint instead of constructing an impossible state.
+      await expect(
+        first.query(
+          "UPDATE project_members SET role = 'owner' WHERE project_id = $1 AND user_id = $2",
+          [project.id, otherTarget.userId],
         ),
-        right.changeMemberRole(
-          otherOwner,
-          project.id,
-          owner.userId,
-          "editor",
-          1,
-        ),
+      ).rejects.toMatchObject({
+        code: "23505",
+        constraint: "project_owner_once",
+      });
+      expect(await countOwners(project.id)).toBe(1);
+      const competingTransfers = await Promise.allSettled([
+        left.transferOwnership(owner, project.id, target.userId, 1, 1),
+        right.transferOwnership(owner, project.id, otherTarget.userId, 1, 1),
       ]);
       expect(
-        competingDemotions.filter((result) => result.status === "fulfilled"),
+        competingTransfers.filter((r) => r.status === "fulfilled"),
       ).toHaveLength(1);
+      expect(competingTransfers.filter((r) => r.status === "rejected")).toEqual(
+        [
+          {
+            status: "rejected",
+            reason: expect.objectContaining({ statusCode: 403 }),
+          },
+        ],
+      );
       expect(await countOwners(project.id)).toBe(1);
       const survivingOwner =
-        (await membership(project.id, owner.userId))?.role === "owner"
-          ? owner
-          : otherOwner;
-      const demotedOwner = survivingOwner === owner ? otherOwner : owner;
-      await expect(
-        left.listMembers(demotedOwner, project.id),
-      ).rejects.toMatchObject({
+        (await membership(project.id, target.userId))?.role === "owner"
+          ? target
+          : otherTarget;
+      const remainingViewer = survivingOwner === target ? otherTarget : target;
+      expect(await membership(project.id, survivingOwner.userId)).toMatchObject(
+        { role: "owner", version: 2 },
+      );
+      expect(
+        await membership(project.id, remainingViewer.userId),
+      ).toMatchObject({ role: "viewer", version: 1 });
+      expect(await membership(project.id, owner.userId)).toMatchObject({
+        role: "administrator",
+        version: 2,
+      });
+      await expect(left.listMembers(owner, project.id)).rejects.toMatchObject({
         statusCode: 403,
       });
       await expect(
@@ -177,9 +196,23 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
           project.id,
           survivingOwner.userId,
           "viewer",
-          1,
+          2,
         ),
-      ).rejects.toMatchObject({ statusCode: 409 });
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: "Cannot demote the last Owner.",
+      });
+      await expect(
+        right.removeMember(
+          survivingOwner,
+          project.id,
+          survivingOwner.userId,
+          2,
+        ),
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: "Cannot remove the last Owner.",
+      });
 
       const transferProject = await left.createProject(owner, {
         name: "Concurrent transfer or revoke",
@@ -224,21 +257,23 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         });
       }
 
-      // A failure after target promotion must roll back BOTH sides of the
-      // transfer. This fixture constraint deliberately rejects the second
-      // UPDATE, when the acting Owner would become Editor.
+      // A failure after the previous Owner becomes Administrator must roll
+      // back BOTH sides. Reject the second UPDATE (target promotion).
       const rollbackProject = await left.createProject(owner, {
         name: "Transfer rollback",
       });
       await left.addMember(owner, rollbackProject.id, target.userId, "viewer");
       await first.query(
-        `ALTER TABLE project_members ADD CONSTRAINT vera49_reject_owner_stepdown
+        `ALTER TABLE project_members ADD CONSTRAINT vera49_reject_owner_promotion
          CHECK (NOT (project_id = '${rollbackProject.id}'::uuid
-                AND user_id = '${owner.userId}'::uuid AND role = 'editor'))`,
+                AND user_id = '${target.userId}'::uuid AND role = 'owner'))`,
       );
       await expect(
         left.transferOwnership(owner, rollbackProject.id, target.userId, 1, 1),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "vera49_reject_owner_promotion",
+      });
       expect(await countOwners(rollbackProject.id)).toBe(1);
       expect(await membership(rollbackProject.id, owner.userId)).toMatchObject({
         role: "owner",
@@ -315,7 +350,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       );
       expect(probedAssociationWrite).toBe(true);
       expect(await membership(emailProject.id, nextAccount.id)).toMatchObject({
-        role: "editor",
+        role: "researcher",
         version: 1,
       });
       expect(await membership(emailProject.id, oldAccount.id)).toBeUndefined();
@@ -325,7 +360,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         left.changeMemberRole(
           survivingOwner,
           project.id,
-          demotedOwner.userId,
+          owner.userId,
           "viewer",
           1,
         ),
@@ -335,3 +370,212 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
     }
   }, 30_000);
 });
+
+const pilotPgUrl = process.env.VERA280_TEST_PG_URL;
+it.skipIf(
+  !pilotPgUrl || process.env.VERA49_TEST_PG_ALLOW_SCHEMA_CREATE !== "1",
+)(
+  "pilot people: locked catalog authority, generation and cross-project grant race",
+  async () => {
+    const parsed = new URL(pilotPgUrl!);
+    if (
+      !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname) ||
+      !decodeURIComponent(parsed.pathname.slice(1)).startsWith(
+        "vera49_test_280_",
+      )
+    )
+      throw new Error(
+        "A new disposable pilot people test database is required",
+      );
+    const pools = [
+      new Pool({ connectionString: pilotPgUrl, max: 2 }),
+      new Pool({ connectionString: pilotPgUrl, max: 2 }),
+    ];
+    try {
+      const db = new ConnectionAffineDatabase(pools[0]!);
+      const otherDb = new ConnectionAffineDatabase(pools[1]!);
+      expect(
+        (
+          await db.query(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+          )
+        ).rows,
+      ).toHaveLength(0);
+      await runCloudMigrations(db);
+      const catalog = new SharedProjectCatalog(
+        db,
+        new MemoryTranscriptObjectStore(),
+      );
+      const other = new SharedProjectCatalog(
+        otherDb,
+        new MemoryTranscriptObjectStore(),
+      );
+      const producerSubject = "cognito:fixture#producer";
+      const subject = "cognito:fixture#guest";
+      const producer = await catalog.registerVerifiedSubject(
+        producerSubject,
+        "Producer",
+        { email: null, observedAt: new Date() },
+      );
+      const actor = { userId: producer.id, externalSubject: producerSubject };
+      const project = await catalog.createProject(actor, { name: "Pilot" });
+      const second = await catalog.createProject(actor, {
+        name: "Another project",
+      });
+      const personal = await catalog.createProject(actor, {
+        name: "Personal",
+        kind: "personal",
+      });
+      const inspect = () =>
+        catalog.pilotPeopleState(producerSubject, project.id, subject);
+      const change = (action: "grant" | "remove", expectedRevision: string) =>
+        catalog.changePilotPerson({
+          producerSubject,
+          projectId: project.id,
+          subject,
+          action,
+          expectedRevision,
+          role: "editor",
+        });
+      await expect(
+        catalog.pilotPeopleState(subject, project.id, producerSubject),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.pilotPeopleState(producerSubject, personal.id, subject),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.pilotPeopleState(producerSubject, project.id, producerSubject),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const initial = await inspect();
+      const granted = await change("grant", initial.revision);
+      expect(granted).toMatchObject({
+        role: "researcher",
+        version: 1,
+        disabled: false,
+      });
+      expect(granted.generation).toBeGreaterThan(0);
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM verified_member_emails WHERE user_id = $1 AND email IS NOT NULL",
+            [granted.userId],
+          )
+        ).rows,
+      ).toHaveLength(0);
+      await expect(change("remove", initial.revision)).rejects.toMatchObject({
+        statusCode: 409,
+      });
+      await other.addMember(actor, second.id, granted.userId!, "viewer");
+      await expect(
+        change("remove", (await inspect()).revision),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await other.removeMember(actor, second.id, granted.userId!, 1);
+      const removed = await change("remove", (await inspect()).revision);
+      expect(removed).toMatchObject({
+        role: null,
+        version: null,
+        disabled: true,
+      });
+      expect(removed.generation).toBeGreaterThan(granted.generation);
+      await expect(
+        other.addMember(actor, second.id, granted.userId!, "viewer"),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.registerVerifiedSubject(
+          subject,
+          "Forbidden",
+          { email: "guest@example.test", observedAt: new Date() },
+          granted.generation,
+        ),
+      ).rejects.toMatchObject({ statusCode: 401 });
+      const regrant = await change("grant", removed.revision);
+      expect(regrant).toMatchObject({
+        userId: granted.userId,
+        version: 2,
+        disabled: false,
+      });
+      expect(regrant.generation).toBeGreaterThan(removed.generation);
+      // A new provider-confirmed subject may register while the invitation
+      // is being provisioned. Both paths must converge on one canonical user;
+      // an old-generation registration cannot overwrite a newly admitted user.
+      const pendingSubject = "cognito:fixture#pending";
+      const pending = await catalog.pilotPeopleState(
+        producerSubject,
+        project.id,
+        pendingSubject,
+      );
+      const [pendingGrant, pendingRegistration] = await Promise.allSettled([
+        catalog.changePilotPerson({
+          producerSubject,
+          projectId: project.id,
+          subject: pendingSubject,
+          action: "grant",
+          role: "viewer",
+          expectedRevision: pending.revision,
+        }),
+        other.registerVerifiedSubject(
+          pendingSubject,
+          "Pending guest",
+          {
+            email: "pending@example.test",
+            observedAt: new Date(),
+          },
+          0,
+        ),
+      ]);
+      expect(
+        [pendingGrant, pendingRegistration].some(
+          (r) => r.status === "fulfilled",
+        ),
+      ).toBe(true);
+      if (pendingGrant.status === "rejected") {
+        expect(pendingGrant.reason).toMatchObject({ statusCode: 409 });
+      }
+      if (pendingRegistration.status === "rejected") {
+        expect(pendingRegistration.reason).toMatchObject({ statusCode: 401 });
+      }
+      const observedPending = await catalog.pilotPeopleState(
+        producerSubject,
+        project.id,
+        pendingSubject,
+      );
+      const admittedPending = await catalog.changePilotPerson({
+        producerSubject,
+        projectId: project.id,
+        subject: pendingSubject,
+        action: "grant",
+        role: "viewer",
+        expectedRevision: observedPending.revision,
+      });
+      expect(admittedPending).toMatchObject({
+        role: "viewer",
+        disabled: false,
+        version: 1,
+      });
+      expect(
+        (
+          await db.query("SELECT id FROM users WHERE external_subject = $1", [
+            pendingSubject,
+          ])
+        ).rows,
+      ).toEqual([{ id: admittedPending.userId }]);
+
+      const [removeRace, grantRace] = await Promise.allSettled([
+        change("remove", regrant.revision),
+        other.addMember(actor, second.id, granted.userId!, "viewer"),
+      ]);
+      expect(
+        [removeRace, grantRace].filter((r) => r.status === "fulfilled"),
+      ).toHaveLength(1);
+      const state = await inspect();
+      expect(
+        state.disabled
+          ? state.otherMemberships === 0
+          : state.otherMemberships === 1,
+      ).toBe(true);
+    } finally {
+      await Promise.all(pools.map((pool) => pool.end()));
+    }
+  },
+  30000,
+);

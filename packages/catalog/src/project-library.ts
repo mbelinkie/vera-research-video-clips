@@ -10,6 +10,8 @@ import {
   LibrarySourceSchema,
   LibraryItemSchema,
   LocalVideoTranscriptSchema,
+  LocalVideoDimensionsRepairSchema,
+  type LocalVideoDimensionsRepair,
   localFileRegistrationKey,
   sameLocalFile,
   type AudioAssetManifest,
@@ -818,6 +820,70 @@ export class ProjectLibrary {
       return readLibrarySource(tx, projectId, id);
     });
   }
+  // Separate from updateSource: general source editing must never rewrite
+  // verified registration geometry or change a registered file's identity.
+  async repairLocalVideoDisplayDimensions(
+    actor: Actor,
+    projectId: string,
+    id: string,
+    raw: LocalVideoDimensionsRepair,
+  ) {
+    const input = LocalVideoDimensionsRepairSchema.parse(raw);
+    return this.write(actor, projectId, async (tx, role) => {
+      if (role !== "owner" && role !== "administrator")
+        throw new AuthorizationError(
+          "Only the project's Owner or a Producer can repair registered dimensions.",
+        );
+      const current = await readLibrarySource(tx, projectId, id);
+      const details = current.details;
+      const localFile = "localFile" in details ? details.localFile : undefined;
+      if (
+        current.kind !== "local_video" ||
+        !localFile ||
+        !sameLocalFile(localFile, input.identity) ||
+        localFile.format !== input.identity.format
+      )
+        throw new CatalogConflictError(
+          "The registered video identity does not match.",
+        );
+      if (current.version !== input.expectedVersion)
+        throw new CatalogConflictError(
+          "Reload the updated source before repairing dimensions.",
+        );
+      if (
+        "width" in details &&
+        "height" in details &&
+        details.width === input.width &&
+        details.height === input.height
+      )
+        return current;
+      const dimensions = { width: input.width, height: input.height };
+      LibrarySourceSchema.parse({
+        ...current,
+        details: { ...details, ...dimensions },
+      });
+      const saved = await tx.query(
+        `UPDATE library_sources
+         SET details=details || $4::jsonb, version=version+1
+         WHERE project_id=$1 AND id=$2 AND version=$3
+           AND kind='local_video' AND details->'localFile'=$5::jsonb
+         RETURNING id`,
+        [
+          projectId,
+          id,
+          input.expectedVersion,
+          JSON.stringify(dimensions),
+          JSON.stringify(input.identity),
+        ],
+      );
+      if (!saved.rows.length)
+        throw new CatalogConflictError(
+          "Reload the updated source before repairing dimensions.",
+        );
+      return readLibrarySource(tx, projectId, id);
+    });
+  }
+
   async createTranscriptClip(
     actor: Actor,
     projectId: string,

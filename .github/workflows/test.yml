@@ -101,3 +101,41 @@ jobs:
           path: out/fidelity
           if-no-files-found: warn
           retention-days: 30
+
+  docs-review:
+    # main requires the "independent-review" status. Plain-Markdown PRs get CI
+    # only, so CI posts it for them. Every other PR waits for a reviewer.
+    name: Docs-only review status
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Mark a docs-only PR as independently reviewed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          # One line per file: new path, then the old path of a rename.
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | [.filename, .previous_filename // empty] | @tsv')
+          listed=$(printf '%s' "$files" | grep -c . || true)
+          if [ "$listed" -eq 0 ] || [ "$listed" -ne "$CHANGED" ]; then
+            echo "Could not list every changed file; a review is required."
+            exit 0
+          fi
+          doc='^(README|AGENTS|CLAUDE|DECISIONS|CONTEXT)\.md$|^docs/.+\.md$'
+          # Count instead of `grep -q`: an early exit under pipefail could fail open.
+          other=$(printf '%s\n' "$files" | tr '\t' '\n' | grep -cvE "$doc" || true)
+          if [ "$other" != 0 ]; then
+            echo "Not docs-only; a review is required."
+            exit 0
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state=success -f context=independent-review \
+            -f description="Docs only: CI is the review (rule 6)"
