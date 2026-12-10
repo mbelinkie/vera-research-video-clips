@@ -58,6 +58,20 @@ const Title = z
   .max(500)
   .regex(/^[^/\\\u0000-\u001f]+$/u);
 const Dimension = z.number().int().positive().max(32_768);
+
+// This maintenance command cannot carry a locator or alter file identity.
+export const LocalVideoDimensionsRepairSchema = z.strictObject({
+  expectedVersion: z.number().int().positive(),
+  identity: LocalFileIdentitySchema.extend({
+    format: z.enum(["mp4", "mov", "mkv", "webm"]),
+  }),
+  width: Dimension,
+  height: Dimension,
+});
+export type LocalVideoDimensionsRepair = z.infer<
+  typeof LocalVideoDimensionsRepairSchema
+>;
+
 const VisualFields = {
   title: Title,
   identity: LocalFileDetailsSchema,
