@@ -644,6 +644,24 @@
         }
       ],
       "codeParameters": ["P"]
+    },
+    {
+      "id": "source-hide-status",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div><sc-if value=\"{{ hasNote }}\"",
+      "component": "LiftedSourceHideStatus"
+    },
+    {
+      "id": "sources-list-hide-status",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
+      "component": "LiftedSourcesListWithHideStatus",
+      "slots": {
+        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"",
+        "hideStatus": "<div><sc-if value=\"{{ hasNote }}\""
+      }
     }
   ]
 }
