@@ -7,6 +7,11 @@
  * no I/O, so every state can be tested and demonstrated with example data.
  */
 
+import {
+  localReadyPublicSummary,
+  publicProofState,
+} from "../pilot-host/public-proof-status.ts";
+
 export type Tri = "yes" | "no" | "unknown";
 
 export type EdgeResult = "ok" | "problem" | "unknown";
@@ -582,11 +587,15 @@ export function overview(s: Snapshot, now = new Date()): Overview {
   const remoteOn =
     s.service.expectedRemote === "open" || s.service.remoteLoaded;
   const monitor = s.service.monitoring;
+  const proof = publicProofState(monitor);
+  const localReadyLive = proof === "passed" || proof === "not-configured";
   const monitorText = monitor
     ? [
         monitor.configuration === "configured"
           ? "External reachability monitor configured (phone delivery unverified)."
-          : "External reachability monitor not configured correctly.",
+          : monitor.configuration === "not-configured"
+            ? "External reachability monitor not configured."
+            : "External reachability monitor configuration is invalid.",
         monitor.reachReport === "failed" || monitor.accessReport === "failed"
           ? "Latest monitor request not acknowledged; check the external dashboard."
           : "",
@@ -699,26 +708,29 @@ export function overview(s: Snapshot, now = new Date()): Overview {
       id: "remote",
       label: "Remote access",
       state: remoteOn
-        ? s.service.reachableByFriends && s.service.expectedRemote !== "closed"
+        ? s.service.reachableByFriends &&
+          s.service.expectedRemote !== "closed" &&
+          s.service.expectedRemote !== "unknown" &&
+          localReadyLive
           ? "on"
           : "attention"
         : "off",
       text:
         (s.service.expectedRemote === "closed" && s.service.remoteLoaded
           ? "Expected closed, but tunnel is loaded. Pause access again."
-          : s.service.expectedRemote === "open" && !s.service.remoteLoaded
-            ? "Expected open, but tunnel is not loaded."
-            : remoteOn
-              ? s.service.reachableByFriends
-                ? s.service.monitoring?.publicProof === false
-                  ? "Tunnel and Research are up; no external public probe is configured, and friend-specific sign-in is not verified."
-                  : "Recent protected public probe passed; friend-specific sign-in is not verified."
-                : s.service.remoteConnected
-                  ? "Tunnel connected, but no recent protected public proof."
-                  : "Access expected open, but Cloudflare isn't connected."
-              : s.service.expectedRemote === "unknown"
-                ? "Saved access intent unknown; restoration stays closed."
-                : "Off. Tunnel not loaded.") +
+          : s.service.expectedRemote === "unknown" && s.service.remoteLoaded
+            ? "Saved access intent unknown, but tunnel is loaded. Pause access."
+            : s.service.expectedRemote === "open" && !s.service.remoteLoaded
+              ? "Expected open, but tunnel is not loaded."
+              : remoteOn
+                ? s.service.reachableByFriends
+                  ? localReadyPublicSummary(proof)
+                  : s.service.remoteConnected
+                    ? "Tunnel connected, but no recent protected public proof."
+                    : "Access expected open, but Cloudflare isn't connected."
+                : s.service.expectedRemote === "unknown"
+                  ? "Saved access intent unknown; restoration stays closed."
+                  : "Off. Tunnel not loaded.") +
         " " +
         monitorText,
     },
@@ -766,21 +778,34 @@ export function overview(s: Snapshot, now = new Date()): Overview {
       primary: { action: "start-research", label: "Start Research" },
       secondary: ["pause-access", "check-again"],
     };
-  if (remoteOn && s.service.reachableByFriends)
+  if (remoteOn && s.service.reachableByFriends) {
+    const uptime =
+      " If the Mac sleeps or goes offline, the site may be unavailable.";
+    if (!localReadyLive)
+      return {
+        ...base,
+        headline: "Tunnel connected, but public reachability is unverified",
+        detail: localReadyPublicSummary(proof) + uptime,
+        tone: "warn",
+        primary: { action: "check-again", label: "Check again" },
+        secondary: ["pause-access"],
+      };
     return {
       ...base,
       headline:
-        s.service.monitoring?.publicProof === false
-          ? "Tunnel connected while this Mac is awake and online"
-          : "Protected public check passed while this Mac is awake and online",
+        proof === "passed"
+          ? "Protected public check passed while this Mac is awake and online"
+          : "Tunnel connected while this Mac is awake and online",
       detail:
-        s.service.monitoring?.publicProof === false
-          ? "Research and the tunnel are up, but no external public probe is configured, so public reachability is not independently verified. If the Mac sleeps or goes offline, the site may be unavailable."
-          : "Recent protected public response verified, not an individual tester's sign-in. If the Mac sleeps or goes offline, the site may be unavailable.",
+        (proof === "passed"
+          ? "Recent protected public response verified, not an individual tester's sign-in."
+          : "Research and the tunnel are up, but no external public probe is configured, so public reachability is not independently verified.") +
+        uptime,
       tone: "live",
       primary: { action: "pause-access", label: "Pause access" },
       secondary: ["back-up-now", "check-again"],
     };
+  }
   if (remoteOn)
     return {
       ...base,

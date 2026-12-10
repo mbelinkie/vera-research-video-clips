@@ -77,13 +77,146 @@ describe("overview answers the Producer's three questions", () => {
     offline: [/Cloudflare isn't connected/u, "check-again"],
     "research-stopped": [/Research stopped/u, "start-research"],
   };
+  it("warns when configured public probe has no recent pass despite local readiness", () => {
+    const s = scenario("access-on", now);
+    s.service.monitoring = {
+      configuration: "configured",
+      backupConfigured: true,
+      publicProof: false,
+      assertion: "observed",
+      reachAction: "resume",
+      accessReport: "accepted",
+    };
+    expect(s.service.reachableByFriends).toBe(true);
+    const o = overview(s, now);
+    const remote = o.areas.find((a) => a.id === "remote")!;
+    expect(o.tone).toBe("warn");
+    expect(o.headline).toMatch(/public reachability is unverified/i);
+    expect(remote.state).toBe("attention");
+    for (const copy of [o.detail, remote.text]) {
+      expect(copy).toMatch(/configured protected public check/i);
+      expect(copy).not.toMatch(/no external public probe is configured/i);
+      expect(copy).not.toMatch(/recent protected public probe passed/i);
+    }
+    expect(o.primary?.action).toBe("check-again");
+    expect(o.secondary).toContain("pause-access");
+    expect(remote.text).toContain("External reachability monitor configured");
+    s.service.monitoring.publicProof = true;
+    const recovered = overview(s, now);
+    expect(recovered.tone).toBe("live");
+    expect(recovered.headline).toMatch(/Protected public check passed/u);
+    expect(recovered.detail).toContain("not an individual tester's sign-in");
+    expect(recovered.primary?.action).toBe("pause-access");
+    const recoveredRemote = recovered.areas.find((a) => a.id === "remote")!;
+    expect(recoveredRemote.state).toBe("on");
+    expect(recoveredRemote.text).toContain(
+      "Recent protected public probe passed",
+    );
+    expect(recoveredRemote.text).toContain(
+      "friend-specific sign-in is not verified",
+    );
+  });
   it("does not require the optional external monitor for a connected tunnel", () => {
     const s = scenario("access-on", now);
-    s.service.monitoring = { ...s.service.monitoring!, publicProof: false };
+    s.service.monitoring = {
+      ...s.service.monitoring!,
+      configuration: "not-configured",
+      publicProof: false,
+    };
     const o = overview(s, now);
     expect(o.headline).toMatch(/Tunnel connected while this Mac/u);
     expect(o.headline).not.toMatch(/unverified/u);
     expect(o.primary?.action).toBe("pause-access");
+    expect(o.tone).toBe("live");
+    expect(o.detail).toContain("no external public probe is configured");
+    const remote = o.areas.find((a) => a.id === "remote")!;
+    expect(remote.state).toBe("on");
+    expect(remote.text).toContain("no external public probe is configured");
+    expect(remote.text).toContain("friend-specific sign-in is not verified");
+    expect(remote.text).not.toContain("not configured correctly");
+    expect(openAccessGate(s, now)).toEqual(
+      openAccessGate(scenario("access-on", now), now),
+    );
+    // Configuration wins even if a contradictory proof flag is supplied.
+    s.service.monitoring.publicProof = true;
+    expect(overview(s, now)).toEqual(o);
+  });
+  it.each([false, true])(
+    "warns on invalid monitor configuration (proof=%s)",
+    (publicProof) => {
+      const s = scenario("access-on", now);
+      s.service.monitoring = {
+        ...s.service.monitoring!,
+        configuration: "invalid",
+        publicProof,
+      };
+      const o = overview(s, now);
+      const remote = o.areas.find((a) => a.id === "remote")!;
+      expect(o.tone).toBe("warn");
+      expect(remote.state).toBe("attention");
+      for (const copy of [o.detail, remote.text]) {
+        expect(copy).toMatch(/monitor configuration is invalid/i);
+        expect(copy).not.toMatch(
+          /no external public probe is configured|recent protected public probe passed/i,
+        );
+      }
+      expect(o.primary?.action).toBe("check-again");
+      expect(o.secondary).toContain("pause-access");
+    },
+  );
+  it("warns rather than assuming proof or absence when monitoring status is missing", () => {
+    const s = scenario("access-on", now);
+    delete s.service.monitoring;
+    const o = overview(s, now);
+    const remote = o.areas.find((a) => a.id === "remote")!;
+    expect(o.tone).toBe("warn");
+    expect(remote.state).toBe("attention");
+    for (const copy of [o.detail, remote.text]) {
+      expect(copy).toContain("external monitoring status is unknown");
+      expect(copy).not.toMatch(
+        /no external public probe is configured|recent protected public probe passed/i,
+      );
+    }
+    expect(o.primary?.action).toBe("check-again");
+    expect(o.secondary).toContain("pause-access");
+  });
+  it.each(["closed", "unknown"] as const)(
+    "prioritizes saved %s consent over passing public proof",
+    (expectedRemote) => {
+      const s = scenario("access-on", now);
+      s.service.expectedRemote = expectedRemote;
+      const o = overview(s, now);
+      expect(o.tone).toBe("bad");
+      expect(o.headline).toContain("does not match saved consent");
+      expect(o.primary?.action).toBe("pause-access");
+      expect(o.areas.find((a) => a.id === "remote")?.state).toBe("attention");
+    },
+  );
+  it.each([
+    ["offline", "warn", /Cloudflare isn't connected/u, "check-again"],
+    ["research-stopped", "bad", /Research stopped/u, "start-research"],
+  ] as const)(
+    "keeps %s higher priority than a passing public probe",
+    (id, tone, headline, action) => {
+      const s = scenario(id, now);
+      s.service.monitoring = { ...s.service.monitoring!, publicProof: true };
+      const o = overview(s, now);
+      expect(o.tone).toBe(tone);
+      expect(o.headline).toMatch(headline);
+      expect(o.primary?.action).toBe(action);
+      expect(o.areas.find((a) => a.id === "remote")?.state).toBe("attention");
+    },
+  );
+  it("keeps unloaded expected-open tunnel warning ahead of public proof", () => {
+    const s = scenario("access-on", now);
+    s.service.remoteLoaded = false;
+    s.service.remoteConnected = false;
+    s.service.reachableByFriends = false;
+    const o = overview(s, now);
+    expect(o.tone).toBe("warn");
+    expect(o.headline).toContain("tunnel is not loaded");
+    expect(o.secondary).toContain("pause-access");
+    expect(o.areas.find((a) => a.id === "remote")?.state).toBe("attention");
   });
   for (const id of Object.keys(SCENARIOS) as ScenarioId[])
     it(`${id}: one headline and one next action`, () => {
