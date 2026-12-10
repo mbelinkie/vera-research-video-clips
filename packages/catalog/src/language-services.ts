@@ -46,6 +46,14 @@ import {
 } from "@research-video/db-cloud";
 
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+import {
+  estimateMicros,
+  fitsEstimate,
+  MonthlyLimitReachedError,
+  pricedQuantityMicros,
+  readSpending,
+} from "./paid-service-limit.ts";
+export { durationSeconds } from "./paid-service-limit.ts";
 
 export class LanguageServiceNotFoundError extends Error {
   readonly statusCode = 404;
@@ -110,6 +118,8 @@ type ProviderOperationStart = {
   service: "translation" | "transcription";
   grantId: string;
   attempt: number;
+  /** Trusted quantity, in whole audio seconds or characters. */
+  estimatedQuantity: number;
   policySnapshot: unknown;
   inputMode:
     | "text_segments"
@@ -909,7 +919,7 @@ export class LanguageServiceControlPlane {
       );
       const authority = await this.#database.query<Row>(
         `SELECT launch_grant.account_id, provider.configuration_revision,
-                provider.capability_revision,
+                provider.capability_revision, provider.pricing,
                 (launch_grant.revoked_at IS NULL AND launch_grant.expires_at > $4
                   AND access.state = 'approved' AND provider.state = 'enabled') AS active
          FROM cloud_provider_launch_grants launch_grant
@@ -992,8 +1002,9 @@ export class LanguageServiceControlPlane {
       const activeRetry =
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
+      let holdMicros: number | null = null;
       if (!activeRetry) {
-        await requirePaidServiceAllowed(
+        const role = await requirePaidServiceAllowed(
           this.#database,
           input.projectId,
           accountId,
@@ -1009,6 +1020,30 @@ export class LanguageServiceControlPlane {
           throw new LanguageServiceConflictError(
             "The provider operation is already terminal.",
           );
+        if (start) {
+          holdMicros = estimateMicros(
+            json(row.pricing),
+            input.estimatedQuantity,
+            input.service,
+          );
+          const spending = await readSpending(
+            this.#database,
+            input.projectId,
+            this.now(),
+          );
+          if (!fitsEstimate(spending, holdMicros)) {
+            throw new MonthlyLimitReachedError(
+              holdMicros === null || spending.uncertainOutstanding
+                ? "paid_estimate_unavailable"
+                : "monthly_limit_reached",
+              holdMicros,
+              (role === "owner" || role === "administrator") &&
+                !spending.uncertainOutstanding
+                ? (spending.remainingMicros ?? undefined)
+                : undefined,
+            );
+          }
+        }
       }
       if (!start) return;
       const now = this.now().toISOString();
@@ -1016,8 +1051,8 @@ export class LanguageServiceControlPlane {
         `INSERT INTO cloud_provider_operations
            (id, provider_id, service, account_id, grant_id, policy_snapshot,
             configuration_revision, capability_revision, input_mode, state,
-            cleanup_state, created_at, updated_at, project_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11)
+            cleanup_state, created_at, updated_at, project_id, hold_micros)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12)
          ON CONFLICT (id) DO NOTHING`,
         [
           input.operationId,
@@ -1031,6 +1066,7 @@ export class LanguageServiceControlPlane {
           input.inputMode,
           now,
           input.projectId,
+          holdMicros,
         ],
       );
       const operation = await readOperation();
@@ -1058,8 +1094,21 @@ export class LanguageServiceControlPlane {
     sanitizedFailureCode?: string;
     quantity?: number;
   }): Promise<void> {
-    const now = this.now().toISOString();
     await this.#database.transaction(async () => {
+      // Serialize settlement with admission and limit saves. Read attribution
+      // without locking the operation first to preserve project-first order.
+      const attribution = await this.#database.query<Row>(
+        "SELECT project_id FROM cloud_provider_operations WHERE id = $1",
+        [input.operationId],
+      );
+      const projectId = attribution.rows[0]?.project_id;
+      if (projectId != null) {
+        await this.#database.query(
+          "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
+          [projectId],
+        );
+      }
+      const now = this.now().toISOString();
       const operation = await this.#database.query<Row>(
         `SELECT operation.*, provider.pricing
          FROM cloud_provider_operations operation
@@ -1111,8 +1160,9 @@ export class LanguageServiceControlPlane {
       );
       if (input.quantity !== undefined) {
         const pricing = ProviderPricingScheduleSchema.parse(json(row.pricing));
-        const estimatedCostMicros = Math.ceil(
-          (input.quantity / pricing.quantity) * pricing.amountMicros,
+        const estimatedCostMicros = pricedQuantityMicros(
+          pricing,
+          input.quantity,
         );
         await this.#database.query(
           `INSERT INTO cloud_provider_usage
