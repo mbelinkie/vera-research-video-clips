@@ -7,7 +7,9 @@
  */
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
+  type ReactElement,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -30,6 +32,7 @@ import type { WebPageQuote } from "./lifted/web-page-article-values.ts";
 import {
   caretAfter,
   shiftSelection,
+  wordAt,
 } from "./lifted/video-transcript-values.ts";
 
 /** The clean text offset of a DOM point inside the article's runs. */
@@ -61,6 +64,24 @@ function runOffset(root: Element, node: Node, offset: number) {
     : undefined;
 }
 
+/** The DOM point at clean text offset `c`, inside the run that holds it. */
+function runPoint(root: Element, c: number): [Node, number] | undefined {
+  let run: HTMLElement | undefined;
+  for (const each of root.querySelectorAll<HTMLElement>("[data-c]"))
+    if (Number(each.dataset.c) <= c) run = each;
+  const node =
+    run && document.createTreeWalker(run, NodeFilter.SHOW_TEXT).nextNode();
+  if (!run || !node) return undefined;
+  return [node, Math.min(c - Number(run.dataset.c), node.textContent!.length)];
+}
+
+/** Show `span` of the clean text as the browser's selection. */
+function selectSpan(root: Element, span: { start: number; end: number }) {
+  const start = runPoint(root, span.start);
+  const end = runPoint(root, span.end);
+  if (start && end) window.getSelection()?.setBaseAndExtent(...start, ...end);
+}
+
 /** The browser's selection inside the article, as whole words, if any. */
 export function readWordSelection(root: Element, words: ArticleWords) {
   const selection = window.getSelection();
@@ -77,6 +98,7 @@ const NOT_WIRED = 'label:has(> [data-f="showimgs"])';
 export function WebPageBody({
   textRoot,
   keyboardSelection,
+  draft,
   onSelectWords,
   onClear,
   onOpenQuote,
@@ -95,6 +117,8 @@ export function WebPageBody({
   textRoot: RefObject<HTMLDivElement | null>;
   /** A selection made with the keyboard, which the runs draw. */
   keyboardSelection?: { start: number; end: number } | undefined;
+  /** The selection waiting to be logged, however it was made. */
+  draft?: { start: number; end: number } | undefined;
   onSelectWords(range: [number, number], fromKeys: boolean): void;
   onClear(): void;
   onOpenQuote(quote: WebPageQuote): void;
@@ -102,6 +126,11 @@ export function WebPageBody({
 }) {
   const [s, setS] = useState<ArticleState>(initialArticle);
   const [said, setSaid] = useState("");
+  // While the button is down the body's markup stays as it was: a redraw
+  // would replace the text nodes holding the browser's selection.
+  const pressing = useRef(false);
+  const shown = useRef<ReactElement>(null);
+  const [released, setReleased] = useState(0);
   const [tip, setTip] = useState<{ left: number; top: number }>();
   const root = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
@@ -115,8 +144,16 @@ export function WebPageBody({
     window.setTimeout(() => setSaid(message), 20);
   };
   useEffect(() => {
-    if (!keyboardSelection) anchor.current = undefined;
-  }, [keyboardSelection]);
+    if (!draft) anchor.current = undefined;
+  }, [draft]);
+  // After a press the body redraws once; show the drafted words (whole
+  // words) as the browser's selection again.
+  useLayoutEffect(() => {
+    const element = textRoot.current;
+    if (released && element && draft && !keyboardSelection)
+      selectSpan(element, draft);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [released]);
   useEffect(
     () => () => timers.current.forEach((timer) => window.clearTimeout(timer)),
     [],
@@ -166,8 +203,39 @@ export function WebPageBody({
       searchKey: (event) => {
         if (event.key === "Escape") patch({ q: "", mi: 0 });
       },
-      // The browser selects; the selection is read when it changes.
-      textDown: () => undefined,
+      // The browser selects. As the design's textDown (Capture Frame r13
+      // lines 259–267), a press puts the caret on its word and a drag leaves
+      // the anchor and caret at its ends, so Shift with the arrows goes on
+      // from there. Both are read before the runs can redraw.
+      textDown: (event) => {
+        const element = textRoot.current;
+        if (event.button !== 0 || !element) return;
+        const point = document.caretRangeFromPoint?.(
+          event.clientX,
+          event.clientY,
+        );
+        const c = point
+          ? runOffset(element, point.startContainer, point.startOffset)
+          : undefined;
+        // A press starts a new selection: drop a keyboard one now, so the
+        // runs redraw before the browser's selection starts, not under it.
+        pressing.current = true;
+        if (keyboardSelection) onClear();
+        if (c !== undefined) {
+          anchor.current = undefined;
+          patch({ caret: wordAt(data.words.WC, data.words.W, c).i });
+        }
+        const up = () => {
+          window.removeEventListener("mouseup", up);
+          pressing.current = false;
+          setReleased((n) => n + 1);
+          const range = readWordSelection(element, data.words);
+          if (!range) return;
+          anchor.current = range[0];
+          patch({ caret: range[1] });
+        };
+        window.addEventListener("mouseup", up);
+      },
       textKey: (event: KeyboardEvent<HTMLDivElement>) => {
         const count = data.words.W.length;
         if (event.key === "Escape") {
@@ -184,6 +252,9 @@ export function WebPageBody({
         if (caret === undefined) return;
         event.preventDefault();
         if (shifted) {
+          // The keyboard's selection replaces the browser's, which the runs
+          // would otherwise move as they redraw.
+          window.getSelection()?.removeAllRanges();
           anchor.current = shifted.anchor;
           onSelectWords([shifted.anchor, caret], true);
         } else anchor.current = undefined;
@@ -210,6 +281,9 @@ export function WebPageBody({
     const box = control.getBoundingClientRect();
     setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
   };
+  if (!pressing.current || !shown.current)
+    shown.current = <LiftedWebPageBody {...values} />;
+  const body = shown.current;
   return (
     <div
       ref={root}
@@ -219,7 +293,7 @@ export function WebPageBody({
       onFocus={pointTo}
       onBlur={() => setTip(undefined)}
     >
-      <LiftedWebPageBody {...values} />
+      {body}
       <p role="status" className="visually-hidden">
         {said}
       </p>

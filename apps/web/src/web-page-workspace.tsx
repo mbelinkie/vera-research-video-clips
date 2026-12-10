@@ -452,6 +452,7 @@ export function WebPageWorkspace({
             quotesError={quotes.error}
             textRoot={textRoot}
             keyboardSelection={pending?.fromKeys ? pending.span : undefined}
+            draft={pending?.span}
             onSelectWords={selectWords}
             onClear={clearDraft}
             onOpenQuote={(quote) => {

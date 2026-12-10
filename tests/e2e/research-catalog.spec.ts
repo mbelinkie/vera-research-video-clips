@@ -2359,6 +2359,64 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
     sourceId: articleId,
     content: { text: "First  line.", surroundingWords: { before: "" } },
   });
+
+  // Choosing a logged card flashes its words in the text (r13 jump).
+  await page
+    .locator('[data-f="list"]')
+    .getByRole("button", { name: /First line\./ })
+    .click();
+  await expect
+    .poll(() =>
+      text.locator("[data-c]").evaluateAll((runs) =>
+        runs
+          .filter(
+            (run) =>
+              getComputedStyle(run).backgroundColor === "rgb(244, 225, 185)",
+          )
+          .map((run) => run.textContent)
+          .join(""),
+      ),
+    )
+    .toBe("First  line.");
+
+  // A click puts the caret on the clicked word, so Shift+arrow starts there.
+  const pointAt = (needle: string, at: number) =>
+    text.evaluate(
+      (element, [needle, at]) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode()!;
+        while (!node.textContent!.includes(needle)) node = walker.nextNode()!;
+        const range = document.createRange();
+        const start = node.textContent!.indexOf(needle) + at;
+        range.setStart(node, start);
+        range.setEnd(node, start + 1);
+        const { x, y, height } = range.getBoundingClientRect();
+        return { x: x + 1, y: y + height / 2 };
+      },
+      [needle, at] as const,
+    );
+  const literal = await pointAt("Literal", 2);
+  await page.mouse.click(literal.x, literal.y);
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal <strong>markup</strong>");
+
+  // A drag from inside one word to inside another takes both whole words,
+  // and Shift+arrow then extends the dragged words.
+  const from = await pointAt("markup", 2);
+  const to = await pointAt("followed", 2);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+  await page.mouse.up();
+  await expect(excerpt).toHaveText("<strong>markup</strong> followed");
+  // The browser's highlight shows the whole words it will log.
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()!.toString()))
+    .toBe("<strong>markup</strong> followed");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("<strong>markup</strong> followed by");
 });
 
 test("discards cancelled quote metadata but retains the next draft on failed save and retry", async ({
