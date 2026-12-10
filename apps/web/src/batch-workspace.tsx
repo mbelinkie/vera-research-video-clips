@@ -26,6 +26,7 @@ import {
   type Project,
   type ReviewInboxItem,
   type TranscriptionBatchControlRequest,
+  type TranscriptionBatchItem,
   type TranscriptionBatchListResponse,
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
@@ -38,6 +39,8 @@ import {
   type CsvImportDocument,
 } from "./csv-import.ts";
 import { ClipQueue } from "./clip-queue.tsx";
+import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
+import { cancelBatchItem } from "./batch-item-cancel.ts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
 import { cloudFetch } from "./browser-api.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
@@ -572,6 +575,22 @@ export function BatchWorkspace({
     }
   }
 
+  async function cancelItem(item: TranscriptionBatchItem) {
+    if (!projectId || !selectedBatch) return;
+    const batchId = selectedBatch.batch.id;
+    setBusy(true);
+    try {
+      const result = await cancelBatchItem(request, projectId, batchId, item);
+      setMessage(result.message);
+      await refreshProject(projectId, batchId);
+    } catch (error) {
+      setMessage(errorMessage(error));
+      await refreshProject(projectId, batchId);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirmLanguage(
     item: CreateTranscriptionBatchResponse["items"][number],
     gate: LanguageGate,
@@ -934,6 +953,7 @@ export function BatchWorkspace({
                   loadComments={loadComments}
                   busy={busy}
                   onControl={controlBatch}
+                  onCancelItem={(item) => void cancelItem(item)}
                   projectId={projectId}
                   languageDecisionDrafts={languageDecisionDrafts}
                   onLanguageDraftChange={setLanguageDecisionDraft}
@@ -1056,6 +1076,7 @@ function BatchDetail({
   loadComments,
   busy,
   onControl,
+  onCancelItem,
   projectId,
   languageDecisionDrafts,
   onLanguageDraftChange,
@@ -1065,6 +1086,7 @@ function BatchDetail({
   loadComments: (sourceId: string, offset: number) => Promise<VideoComment[]>;
   busy: boolean;
   onControl(action: TranscriptionBatchControlRequest["action"]): void;
+  onCancelItem(item: TranscriptionBatchItem): void;
   projectId: string;
   languageDecisionDrafts: Record<string, LanguageDecisionDraft>;
   onLanguageDraftChange(
@@ -1126,6 +1148,7 @@ function BatchDetail({
               <th>Video</th>
               <th>Stage</th>
               <th>Attempt</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -1162,6 +1185,13 @@ function BatchDetail({
                 </td>
                 <td>{item.state}</td>
                 <td>{item.attempt}</td>
+                <td>
+                  <BatchItemCancelButton
+                    item={item}
+                    busy={busy}
+                    onCancel={onCancelItem}
+                  />
+                </td>
               </tr>
             ))}
           </tbody>

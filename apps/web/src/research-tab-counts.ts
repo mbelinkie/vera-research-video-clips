@@ -1,12 +1,12 @@
 /**
  * The counts on Research row 2 (RS-DF-10, #253): Sources is the number of
  * sources the Sources list shows (hidden ones excluded, as the list does), and
- * Library is the number of logged items. Both are read from the project, a
- * page of 100 at a time; nothing is estimated.
+ * Library is the number of logged items. Both are the
+ * server's exact totals; nothing is estimated.
  */
 import {
-  listItems,
-  listSources,
+  readItemCount,
+  readSourceCounts,
   type ResearchRequest,
 } from "./research-library-data.ts";
 
@@ -29,19 +29,10 @@ export async function researchTabCounts(
   projectId: string,
   signal: AbortSignal,
 ) {
-  const page = (offset: number) =>
-    new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+  // Exact whole-project totals from the server: no page-by-page item scan.
   const [sources, library] = await Promise.all([
-    countPages(async (offset) => {
-      const query = page(offset);
-      query.set("sort", "recent");
-      query.set("hidden", "exclude");
-      return (await listSources(request, projectId, query, signal)).length;
-    }),
-    countPages(
-      async (offset) =>
-        (await listItems(request, projectId, page(offset), signal)).length,
-    ),
+    readSourceCounts(request, projectId, signal),
+    readItemCount(request, projectId, signal),
   ]);
-  return { sources, library };
+  return { sources: sources.visible, library: library.total };
 }

@@ -24,6 +24,7 @@ import {
 } from "@research-video/catalog";
 import {
   deterministicProviderOperationId,
+  MonthlyLimitReachedError,
   type LanguageServiceControlPlane,
 } from "@research-video/catalog/language-services";
 import {
@@ -381,6 +382,9 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
+        ...(error instanceof MonthlyLimitReachedError
+          ? { details: error.details }
+          : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
         ...(error instanceof CatalogStaleChangeError
           ? { current: error.current }
@@ -2140,6 +2144,20 @@ export function createCloudApi(
     );
   });
 
+  app.get("/api/projects/:projectId/source-counts", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    z.strictObject({}).parse(request.query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.sourceCounts(await authenticate(request), projectId);
+  });
+
+  app.get("/api/projects/:projectId/item-count", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    z.strictObject({}).parse(request.query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemCount(await authenticate(request), projectId);
+  });
+
   app.get(
     "/api/projects/:projectId/sources/:sourceId/youtube-details",
     async (request, reply) => {
@@ -3030,11 +3048,16 @@ export function createCloudApi(
       body.attempt,
       body.consent.provider,
     );
+    const estimatedQuantity = source.segments.reduce(
+      (total, segment) => total + segment.text.length,
+      0,
+    );
     const operation = {
       operationId,
       jobId,
       projectId,
       grantId,
+      estimatedQuantity,
       providerId: body.consent.provider,
       service: "translation" as const,
       attempt: body.attempt,
@@ -3084,10 +3107,7 @@ export function createCloudApi(
         attempt: body.attempt,
         state: "succeeded",
         cleanup: "completed",
-        quantity: source.segments.reduce(
-          (total, segment) => total + segment.text.length,
-          0,
-        ),
+        quantity: estimatedQuantity,
       });
     } catch (error) {
       await languageServices.finishProviderOperation({

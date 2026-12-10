@@ -66,6 +66,8 @@ async function research(
   page: Page,
   options: {
     reader?: boolean;
+    manyHidden?: boolean;
+    countFixture?: boolean;
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -77,11 +79,15 @@ async function research(
     replyFailures?: ("error" | "identity" | "malformed")[];
     holdHide?: Promise<void>;
     quoteSaveFailures?: number;
-    speech?: boolean;
+    speech?: boolean | "absent";
+    audioPlaybackUnavailable?: boolean;
+    wrongAudioReceipt?: boolean;
     localAudio?: boolean | "retry";
     sessionUserId?: string;
     localVideo?: boolean;
     localImage?: boolean;
+    delayOfflineRead?: boolean;
+    failOfflineReads?: boolean;
     attribution?: {
       browserSession: boolean;
       roster: (scope: string) => Promise<ProjectMemberSummary[] | null>;
@@ -182,6 +188,25 @@ async function research(
       }),
     ),
   ];
+  if (options.manyHidden) {
+    sources.push(
+      ...Array.from({ length: 103 }, (_, index) =>
+        LibrarySourceSchema.parse({
+          projectId,
+          id: id(1000 + index),
+          kind: "offline",
+          version: 1,
+          details: {},
+          hidden: true,
+          bibliography: { title: confirmed(`Hidden source ${index + 1}`) },
+        }),
+      ),
+    );
+  }
+  if (options.countFixture) {
+    video.addedAt = "2026-11-13T12:00:00.000Z";
+    article.addedAt = null;
+  }
   if (options.attribution) {
     article.addedBy = secondMemberId;
     video.addedBy = userId;
@@ -241,12 +266,37 @@ async function research(
       updatedAt: now,
     }),
   );
+  if (options.countFixture) {
+    items.push(
+      ...Array.from({ length: 101 }, (_, index) =>
+        LibraryItemSchema.parse({
+          ...items[0]!,
+          id: id(2000 + index),
+          sourceId: videoId,
+        }),
+      ),
+    );
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(2200),
+        kind: "still",
+        sourceId: videoId,
+        content: { title: "Mixed still", credit: "Fixture" },
+      }),
+    );
+  }
   // Deliberately differ from UUID order: the browser must preserve server order.
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
   const audio = retryAudio ? retryPreviewAudio : generatedAudio();
   const audioHash = createHash("sha256").update(audio).digest("hex");
   const sourceQueries: URLSearchParams[] = [];
+  const itemQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
+  const addedSources: unknown[] = [];
+  let delayedOfflineRead = false;
+  const offlineReadCount = { value: 0 };
+  const offlineReadFailure = { active: options.failOfflineReads ?? false };
   const markReadRequests: string[] = [];
   const visibilityRequests: {
     sourceId: string;
@@ -315,22 +365,34 @@ async function research(
         })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
+    const scopedSources =
+      scope === projectId
+        ? sources
+        : [
+            {
+              ...article,
+              projectId: scope,
+              bibliography: {
+                ...article.bibliography,
+                title: confirmed("Other project article"),
+              },
+            },
+          ];
+    const scopedItems = scope === projectId ? items : [];
+    if (path === "/item-count" && method === "GET")
+      return route.fulfill({ json: { total: scopedItems.length } });
+    if (path === "/source-counts" && method === "GET") {
+      const hidden = scopedSources.filter(
+        (source) => source.hidden === true,
+      ).length;
+      return route.fulfill({
+        json: { visible: scopedSources.length - hidden, hidden },
+      });
+    }
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
       return route.fulfill({
-        json: (scope === projectId
-          ? sources
-          : [
-              {
-                ...article,
-                projectId: scope,
-                bibliography: {
-                  ...article.bibliography,
-                  title: confirmed("Other project article"),
-                },
-              },
-            ]
-        )
+        json: scopedSources
           .filter(
             (source) =>
               (!kind || source.kind === kind) &&
@@ -340,13 +402,47 @@ async function research(
                 .toLowerCase()
                 .includes(q) &&
               (!topic ||
-                items.some(
+                scopedItems.some(
                   (item) =>
                     item.sourceId === source.id && item.topics.includes(topic),
                 )),
           )
-          .slice(offset, offset + limit),
+          .slice(offset, offset + limit)
+          .map((source) => {
+            if (query.get("includeLoggedCounts") !== "true") return source;
+            const counts = new Map<LibraryItem["kind"], number>();
+            for (const item of scopedItems
+              .filter((item) => item.sourceId === source.id)
+              .sort(
+                (a, b) =>
+                  b.createdAt.localeCompare(a.createdAt) ||
+                  a.id.localeCompare(b.id),
+              )) {
+              counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+            }
+            return {
+              ...source,
+              loggedCounts: [...counts].map(([kind, count]) => ({
+                kind,
+                count,
+              })),
+            };
+          }),
       });
+    }
+    if (path === "/sources" && method === "POST") {
+      const draft = req.postDataJSON();
+      addedSources.push(draft);
+      const saved = LibrarySourceSchema.parse({
+        kind: draft.kind,
+        bibliography: draft.bibliography,
+        details: draft.details,
+        id: id(950 + addedSources.length),
+        projectId,
+        version: 1,
+      });
+      sources.unshift(saved);
+      return route.fulfill({ json: saved, status: 201 });
     }
     const hiding = /^\/items\/([^/]+)\/hidden$/u.exec(path);
     if (hiding && method === "PUT") {
@@ -355,7 +451,32 @@ async function research(
       item.hidden = req.postDataJSON().hidden === true;
       return route.fulfill({ json: item });
     }
-    if (path === "/items" && method === "GET")
+    if (path === "/items" && method === "GET") {
+      itemQueries.push(query);
+      if (
+        sourceId &&
+        kind === "quote" &&
+        limit === 100 &&
+        sources.some(
+          (source) => source.id === sourceId && source.kind === "offline",
+        )
+      ) {
+        offlineReadCount.value++;
+        if (offlineReadFailure.active)
+          return route.fulfill({ status: 503, json: {} });
+      }
+      if (
+        options.delayOfflineRead &&
+        sourceId === id(951) &&
+        !delayedOfflineRead
+      ) {
+        delayedOfflineRead = true;
+        return route.fulfill({
+          json: items.filter(
+            (item) => item.sourceId === sourceId && item.id !== id(352),
+          ),
+        });
+      }
       return route.fulfill({
         json: (scope === projectId ? items : [])
           .filter(
@@ -370,6 +491,32 @@ async function research(
           )
           .slice(offset, offset + limit),
       });
+    }
+    const offlineItem = /^\/items\/([^/]+)$/u.exec(path);
+    if (offlineItem) {
+      const item = items.find((record) => record.id === offlineItem[1]);
+      if (
+        item?.kind === "quote" &&
+        sources.some(
+          (source) => source.id === item.sourceId && source.kind === "offline",
+        )
+      ) {
+        if (method === "GET") return route.fulfill({ json: item });
+        if (method === "PATCH") {
+          const body = req.postDataJSON();
+          expect(body.expectedVersion).toBe(item.version);
+          const updated = LibraryItemSchema.parse({
+            ...item,
+            content: body.content,
+            topics: body.topics,
+            notes: body.notes,
+            version: item.version + 1,
+          });
+          items[items.indexOf(item)] = updated;
+          return route.fulfill({ json: updated });
+        }
+      }
+    }
     if ((options.speech || options.localAudio) && path === `/audio/${audioId}`)
       return route.fulfill({
         json: {
@@ -380,15 +527,20 @@ async function research(
           origin: options.localAudio
             ? { kind: "file", originalSha256: audioIdentity.sha256 }
             : { kind: "url" },
-          peaks: Array(256).fill(0),
+          peaks: Array.from({ length: 256 }, (_, index) => (index % 8) / 8),
         },
       });
     if (
       (options.speech || options.localAudio) &&
       path === `/audio/${audioId}/playback`
     )
-      return route.fulfill({ contentType: "audio/wav", body: audio });
-    if (options.localAudio && path === `/audio/${audioId}/transcript`)
+      return options.audioPlaybackUnavailable
+        ? route.fulfill({ status: 404, json: {} })
+        : route.fulfill({ contentType: "audio/wav", body: audio });
+    if (
+      (options.localAudio || options.speech === "absent") &&
+      path === `/audio/${audioId}/transcript`
+    )
       return route.fulfill({ json: { transcript: null } });
     if (options.speech && path === `/audio/${audioId}/transcript`)
       return route.fulfill({
@@ -412,7 +564,12 @@ async function research(
       const item = LibraryItemSchema.parse({
         kind: draft.kind,
         id: id(
-          draft.kind === "audio" || draft.kind === "clip"
+          draft.kind === "audio" ||
+            draft.kind === "clip" ||
+            sources.some(
+              (source) =>
+                source.id === draft.sourceId && source.kind === "offline",
+            )
             ? 350 + sent.length
             : 350,
         ),
@@ -426,6 +583,15 @@ async function research(
         createdAt: now,
         updatedAt: now,
       });
+      if (
+        options.wrongAudioReceipt &&
+        draft.kind === "audio" &&
+        sent.length === 1
+      )
+        return route.fulfill({
+          json: LibraryItemSchema.parse({ ...item, sourceId: videoId }),
+          status: 201,
+        });
       items.unshift(item);
       return route.fulfill({ json: item, status: 201 });
     }
@@ -577,6 +743,10 @@ async function research(
     replies,
     markReadRequests,
     sourceQueries,
+    itemQueries,
+    addedSources,
+    offlineReadCount,
+    offlineReadFailure,
     visibilityRequests,
     replyRequests,
   };
@@ -1825,6 +1995,126 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   });
 });
 
+test("Sources shows exact totals above 100 and restores one while others remain", async ({
+  page,
+}) => {
+  // This scenario filters, restores, switches views and loads four pages.
+  // Allow time for the complete sequence on the shared single-worker runner;
+  // keep the normal per-action and assertion deadlines.
+  test.setTimeout(90_000);
+  const { sources } = await research(page, { manyHidden: true });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await expect(catalog.getByText("108 sources", { exact: true })).toBeVisible();
+  await catalog.locator('[data-f="skind"]').selectOption("Web page");
+  await expect(catalog.getByText("Showing 1 of 108 sources")).toBeVisible();
+  await catalog.locator('[data-f="skind"]').selectOption("any");
+  await catalog.getByRole("button", { name: "Show hidden (103)" }).click();
+  await expect(
+    catalog.getByText("103 hidden sources", { exact: true }),
+  ).toBeVisible();
+  await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
+    sources
+      .filter((source) => source.hidden)
+      .slice(0, 30)
+      .map((source) => source.bibliography.title!.value),
+  );
+  await catalog
+    .getByRole("button", {
+      name: "Show in Sources: Hidden source 1",
+      exact: true,
+    })
+    .click();
+  await expect(
+    catalog.getByText("102 hidden sources", { exact: true }),
+  ).toBeVisible();
+  const back = catalog.getByRole("button", { name: "← Back to Sources" });
+  await expect(back).toBeFocused();
+  await back.click();
+  await expect(catalog.getByText("109 sources", { exact: true })).toBeVisible();
+  await expect(
+    catalog.getByRole("button", { name: "Show hidden (102)" }),
+  ).toBeVisible();
+  const visibleTitles = sources
+    .filter((source) => !source.hidden)
+    .map((source) => source.bibliography.title!.value);
+  expect(visibleTitles).toHaveLength(109);
+  expect(visibleTitles.at(-1)).toBe("Hidden source 1");
+  for (let index = 0; index < 4; index += 1) {
+    if (index > 0) {
+      await catalog.getByRole("button", { name: "Next" }).click();
+    }
+    await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
+      visibleTitles.slice(index * 30, (index + 1) * 30),
+    );
+  }
+  await expect(
+    catalog.getByRole("button", { name: "Hidden source 1", exact: true }),
+  ).toBeVisible();
+  await expect(catalog.getByRole("button", { name: "Next" })).toBeDisabled();
+});
+
+test("Sources per-source logged counts refresh without project item GETs; unknown added date is omitted", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const { items, sourceQueries, itemQueries } = await research(page, {
+    countFixture: true,
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const video = catalog.locator(`[data-srow="${videoId}"]`);
+  const article = catalog.locator(`[data-srow="${articleId}"]`);
+  // A normal Playwright 1024 CSS-pixel viewport is above the existing
+  // 900px breakpoint. Check that width, then exercise the actual narrow branch.
+  await expect(video.getByText("13 Nov", { exact: true })).toBeVisible();
+  await expect(article.getByText("None yet", { exact: true })).toBeVisible();
+  await expect(article.getByText(/^Added/)).toHaveCount(0);
+  await page.setViewportSize({ width: 850, height: 768 });
+  await expect(video.getByText("Added 13 Nov", { exact: true })).toBeVisible();
+  await expect(video.getByText("·", { exact: true })).toBeVisible();
+  await expect(
+    video.getByText("102 clips, 1 still", { exact: true }),
+  ).toBeVisible();
+  await expect(article.getByText("None yet", { exact: true })).toBeVisible();
+  await expect(article.getByText(/^Added/)).toHaveCount(0);
+  await expect(article.getByText("·", { exact: true })).toHaveCount(0);
+  expect(itemQueries).toHaveLength(0);
+  const initialReads = sourceQueries.length;
+  items.push(
+    LibraryItemSchema.parse({
+      ...items[0]!,
+      id: id(2300),
+      createdAt: "2026-11-26T12:00:00.000Z",
+    }),
+  );
+  await expect(
+    video.getByText("103 clips, 1 still", { exact: true }),
+  ).toBeVisible({ timeout: 10000 });
+  expect(sourceQueries.length).toBeGreaterThan(initialReads);
+  expect(
+    sourceQueries.every((query) => query.get("includeLoggedCounts") === "true"),
+  ).toBe(true);
+  expect(itemQueries).toHaveLength(0);
+});
+
+test("Sources keeps its rows when only the totals request fails", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const title = catalog.getByRole("button", {
+    name: "A fixture article",
+    exact: true,
+  });
+  await expect(title).toBeVisible();
+  let failed = 0;
+  await page.route("**/source-counts", (route) => {
+    failed += 1;
+    return route.fulfill({ status: 503, json: {} });
+  });
+  await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThan(0);
+  await expect(title).toBeVisible();
+});
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
@@ -2199,6 +2489,214 @@ for (const fixture of [
     expect(writes).toEqual([endpoint]);
   });
 }
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`Typed Add Save and add another opens the source's Type a quote panel and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sent, addedSources, items, offlineReadCount } = await research(
+      page,
+      {
+        delayOfflineRead: true,
+      },
+    );
+    await page.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    const book = viewport.width === 1024;
+    if (book) await dialog.getByRole("radio", { name: "Book" }).click();
+    const title = dialog.getByLabel(
+      book ? "Book title · required" : "Article title · required",
+    );
+    const quote = dialog.getByLabel("Quote · required");
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    const more = dialog.getByRole("button", { name: "Save and add another" });
+    await expect(save).toBeDisabled();
+    await expect(more).toBeDisabled();
+    await title.fill("Offline fixture title");
+    await dialog
+      .getByLabel(book ? "Author" : "Byline", { exact: true })
+      .fill("Separate author");
+    await quote.fill("Same exact quotation\nSecond line.");
+    await dialog.getByLabel("Quoted person · optional").fill("Witness One");
+    await dialog.getByLabel("Location", { exact: true }).fill("12");
+    await expect(save).toBeEnabled();
+    await expect(more).toBeEnabled();
+    await more.click();
+    // r14: Add closes, the new source opens, and its Type a quote panel
+    // opens with the receipt and focus in the quote field.
+    await expect(dialog).toBeHidden();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "Offline fixture title" }),
+    ).toBeVisible();
+    const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+    await expect(panel.locator('[data-f="tq-receipt"]')).toHaveText(
+      "Source added with your quote, 12. Type the next quote.",
+    );
+    await expect(panel.getByRole("status")).toHaveCount(1);
+    const next = panel.locator('[data-f="tq-text"]');
+    await expect(next).toBeFocused();
+    await expect(next).toHaveValue("");
+    await expect(panel.getByText("Offline fixture title")).toBeVisible();
+    const panelSave = panel.getByRole("button", { name: "Save", exact: true });
+    await expect(panelSave).toBeDisabled();
+    await next.fill("Same exact quotation\nSecond line.");
+    await expect(panel.locator('[data-f="tq-receipt"]')).toHaveCount(0);
+    await panelSave.click();
+    await expect(panel).toBeHidden();
+    await expect(workspace.getByText("Typed · no media")).toBeVisible();
+    const row = workspace.locator(`[data-lq="${id(352)}"]`);
+    await expect(row).toBeFocused();
+    await expect(row.locator("p")).toHaveText(
+      "Same exact quotation\nSecond line.",
+    );
+    await expect(workspace.locator(`[data-lq="${id(351)}"]`)).toBeVisible();
+    expect(addedSources).toHaveLength(1);
+    expect(addedSources[0]).toMatchObject({
+      kind: "offline",
+      details: { subtype: book ? "book" : "print_article" },
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({
+      sourceId: id(951),
+      content: { speaker: "Witness One", location: "12" },
+      idempotencyKey: expect.any(String),
+    });
+    expect(sent[1]).toMatchObject({
+      sourceId: id(951),
+      idempotencyKey: expect.any(String),
+    });
+    expect(sent[0]).not.toMatchObject({
+      idempotencyKey: (sent[1] as { idempotencyKey: string }).idempotencyKey,
+    });
+    await expect(workspace.getByText("— Witness One")).toBeVisible();
+    expect(
+      await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect(items.filter((item) => item.sourceId === id(951))).toHaveLength(2);
+    // A catalog refresh must not steal focus after the receipt has been
+    // consumed. Window focus triggers the same refresh as the 4 s poll, so the
+    // test does not sit idle waiting for the interval.
+    const type = workspace.getByRole("button", { name: "Type a quote" });
+    await type.focus();
+    const readsBefore = offlineReadCount.value;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect
+      .poll(() => offlineReadCount.value)
+      .toBeGreaterThan(readsBefore);
+    await expect(type).toBeFocused();
+    await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    await page
+      .getByRole("button", { name: "Offline fixture title", exact: true })
+      .click();
+    await expect(row).toBeVisible();
+    await expect(row).not.toBeFocused();
+    console.log(
+      `RS-DF-16 synthetic live-app acceptance ${viewport.width}x${viewport.height}: exact receipt focus, same-source reuse, no horizontal overflow`,
+    );
+  });
+
+  test(`Offline source Type a quote creates, focuses and edits the newest quote at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items, sent } = await research(page);
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
+    // Type a quote opens r14's panel; Cancel closes it without a write and
+    // returns focus to the button.
+    const type = workspace.getByRole("button", { name: "Type a quote" });
+    await type.click();
+    const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+    const text = panel.locator('[data-f="tq-text"]');
+    await expect(text).toBeFocused();
+    await expect(panel.getByText("Fixture offline")).toBeVisible();
+    await text.fill("Discarded quote");
+    await panel.getByRole("button", { name: "Cancel" }).click();
+    await expect(panel).toBeHidden();
+    await expect(type).toBeFocused();
+    expect(sent).toHaveLength(0);
+    await type.click();
+    await expect(text).toHaveValue("");
+    // Pictures are not wired in the panel: designed look, tip on focus.
+    const picture = panel.getByRole("button", { name: "Attach picture…" });
+    await expect(picture).toHaveAttribute("aria-disabled", "true");
+    await picture.focus();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await text.fill("A newest exact quote");
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(panel).toBeHidden();
+    expect(sent).toHaveLength(1);
+    const newest = workspace.locator(`[data-lq="${id(351)}"]`);
+    await expect(newest).toBeFocused();
+    await expect(newest.getByText("A newest exact quote")).toBeVisible();
+    // View in Library is not wired yet: it looks as designed and says so only
+    // while hovered or focused.
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    const library = newest.getByRole("button", { name: "View in Library" });
+    await expect(library).toHaveAttribute("aria-disabled", "true");
+    await library.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    // Editing a logged quote keeps the existing versioned editor.
+    await newest.getByRole("button", { name: "Add quoted person" }).click();
+    const editor = workspace.getByRole("region", { name: "Typed quotes" });
+    await editor.getByLabel("Speaker name").fill("Corrected witness");
+    await editor.getByRole("button", { name: "Save changes" }).click();
+    await expect(newest).toBeFocused();
+    await expect(newest.getByText("— Corrected witness")).toBeVisible();
+    expect(items.find((item) => item.id === id(351))?.version).toBe(2);
+  });
+}
+
+test("offline source quote read failures are visible and retryable", async ({
+  page,
+}) => {
+  const { offlineReadFailure } = await research(page, {
+    failOfflineReads: true,
+  });
+  await page
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const alert = workspace.getByRole("alert");
+  await expect(alert).toContainText(
+    "Research could not complete this request.",
+  );
+  offlineReadFailure.active = false;
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
+  await expect(alert).toHaveCount(0);
+});
+
+test("offline source viewers see the status without a write action", async ({
+  page,
+}) => {
+  await research(page, { reader: true });
+  await page
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByText("Typed · no media")).toBeVisible();
+  await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Type a quote" }),
+  ).toHaveCount(0);
+});
 
 test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   page,
@@ -3065,6 +3563,11 @@ for (const edit of ["numeric", "player"] as const) {
   }) => {
     // This scenario includes three saves and a workspace reopen.
     test.setTimeout(90_000);
+    await page.setViewportSize(
+      edit === "numeric"
+        ? { width: 1280, height: 800 }
+        : { width: 1024, height: 768 },
+    );
     const { sent } = await research(page, { speech: true });
     const openAudio = async () => {
       await page
@@ -3089,6 +3592,10 @@ for (const edit of ["numeric", "player"] as const) {
         .first()
         .press("Shift+Enter");
       await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+      await expect(workspace.locator("#card-audio")).toContainText(
+        "Alpha passage",
+      );
+      await expect(workspace.locator("#card-audio")).toContainText("Speech");
     };
     const setBounds = async (start: number, end: number) => {
       for (const [bound, seconds] of [
@@ -3162,6 +3669,9 @@ for (const edit of ["numeric", "player"] as const) {
     });
     expect(sent[1]).not.toHaveProperty("content.text");
     await expect(form.locator("blockquote")).toHaveCount(0);
+    await expect(workspace.locator("#card-audio")).not.toContainText(
+      "Alpha passage",
+    );
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
     ).not.toContainText("Alpha passage");
@@ -3191,6 +3701,203 @@ for (const edit of ["numeric", "player"] as const) {
     expect(sent[2]).not.toHaveProperty("content.text");
   });
 }
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`audio draft uses live bounds and saves Speech without a transcript at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sent } = await research(page, { speech: "absent" });
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const card = workspace.locator("#card-audio");
+    const form = workspace.locator("form.audio-form");
+    const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
+    await expect(waveform).toBeVisible();
+    await expect(
+      waveform.locator(".audio-waveform-peaks span").nth(4),
+    ).toHaveCSS("--peak", "50%");
+    await expect(card).toContainText("Transcript pending");
+    await expect(card).toContainText("0:00.0 – 0:12.0");
+    await form.getByLabel("Selection name").fill("Manual interview");
+    await form.getByLabel("In (seconds)").fill("2");
+    await form.getByLabel("Out (seconds)").fill("1");
+    await expect(card).toContainText("No valid range");
+    await expect(
+      form.getByRole("button", { name: "Save selection" }),
+    ).toBeDisabled();
+    await form.getByLabel("Out (seconds)").fill("5");
+    await form.getByLabel("Selection role").selectOption("");
+    await expect(card).toContainText(
+      "Optional · Sound effect, Ambience, Music or Speech",
+    );
+    await expect(card).toContainText(
+      "Optional, and only when the role is Speech",
+    );
+    await form.getByLabel("Selection role").selectOption("speech");
+    await form
+      .getByLabel("Topics (comma-separated)")
+      .fill("Evidence, Interview");
+    await expect(card).toContainText("Manual interview");
+    await expect(card).toContainText("0:02.0 – 0:05.0");
+    await expect(card).toContainText("Transcript pending");
+    await form.getByRole("button", { name: "Save selection" }).click();
+    await expect(
+      workspace.getByText("Audio selection saved.", { exact: true }),
+    ).toBeVisible();
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    const row = saved
+      .getByRole("listitem")
+      .filter({ hasText: "Manual interview" });
+    await expect(row).toContainText("Speech");
+    await expect(row).toContainText("Evidence · Interview");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      content: {
+        title: "Manual interview",
+        startMs: 2000,
+        endMs: 5000,
+        role: "speech",
+      },
+      topics: ["Evidence", "Interview"],
+    });
+    expect(sent[0]).not.toHaveProperty("content.text");
+    await expect(card).toContainText("Required");
+    await saved
+      .getByRole("button", { name: "Ambient audio", exact: true })
+      .click();
+    await expect(card).toContainText("0:00.0 – 0:01.0");
+    // Selecting a saved range is not an edit of the saved record.
+    await expect(form.getByLabel("Selection name")).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
+  });
+}
+
+test("audio playback unavailable keeps real selection metadata and saved list", async ({
+  page,
+}) => {
+  await research(page, { speech: "absent", audioPlaybackUnavailable: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByText("Kept audio is unavailable.", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Try playback again" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play selection" }),
+  ).toBeDisabled();
+  await expect(workspace.locator("#card-audio")).toContainText(
+    "Transcript pending",
+  );
+  await expect(
+    workspace.getByRole("button", { name: "Ambient audio", exact: true }),
+  ).toBeVisible();
+});
+
+test("audio reader retains playback and saved selections without draft writes", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: "absent", reader: true });
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.url().includes("/cloud-api/") &&
+      ["POST", "PATCH"].includes(request.method())
+    )
+      writes.push(request.url());
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByLabel("Audio playback", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("region", { name: "Speech transcript" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText("No transcript yet.", { exact: true }),
+  ).toBeVisible();
+  await workspace
+    .getByRole("button", { name: "Ambient audio", exact: true })
+    .click();
+  await expect(
+    workspace.getByRole("button", { name: "Play selection" }),
+  ).toBeEnabled();
+  await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+  await expect(workspace.getByLabel("Selection name")).toHaveCount(0);
+  await expect(
+    workspace.getByRole("button", { name: "Save selection" }),
+  ).toHaveCount(0);
+  await expect(
+    workspace.getByRole("button", { name: /Transcribe speech/ }),
+  ).toHaveCount(0);
+  await expect(workspace.locator("#card-audio")).toHaveCount(0);
+  expect(sent).toHaveLength(0);
+  expect(
+    writes.filter(
+      (url) =>
+        /\/(items|audio|sources\/[^/]+)$/.test(new URL(url).pathname) ||
+        url.endsWith("/transcript"),
+    ),
+  ).toEqual([]);
+});
+
+test("audio rejects wrong-source receipt and retries with the same key", async ({
+  page,
+}) => {
+  const { sent } = await research(page, {
+    speech: "absent",
+    wrongAudioReceipt: true,
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const saved = workspace.getByRole("region", {
+    name: "Saved audio selections",
+  });
+  await form.getByLabel("Selection name").fill("Retry selection");
+  await form.getByRole("button", { name: "Save selection" }).click();
+  await expect(
+    workspace.getByText(
+      "Item does not belong to the selected project or source.",
+    ),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(workspace.locator("#card-audio")).toContainText(
+    "Retry selection",
+  );
+  await expect(
+    saved.getByRole("button", { name: "Retry selection", exact: true }),
+  ).toHaveCount(0);
+  await form.getByRole("button", { name: "Save selection" }).click();
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    saved.getByRole("button", { name: "Retry selection", exact: true }),
+  ).toBeVisible();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+});
 
 test("moves through the r14 Library rows by keyboard and previews a still", async ({
   page,

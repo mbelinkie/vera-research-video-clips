@@ -27,6 +27,9 @@
           "expression": "x"
         }
       ],
+      "fills": {
+        "<span style=\"white-space:nowrap\">Added {{ r.date }}</span><span style=\"color:#8b929e\">·</span>": "<sc-if value=\"{{ r.hasDate }}\"><span style=\"white-space:nowrap\">Added {{ r.date }}</span><span style=\"color:#8b929e\">·</span></sc-if>"
+      },
       "codeParameters": ["sWide"]
     },
     {
@@ -742,6 +745,106 @@
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div role=\"menu\" aria-label=\"Account\" data-pop=\"acct\"",
       "component": "LiftedVeraAccountMenu"
+    },
+    {
+      "id": "offline-source-quotes",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ other.hasLogged }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedOfflineSourceQuotes",
+      "code": [
+        {
+          "name": "whoStyle",
+          "start": "whoStyle: \"font:\" + (it.who",
+          "expression": "it"
+        },
+        {
+          "name": "rowStyle",
+          "start": "style: \"display:grid;gap:6px;padding:12px 14px;border:1px solid \"",
+          "expression": "s, it"
+        }
+      ]
+    },
+    {
+      "id": "offline-source-body",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"min-height:0;overflow:auto;display:grid;align-content:start;justify-items:center;gap:16px;padding:32px 24px\">",
+      "component": "LiftedOfflineSourceBody",
+      "slots": {
+        "status": "<div style=\"display:grid;gap:8px;justify-items:center;text-align:center;max-width:54ch\">",
+        "moments": "<sc-if value=\"{{ other.hasMoments }}\"",
+        "logged": "<sc-if value=\"{{ other.hasLogged }}\""
+      }
+    },
+    {
+      "id": "audio-selection-card",
+      "design": "research-r14",
+      "file": "VERA Research r14 - Final review.dc.html",
+      "start": "<div id=\"card-audio\"",
+      "component": "LiftedAudioSelectionCard",
+      "fills": {
+        "Audio · design fixture retained for #83": "{{ heading }}",
+        "12:40.0 – 13:07.0": "{{ rangeLabel }}",
+        "Uneven heat · required": "{{ nameLabel }}",
+        "Optional · Sound effect, Ambience, Music or Speech": "{{ roleLabel }}",
+        "Optional, and only when the role is Speech · Lena Ortiz, Interviewee": "{{ speakerLabel }}",
+        "Shown for Speech when ready. Otherwise “Transcript pending”.": "{{ transcriptLabel }}",
+        "The audio role describes the sound. The speaker is attribution. Under the current gates, a range can be logged once the transcript is ready. Marking ranges before then is proposal P-B. The real waveform, speech timing and policy verification belong to #83’s implementation scope. This card is a design fixture only.": "{{ note }}"
+      }
+    },
+    {
+      "id": "type-quote-panel",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ tqOpen }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedTypeQuotePanel",
+      "code": [
+        { "name": "GOLD", "start": "const GOLD = " },
+        { "name": "OFF", "start": "const OFF = " },
+        { "name": "LOC_PH", "start": "const LOC_PH = " },
+        {
+          "name": "tqTextBorder",
+          "start": "tqTextBorder: T && T.bad ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqTextHelp",
+          "start": "tqTextHelp: T && T.bad ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqTextHelpStyle",
+          "start": "tqTextHelpStyle: \"font:400 11.5px/1.4",
+          "expression": "T"
+        },
+        {
+          "name": "tqPicLabel",
+          "start": "tqPicLabel: T && T.pic ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqPicNote",
+          "start": "tqPicNote: T && T.pic ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqSaveStyle",
+          "start": "tqSaveStyle: ok ?",
+          "expression": "ok",
+          "from": "ok"
+        },
+        {
+          "name": "tqMoreStyle",
+          "start": "tqMoreStyle: ok ?",
+          "expression": "ok",
+          "from": "ok"
+        }
+      ]
     }
   ]
 }

@@ -56,6 +56,7 @@ export type LiftedSourceRowValues = {
   statusStyle: string;
   status: string;
   date: string;
+  hasDate: boolean;
   logged: string;
 };
 
@@ -70,6 +71,7 @@ export function liftedSourceRowValues(
   },
 ): LiftedSourceRowValues {
   const design = options.wide ? code.wide : code.narrow;
+  const date = options.fresh ? "today" : row.date;
   return {
     id: row.id,
     // A click on the row opens it, unless it was on one of its buttons.
@@ -92,7 +94,8 @@ export function liftedSourceRowValues(
     momLabel: "",
     statusStyle: design.stStyle(row.status.tone),
     status: row.status.text,
-    date: options.fresh ? "today" : row.date,
+    date,
+    hasDate: Boolean(date),
     logged: row.logged,
   };
 }

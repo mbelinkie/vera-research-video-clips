@@ -279,6 +279,10 @@ test("Add source search hands off real candidate inputs without auto-preflight o
       });
     if (path.endsWith("/review-inbox"))
       return route.fulfill({ json: { items: [] } });
+    if (path.endsWith("/item-count"))
+      return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/source-counts"))
+      return route.fulfill({ json: { visible: 0, hidden: 0 } });
     if (path.endsWith("/sources") || path.endsWith("/items"))
       return route.fulfill({ json: [] });
     return route.fulfill({ status: 404, json: {} });
@@ -2460,4 +2464,136 @@ test("connects an explicit project, controls a batch, and updates review state",
 
   await page.getByRole("button", { name: "Pause pending" }).click();
   await expect(page.getByText(/paused · 1 ready/)).toBeVisible();
+});
+
+test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two finish", async ({
+  page,
+}) => {
+  const ids = [
+    "019fbb95-cd76-7920-93fa-e23ba755ee51",
+    "019fbb95-cd76-7920-93fa-e23ba755ee52",
+    "019fbb95-cd76-7920-93fa-e23ba755ee53",
+  ] as const;
+  const titles = ["Alpha interview", "Beta interview", "Gamma interview"];
+  const base = fakeBatch(liveProject, liveBatch, liveVideo, "transcribing");
+  const template = base.items[0]!;
+  const items = ids.map((id, index) => ({
+    ...template,
+    id,
+    inputIndex: index,
+    title: titles[index],
+    catalogVideoId: `019fbb95-cd76-7920-93fa-e23ba755ee6${index}`,
+    state: index === 2 ? "queued" : "transcribing",
+    attempt: index === 2 ? 0 : 1,
+  })) as Record<string, unknown>[];
+  const cancelBodies: unknown[] = [];
+  let controlCalls = 0;
+  const current = () => {
+    const states = items.map((item) => item.state as string);
+    const count = (...wanted: string[]) =>
+      states.filter((state) => wanted.includes(state)).length;
+    return {
+      ...base,
+      items,
+      summary: { ...base.summary, total: 3, ready: 3 },
+      progress: {
+        ...base.progress,
+        total: 3,
+        queued: count("queued"),
+        active: count("transcribing", "canceling"),
+        readyForReview: count("ready_for_review"),
+        canceled: count("canceled"),
+        unreviewed: count("ready_for_review"),
+      },
+    };
+  };
+  await page.route("**/cloud-api/api/projects/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/review-inbox"))
+      return route.fulfill({
+        json: {
+          items: items
+            .filter((item) => item.state === "ready_for_review")
+            .map((item) => ({ ...item, batchName: "Immediate review" })),
+        },
+      });
+    if (path.endsWith("/transcription-batches"))
+      return route.fulfill({
+        json: {
+          batches: [{ batch: current().batch, progress: current().progress }],
+        },
+      });
+    if (path.endsWith(`/items/${ids[1]}/cancel`)) {
+      expect(request.method()).toBe("POST");
+      cancelBodies.push(request.postDataJSON());
+      items[1] = { ...items[1], state: "canceling", version: 2 };
+      return route.fulfill({
+        json: {
+          projectId: liveProject,
+          batchId: liveBatch,
+          item: items[1],
+          outcome: "canceling",
+          jobCancellationRequested: true,
+        },
+      });
+    }
+    if (path.endsWith("/control")) controlCalls += 1;
+    if (path.endsWith(`/transcription-batches/${liveBatch}`))
+      return route.fulfill({ json: current() });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await connectFakeProject(page);
+  const row = (index: number) =>
+    page.locator(".batch-detail tbody tr", { hasText: titles[index]! });
+  await expect(row(1)).toContainText("transcribing");
+  // The batch-level control is kept as it is.
+  await expect(
+    page.getByRole("button", { name: "Cancel unstarted" }),
+  ).toBeVisible();
+
+  await row(1).getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(row(1).getByRole("button")).toHaveText("Canceling…");
+  await expect(row(1).getByRole("button")).toBeDisabled();
+  await expect(
+    page.getByText(
+      "Cancellation requested. The worker will stop at its next safe checkpoint.",
+    ),
+  ).toBeVisible();
+  expect(cancelBodies).toEqual([
+    {
+      idempotencyKey: expect.stringMatching(
+        /^transcription-batch-item-cancel:[0-9a-f]{64}$/,
+      ),
+      expectedVersion: 1,
+    },
+  ]);
+  for (const index of [0, 2])
+    await expect(
+      row(index).getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeEnabled();
+
+  // The worker stops the 2nd at a safe checkpoint; the 1st and 3rd finish.
+  items[1] = { ...items[1], state: "canceled", version: 3 };
+  for (const index of [0, 2])
+    items[index] = {
+      ...items[index],
+      state: "ready_for_review",
+      attempt: 1,
+      activeTranscriptVersionId: liveVersion,
+      version: 2,
+    };
+  await expect(row(1).getByRole("button")).toHaveText("Canceled", {
+    timeout: 10_000,
+  });
+  await expect(row(1).getByRole("button")).toBeDisabled();
+  for (const index of [0, 2]) {
+    await expect(row(index)).toContainText("ready_for_review");
+    await expect(row(index).getByRole("button")).toHaveText("Cancel");
+  }
+  const review = page.locator(".review-list .review-item");
+  await expect(review).toHaveCount(2);
+  await expect(review.filter({ hasText: titles[1]! })).toHaveCount(0);
+  expect(cancelBodies).toHaveLength(1);
+  expect(controlCalls).toBe(0);
 });

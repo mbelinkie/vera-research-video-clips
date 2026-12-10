@@ -3,6 +3,9 @@ import {
   ApiErrorSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
+  ItemCountSchema,
+  SourceCountsSchema,
+  type SourceLoggedCounts,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -116,6 +119,53 @@ export async function listSources(
     { signal },
   );
   return rows.map((row) => verifySource(row, projectId));
+}
+
+/** Sources list rows must carry the requested server aggregate, including []. */
+export type CountedSource = LibrarySource & {
+  loggedCounts: SourceLoggedCounts;
+};
+
+export async function listCountedSources(
+  request: ResearchRequest,
+  projectId: string,
+  query: URLSearchParams,
+  signal: AbortSignal,
+): Promise<CountedSource[]> {
+  const params = new URLSearchParams(query);
+  params.set("includeLoggedCounts", "true");
+  const rows = await listSources(request, projectId, params, signal);
+  return rows.map((row) => {
+    if (row.loggedCounts === undefined)
+      throw new Error("Logged counts were missing from the Sources response.");
+    return { ...row, loggedCounts: row.loggedCounts };
+  });
+}
+
+export function readItemCount(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  return readResearch(
+    request,
+    `${projectPath(projectId)}/item-count`,
+    ItemCountSchema,
+    { signal },
+  );
+}
+
+export function readSourceCounts(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  return readResearch(
+    request,
+    `${projectPath(projectId)}/source-counts`,
+    SourceCountsSchema,
+    { signal },
+  );
 }
 
 export async function listItems(

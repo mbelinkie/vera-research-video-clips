@@ -151,12 +151,32 @@ interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last, and the app has no frame yet (RS-DF-10,
 #253). `research.sources.hide-status` is the note after Hide with Undo. It
 matches structurally but stays `pending`: it is always the frame's last
-element, so its two bottom corners differ, and the r14 top bar's fractional
-height puts its text half a pixel away from the app's. r14 draws no comment
+element, so its two bottom corners differ (57 px at each size, rows 38–46,
+re-measured after the app frame, #372). The Producer did not accept them
+(2026-12-10). `research.sources.hide-status.content` is the same note's text
+and Undo, which leave the corners out. It is `locked` with one named
+difference, `hide-status-subpixel-text`: the r14 top bar's fractional height
+puts the text half a pixel away from the app's, masked over the text rows
+only (x 1–473, y 6–19 of the 539×26 box). r14 draws no comment
 thread, mention or draft for a source (its comments belong to Library items,
 RS-DF-19) and no confirmation before Hide (the note and Undo are the
 confirmation), so those states have no region. They stay as the app's
 existing behaviour, covered by the RS-DF-20 e2e cases.
+
+Typed quotes and offline sources (RS-DF-16, #259, slice 1) has three regions,
+all `pending`, each reached on both sides with the design's own steps (Add,
+Typed, `A` in the title, `Q` in the quote) and the review frame snapped to
+whole pixels. `research.add.typed.filled` is the filled Typed Add; it
+matches structurally and differs only where `research.add.typed` does: the
+r14 top bar over the dialog's top 65 px and the four corners.
+`research.source.offline.status` and `research.source.offline.quotes` are
+the offline source after Save, with the new quote focused. The status
+differs by 15 px on the pill's top corners: inside the snapped frame the r14
+top bar still puts the design at y = 1101.9375, the app at a whole pixel. The
+quotes differ only in the meta line and label: the design's short item code
+(`Q-0012`, not in the catalog yet) and its sample date (20 Nov; the host's
+clock says 4 Dec), and `aria-disabled` on the unwired View in Library. Each is
+listed for the Producer in the RS-DF-16 PR; none is in `exceptions.json`.
 
 There are also three overview regions, all `pending`:
 
@@ -184,7 +204,8 @@ replaced by a ReactNode prop, by its start text), `imports` (prop name for a
 `<dc-import>`, default the PascalCase name), `fills` (unique literal markup
 lifted as the same markup with a `{{ fill }}`, for a value the design
 hard-codes, such as its video's length) and `code` / `codeParameters`
-(design code copied verbatim). A region may start at an `<sc-if>`; its
+(design code copied verbatim; an `expression` starts at its first string, or
+at its `from` text when it begins with a condition). A region may start at an `<sc-if>`; its
 blocks render as one fragment. Every other value is a prop typed from how the
 template reads it. A text fill renders the design's `sc-interp` span, or the
 React node the app passes in. An imported component renders the design's
@@ -235,7 +256,9 @@ app's window on a page that shows several, such as `#F1280`; the gate moves
 it to the nearest whole pixel (a relative offset, never a transform) after
 setup, so it lands on the same pixel grid as a real window. The design side's `selector` and
 `setup` may instead be objects keyed by viewport, as in the state book, for a
-design that shows each width in its own frame; route steps take `viewport`. `app: null` means the screen is not in
+design that shows each width in its own frame; route steps take `viewport`.
+State-book entries with `alignFrame: true` also align their captured frame
+to the whole-pixel grid (as the named TL1104 regions do). `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
 named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
 `source-video` (the design's video source, "Cooling cities") and `add` (the Add menu, open).

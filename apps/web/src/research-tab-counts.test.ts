@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { countPages } from "./research-tab-counts.ts";
+import { countPages, researchTabCounts } from "./research-tab-counts.ts";
 
 describe("countPages (Sources | Library counts, RS-DF-10)", () => {
   it("counts every row, a page of 100 at a time", async () => {
@@ -20,5 +20,30 @@ describe("countPages (Sources | Library counts, RS-DF-10)", () => {
 
   it("is zero for an empty project", async () => {
     expect(await countPages(async () => 0)).toBe(0);
+  });
+});
+
+describe("researchTabCounts", () => {
+  it("reads exact totals from two server counts, never an item list", async () => {
+    const paths: string[] = [];
+    const request = async (path: string) => {
+      paths.push(path);
+      return Response.json(
+        path.endsWith("/source-counts")
+          ? { visible: 104, hidden: 103 }
+          : { total: 203 },
+      );
+    };
+    expect(
+      await researchTabCounts(
+        request,
+        "019fbd01-1c70-72ea-8dbc-000000000001",
+        new AbortController().signal,
+      ),
+    ).toEqual({ sources: 104, library: 203 });
+    expect(paths.sort()).toEqual([
+      "/api/projects/019fbd01-1c70-72ea-8dbc-000000000001/item-count",
+      "/api/projects/019fbd01-1c70-72ea-8dbc-000000000001/source-counts",
+    ]);
   });
 });

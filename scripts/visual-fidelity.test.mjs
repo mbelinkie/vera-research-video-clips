@@ -235,6 +235,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.frame.row1.role",
       "research.frame.row1.end",
       "research.frame.account-menu",
+      "research.sources.hide-status.content",
     ],
   );
   for (const region of regions.regions)
@@ -661,6 +662,21 @@ test("the state book expands every design state into one region per viewport", a
   );
   assert.equal(frame.design.selector, "#F1024 > :last-child");
   assert.equal(frame.design.setup.length, 2);
+  assert.equal(frame.design.frame, undefined);
+
+  const invalidAlignment = clone(book);
+  invalidAlignment.states[0].alignFrame = "yes";
+  assert.throws(
+    () => stateBookRegions(invalidAlignment, references),
+    /alignFrame must be a boolean/,
+  );
+  const missingFrame = clone(book);
+  missingFrame.states[0].alignFrame = true;
+  missingFrame.states[0].frame = null;
+  assert.throws(
+    () => stateBookRegions(missingFrame, references),
+    /alignFrame requires a frame selector/,
+  );
 
   const duplicate = clone(book);
   duplicate.states.push(clone(duplicate.states[0]));
@@ -878,8 +894,154 @@ test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF
   );
   assert.equal(regionAt(region, "1280x800").design.frame, "#F1280");
   assert.equal(regionAt(region, "1024x768").design.frame, "#F1024");
-  // Not locked: the ⋯ and ✕ glyphs still differ (app font-synthesis: none).
+  // Not locked: see the next test.
   assert.equal(region.status, "pending");
+});
+
+test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)", async () => {
+  // Each part as [viewport, accepted size, masked rectangles, ignored
+  // "path[/* for its subtree] properties"]. Growing a mask, ignoring another
+  // element or property, or changing a size fails here.
+  const pinned = {
+    "still-item-code": [
+      [
+        "1280x800",
+        "",
+        "30,15,94,18",
+        "section aria.aria-label",
+        "section>div:0>h2:0/* box.width",
+        "section>div:0>h2:0>span:0 text",
+        "section>div:0>span:1/* box.x",
+        "section>div:0>span:2/* box.x",
+        "section>div:0>div:3 box.x box.width",
+        "section>div:0>div:4>button:0 aria.aria-label",
+      ],
+      [
+        "1024x768",
+        "",
+        "146,10,99,28",
+        "section aria.aria-label",
+        "section>div:0>h2:1/* box.width",
+        "section>div:0>h2:1>span:0 text",
+        "section>div:0>span:2/* box.x",
+        "section>div:0>span:3/* box.x",
+        "section>div:0>div:4 box.x box.width",
+        "section>div:0>div:5>button:0 aria.aria-label",
+      ],
+    ],
+    "still-list-position": [
+      [
+        "1280x800",
+        "",
+        "115,15,53,18",
+        "section>div:0>span:2/* box.width",
+        "section>div:0>span:2>span:0 text",
+      ],
+      [
+        "1024x768",
+        "",
+        "245,10,55,28",
+        "section>div:0>span:3/* box.width",
+        "section>div:0>span:3>span:0 text",
+      ],
+    ],
+    "image-source-uploader": [
+      [
+        "both",
+        "",
+        "33,435,186,13",
+        "section>div:1>div:2>span:1>span:0 text box.width",
+      ],
+    ],
+    "prototype-open-source": [
+      [
+        "both",
+        "",
+        "20,506,280,30 20,553,443,11",
+        "section>div:1>div:4>button:0/* box.width box.x style.background-color style.border-top-color style.border-right-color style.border-bottom-color style.border-left-color style.color style.cursor style.font-weight style.outline-color style.padding-left style.padding-right",
+        "section>div:1>div:4>button:1/* box.x",
+      ],
+    ],
+    "still-comments": [
+      [
+        "1280x800",
+        "520x624>520x564",
+        "",
+        "section box.height",
+        "section>div:1 box.height",
+      ],
+      [
+        "1024x768",
+        "1024x594>1008x564",
+        "",
+        "section box.height",
+        "section>div:1 box.height",
+      ],
+    ],
+    "compact-page-scrollbar": [
+      [
+        "1024x768",
+        "",
+        "802,10,202,28",
+        "section box.width",
+        "section>div:0 box.width",
+        "section>div:0>div:5/* box.x",
+        "section>div:0>button:6/* box.x",
+        "section>div:0>button:7/* box.x",
+      ],
+    ],
+    "compact-open-focus": [
+      [
+        "1024x768",
+        "",
+        "146,10,57,28",
+        "section>div:0>h2:1 style.border-top-left-radius style.border-top-right-radius style.border-bottom-left-radius style.border-bottom-right-radius style.outline-color style.outline-style style.outline-width",
+      ],
+    ],
+  };
+  const accepted = inputs.exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some(
+      (part) => part.region === "research.stills.detail",
+    ),
+  );
+  assert.deepEqual(
+    accepted.map((exception) => exception.id),
+    Object.keys(pinned).map((id) => `rs-df-17-${id}`),
+  );
+  for (const exception of accepted) {
+    assert.equal(
+      exception.approval.link,
+      "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578",
+    );
+    const parts = exception.applies.map((part) => {
+      assert.equal(part.region, "research.stills.detail");
+      const size = part.size
+        ? `${part.size.design.width}x${part.size.design.height}>${part.size.app.width}x${part.size.app.height}`
+        : "";
+      return [
+        part.viewport ?? "both",
+        size,
+        (part.pixels?.rectangles ?? [])
+          .map(({ x, y, width, height }) => [x, y, width, height].join(","))
+          .join(" "),
+        ...(part.structure?.ignore ?? []).map(
+          (entry) =>
+            `${entry.path}${entry.subtree ? "/*" : ""} ${entry.properties.join(" ")}`,
+        ),
+      ];
+    });
+    assert.deepEqual(parts, pinned[exception.id.slice("rs-df-17-".length)]);
+  }
+  // With these, both sizes compare at 0 px; the one difference left is the
+  // element count (40 vs 35, the design's comments block), which no
+  // exceptions.json field can accept, so the region stays pending.
+  // The ⋯ and ✕ fallback glyphs match only because the still detail lets
+  // Chromium synthesize bold, as the design does (#397).
+  const css = await readFile("apps/web/src/styles.css", "utf8");
+  assert.match(
+    css,
+    /\.research-still-detail > section \{\s*font-synthesis: weight style small-caps;/,
+  );
 });
 
 test("a region may name the design frame that stands for the app's window, per viewport", () => {
@@ -919,6 +1081,58 @@ test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
   assert.equal(region.status, "locked");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
   assert.equal(region.app?.state, "add");
+});
+
+test("the hide note's text and Undo are locked; its bottom corners are not accepted (RS-DF-20, #263)", () => {
+  const { regions, exceptions } = inputs;
+  const byId = (id) => regions.regions.find((region) => region.id === id);
+  // The whole note keeps the frame's bottom corners (RS-DF-10): pending, and
+  // no accepted difference touches it (Producer, 2026-12-10: not accepted).
+  assert.equal(byId("research.sources.hide-status").status, "pending");
+  const content = byId("research.sources.hide-status.content");
+  assert.equal(content.status, "locked");
+  assert.deepEqual(content.viewports, ["1280x800", "1024x768"]);
+  const blocks = [
+    '[role="status"]:has(> [data-f="undohide"]) > span',
+    '[role="status"] > [data-f="undohide"]',
+  ];
+  assert.deepEqual(content.design.selector, blocks);
+  assert.deepEqual(content.app.selector, blocks);
+  const touching = exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some((part) =>
+      part.region.startsWith("research.sources.hide-status"),
+    ),
+  );
+  assert.deepEqual(
+    touching.map((exception) => exception.id),
+    ["hide-status-subpixel-text"],
+  );
+  const [text] = touching;
+  assert.equal(
+    text.approval.link,
+    "https://github.com/mbelinkie/vera-research-video-clips/issues/263#issuecomment-7591544660",
+  );
+  // The text rows only, at both sizes; positions and styles still compare.
+  assert.deepEqual(
+    text.applies.map((part) => [
+      part.region,
+      part.viewport,
+      part.pixels.rectangles,
+      part.structure,
+    ]),
+    ["1280x800", "1024x768"].map((viewport) => [
+      "research.sources.hide-status.content",
+      viewport,
+      [{ x: 1, y: 6, width: 473, height: 14 }],
+      undefined,
+    ]),
+  );
+  for (const viewport of ["1280x800", "1024x768"]) {
+    assert.deepEqual(
+      exceptionsFor(exceptions, "research.sources.hide-status", viewport).ids,
+      [],
+    );
+  }
 });
 
 test("a capture that changes the sample records is followed by a fresh app host", async () => {
@@ -1014,9 +1228,14 @@ test("RS-DF-10: the state book holds every TL1104 state the ticket names", async
     assert.equal(state.setup["1024x768"][0].target.name, "1024 × 768");
   }
   const regions = stateBookRegions(book, inputs.references);
-  assert.ok(
-    regions.some((r) => r.id === "state.tl1104.research-producer.1024x768"),
-  );
+  for (const id of ids) {
+    for (const viewport of ["1280x800", "1024x768"]) {
+      const region = regions.find((r) => r.id === `state.${id}.${viewport}`);
+      assert.ok(region);
+      assert.equal(region.design.selector, "[data-frame]");
+      assert.equal(region.design.frame, "[data-frame]");
+    }
+  }
 });
 
 test("a select step needs the option value", () => {
@@ -1053,4 +1272,27 @@ test("a select step needs the option value", () => {
       ),
     /select needs the option value/,
   );
+});
+
+test("the source-audio opener waits for the interview's audio card", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  await APP_STATE_OPENERS["source-audio"](page, {
+    origin: "http://127.0.0.1:1",
+  });
+  assert.equal(
+    page.waited.at(-1),
+    'role=region {"name":"Audio workspace"} >> #card-audio',
+  );
+});
+
+test("the audio card is measured in the app's source-audio state", () => {
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.source.audio.selection",
+  );
+  assert.ok(region);
+  assert.equal(region.design.selector, "#card-audio");
+  assert.equal(region.app?.state, "source-audio");
+  assert.equal(region.app.selector, "#card-audio");
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
 });
