@@ -385,6 +385,10 @@ import {
   type UpdateProjectLocalProcessingRequest,
   type UpdateProjectLocalProcessingResponse,
   type UpdateClipCandidateRequest,
+  type ReviseClipRangeRequest,
+  type ClipRangeRevisionList,
+  ReviseClipRangeRequestSchema,
+  ClipRangeRevisionListSchema,
   type UpdateSessionProfileRequest,
   type TranscriptSourcePlan,
   type LanguageDecisionSnapshot,
@@ -4169,6 +4173,248 @@ export class SharedProjectCatalog {
       );
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /**
+   * Saves a new in/out range for an existing logged clip. The superseded range,
+   * evidence and source snapshot are archived as an immutable revision in the
+   * same transaction that rewrites the clip row, behind the clip version guard.
+   * Transcript-backed ranges are refused until they can be validated against the
+   * published transcript; this method never trusts request-supplied evidence.
+   */
+  async reviseClipRange(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+    input: ReviseClipRangeRequest,
+  ): Promise<ClipCandidate> {
+    const parsed = ReviseClipRangeRequestSchema.parse(input);
+    const now = this.now().toISOString();
+    await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
+      const user = await this.getCurrentUser(actor);
+      const locked = await this.database.query<DbRow>(
+        `${clipCandidateSelect}
+         WHERE c.project_id = $1 AND c.id = $2
+         FOR UPDATE OF c`,
+        [projectId, clipId],
+      );
+      const row = locked.rows[0];
+      if (!row) throw new CatalogNotFoundError("Clip candidate not found.");
+      if (Number(row.version) !== parsed.expectedVersion) {
+        throw new CatalogConflictError(
+          "This clip changed elsewhere. Reload it before saving a new range.",
+        );
+      }
+      const selection = parsed.selection;
+      if (
+        selection.selectionType !== "player_time_range" ||
+        selection.transcriptAttachment ||
+        parsed.languageEvidence
+      ) {
+        throw new CatalogValidationError(
+          "Transcript-backed range revisions are not available yet; save a player range without transcript evidence.",
+        );
+      }
+      const duration = await this.database.query<DbRow>(
+        "SELECT duration_ms FROM videos WHERE id = $1",
+        [row.video_id],
+      );
+      const durationMs = duration.rows[0]?.duration_ms;
+      if (
+        durationMs !== null &&
+        durationMs !== undefined &&
+        selection.exportEndMs > Number(durationMs)
+      ) {
+        throw new CatalogValidationError(
+          "The saved range must end inside the source video.",
+        );
+      }
+      if (selection.speechStatus === "no_speech") {
+        const attester = selection.noSpeechAttestation?.actor;
+        if (
+          attester?.id !== user.id ||
+          attester.handle !== user.handle ||
+          attester.displayName !== user.displayName
+        ) {
+          throw new CatalogValidationError(
+            "No-speech attestation must identify the current authenticated user snapshot.",
+          );
+        }
+      }
+      if (selection.speechStatus !== "speech" && !String(row.notes).trim()) {
+        const comments = await this.database.query(
+          "SELECT 1 FROM clip_comments WHERE project_id = $1 AND clip_id = $2 LIMIT 1",
+          [projectId, clipId],
+        );
+        if (!comments.rows[0]) {
+          throw new CatalogValidationError(
+            "No-speech and transcript-unavailable clips require a description or first comment.",
+          );
+        }
+      }
+      const [tags, evidence] = await Promise.all([
+        this.loadClipTags(clipId),
+        this.loadClipLanguageEvidence(clipId),
+      ]);
+      const current = mapClipCandidate(row, tags, evidence);
+      await this.database.query(
+        `INSERT INTO clip_range_revisions
+           (clip_id, project_id, range_revision, first_clip_version,
+            last_clip_version, video_snapshot, selection_snapshot,
+            language_evidence, english_text, original_text, created_by,
+            created_at, superseded_by, superseded_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [
+          clipId,
+          projectId,
+          Number(row.range_revision),
+          Number(row.range_revision_first_version),
+          Number(row.version),
+          JSON.stringify(current.video),
+          JSON.stringify(current.selection),
+          JSON.stringify(current.languageEvidence),
+          row.english_text ?? null,
+          row.original_text ?? null,
+          row.range_revised_by ?? row.created_by,
+          iso(row.range_revised_at ?? row.created_at),
+          actor.userId,
+          now,
+        ],
+      );
+      await this.database.query(
+        "DELETE FROM clip_language_evidence WHERE clip_id = $1",
+        [clipId],
+      );
+      const attestation = selection.noSpeechAttestation;
+      const updated = await this.database.query<DbRow>(
+        `UPDATE clip_candidates
+         SET transcript_track_id = NULL, transcript_version = NULL,
+             first_segment_id = NULL, last_segment_id = NULL,
+             first_token_id = NULL, last_token_id = NULL,
+             transcript_start_ms = NULL, transcript_end_ms = NULL,
+             timing_precision = NULL, end_timing = NULL,
+             english_text = NULL, original_text = NULL, selection_text = NULL,
+             language_evidence_schema_version = 3,
+             export_start_ms = $3, export_end_ms = $4,
+             selection_kind = 'player_time_range', speech_status = $5,
+             selection_snapshot = $6,
+             no_speech_attested_by = $7, no_speech_attested_handle = $8,
+             no_speech_attested_display_name = $9, no_speech_attested_at = $10,
+             no_speech_attestation_version = $11,
+             range_revision = range_revision + 1,
+             range_revision_first_version = version + 1,
+             range_revised_by = $12, range_revised_at = $13,
+             version = version + 1, updated_at = $13
+         WHERE project_id = $1 AND id = $2
+         RETURNING version, range_revision`,
+        [
+          projectId,
+          clipId,
+          selection.exportStartMs,
+          selection.exportEndMs,
+          selection.speechStatus,
+          JSON.stringify(selection),
+          attestation?.actor.id ?? null,
+          attestation?.actor.handle ?? null,
+          attestation?.actor.displayName ?? null,
+          attestation?.attestedAt ?? null,
+          attestation?.schemaVersion ?? null,
+          actor.userId,
+          now,
+        ],
+      );
+      await this.database.query(
+        `INSERT INTO sync_events
+           (project_id, event_type, entity_id, server_version, payload, created_at)
+         VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
+        [
+          projectId,
+          clipId,
+          updated.rows[0]!.version,
+          JSON.stringify({
+            clipId,
+            rangeRevision: Number(updated.rows[0]!.range_revision),
+          }),
+          now,
+        ],
+      );
+    });
+    return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /** Every saved range of a clip, oldest first, from one consistent snapshot. */
+  async listClipRangeRevisions(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipRangeRevisionList> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const current = await this.readClipCandidate(projectId, clipId);
+        const rowResult = await this.database.query<DbRow>(
+          `SELECT range_revision_first_version, range_revised_by,
+                  range_revised_at, created_by, created_at
+           FROM clip_candidates WHERE project_id = $1 AND id = $2`,
+          [projectId, clipId],
+        );
+        const currentRow = rowResult.rows[0]!;
+        const archived = await this.database.query<DbRow>(
+          `SELECT * FROM clip_range_revisions
+           WHERE project_id = $1 AND clip_id = $2
+           ORDER BY range_revision`,
+          [projectId, clipId],
+        );
+        const revisions = [
+          ...archived.rows.map((row) => ({
+            clipId,
+            projectId,
+            rangeRevision: Number(row.range_revision),
+            firstClipVersion: Number(row.first_clip_version),
+            lastClipVersion: Number(row.last_clip_version),
+            current: false,
+            video: row.video_snapshot,
+            selection: row.selection_snapshot,
+            languageEvidence: row.language_evidence,
+            ...(row.english_text ? { englishText: row.english_text } : {}),
+            ...(row.original_text ? { originalText: row.original_text } : {}),
+            createdBy: row.created_by,
+            createdAt: iso(row.created_at),
+            supersededBy: row.superseded_by,
+            supersededAt: iso(row.superseded_at),
+          })),
+          {
+            clipId,
+            projectId,
+            rangeRevision: current.rangeRevision ?? 1,
+            firstClipVersion: Number(currentRow.range_revision_first_version),
+            current: true,
+            video: current.video,
+            selection: current.selection,
+            languageEvidence: current.languageEvidence,
+            ...(current.englishText
+              ? { englishText: current.englishText }
+              : {}),
+            ...(current.originalText
+              ? { originalText: current.originalText }
+              : {}),
+            createdBy: currentRow.range_revised_by ?? currentRow.created_by,
+            createdAt: iso(
+              currentRow.range_revised_at ?? currentRow.created_at,
+            ),
+          },
+        ];
+        return ClipRangeRevisionListSchema.parse({
+          projectId,
+          clipId,
+          revisions,
+          currentClipVersion: current.version,
+          fetchedAt: this.now().toISOString(),
+        });
+      },
+      { repeatableRead: true },
+    );
   }
 
   async listClipComments(

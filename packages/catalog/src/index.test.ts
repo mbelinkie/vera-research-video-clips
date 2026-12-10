@@ -13215,3 +13215,428 @@ describe("local video transcript excerpt authority", () => {
     expect(await get(manual.id)).toEqual(updated);
   });
 });
+
+describe("clip range revisions", () => {
+  async function revisionFixture(name: string) {
+    const clock = { now: new Date("2026-12-01T12:00:00.000Z") };
+    const { database, store, catalog } = await authorityCatalog(
+      () => clock.now,
+    );
+    const owner = authorityActor(`${name}-owner`);
+    const handle = `${name.replaceAll("-", "_")}_owner`;
+    await catalog.registerUser(owner, "Revision Owner", handle);
+    const project = await catalog.createProject(owner, {
+      name: `Revision ${name}`,
+    });
+    const base = clipCandidateFixtureInput(name);
+    const playerSelection = (
+      sourceStartMs: number,
+      sourceEndMs: number,
+      exportPad = 250,
+    ) => ({
+      selectionType: "player_time_range" as const,
+      sourceStartMs,
+      sourceEndMs,
+      exportStartMs: sourceStartMs - exportPad,
+      exportEndMs: sourceEndMs + exportPad,
+      origin: "manual_player" as const,
+      speechStatus: "speech" as const,
+    });
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: base.idempotencyKey,
+      video: base.video,
+      selection: playerSelection(10_000, 12_000),
+      notes: "Revision fixture notes",
+      tags: ["Revisions"],
+    });
+    return {
+      database,
+      store,
+      catalog,
+      clock,
+      handle,
+      owner,
+      project,
+      clip,
+      playerSelection,
+    };
+  }
+
+  async function clipRows(database: PGlite, clipId: string) {
+    return (
+      await database.query<{
+        version: number;
+        range_revision: number;
+        range_revision_first_version: number;
+        export_start_ms: number;
+        export_end_ms: number;
+      }>(
+        `SELECT version, range_revision, range_revision_first_version,
+                export_start_ms, export_end_ms
+         FROM clip_candidates WHERE id = $1`,
+        [clipId],
+      )
+    ).rows[0];
+  }
+
+  it("saves a disjoint range once, keeps the clip identity and archives the earlier revision", async () => {
+    const f = await revisionFixture("revise-disjoint");
+    f.clock.now = new Date("2026-12-01T13:00:00.000Z");
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: f.clip.version,
+        selection: f.playerSelection(40_000, 43_000),
+      },
+    );
+    expect(revised).toMatchObject({
+      id: f.clip.id,
+      catalogVideoId: f.clip.catalogVideoId,
+      video: f.clip.video,
+      notes: f.clip.notes,
+      tags: f.clip.tags,
+      version: f.clip.version + 1,
+      rangeRevision: 2,
+      selection: f.playerSelection(40_000, 43_000),
+    });
+    expect(
+      await f.catalog.getClipCandidate(f.owner, f.project.id, f.clip.id),
+    ).toEqual(revised);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version + 1,
+      range_revision: 2,
+      range_revision_first_version: f.clip.version + 1,
+      export_start_ms: 39_750,
+      export_end_ms: 43_250,
+    });
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    expect(history.currentClipVersion).toBe(revised.version);
+    expect(history.revisions.map((r) => [r.rangeRevision, r.current])).toEqual([
+      [1, false],
+      [2, true],
+    ]);
+    expect(history.revisions[0]).toMatchObject({
+      clipId: f.clip.id,
+      firstClipVersion: 1,
+      lastClipVersion: f.clip.version,
+      selection: f.clip.selection,
+      languageEvidence: f.clip.languageEvidence,
+      createdBy: f.owner.userId,
+      supersededBy: f.owner.userId,
+    });
+    expect(history.revisions[1]).toMatchObject({
+      firstClipVersion: revised.version,
+      selection: revised.selection,
+    });
+    expect(history.revisions[1]).not.toHaveProperty("lastClipVersion");
+  });
+
+  it("saves an overlapping range and keeps non-range edits inside one revision window", async () => {
+    const f = await revisionFixture("revise-overlap");
+    const edited = await f.catalog.updateClipCandidate(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      { expectedVersion: f.clip.version, notes: "Edited", tags: ["Revisions"] },
+    );
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: edited.version,
+        selection: f.playerSelection(11_000, 14_000),
+      },
+    );
+    const second = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: revised.version,
+        selection: f.playerSelection(9_000, 11_500),
+      },
+    );
+    expect(second).toMatchObject({
+      version: f.clip.version + 3,
+      rangeRevision: 3,
+      notes: "Edited",
+    });
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    expect(
+      history.revisions.map((r) => [
+        r.rangeRevision,
+        r.firstClipVersion,
+        r.lastClipVersion,
+      ]),
+    ).toEqual([
+      [1, 1, edited.version],
+      [2, revised.version, revised.version],
+      [3, second.version, undefined],
+    ]);
+    expect(history.revisions[0]!.selection).toEqual(f.clip.selection);
+    expect(history.revisions[1]!.selection).toEqual(revised.selection);
+  });
+
+  it("leaves the clip unchanged for a stale version, an invalid range or a source overrun", async () => {
+    const f = await revisionFixture("revise-refused");
+    const before = await f.catalog.getClipCandidate(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    await f.database.query(
+      "UPDATE videos SET duration_ms = 20000 WHERE id = $1",
+      [f.clip.catalogVideoId],
+    );
+    const attempts = [
+      {
+        input: {
+          expectedVersion: f.clip.version + 1,
+          selection: f.playerSelection(40_000, 41_000),
+        },
+      },
+      {
+        input: {
+          expectedVersion: f.clip.version,
+          selection: f.playerSelection(19_000, 21_000),
+        },
+      },
+      {
+        input: {
+          expectedVersion: f.clip.version,
+          selection: {
+            ...f.playerSelection(40_000, 41_000),
+            sourceEndMs: 39_000,
+          },
+        },
+      },
+    ];
+    for (const attempt of attempts) {
+      await expect(
+        f.catalog.reviseClipRange(
+          f.owner,
+          f.project.id,
+          f.clip.id,
+          attempt.input as never,
+        ),
+      ).rejects.toThrow();
+    }
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version + 1,
+        selection: f.playerSelection(5_000, 6_000),
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(
+      await f.catalog.getClipCandidate(f.owner, f.project.id, f.clip.id),
+    ).toEqual(before);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+    expect(
+      (
+        await f.database.query(
+          "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+          [f.clip.id],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await f.database.query(
+          "SELECT 1 FROM sync_events WHERE entity_id = $1 AND event_type = 'clip_candidate.range_revised'",
+          [f.clip.id],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("refuses transcript evidence until it is validated against the published transcript", async () => {
+    const f = await revisionFixture("revise-transcript");
+    const transcript = clipCandidateFixtureInput("revise-transcript-evidence");
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version,
+        selection: transcript.selection,
+        languageEvidence: transcript.languageEvidence,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+  });
+
+  it("requires a current no-speech attestation and a description for evidence-free ranges", async () => {
+    const f = await revisionFixture("revise-no-speech");
+    const attestation = (handle: string) => ({
+      schemaVersion: 1 as const,
+      actor: {
+        id: f.owner.userId,
+        handle,
+        displayName: "Revision Owner",
+      },
+      attestedAt: f.clock.now.toISOString(),
+    });
+    const silent = (handle: string) => ({
+      ...f.playerSelection(30_000, 31_000),
+      speechStatus: "no_speech" as const,
+      noSpeechAttestation: attestation(handle),
+    });
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version,
+        selection: silent("someone_else"),
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: f.clip.version,
+        selection: silent(f.handle),
+      },
+    );
+    expect(revised.languageEvidence).toEqual({
+      schemaVersion: 3,
+      state: "unavailable",
+      reason: "no_speech",
+    });
+    expect(revised.rangeRevision).toBe(2);
+  });
+
+  it("refuses viewers, removed members and strangers without changing the clip", async () => {
+    const f = await revisionFixture("revise-authority");
+    const viewer = authorityActor("revise-authority-viewer");
+    const stranger = authorityActor("revise-authority-stranger");
+    await f.catalog.registerUser(viewer, "Viewer");
+    await f.catalog.registerUser(stranger, "Stranger");
+    await f.catalog.addMember(f.owner, f.project.id, viewer.userId, "viewer");
+    const request = {
+      expectedVersion: f.clip.version,
+      selection: f.playerSelection(40_000, 41_000),
+    };
+    await expect(
+      f.catalog.reviseClipRange(viewer, f.project.id, f.clip.id, request),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      f.catalog.reviseClipRange(stranger, f.project.id, f.clip.id, request),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      f.catalog.listClipRangeRevisions(stranger, f.project.id, f.clip.id),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(
+      (await f.catalog.listClipRangeRevisions(viewer, f.project.id, f.clip.id))
+        .revisions,
+    ).toHaveLength(1);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+  });
+
+  it("rechecks write access at the save transaction boundary", async () => {
+    const f = await revisionFixture("revise-race");
+    const editor = authorityActor("revise-race-editor");
+    await f.catalog.registerUser(editor, "Racing Editor");
+    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
+    const inner = asCloudDatabase(f.database);
+    let beforeTransaction: (() => Promise<void>) | undefined;
+    const wrapped: CloudDatabase = {
+      ...inner,
+      async transaction(action, options) {
+        const pending = beforeTransaction;
+        beforeTransaction = undefined;
+        if (pending) await pending();
+        return inner.transaction(action, options);
+      },
+    };
+    const racing = new SharedProjectCatalog(wrapped, f.store);
+    beforeTransaction = async () => {
+      const membership = await f.database.query<{ version: number }>(
+        "SELECT version FROM project_members WHERE project_id = $1 AND user_id = $2",
+        [f.project.id, editor.userId],
+      );
+      await f.catalog.removeMember(
+        f.owner,
+        f.project.id,
+        editor.userId,
+        membership.rows[0]!.version,
+      );
+    };
+    await expect(
+      racing.reviseClipRange(editor, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version,
+        selection: f.playerSelection(40_000, 41_000),
+      }),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+  });
+
+  it("keeps archived revisions immutable and serves a consistent history snapshot", async () => {
+    const f = await revisionFixture("revise-immutable");
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: f.clip.version,
+        selection: f.playerSelection(40_000, 41_000),
+      },
+    );
+    await expect(
+      f.database.query(
+        "UPDATE clip_range_revisions SET english_text = 'changed' WHERE clip_id = $1",
+        [f.clip.id],
+      ),
+    ).rejects.toThrow(/immutable/);
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    expect(history.revisions[0]!.selection).toEqual(f.clip.selection);
+    expect(history.currentClipVersion).toBe(revised.version);
+  });
+
+  it("concurrent saves at one version commit exactly one revision", async () => {
+    const f = await revisionFixture("revise-concurrent");
+    const results = await Promise.allSettled(
+      [40_000, 50_000].map((start) =>
+        f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+          expectedVersion: f.clip.version,
+          selection: f.playerSelection(start, start + 1_000),
+        }),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version + 1,
+      range_revision: 2,
+    });
+    expect(
+      (
+        await f.database.query(
+          "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+          [f.clip.id],
+        )
+      ).rows,
+    ).toHaveLength(1);
+  });
+});
