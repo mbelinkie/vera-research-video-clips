@@ -726,6 +726,15 @@ async function openSources(page, app, search = "") {
     .waitFor(APP_WAIT);
 }
 
+async function openWebPage(page, app, title, { selector }) {
+  await openSources(page, app);
+  await page.getByRole("button", { name: title }).click();
+  await page
+    .getByRole("region", { name: "Source workspace" })
+    .locator(selector)
+    .waitFor(APP_WAIT);
+}
+
 /**
  * How the gate reaches each app state, using the app's own controls on the
  * host's sample project (tests/fidelity/sample-data.ts). Each opener ends when
@@ -771,6 +780,16 @@ export const APP_STATE_OPENERS = {
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
       .waitFor(APP_WAIT);
   },
+  // The design's web page article (r14 s4, jump article): its clean text.
+  "source-article": (page, app) =>
+    openWebPage(page, app, /^The block where the shade came back/, {
+      selector: '[aria-label="Clean article text"]',
+    }),
+  // The design's paywalled web page (r14 s11, jump failed): its status pill.
+  "source-failed": (page, app) =>
+    openWebPage(page, app, /^Council trims the street-tree watering/, {
+      selector: '[data-f="other-pill"]',
+    }),
   // The Sources toolbar's Add a source dialog, open on Link.
   add: async (page, app) => {
     await openSources(page, app);

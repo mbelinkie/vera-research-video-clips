@@ -622,6 +622,43 @@ test("the still detail is measured in the app's library-still state", () => {
   }
 });
 
+test("the web page openers wait for the article text and the failed status", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const article = recordingPage();
+  await APP_STATE_OPENERS["source-article"](article, {
+    origin: "http://127.0.0.1:1",
+  });
+  assert.equal(
+    article.waited.at(-1),
+    'role=region {"name":"Source workspace"} >> [aria-label="Clean article text"]',
+  );
+  const failed = recordingPage();
+  await APP_STATE_OPENERS["source-failed"](failed, {
+    origin: "http://127.0.0.1:1",
+  });
+  assert.equal(
+    failed.waited.at(-1),
+    'role=region {"name":"Source workspace"} >> [data-f="other-pill"]',
+  );
+});
+
+test("the web page source regions are measured in the app (RS-DF-15, #258)", () => {
+  const expected = {
+    "research.source.web-page.article": "source-article",
+    "research.source.web-page.failed": "source-failed",
+  };
+  for (const [id, state] of Object.entries(expected)) {
+    const region = inputs.regions.regions.find((entry) => entry.id === id);
+    assert.ok(region, id);
+    assert.equal(region.app?.state, state, id);
+    assert.ok(region.app.selector, id);
+    assert.deepEqual(region.design.frame, {
+      "1280x800": "#F1280",
+      "1024x768": "#F1024",
+    });
+  }
+});
+
 test("a region may name the design frame that stands for the app's window, per viewport", () => {
   const { references, regions } = inputs;
   const web = regions.regions.find(

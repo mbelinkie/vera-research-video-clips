@@ -669,6 +669,37 @@
         "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"",
         "hideStatus": "<div><sc-if value=\"{{ hasNote }}\""
       }
+    },
+    {
+      "id": "web-page-body",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<div style=\"{{ bodyGrid }}\">",
+      "component": "LiftedWebPageBody",
+      "slots": {
+        "videoText": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"display:grid;gap:18px;max-width:68ch\">",
+        "player": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div data-keep=\"1\" data-f=\"playerblock\"",
+        "tools": "<sc-if value=\"{{ showForm }}\"",
+        "moments": "<sc-if value=\"{{ hasMoments }}\""
+      },
+      "fills": {
+        ">The block where the shade came back</h2>": ">{{ articleTitle }}</h2>",
+        ">Priya Natarajan · Heat Island Weekly · 12 Aug 2026</span>": ">{{ articleByline }}</span>",
+        "margin:0\">Show images (2)</label>": "margin:0\">{{ showImgsLabel }}</label>",
+        "color:#c3c8d0\">Pictures (2)</summary>": "color:#c3c8d0\">{{ picsHead }}</summary>"
+      },
+      "code": [
+        {
+          "name": "rail",
+          "start": "const rail = video ?"
+        },
+        {
+          "name": "bodyGrid",
+          "start": "bodyGrid: \"min-height:0;display:grid;",
+          "expression": "rail"
+        }
+      ],
+      "codeParameters": ["video", "cmp", "big"]
     }
   ]
 }

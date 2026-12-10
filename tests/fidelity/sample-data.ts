@@ -23,6 +23,15 @@ export const SAMPLE_PROJECT = {
   description: "Research project",
 } as const;
 
+/** The article's paragraphs, as Capture Frame r13's ART_P has them. */
+export const SAMPLE_ARTICLE = [
+  "On Fairmount Street, the afternoon used to start at noon. By one o'clock the pavement was too hot to cross barefoot, and by three the bus shelter was empty. Residents timed their errands around the heat the way other neighborhoods time them around traffic.",
+  "In 2021 the block association planted forty-two street trees in a single weekend. Nobody expected the change to be measurable within three summers. \u201CWe measured it anyway, because the city kept asking us to prove it,\u201D said Marisol Vega, who organized the planting.",
+  "Surface temperatures under the new canopy now run eleven degrees cooler on the hottest afternoons. The bus shelter has a bench again, and people use it. The city's heat plan cites the block as a model, though it has not funded a second one.",
+  "Vega is blunt about what comes next. \u201CShade is infrastructure,\u201D she said. \u201CIf it only happens where people have a free weekend, it isn't policy.\u201D The association has asked the council for a maintenance budget before the next heat season.",
+  "Other blocks have tried to copy the model with less success. On Harmon Avenue, the trees went in during a dry spring, and a third of them died before anyone was assigned to water them. \u201CPlanting is the easy part,\u201D said Theo Grant, who chairs the neighborhood\u2019s public works committee. \u201CThe second and third summers decide whether you get shade or a row of stakes.\u201D The council has since asked the parks department to report on survival rates for every planting it funds.",
+] as const;
+
 /**
  * Each source is added at its design time (the design's fixture times are
  * America/New_York; these are the same instants in UTC).
@@ -59,7 +68,8 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
       authors: confirmed(["Sam Okafor"]),
       url: confirmed("https://ledger.example/watering-contract"),
     },
-    details: {},
+    // r14 s11, the paywalled page whose text was not found (jump "failed").
+    details: { extraction: { status: "failed", reason: "blocked" } },
   },
   {
     key: "council-hearing",
@@ -100,9 +110,13 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
       title: confirmed("The block where the shade came back"),
       publication: confirmed("Heat Island Weekly"),
       authors: confirmed(["Priya Natarajan"]),
+      date: confirmed("12 Aug 2026"),
       url: confirmed("https://heatislandweekly.example/fairmount-shade"),
     },
-    details: {},
+    // Capture Frame r13's article (ART_P), the r14 jump "article" (RS-DF-15).
+    details: {
+      extraction: { status: "ready", text: SAMPLE_ARTICLE.join("\n\n") },
+    },
   },
   {
     key: "civic-history",
@@ -305,18 +319,61 @@ type SeedQuery = {
 
 export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
   source: string;
+  /** Who logged it, when not the signed-in member. */
+  by?: "jun" | "maya";
   /** The design's logged time, when a region shows it. */
   loggedAt?: string;
 })[] = [
+  // r14 Q-0004, Q-0006, Q-0007 and Q-0010, the article's logged quotes
+  // (RS-DF-15, #258), oldest first.
   {
     source: "shade-came-back",
+    by: "jun",
+    loggedAt: "2026-11-16T14:20:00.000Z",
     kind: "quote",
     content: {
-      text: "The temperature on the block dropped as soon as the canopy filled in.",
-      speaker: "Elena Vega",
-      speakerTitle: "block association organizer",
+      text: "Residents timed their errands around the heat the way other neighborhoods time them around traffic.",
+      location: "\u00B61",
     },
-    topics: ["Canopy"],
+    topics: [],
+    notes: "",
+  },
+  {
+    source: "shade-came-back",
+    by: "maya",
+    loggedAt: "2026-11-17T16:05:00.000Z",
+    kind: "quote",
+    content: {
+      text: "The association has asked the council for a maintenance budget before the next heat season.",
+      location: "\u00B64",
+    },
+    topics: [],
+    notes: "",
+  },
+  {
+    source: "shade-came-back",
+    by: "maya",
+    loggedAt: "2026-11-18T19:10:00.000Z",
+    kind: "quote",
+    content: {
+      text: "\u201CWe measured it anyway, because the city kept asking us to prove it,\u201D said Marisol Vega, who organized the planting.",
+      speaker: "Marisol Vega",
+      speakerTitle: "block association organizer",
+      location: "\u00B62",
+    },
+    topics: [],
+    notes: "",
+  },
+  {
+    source: "shade-came-back",
+    loggedAt: "2026-11-19T15:30:00.000Z",
+    kind: "quote",
+    content: {
+      text: "\u201CShade is infrastructure,\u201D she said. \u201CIf it only happens where people have a free weekend, it isn't policy.\u201D",
+      speaker: "Marisol Vega",
+      location: "\u00B64",
+    },
+    topics: [],
     notes: "",
   },
   // r14's Q-0011, the Library row region (RS-DF-19, #262).
@@ -453,12 +510,12 @@ export async function seedSampleProject(
         reason.updatedAt,
       ],
     );
-  for (const { source, loggedAt, ...item } of SAMPLE_ITEMS) {
+  for (const { source, loggedAt, by, ...item } of SAMPLE_ITEMS) {
     const sourceId = ids.get(source);
     if (!sourceId)
       throw new Error(`sample item names unknown source ${source}`);
     pinClock(loggedAt ?? null);
-    await catalog.library.createItem(actor, project.id, {
+    await catalog.library.createItem(by ? creators[by] : actor, project.id, {
       ...item,
       sourceId,
     } as CreateItemRequest);
