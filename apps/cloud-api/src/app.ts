@@ -15,6 +15,7 @@ import {
 } from "@research-video/storage";
 import {
   CatalogConflictError,
+  CatalogStaleChangeError,
   PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
@@ -84,6 +85,7 @@ import {
   PublishDerivedTranslationRequestSchema,
   ProjectVideoWorklistQuerySchema,
   UpdateProjectLocalProcessingRequestSchema,
+  UpdateProjectSourceCaptionsRequestSchema,
   SuggestProjectKeywordRequestSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
@@ -380,6 +382,9 @@ export function createCloudApi(
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
         ...(candidate.issues ? { issues: candidate.issues } : {}),
+        ...(error instanceof CatalogStaleChangeError
+          ? { current: error.current }
+          : {}),
         ...(error instanceof PaidServiceNotAllowedError
           ? { decision: error.decision }
           : {}),
@@ -569,6 +574,20 @@ export function createCloudApi(
   });
 
   const languageServices = dependencies.languageServices;
+  const resolveBatchOptions = async (
+    actor: AuthenticatedActor,
+    projectId: string,
+    options: Omit<BatchOptions, "sourcePolicy"> & {
+      sourcePolicy?: BatchOptions["sourcePolicy"] | undefined;
+    },
+  ): Promise<BatchOptions> => ({
+    ...options,
+    sourcePolicy:
+      options.sourcePolicy ??
+      ((await catalog.getProjectSourceCaptions(actor, projectId)).preferred
+        ? "prefer-existing"
+        : "force-generate"),
+  });
   const requireTranscriptionProviderAccess = async (
     actor: AuthenticatedActor,
     projectId: string,
@@ -1696,6 +1715,29 @@ export function createCloudApi(
     );
   });
 
+  app.get(
+    "/api/projects/:projectId/settings/source-captions",
+    async (request) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.getProjectSourceCaptions(
+        await authenticate(request),
+        projectId,
+      );
+    },
+  );
+
+  app.patch(
+    "/api/projects/:projectId/settings/source-captions",
+    async (request) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.updateProjectSourceCaptions(
+        await authenticate(request),
+        projectId,
+        UpdateProjectSourceCaptionsRequestSchema.parse(request.body),
+      );
+    },
+  );
+
   app.get("/api/projects/:projectId/keywords", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.listProjectKeywords(await authenticate(request), projectId);
@@ -2696,15 +2738,16 @@ export function createCloudApi(
       const { projectId } = IdParamsSchema.parse(request.params);
       const actor = await authenticate(request);
       const body = BatchPreflightRequestSchema.parse(request.body);
-      await requireTranscriptionProviderAccess(actor, projectId, body);
-      await requireTranslationProviderAccess(actor, projectId, body);
+      const options = await resolveBatchOptions(actor, projectId, body);
+      await requireTranscriptionProviderAccess(actor, projectId, options);
+      await requireTranslationProviderAccess(actor, projectId, options);
       return preflightTranscriptionBatch(
         catalog,
         dependencies.videoMetadataProvider!,
         actor,
         projectId,
         body.inputs,
-        body,
+        options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
       );
     });
@@ -2715,15 +2758,16 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
+        const options = await resolveBatchOptions(actor, projectId, body);
         const transcriptionAccess = await requireTranscriptionProviderAccess(
           actor,
           projectId,
-          body,
+          options,
         );
         const translationAccess = await requireTranslationProviderAccess(
           actor,
           projectId,
-          body,
+          options,
         );
         const transcriptionGrant = transcriptionAccess
           ? await languageServices!.requireActiveLaunchGrant(
@@ -2747,7 +2791,7 @@ export function createCloudApi(
           actor,
           projectId,
           body.inputs,
-          body,
+          options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
         );
         const created = await catalog.createTranscriptionBatch(actor, {

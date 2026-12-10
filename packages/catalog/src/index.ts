@@ -138,6 +138,8 @@ import {
   ProjectVideoActivityPageSchema,
   ProjectVideoActivityQuerySchema,
   ProjectLocalProcessingStatusSchema,
+  ProjectSourceCaptionsSchema,
+  UpdateProjectSourceCaptionsRequestSchema,
   ProjectKeywordCatalogSchema,
   SuggestProjectKeywordRequestSchema,
   SuggestProjectKeywordResponseSchema,
@@ -322,6 +324,8 @@ import {
   type JoinOpenProjectRequest,
   type UpdateProjectGovernanceRequest,
   type ProjectLocalProcessingStatus,
+  type ProjectSourceCaptions,
+  type UpdateProjectSourceCaptionsRequest,
   type ProjectKeyword,
   type ProjectKeywordCatalog,
   type ProjectKeywordSuggestion,
@@ -438,6 +442,7 @@ import {
 import {
   CatalogNotFoundError,
   CatalogConflictError,
+  CatalogStaleChangeError,
 } from "./catalog-errors.ts";
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
@@ -448,6 +453,7 @@ import { addTopics, normalizeTagName } from "./topics.ts";
 export {
   CatalogNotFoundError,
   CatalogConflictError,
+  CatalogStaleChangeError,
 } from "./catalog-errors.ts";
 
 export * from "./extension-assets.ts";
@@ -6893,16 +6899,18 @@ export class SharedProjectCatalog {
     await this.authorize(actor, projectId, "write");
     const now = this.now().toISOString();
     const id = await this.transaction(async () => {
+      // Serialize automatic ingest with policy changes before taking video/FK
+      // locks; NO KEY UPDATE avoids competing foreign-key lock upgrades.
+      const project = await this.database.query<DbRow>(
+        `SELECT local_processing_state FROM projects
+         WHERE id = $1 FOR NO KEY UPDATE`,
+        [projectId],
+      );
       const catalogVideoId = await this.upsertProjectVideo(
         actor.userId,
         projectId,
         input,
         now,
-      );
-      const project = await this.database.query<DbRow>(
-        `SELECT local_processing_state FROM projects
-         WHERE id = $1 FOR UPDATE`,
-        [projectId],
       );
       if (
         options.automaticLocalProcessing &&
@@ -6945,6 +6953,84 @@ export class SharedProjectCatalog {
       [projectId],
     );
     return result.rows.map(mapVideo);
+  }
+
+  async getProjectSourceCaptions(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ProjectSourceCaptions> {
+    await this.authorize(actor, projectId, "read");
+    return this.loadProjectSourceCaptions(projectId);
+  }
+
+  async updateProjectSourceCaptions(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: UpdateProjectSourceCaptionsRequest,
+  ): Promise<ProjectSourceCaptions> {
+    await this.requireRegistered(actor);
+    const command = UpdateProjectSourceCaptionsRequestSchema.parse(input);
+    const requestSha256 = createHash("sha256")
+      .update(canonicalJson(command))
+      .digest("hex");
+    const now = this.now().toISOString();
+    return this.transaction(async () => {
+      const membership = await this.database.query<{ role: ProjectRole }>(
+        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE",
+        [projectId, actor.userId],
+      );
+      requirePermission(membership.rows[0]?.role, "manage_project");
+      const locked = await this.database.query<DbRow>(
+        "SELECT source_captions_version FROM projects WHERE id=$1 FOR UPDATE",
+        [projectId],
+      );
+      if (!locked.rows[0]) throw new CatalogNotFoundError("Project not found.");
+      const replay = await this.database.query<DbRow>(
+        "SELECT setting, request_sha256, response_json FROM project_settings_commands WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3",
+        [projectId, actor.userId, command.idempotencyKey],
+      );
+      const previous = replay.rows[0];
+      if (previous) {
+        if (
+          previous.setting !== "source_captions" ||
+          previous.request_sha256 !== requestSha256
+        ) {
+          throw new CatalogIdempotencyConflictError(
+            "This project settings command key was already used for another request.",
+          );
+        }
+        return ProjectSourceCaptionsSchema.parse(
+          jsonRecord(previous.response_json),
+        );
+      }
+      if (
+        Number(locked.rows[0].source_captions_version) !==
+        command.expectedVersion
+      ) {
+        throw new CatalogStaleChangeError(
+          "The source captions preference changed; reload before trying again.",
+          await this.loadProjectSourceCaptions(projectId),
+        );
+      }
+      await this.database.query(
+        "UPDATE projects SET source_captions_preferred=$1, source_captions_version=source_captions_version+1, source_captions_updated_by=$2, source_captions_updated_at=$3, updated_at=$3 WHERE id=$4",
+        [command.preferred, actor.userId, now, projectId],
+      );
+      const response = await this.loadProjectSourceCaptions(projectId);
+      await this.database.query(
+        "INSERT INTO project_settings_commands (id,project_id,actor_id,setting,idempotency_key,request_sha256,response_json,created_at) VALUES ($1,$2,$3,'source_captions',$4,$5,$6,$7)",
+        [
+          randomUUID(),
+          projectId,
+          actor.userId,
+          command.idempotencyKey,
+          requestSha256,
+          JSON.stringify(response),
+          now,
+        ],
+      );
+      return response;
+    });
   }
 
   async getProjectLocalProcessingStatus(
@@ -16285,6 +16371,46 @@ export class SharedProjectCatalog {
     );
   }
 
+  private async loadProjectSourceCaptions(
+    projectId: string,
+  ): Promise<ProjectSourceCaptions> {
+    const project = await this.database.query<DbRow>(
+      `SELECT p.source_captions_preferred, p.source_captions_version,
+              p.source_captions_updated_by, p.source_captions_updated_at,
+              updater.handle AS updater_handle,
+              updater.display_name AS updater_display_name
+       FROM projects p
+       LEFT JOIN project_members updater_member
+         ON updater_member.project_id = p.id
+        AND updater_member.user_id = p.source_captions_updated_by
+       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       WHERE p.id = $1`,
+      [projectId],
+    );
+    const row = project.rows[0];
+    if (!row) throw new CatalogNotFoundError("Project not found.");
+    return ProjectSourceCaptionsSchema.parse({
+      preferred: row.source_captions_preferred,
+      version: Number(row.source_captions_version),
+      ...(row.source_captions_updated_by === null
+        ? {}
+        : {
+            updatedBy: {
+              userId: String(row.source_captions_updated_by),
+              handle:
+                row.updater_handle === null
+                  ? "former_member"
+                  : String(row.updater_handle),
+              displayName:
+                row.updater_display_name === null
+                  ? "Former project member"
+                  : String(row.updater_display_name),
+            },
+            updatedAt: iso(row.source_captions_updated_at),
+          }),
+    });
+  }
+
   private async loadProjectLocalProcessingStatus(
     projectId: string,
   ): Promise<ProjectLocalProcessingStatus> {
@@ -16404,21 +16530,31 @@ export class SharedProjectCatalog {
       [projectId, catalogVideoId ?? null, Math.max(1, Math.min(50, limit))],
     );
     if (candidates.rows.length === 0) return 0;
+    // Both callers hold the project row lock. Read the current preference
+    // once, and never change the policy of an existing batch or its jobs.
+    const preference = await this.database.query<{
+      source_captions_preferred: boolean;
+    }>("SELECT source_captions_preferred FROM projects WHERE id = $1", [
+      projectId,
+    ]);
+    const options: BatchOptions = {
+      targetLanguage: "en",
+      transcriptionProfile: "default",
+      sourcePolicy: preference.rows[0]!.source_captions_preferred
+        ? "captions-then-generate"
+        : "force-generate",
+      executionLocation: "local",
+      priority: "normal",
+    };
     const automaticBatch = await this.database.query<DbRow>(
       `SELECT id FROM transcription_batches
-       WHERE project_id = $1 AND processing_origin = 'project_local'`,
-      [projectId],
+       WHERE project_id = $1 AND processing_origin = 'project_local'
+         AND source_policy = $2`,
+      [projectId, options.sourcePolicy],
     );
     const batchId = automaticBatch.rows[0]?.id
       ? String(automaticBatch.rows[0].id)
       : randomUUID();
-    const options: BatchOptions = {
-      targetLanguage: "en",
-      transcriptionProfile: "default",
-      sourcePolicy: "captions-then-generate",
-      executionLocation: "local",
-      priority: "normal",
-    };
     if (!automaticBatch.rows[0]) {
       await this.insertTranscriptionBatch(
         batchId,
