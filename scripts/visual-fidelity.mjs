@@ -449,6 +449,7 @@ export const APP_STATES = new Set([
   "source-video",
   "add",
   "library-still",
+  "source-audio",
 ]);
 
 function validateTarget(label, target) {

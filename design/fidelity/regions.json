@@ -2397,7 +2397,12 @@
         },
         "setup": []
       },
-      "app": null
+      "app": {
+        "state": "source-audio",
+        "selector": "#card-audio",
+        "setup": []
+      },
+      "routes": []
     }
   ]
 }

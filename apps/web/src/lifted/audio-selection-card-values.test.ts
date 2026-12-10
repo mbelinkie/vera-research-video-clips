@@ -13,25 +13,42 @@ const base: AudioSelectionCardInput = {
   transcript: "absent",
 };
 
+const ROLE_HINT = "Optional · Sound effect, Ambience, Music or Speech";
+const SPEAKER_HINT = "Optional, and only when the role is Speech";
+const TRANSCRIPT_HINT =
+  "Shown for Speech when ready. Otherwise “Transcript pending”.";
+
 describe("lifted audio selection card values", () => {
   it("uses source timing, name and inherited role, not design samples", () => {
     const values = audioSelectionCardValues(base);
-    expect(values).toMatchObject({
-      heading: "Audio selection",
-      rangeLabel: "0:01.000 – 0:02.500",
+    expect(values).toEqual({
+      heading: "Audio · Selection",
+      rangeLabel: "0:01.0 – 0:02.5",
       nameLabel: "Room tone",
       roleLabel: "Ambience",
-      speakerLabel: "Not applicable",
-      transcriptLabel: "Not applicable",
+      speakerLabel: SPEAKER_HINT,
+      transcriptLabel: TRANSCRIPT_HINT,
+      note: "The audio role describes the sound. The speaker is attribution.",
     });
     expect(JSON.stringify(values)).not.toMatch(
-      /Uneven heat|Lena Ortiz|12:40|proposal P-B|fixture/,
+      /Uneven heat|Lena Ortiz|12:40|proposal P-B|fixture|#83/,
     );
+  });
+
+  it("keeps the design's guidance for fields that are still empty", () => {
+    expect(
+      audioSelectionCardValues({ ...base, name: " ", sourceRole: undefined }),
+    ).toMatchObject({
+      nameLabel: "Required",
+      roleLabel: ROLE_HINT,
+      speakerLabel: SPEAKER_HINT,
+      transcriptLabel: TRANSCRIPT_HINT,
+    });
   });
 
   it("distinguishes explicit no role from inheritance and overrides", () => {
     expect(audioSelectionCardValues({ ...base, role: "" }).roleLabel).toBe(
-      "No role",
+      ROLE_HINT,
     );
     expect(audioSelectionCardValues({ ...base, role: "music" }).roleLabel).toBe(
       "Music",
@@ -39,9 +56,6 @@ describe("lifted audio selection card values", () => {
     expect(
       audioSelectionCardValues({ ...base, role: "sound_effect" }).roleLabel,
     ).toBe("Sound effect");
-    expect(
-      audioSelectionCardValues({ ...base, sourceRole: undefined }).roleLabel,
-    ).toBe("No role");
   });
 
   it("shows real Speech transcript and optional attribution", () => {
@@ -97,8 +111,8 @@ describe("lifted audio selection card values", () => {
         speaker: "Not speech",
       }),
     ).toMatchObject({
-      transcriptLabel: "Not applicable",
-      speakerLabel: "Not applicable",
+      transcriptLabel: TRANSCRIPT_HINT,
+      speakerLabel: SPEAKER_HINT,
     });
     expect(
       audioSelectionCardValues({
@@ -121,6 +135,7 @@ describe("lifted audio selection card values", () => {
   ])("reports invalid range without clamping or fabricating %j", (range) => {
     const values = audioSelectionCardValues({
       ...base,
+      role: "speech",
       range,
       transcript: "ready",
       excerpt: "stale",
@@ -132,23 +147,26 @@ describe("lifted audio selection card values", () => {
   it.each([undefined, 0, -1, NaN, Infinity, 12000.5])(
     "does not invent a valid manifest for %s",
     (durationMs) => {
-      const values = audioSelectionCardValues({
-        ...base,
-        durationMs,
-        name: " ",
-      });
-      expect(values.rangeLabel).toBe("No valid range");
-      expect(values.nameLabel).toBe("Not named");
+      expect(audioSelectionCardValues({ ...base, durationMs }).rangeLabel).toBe(
+        "No valid range",
+      );
     },
   );
 
-  it("preserves the source clock to milliseconds including its exact endpoint", () => {
+  it("uses the design's tenths clock, as Library clip detail does", () => {
     expect(
       audioSelectionCardValues({
         ...base,
-        durationMs: 125678,
-        range: { startMs: 61001, endMs: 125678 },
+        durationMs: 2_530_000,
+        range: { startMs: 760_000, endMs: 787_000 },
       }).rangeLabel,
-    ).toBe("1:01.001 – 2:05.678");
+    ).toBe("12:40.0 – 13:07.0");
+    expect(
+      audioSelectionCardValues({
+        ...base,
+        durationMs: 2_530_000,
+        range: { startMs: 0, endMs: 2_530_000 },
+      }).rangeLabel,
+    ).toBe("0:00.0 – 42:10.0");
   });
 });

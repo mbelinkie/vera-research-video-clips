@@ -3132,7 +3132,7 @@ for (const viewport of [
       waveform.locator(".audio-waveform-peaks span").nth(4),
     ).toHaveCSS("--peak", "50%");
     await expect(card).toContainText("Transcript pending");
-    await expect(card).toContainText("0:00.000 – 0:12.000");
+    await expect(card).toContainText("0:00.0 – 0:12.0");
     await form.getByLabel("Selection name").fill("Manual interview");
     await form.getByLabel("In (seconds)").fill("2");
     await form.getByLabel("Out (seconds)").fill("1");
@@ -3142,14 +3142,18 @@ for (const viewport of [
     ).toBeDisabled();
     await form.getByLabel("Out (seconds)").fill("5");
     await form.getByLabel("Selection role").selectOption("");
-    await expect(card).toContainText("No role");
-    await expect(card).toContainText("Not applicable");
+    await expect(card).toContainText(
+      "Optional · Sound effect, Ambience, Music or Speech",
+    );
+    await expect(card).toContainText(
+      "Optional, and only when the role is Speech",
+    );
     await form.getByLabel("Selection role").selectOption("speech");
     await form
       .getByLabel("Topics (comma-separated)")
       .fill("Evidence, Interview");
     await expect(card).toContainText("Manual interview");
-    await expect(card).toContainText("0:02.000 – 0:05.000");
+    await expect(card).toContainText("0:02.0 – 0:05.0");
     await expect(card).toContainText("Transcript pending");
     await form.getByRole("button", { name: "Save selection" }).click();
     await expect(
@@ -3176,11 +3180,11 @@ for (const viewport of [
       topics: ["Evidence", "Interview"],
     });
     expect(sent[0]).not.toHaveProperty("content.text");
-    await expect(card).toContainText("Not named");
+    await expect(card).toContainText("Required");
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(card).toContainText("0:00.010 – 0:01.000");
+    await expect(card).toContainText("0:00.0 – 0:01.0");
     // Selecting a saved range is not an edit of the saved record.
     await expect(form.getByLabel("Selection name")).toHaveValue("");
     await expect(form.getByLabel("Selection role")).toHaveValue("speech");

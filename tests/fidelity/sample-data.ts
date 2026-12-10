@@ -9,9 +9,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import { prepareStill } from "@research-video/media/still-images";
-import type {
-  CreateItemRequest,
-  CreateSourceRequest,
+import {
+  AudioPeakCount,
+  AudioPreviewLimitMs,
+  type CreateItemRequest,
+  type CreateSourceRequest,
 } from "@research-video/contracts";
 
 type Actor = { userId: string; externalSubject: string };
@@ -351,6 +353,50 @@ export const SAMPLE_STILLS = [
   },
 ] as const;
 
+/**
+ * The interview's kept audio (RS-DF-18, #261), published through the
+ * catalog's own audio path so the Sources view opens a real waveform. The
+ * waveform is a fixed synthetic shape and the 15 s preview is silence; the
+ * original stays on its owner's machine, so only its checksum is recorded.
+ */
+function sampleAudioAnalysis(durationMs: number) {
+  return {
+    durationMs,
+    peaks: Array.from(
+      { length: AudioPeakCount },
+      (_, index) =>
+        Math.round((0.35 + 0.3 * Math.sin(index / 5) ** 2) * 1000) / 1000,
+    ),
+    playbackDurationMs: AudioPreviewLimitMs,
+    origin: {
+      kind: "file" as const,
+      originalSha256: createHash("sha256")
+        .update("fidelity-audio:ortiz-interview")
+        .digest("hex"),
+    },
+    mimeType: "audio/wav" as const,
+  };
+}
+
+/** Silence in Research's fixed preview layout: PCM, 8 kHz, mono, 16-bit. */
+function sampleAudioPreview() {
+  const dataSize = (AudioPreviewLimitMs / 1000) * 16_000;
+  const wav = Buffer.alloc(44 + dataSize);
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8, "ascii");
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16_000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36, "ascii");
+  wav.writeUInt32LE(dataSize, 40);
+  return wav;
+}
+
 /** Create the sample project for `actor`. Runs once, in order, at host start. */
 export async function seedSampleProject(
   catalog: SharedProjectCatalog,
@@ -396,11 +442,22 @@ export async function seedSampleProject(
     ...SAMPLE_SOURCES,
   ].reverse()) {
     pinClock(addedAt);
-    const created = await catalog.library.createSource(
-      creators[creator],
-      project.id,
-      source,
-    );
+    const created =
+      source.kind === "audio"
+        ? await catalog.library.publishAudio(
+            creators[creator],
+            project.id,
+            { ...source, idempotencyKey: `fidelity-audio:${key}` },
+            sampleAudioAnalysis(
+              (source.details as { durationMs: number }).durationMs,
+            ),
+            sampleAudioPreview(),
+          )
+        : await catalog.library.createSource(
+            creators[creator],
+            project.id,
+            source,
+          );
     ids.set(key, created.id);
   }
   pinClock(null);

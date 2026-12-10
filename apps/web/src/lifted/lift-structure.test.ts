@@ -287,7 +287,7 @@ test("audio-selection-card preserves the complete locked fixture with live text 
       }),
     ),
   );
-  expect(actual).toContain("0:01.000 – 0:02.500");
+  expect(actual).toContain("0:01.0 – 0:02.5");
   expect(actual).toContain("Room tone");
   expect(actual).toContain("Ambience");
   expect(actual).not.toMatch(

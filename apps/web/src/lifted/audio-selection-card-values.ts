@@ -1,9 +1,9 @@
 import {
   audioRoles,
-  audioTime,
   type AudioRange,
   type AudioRole,
 } from "../audio-player.tsx";
+import { clipTimeLabel } from "./library-detail-values.ts";
 
 type TranscriptState = "loading" | "absent" | "ready" | "error";
 
@@ -21,6 +21,13 @@ export type AudioSelectionCardInput = {
   speaker?: string | undefined;
 };
 
+/**
+ * The r14 audio card (#card-audio, RS-DF-18 #261) filled from the live
+ * selection. Where a field is still empty the card keeps the design's own
+ * guidance for it ("Optional · Sound effect, …"), which is true of the form;
+ * the design's sample values and its retired transcript-gate note are not
+ * shown.
+ */
 export function audioSelectionCardValues(input: AudioSelectionCardInput) {
   const role = input.role ?? input.sourceRole ?? "";
   const { range, durationMs } = input;
@@ -34,29 +41,34 @@ export function audioSelectionCardValues(input: AudioSelectionCardInput) {
     range.startMs >= 0 &&
     range.startMs < range.endMs &&
     range.endMs <= durationMs;
+  const excerpt = valid ? input.excerpt?.trim() : undefined;
   const transcriptLabel =
-    input.transcript === "ready"
-      ? (valid && input.excerpt?.trim()) || "Transcript ready"
+    input.transcript === "ready" && excerpt
+      ? excerpt
       : role !== "speech"
-        ? "Not applicable"
-        : input.transcript === "error"
-          ? "Transcript unavailable"
-          : input.transcript === "loading"
-            ? "Loading transcript…"
-            : "Transcript pending";
+        ? "Shown for Speech when ready. Otherwise “Transcript pending”."
+        : input.transcript === "ready"
+          ? "Transcript ready"
+          : input.transcript === "error"
+            ? "Transcript unavailable"
+            : input.transcript === "loading"
+              ? "Loading transcript…"
+              : "Transcript pending";
   return {
-    heading: "Audio selection",
+    heading: "Audio · Selection",
     rangeLabel:
       valid && range
-        ? `${audioTime(range.startMs)} – ${audioTime(range.endMs)}`
+        ? `${clipTimeLabel(range.startMs)} – ${clipTimeLabel(range.endMs)}`
         : "No valid range",
-    nameLabel: input.name.trim() || "Not named",
-    roleLabel: role ? audioRoles[role] : "No role",
+    nameLabel: input.name.trim() || "Required",
+    roleLabel: role
+      ? audioRoles[role]
+      : "Optional · Sound effect, Ambience, Music or Speech",
     speakerLabel:
       role === "speech"
         ? input.speaker?.trim() || "Not recorded"
-        : "Not applicable",
+        : "Optional, and only when the role is Speech",
     transcriptLabel,
-    note: "The audio role describes the sound. Speaker is attribution. Selection timing uses the source recording.",
+    note: "The audio role describes the sound. The speaker is attribution.",
   };
 }
