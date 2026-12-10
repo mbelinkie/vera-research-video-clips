@@ -672,6 +672,31 @@
         "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"",
         "hideStatus": "<div><sc-if value=\"{{ hasNote }}\""
       }
+    },
+    {
+      "id": "vera-header",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<header data-product-nav=\"1\"",
+      "component": "LiftedVeraHeader",
+      "code": [
+        {
+          "name": "seg",
+          "start": "const seg = "
+        }
+      ],
+      "slots": {
+        "settingsPanel": "<sc-if value=\"{{ settingsOpen }}\"",
+        "viewSettingsPanel": "<sc-if value=\"{{ vsOpen }}\"",
+        "accountMenu": "<sc-if value=\"{{ acctOpen }}\""
+      }
+    },
+    {
+      "id": "vera-account-menu",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<div role=\"menu\" aria-label=\"Account\" data-pop=\"acct\"",
+      "component": "LiftedVeraAccountMenu"
     }
   ]
 }
