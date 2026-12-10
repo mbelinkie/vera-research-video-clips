@@ -678,6 +678,33 @@
           }
         }
       ]
+    },
+    {
+      "id": "hide-status-subpixel-text",
+      "difference": "The hide note's text lands half a pixel away from the design's: the same glyphs anti-alias on different rows.",
+      "reason": "Layout is identical (the text sits 14.9375 px below the note's top on both sides); only the page fraction differs. In r14 the note starts at y = 175.9375 because r14's top bar is 85.9375 px tall; in the app it starts at a different fraction. Text snaps to the page's pixel grid. The fraction comes from r14's top bar, which shell r2 replaces.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/263#issuecomment-7591544660"
+      },
+      "applies": [
+        {
+          "region": "research.sources.hide-status.content",
+          "viewport": "1280x800",
+          "difference": "The note's text only, rows 6-19 and columns 1-473 of the text and Undo (2,309 px, max channel delta 228). The Undo button is identical.",
+          "pixels": {
+            "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
+          }
+        },
+        {
+          "region": "research.sources.hide-status.content",
+          "viewport": "1024x768",
+          "difference": "The note's text only, rows 6-19 and columns 1-473 of the text and Undo (2,309 px, max channel delta 228). The Undo button is identical.",
+          "pixels": {
+            "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
+          }
+        }
+      ]
     }
   ]
 }

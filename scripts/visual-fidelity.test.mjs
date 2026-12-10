@@ -235,6 +235,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.frame.row1.role",
       "research.frame.row1.end",
       "research.frame.account-menu",
+      "research.sources.hide-status.content",
     ],
   );
   for (const region of regions.regions)
@@ -1043,6 +1044,58 @@ test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
   assert.equal(region.status, "locked");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
   assert.equal(region.app?.state, "add");
+});
+
+test("the hide note's text and Undo are locked; its bottom corners are not accepted (RS-DF-20, #263)", () => {
+  const { regions, exceptions } = inputs;
+  const byId = (id) => regions.regions.find((region) => region.id === id);
+  // The whole note keeps the frame's bottom corners (RS-DF-10): pending, and
+  // no accepted difference touches it (Producer, 2026-12-10: not accepted).
+  assert.equal(byId("research.sources.hide-status").status, "pending");
+  const content = byId("research.sources.hide-status.content");
+  assert.equal(content.status, "locked");
+  assert.deepEqual(content.viewports, ["1280x800", "1024x768"]);
+  const blocks = [
+    '[role="status"]:has(> [data-f="undohide"]) > span',
+    '[role="status"] > [data-f="undohide"]',
+  ];
+  assert.deepEqual(content.design.selector, blocks);
+  assert.deepEqual(content.app.selector, blocks);
+  const touching = exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some((part) =>
+      part.region.startsWith("research.sources.hide-status"),
+    ),
+  );
+  assert.deepEqual(
+    touching.map((exception) => exception.id),
+    ["hide-status-subpixel-text"],
+  );
+  const [text] = touching;
+  assert.equal(
+    text.approval.link,
+    "https://github.com/mbelinkie/vera-research-video-clips/issues/263#issuecomment-7591544660",
+  );
+  // The text rows only, at both sizes; positions and styles still compare.
+  assert.deepEqual(
+    text.applies.map((part) => [
+      part.region,
+      part.viewport,
+      part.pixels.rectangles,
+      part.structure,
+    ]),
+    ["1280x800", "1024x768"].map((viewport) => [
+      "research.sources.hide-status.content",
+      viewport,
+      [{ x: 1, y: 6, width: 473, height: 14 }],
+      undefined,
+    ]),
+  );
+  for (const viewport of ["1280x800", "1024x768"]) {
+    assert.deepEqual(
+      exceptionsFor(exceptions, "research.sources.hide-status", viewport).ids,
+      [],
+    );
+  }
 });
 
 test("a capture that changes the sample records is followed by a fresh app host", async () => {
