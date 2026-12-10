@@ -1393,7 +1393,11 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "library-still",
+        "selector": "section[aria-label=\"Library item detail\"]",
+        "setup": []
+      }
     },
     {
       "id": "research.stills.library",

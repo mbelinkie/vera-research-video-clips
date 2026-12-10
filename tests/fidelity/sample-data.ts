@@ -5,7 +5,10 @@
  * Later RS-DF tickets extend it state by state; change it only with the
  * region it serves.
  */
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { SharedProjectCatalog } from "@research-video/catalog";
+import { prepareStill } from "@research-video/media/still-images";
 import type {
   CreateItemRequest,
   CreateSourceRequest,
@@ -319,6 +322,24 @@ export const SAMPLE_ITEMS: readonly (Omit<CreateItemRequest, "sourceId"> & {
   },
 ];
 
+/**
+ * Kept stills, as r14 ITEMS S-0003 (the Library still detail, RS-DF-17,
+ * #260): the design's own picture, kept through the app's still pipeline
+ * (prepareStill, then the catalog's checksummed publish) on the image source.
+ */
+export const SAMPLE_STILLS = [
+  {
+    source: "thermal-map",
+    loggedAt: "2026-11-14T14:02:00.000Z",
+    file: new URL(
+      "../../docs/design/claude-design/r14/assets/research-thermal-fairmount-july.png",
+      import.meta.url,
+    ),
+    title: "Thermal map, Fairmount block, July.png",
+    altText: "Thermal map of the Fairmount block",
+  },
+] as const;
+
 /** Create the sample project for `actor`. Runs once, in order, at host start. */
 export async function seedSampleProject(
   catalog: SharedProjectCatalog,
@@ -420,6 +441,25 @@ export async function seedSampleProject(
       ...item,
       sourceId,
     } as CreateItemRequest);
+  }
+  for (const still of SAMPLE_STILLS) {
+    const bytes = readFileSync(still.file);
+    pinClock(still.loggedAt);
+    await catalog.library.publishStill(actor, project.id, {
+      metadata: {
+        title: still.title,
+        altText: still.altText,
+        topics: [],
+        idempotencyKey: `fidelity-still:${still.title}`,
+      },
+      images: await prepareStill(bytes),
+      provenance: {
+        kind: "file",
+        altText: still.altText,
+        inputSha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+      source: { id: ids.get(still.source)! },
+    });
   }
   pinClock(null);
   return project;

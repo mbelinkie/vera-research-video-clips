@@ -95,6 +95,37 @@ describe("still detail values", () => {
     ]);
   });
 
+  it("describes the picture with the kept copy's alt text (r14 D.alt)", () => {
+    expect(
+      stillDetailValues(state({ altText: "Thermal map of the block" })).d.alt,
+    ).toBe("Thermal map of the block");
+    expect(stillDetailValues(state({ altText: "" })).d.alt).toBe(
+      "Survey image.png",
+    );
+  });
+
+  it("gives an image source its pixel size as the source line", () => {
+    const sized = {
+      ...source,
+      details: { width: 2400, height: 1600 },
+    } as LibrarySource;
+    expect(stillDetailValues(state({ source: sized })).d.srcSub).toBe(
+      "2400 × 1600",
+    );
+    // A web page keeps its publication line.
+    const page = {
+      ...source,
+      kind: "web_page",
+      bibliography: {
+        title: { value: "Survey", state: "confirmed" },
+        publication: { value: "Heat Island Weekly", state: "confirmed" },
+      },
+    } as LibrarySource;
+    expect(stillDetailValues(state({ source: page })).d.srcSub).toBe(
+      "Heat Island Weekly",
+    );
+  });
+
   it.each(["loading", "missing"] as const)(
     "shows the design placeholder for %s without an image URL",
     (status) => {
