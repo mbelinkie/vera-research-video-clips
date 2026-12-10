@@ -92,7 +92,9 @@ export class MemoryTranscriptObjectStore implements TranscriptObjectStore {
     const value = versionId
       ? versions.find((candidate) => candidate.versionId === versionId)
       : versions.at(-1);
-    return value ? { ...value, bytes: Uint8Array.from(value.bytes) } : undefined;
+    return value
+      ? { ...value, bytes: Uint8Array.from(value.bytes) }
+      : undefined;
   }
 
   async head(
