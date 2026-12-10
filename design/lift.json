@@ -15,26 +15,12 @@
         "sWide": "boolean",
         "sNarrow": "boolean"
       },
-      "types": {
-        "./sources-row-values.ts": ["LiftedSourceRowValues"]
-      },
+      "types": { "./sources-row-values.ts": ["LiftedSourceRowValues"] },
       "code": [
-        {
-          "name": "ACC",
-          "start": "const ACC = "
-        },
-        {
-          "name": "thumb",
-          "start": "function thumb("
-        },
-        {
-          "name": "sKey",
-          "start": "const sKey = "
-        },
-        {
-          "name": "stStyle",
-          "start": "const stStyle = "
-        },
+        { "name": "ACC", "start": "const ACC = " },
+        { "name": "thumb", "start": "function thumb(" },
+        { "name": "sKey", "start": "const sKey = " },
+        { "name": "stStyle", "start": "const stStyle = " },
         {
           "name": "rowStyle",
           "start": "style: \"display:grid;grid-template-columns:",
@@ -49,9 +35,7 @@
       "file": "Research App r14.dc.html",
       "start": "<x-dc>",
       "component": "LiftedResearchApp",
-      "slots": {
-        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\""
-      }
+      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" }
     },
     {
       "id": "capture-frame",
@@ -136,14 +120,9 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
       "component": "LiftedSourcesList",
-      "slots": {
-        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\""
-      },
+      "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" },
       "code": [
-        {
-          "name": "sKey",
-          "start": "const sKey = "
-        },
+        { "name": "sKey", "start": "const sKey = " },
         {
           "name": "sHeadStyle",
           "start": "sHeadStyle: \"display:grid",
@@ -162,29 +141,13 @@
       "file": "Research App r14.dc.html",
       "start": "<div role=\"option\" data-row=\"{{ r.id }}\"",
       "component": "LiftedLibraryRow",
-      "props": {
-        "r": "LiftedLibraryRowValues"
-      },
-      "types": {
-        "./library-row-values.ts": ["LiftedLibraryRowValues"]
-      },
+      "props": { "r": "LiftedLibraryRowValues" },
+      "types": { "./library-row-values.ts": ["LiftedLibraryRowValues"] },
       "code": [
-        {
-          "name": "ACC",
-          "start": "const ACC = "
-        },
-        {
-          "name": "KNAME",
-          "start": "const KNAME = "
-        },
-        {
-          "name": "famOf",
-          "start": "const famOf = "
-        },
-        {
-          "name": "thumb",
-          "start": "function thumb("
-        },
+        { "name": "ACC", "start": "const ACC = " },
+        { "name": "KNAME", "start": "const KNAME = " },
+        { "name": "famOf", "start": "const famOf = " },
+        { "name": "thumb", "start": "function thumb(" },
         {
           "name": "textStyle",
           "start": "textStyle: \"font:\" + (it.k",
@@ -355,50 +318,17 @@
       "start": "<div style=\"min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);border-right:1px solid #1e2229\">",
       "component": "LiftedVideoTranscript",
       "code": [
-        {
-          "name": "toks",
-          "start": "const toks = "
-        },
-        {
-          "name": "fmtShort",
-          "start": "const fmtShort = "
-        },
-        {
-          "name": "MINE",
-          "start": "const MINE = "
-        },
-        {
-          "name": "NAV_ON",
-          "start": "const NAV_ON = "
-        },
-        {
-          "name": "NAV_OFF",
-          "start": "const NAV_OFF = "
-        },
-        {
-          "name": "chunkify",
-          "start": "function chunkify("
-        },
-        {
-          "name": "inS",
-          "start": "const inS = (i) =>"
-        },
-        {
-          "name": "bgFor",
-          "start": "const bgFor = "
-        },
-        {
-          "name": "wst",
-          "start": "const wst = (i)"
-        },
-        {
-          "name": "spst",
-          "start": "const spst = "
-        },
-        {
-          "name": "runsFor",
-          "start": "const runsFor = "
-        },
+        { "name": "toks", "start": "const toks = " },
+        { "name": "fmtShort", "start": "const fmtShort = " },
+        { "name": "MINE", "start": "const MINE = " },
+        { "name": "NAV_ON", "start": "const NAV_ON = " },
+        { "name": "NAV_OFF", "start": "const NAV_OFF = " },
+        { "name": "chunkify", "start": "function chunkify(" },
+        { "name": "inS", "start": "const inS = (i) =>" },
+        { "name": "bgFor", "start": "const bgFor = " },
+        { "name": "wst", "start": "const wst = (i)" },
+        { "name": "spst", "start": "const spst = " },
+        { "name": "runsFor", "start": "const runsFor = " },
         {
           "name": "kwStyle",
           "start": "style: \"display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid \"",
@@ -438,14 +368,9 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr)\">",
       "component": "LiftedLibraryView",
-      "slots": {
-        "libraryBody": "<div style=\"{{ bodyGrid }}\">"
-      },
+      "slots": { "libraryBody": "<div style=\"{{ bodyGrid }}\">" },
       "code": [
-        {
-          "name": "KPLURAL",
-          "start": "const KPLURAL = "
-        },
+        { "name": "KPLURAL", "start": "const KPLURAL = " },
         {
           "name": "actStyle",
           "start": "style: \"height:28px;padding:0 10px;border:0;border-left:",
@@ -473,52 +398,21 @@
         "comments": "<div style=\"display:grid;gap:8px;padding-top:4px\">"
       },
       "code": [
-        {
-          "name": "KNAME",
-          "start": "const KNAME = "
-        },
-        {
-          "name": "ACC",
-          "start": "const ACC = "
-        },
-        {
-          "name": "famOf",
-          "start": "const famOf = "
-        },
-        {
-          "name": "tagStyle",
-          "start": "const tagStyle = "
-        },
-        {
-          "name": "BTN",
-          "start": "const BTN = "
-        },
-        {
-          "name": "BTN_OFF",
-          "start": "const BTN_OFF = "
-        },
-        {
-          "name": "GOLD",
-          "start": "const GOLD = "
-        },
-        {
-          "name": "OFF",
-          "start": "const OFF = "
-        },
-        {
-          "name": "fmtL",
-          "start": "const fmtL = "
-        },
+        { "name": "KNAME", "start": "const KNAME = " },
+        { "name": "ACC", "start": "const ACC = " },
+        { "name": "famOf", "start": "const famOf = " },
+        { "name": "tagStyle", "start": "const tagStyle = " },
+        { "name": "BTN", "start": "const BTN = " },
+        { "name": "BTN_OFF", "start": "const BTN_OFF = " },
+        { "name": "GOLD", "start": "const GOLD = " },
+        { "name": "OFF", "start": "const OFF = " },
+        { "name": "fmtL", "start": "const fmtL = " },
         {
           "name": "VS",
           "start": "VS = \"margin:0;color:#e7e4dd;min-width:0\"",
           "expression": "_"
         },
-        {
-          "name": "VMtail",
-          "start": "VM = VS + \"",
-          "expression": "_"
-        },
+        { "name": "VMtail", "start": "VM = VS + \"", "expression": "_" },
         {
           "name": "textStyle",
           "start": "textStyle: \"margin:0;max-width:68ch;",
@@ -540,6 +434,13 @@
           "expression": "D"
         }
       ]
+    },
+    {
+      "id": "library-item-menu",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ menuOpen }}\"",
+      "component": "LiftedLibraryItemMenu"
     },
     {
       "id": "capture-frame-tools",
@@ -682,6 +583,91 @@
         "role=\"radiogroup\" aria-label=\"Choose a file on this Mac (fixture)\"": "role=\"group\" aria-label=\"Choose a file on this Mac\"",
         "· fixture picker": "{{ pickerLabel }}",
         "The original stays on this Mac and isn’t uploaded. Teammates see the record and anything you log, but they can’t play it.": "{{ sharingNote }}"
+      }
+    },
+    {
+      "id": "web-page-article",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<div style=\"display:grid;gap:16px;max-width:62ch\">",
+      "component": "LiftedWebPageArticle",
+      "fills": {
+        ">The block where the shade came back</h2>": ">{{ articleTitle }}</h2>",
+        ">Priya Natarajan · Heat Island Weekly · 12 Aug 2026</span>": ">{{ articleByline }}</span>",
+        "<p style=\"margin:0;font:400 16px/1.75 Georgia,'Times New Roman',serif;color:#2b2f36\">": "<p ref=\"{{ articleRef }}\" style=\"margin:0;font:400 16px/1.75 Georgia,'Times New Roman',serif;color:#2b2f36\">"
+      },
+      "code": [
+        {
+          "name": "MINE",
+          "start": "const MINE = "
+        },
+        {
+          "name": "bgFor",
+          "start": "const bgFor = "
+        },
+        {
+          "name": "wst",
+          "start": "const wst = (i) =>"
+        }
+      ],
+      "codeParameters": [
+        "W",
+        "inS",
+        "inF",
+        "fl",
+        "playW",
+        "s",
+        "mIdx",
+        "isKw",
+        "lgOf",
+        "hl"
+      ]
+    },
+    {
+      "id": "web-page-failed",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"min-height:0;overflow:auto;display:grid;align-content:start;justify-items:center;gap:16px;padding:32px 24px\">",
+      "component": "LiftedWebPageFailed",
+      "code": [
+        {
+          "name": "pill",
+          "start": "const pill = { warn:"
+        },
+        {
+          "name": "pillStyle",
+          "start": "pillStyle: \"padding:3px 10px;",
+          "expression": "pill"
+        },
+        {
+          "name": "whoStyle",
+          "start": "whoStyle: \"font:\"",
+          "expression": "it"
+        },
+        {
+          "name": "cardStyle",
+          "start": "style: \"display:grid;gap:6px;padding:12px 14px;border:1px solid \"",
+          "expression": "s, it"
+        }
+      ],
+      "codeParameters": ["P"]
+    },
+    {
+      "id": "source-hide-status",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div><sc-if value=\"{{ hasNote }}\"",
+      "component": "LiftedSourceHideStatus"
+    },
+    {
+      "id": "sources-list-hide-status",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
+      "component": "LiftedSourcesListWithHideStatus",
+      "slots": {
+        "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"",
+        "hideStatus": "<div><sc-if value=\"{{ hasNote }}\""
       }
     },
     {

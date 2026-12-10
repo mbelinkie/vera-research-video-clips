@@ -3,7 +3,7 @@
  * structure. Each region is rendered with sample values (every branch shown,
  * every list once) and compared, line by line, with the locked design.
  */
-import { createElement, type ComponentType } from "react";
+import { createElement, Fragment, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 
@@ -27,6 +27,8 @@ import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
 import { LiftedLocalFileAdd } from "./local-file-add.generated.tsx";
 import { LiftedStillDetail } from "./still-detail.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
+import { LiftedWebPageArticle } from "./web-page-article.generated.tsx";
+import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
   "still-detail": LiftedStillDetail as unknown as ComponentType<
@@ -173,4 +175,67 @@ test("local-file-add lifts the desktop panel with operational semantics and a pi
       } as never),
     ),
   ).toBe("");
+});
+
+test("web-page article reading region matches the locked article structure", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "web-page-article",
+  );
+  if (!region) throw new Error("no web-page-article region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const props = sampleValues(liftRegion(html, region).shape);
+  // Literal hard-coded title/byline are fills in production; supplying the
+  // locked literals as React fragments preserves the independent design markup.
+  const markup = renderToStaticMarkup(
+    createElement(LiftedWebPageArticle, {
+      ...props,
+      articleTitle: createElement(
+        Fragment,
+        null,
+        "The block where the shade came back",
+      ),
+      articleByline: createElement(
+        Fragment,
+        null,
+        "Priya Natarajan · Heat Island Weekly · 12 Aug 2026",
+      ),
+    } as never),
+  );
+  const expected = designStructure(html, region);
+  expect(expected.length).toBeGreaterThan(12);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain("data-c=");
+  expect(markup).not.toContain('data-f="player"');
+  expect(markup).not.toContain('data-f="scrub"');
+});
+
+test("web-page failed region matches the independent status and logged layout", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find((entry) => entry.id === "web-page-failed");
+  if (!region) throw new Error("no web-page-failed region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const props = sampleValues(liftRegion(html, region).shape);
+  const expected = designStructure(html, region);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedWebPageFailed, props as never),
+  );
+  expect(expected.length).toBeGreaterThan(30);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain('data-f="other-pill"');
+  expect(markup).toContain('data-f="retry-extract"');
+  expect(markup).toContain('data-f="type-quote"');
+  expect(markup).toContain('data-f="other-logged"');
+  expect(markup).not.toContain('data-f="tq"');
+  expect(markup).not.toContain('data-text="1"');
 });

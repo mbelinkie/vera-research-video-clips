@@ -3367,6 +3367,11 @@ h1 {
   display: none !important;
 }
 
+/* Only the Owner and Producers hide or unhide Library items. */
+.research-library-view--no-hide [data-f="unhide"] {
+  display: none !important;
+}
+
 /* Loading, load error and an empty view: the design has none for Sources. */
 .research-sources-message {
   padding: 11px 20px;
@@ -3436,6 +3441,26 @@ h1 {
   align-items: start;
   gap: 14px;
   margin-top: 12px;
+}
+
+.research-article-split--failed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.research-web-page-document {
+  background: white;
+  color: #2b2f36;
+  padding: 16px;
+  max-height: 60vh;
+  overflow: auto;
+  min-width: 0;
+  user-select: text;
+}
+
+.research-web-page-document [aria-label="Clean article text"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .research-detail img,
@@ -3904,7 +3929,9 @@ h1 {
   pointer-events: none;
 }
 
-.visually-hidden {
+.visually-hidden,
+.research-source-workspace:has(.research-web-page-document)
+  .research-web-page-heading {
   position: absolute;
   width: 1px;
   height: 1px;

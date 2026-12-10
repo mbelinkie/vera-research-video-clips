@@ -10,9 +10,18 @@ import {
   type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
-type FakeCode = "alice" | "bob" | "carol";
+import { peopleFixture } from "./people-fixture.ts";
+import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
+import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
+import { startControls } from "../../scripts/producer-controls/server.ts";
 
-async function signIn(context: BrowserContext, code: FakeCode) {
+type FakeCode = "alice" | "bob" | "carol" | keyof typeof peopleFixture.subjects;
+
+async function signIn(
+  context: BrowserContext,
+  code: FakeCode,
+  displayName: string = code,
+) {
   // A fake IdP with a nonresolving DNS name cannot be reliably intercepted
   // after an HTTP 303 navigation. The browser context's request client shares
   // cookies with its pages: retain the real login transaction, then complete
@@ -40,7 +49,7 @@ async function signIn(context: BrowserContext, code: FakeCode) {
     await profileName.fill(code);
     await page.getByRole("button", { name: "Create profile" }).click();
   }
-  await expect(signedInAs(page, code)).toBeVisible();
+  await expect(signedInAs(page, displayName)).toBeVisible();
   return page;
 }
 
@@ -718,6 +727,160 @@ test("hosted translated publication logging uses native, English and preferred e
       preferredLanguage: "en",
     }).catch(() => undefined);
     await context.close();
+  }
+});
+
+test("RS280 browser People panel confirms partial retry, removal and reinvite", async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  const controls = await startControls({
+    provider: new DemoProvider(),
+    port: 0,
+  });
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${controls.port}/`);
+    await page.getByRole("tab", { name: "People" }).click();
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page
+      .getByLabel("Shared project")
+      .selectOption({ label: "Example project" });
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page
+      .getByLabel("Email", { exact: true })
+      .fill("partial@example.test");
+    await page.getByLabel("Role", { exact: true }).selectOption("viewer");
+    const confirm = async (label: string) => {
+      await page.getByRole("button", { name: label, exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText("partial@example.test");
+      await expect(dialog).toContainText("Example project");
+      await dialog.getByRole("button", { name: label, exact: true }).click();
+    };
+    await confirm("Invite");
+    const row = page
+      .getByRole("row")
+      .filter({ hasText: "partial@example.test" });
+    await expect(row).toContainText("Mismatch");
+    await expect(
+      page.getByText("invite · partial@example.test · viewer · pending"),
+    ).toBeVisible();
+    await confirm("Retry");
+    await expect(row).toContainText("Consistent");
+    await expect(row).toContainText("viewer");
+    await confirm("Remove");
+    await expect(row).toContainText("disabled");
+    await expect(row).toContainText("absent");
+    await confirm("Invite");
+    await expect(row).toContainText("Consistent");
+    await expect(row).toContainText("viewer");
+    await page.getByRole("tab", { name: "Activity" }).click();
+    await expect(
+      page.getByRole("tabpanel", { name: "Activity" }),
+    ).toBeVisible();
+    await expect(page.getByText("partial@example.test")).toHaveCount(0);
+  } finally {
+    await context.close();
+    await controls.close();
+  }
+});
+
+test("RS280 synthetic guest logs a clip and both old browser sessions stay refused after reinvite", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      browser.newContext({ ignoreHTTPSErrors: true }),
+    ),
+  );
+  const [producerContext, guestContext, secondGuest, otherContext, freshGuest] =
+    contexts;
+  try {
+    const producer = await signIn(producerContext!, "producer280");
+    await producer.getByLabel("Create a project").fill("RS280 disposable");
+    await producer
+      .getByRole("button", { name: "Create project", exact: true })
+      .click();
+    await expect(producer.getByText("Created project")).toBeVisible();
+    const projects = await json<Array<{ id: string; name: string }>>(
+      await api(producerContext!, "/cloud-api/api/projects"),
+    );
+    const projectId = projects.find(
+      (project) => project.name === "RS280 disposable",
+    )!.id;
+    const subject = `cognito:${peopleFixture.issuer}#${peopleFixture.subjects.guest280}`;
+    const operator = async (
+      action: "inspect" | "grant" | "remove",
+      revision?: string,
+    ) => {
+      return (await requestPeopleCatalog(
+        peopleFixture.operatorPort,
+        peopleFixture.operatorToken,
+        {
+          action,
+          projectId,
+          subject,
+          issuer: peopleFixture.issuer,
+          publicOrigin: peopleFixture.publicOrigin,
+          audience: peopleFixture.audience,
+          ...(revision === undefined
+            ? {}
+            : { expectedRevision: revision, role: "researcher" }),
+        },
+      )) as {
+        revision: string;
+        generation: number;
+        disabled: boolean;
+        version: number | null;
+      };
+    };
+    const initial = await operator("inspect");
+    const invited = await operator("grant", initial.revision);
+    expect(invited).toMatchObject({ disabled: false, version: 1 });
+    const guest = await signIn(guestContext!, "guest280", "Invited member");
+    const guest2 = await signIn(secondGuest!, "guest280", "Invited member");
+    await signIn(otherContext!, "other280");
+    const { videoId } = await json<{ videoId: string }>(
+      await api(
+        producerContext!,
+        `/__fixture/projects/${projectId}/transcript`,
+        "POST",
+      ),
+    );
+    await expect(guest.getByLabel("Target project")).toHaveValue(projectId);
+    await openPublishedTranscript(guest, videoId);
+    await selectTranscriptRange(guest);
+    await guest.getByRole("button", { name: "Queue / log only" }).click();
+    await expect(guest.getByText(/Logged to RS280 disposable/)).toBeVisible();
+    const clipsPath = `/cloud-api/api/projects/${projectId}/clips`;
+    const clip = await json<Array<{ id: string }>>(
+      await api(producerContext!, clipsPath),
+    );
+    expect(clip).toHaveLength(1);
+    const removed = await operator("remove", invited.revision);
+    expect(removed).toMatchObject({ disabled: true, version: null });
+    expect(removed.generation).toBeGreaterThan(invited.generation);
+    const requestStatus = (page: import("@playwright/test").Page) =>
+      page.evaluate((path) => fetch(path).then((r) => r.status), clipsPath);
+    expect(await requestStatus(guest)).toBe(401);
+    expect(await requestStatus(guest2)).toBe(401);
+    expect((await session(otherContext!)).authenticated).toBe(true);
+    const reinvited = await operator("grant", removed.revision);
+    expect(reinvited).toMatchObject({ disabled: false, version: 2 });
+    expect(reinvited.generation).toBeGreaterThan(removed.generation);
+    expect(await requestStatus(guest)).toBe(401);
+    expect(await requestStatus(guest2)).toBe(401);
+    const fresh = await signIn(freshGuest!, "guest280", "Invited member");
+    expect(await requestStatus(fresh)).toBe(200);
+    expect(
+      await json<Array<{ id: string }>>(await api(freshGuest!, clipsPath)),
+    ).toEqual(clip);
+    expect((await session(producerContext!)).authenticated).toBe(true);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
   }
 });
 

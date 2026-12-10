@@ -63,6 +63,8 @@ function descriptor(id: string, service: "translation" | "transcription") {
 
 async function fixture(
   localModelArtifactDownloads?: CloudApiDependencies["localModelArtifactDownloads"],
+  extraActors: Record<string, AuthenticatedActor> = {},
+  includeControlPlane = true,
 ) {
   const db = new PGlite();
   await runCloudMigrations(db);
@@ -92,12 +94,14 @@ async function fixture(
   ]);
   const app = createCloudApi({
     catalog,
-    languageServices: controlPlane,
+    ...(includeControlPlane ? { languageServices: controlPlane } : {}),
     ...(localModelArtifactDownloads ? { localModelArtifactDownloads } : {}),
     authenticate: async (request) => {
       const token = request.headers.authorization;
       if (token === "Bearer admin") return admin;
       if (token === "Bearer user") return user;
+      const extra = token && extraActors[token];
+      if (extra) return extra;
       throw new Error("fixture authentication failed");
     },
     videoMetadataProvider: {
@@ -271,23 +275,114 @@ describe("provider-neutral language-service API", () => {
       },
     });
 
-    const created = await app.inject({
+    const payload = {
+      inputs: ["M7lc1UVf-VE"],
+      sourcePolicy: "force-generate",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: "third-transcribe",
+        fallback: "local",
+      },
+    };
+    const preflight = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/videos/preflight`,
+        headers: { authorization: "Bearer user" },
+        payload,
+      });
+    const create = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/transcription-batches`,
+        headers: { authorization: "Bearer user" },
+        payload: { ...payload, name: "Cloud selected batch" },
+      });
+    for (const response of [await preflight(), await create()]) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json().error).toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "approval_required",
+      });
+    }
+    await catalog.updateProjectPaidService(user, project.id, "translation", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 0,
+    });
+    await catalog.updateProjectPaidService(user, project.id, "transcription", {
+      policy: "off",
+      expectedVersion: 0,
+    });
+    for (const response of [await preflight(), await create()]) {
+      expect(response.statusCode).toBe(403);
+      expect(response.json().error).toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "off",
+      });
+    }
+    // Translation and transcription have independent switches, and all-Off
+    // does not affect a local-only request.
+    await app.inject({
+      method: "POST",
+      url: "/api/admin/language-service-providers/third-translate/state",
+      headers: { authorization: "Bearer admin" },
+      payload: {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: "enable-batch-translation",
+      },
+    });
+    await catalog.updateProjectPaidService(user, project.id, "translation", {
+      policy: "off",
+      expectedVersion: 1,
+    });
+    await catalog.updateProjectPaidService(user, project.id, "narration", {
+      policy: "off",
+      expectedVersion: 0,
+    });
+    const local = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/videos/preflight`,
+      headers: { authorization: "Bearer user" },
+      payload: { inputs: ["Fixture0001"] },
+    });
+    expect(local.statusCode).toBe(200);
+    const localCreated = await app.inject({
       method: "POST",
       url: `/api/projects/${project.id}/transcription-batches`,
       headers: { authorization: "Bearer user" },
-      payload: {
-        name: "Cloud selected batch",
-        inputs: ["M7lc1UVf-VE"],
-        sourcePolicy: "force-generate",
-        transcriptionExecutionPolicy: {
-          schemaVersion: 1,
-          execution: "cloud",
-          providerId: "third-transcribe",
-          fallback: "local",
-        },
-      },
+      payload: { name: "Free fixture", inputs: ["Fixture0001"] },
     });
-
+    expect(localCreated.statusCode).toBe(201);
+    await catalog.updateProjectPaidService(user, project.id, "transcription", {
+      policy: "producers",
+      expectedVersion: 1,
+    });
+    for (const endpoint of ["videos/preflight", "transcription-batches"]) {
+      const denied = await app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/${endpoint}`,
+        headers: { authorization: "Bearer user" },
+        payload: {
+          ...payload,
+          ...(endpoint === "transcription-batches"
+            ? { name: "Denied translation fixture" }
+            : {}),
+          translationConsent: {
+            provider: "third-translate",
+            disclosureVersion: 1,
+            transcriptTextTransferAccepted: true,
+          },
+        },
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().error).toMatchObject({
+        code: "paid_service_not_allowed",
+        decision: "off",
+      });
+    }
+    const created = await create();
     expect(created.statusCode).toBe(201);
     expect(created.json().batch.transcriptionExecutionPolicy).toEqual({
       schemaVersion: 1,
@@ -357,5 +452,285 @@ describe("provider-neutral language-service API", () => {
     });
     expect(expired.statusCode).toBe(410);
     expect(read).toHaveBeenCalledOnce();
+  });
+});
+
+describe("project paid-service policy API", () => {
+  it("serves project policy even without the optional language-service dependency", async () => {
+    const { app, catalog, user } = await fixture(undefined, {}, false);
+    const project = await catalog.createProject(user, {
+      name: "No control plane",
+    });
+    const url = `/api/projects/${project.id}/paid-services`;
+    const headers = { authorization: "Bearer user" };
+    const read = await app.inject({ method: "GET", url, headers });
+    expect(read.statusCode).toBe(200);
+    expect(read.json().services[0].forYou).toBe("not_set_up");
+    const saved = await app.inject({
+      method: "PUT",
+      url: `${url}/narration`,
+      headers,
+      payload: { policy: "off", expectedVersion: 0 },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      version: 1,
+      forYou: "off",
+      provider: null,
+    });
+  });
+
+  it("reads defaults and independent policies, restricts edits, and refuses stale saves", async () => {
+    const extraActors = Object.fromEntries(
+      ["researcher", "viewer", "outsider"].map((role) => [
+        `Bearer ${role}`,
+        { userId: randomUUID(), externalSubject: `fixture:${role}` },
+      ]),
+    );
+    const { app, db, catalog, user, admin, controlPlane } = await fixture(
+      undefined,
+      extraActors,
+    );
+    for (const [label, actor] of Object.entries(extraActors))
+      await catalog.registerUser(actor, label);
+    const project = await catalog.createProject(user, {
+      name: "Policy fixture",
+    });
+    const hidden = await catalog.createProject(
+      extraActors["Bearer outsider"]!,
+      { name: "Other project" },
+    );
+    const second = await catalog.createProject(user, {
+      name: "Second project",
+    });
+    const owned = await catalog.createProject(
+      extraActors["Bearer researcher"]!,
+      {
+        name: "Owned project",
+      },
+    );
+    for (const [actor, role, projectId] of [
+      [admin, "administrator", project.id],
+      [extraActors["Bearer researcher"]!, "researcher", project.id],
+      [extraActors["Bearer viewer"]!, "viewer", project.id],
+      [extraActors["Bearer researcher"]!, "viewer", second.id],
+    ] as const) {
+      await db.query(
+        "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,$3)",
+        [projectId, actor.userId, role],
+      );
+    }
+    const root = `/api/projects/${project.id}/paid-services`;
+    const get = (actor: string, url = root) =>
+      app.inject({
+        method: "GET",
+        url,
+        headers: { authorization: `Bearer ${actor}` },
+      });
+    const put = (
+      actor: string,
+      service: string,
+      payload: Record<string, unknown>,
+    ) =>
+      app.inject({
+        method: "PUT",
+        url: `${root}/${service}`,
+        headers: { authorization: `Bearer ${actor}` },
+        payload,
+      });
+    const entry = (
+      response: Awaited<ReturnType<typeof get>>,
+      service: string,
+    ) =>
+      response
+        .json()
+        .services.find((item: { service: string }) => item.service === service);
+    const defaults = await get("user");
+    expect(defaults.statusCode).toBe(200);
+    expect(defaults.json()).toEqual({
+      canEdit: true,
+      services: [
+        {
+          service: "transcription",
+          policy: "approval_required",
+          version: 0,
+          provider: null,
+          forYou: "not_set_up",
+        },
+        {
+          service: "translation",
+          policy: "approval_required",
+          version: 0,
+          provider: null,
+          forYou: "not_set_up",
+        },
+        {
+          service: "narration",
+          policy: "producers_and_editors",
+          version: 0,
+          provider: null,
+          forYou: "allowed",
+        },
+      ],
+    });
+    expect((await get("admin")).json().canEdit).toBe(true);
+    for (const actor of ["researcher", "viewer"]) {
+      expect((await get(actor)).json().canEdit).toBe(false);
+      expect(
+        (
+          await put(actor, "transcription", {
+            policy: "off",
+            expectedVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+    expect((await get("outsider")).statusCode).toBe(403);
+    expect(
+      (await get("admin", `/api/projects/${hidden.id}/paid-services`))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await put("outsider", "transcription", {
+          policy: "off",
+          expectedVersion: 0,
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // First-save CAS must not insert if a caller expects an existing row.
+    expect(
+      (
+        await put("admin", "transcription", {
+          policy: "off",
+          expectedVersion: 1,
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(entry(await get("user"), "transcription").version).toBe(0);
+    const first = await put("admin", "transcription", {
+      policy: "off",
+      expectedVersion: 0,
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({
+      service: "transcription",
+      policy: "off",
+      version: 1,
+      provider: null,
+      forYou: "not_set_up",
+    });
+    expect(
+      (
+        await put("user", "transcription", {
+          policy: "producers",
+          expectedVersion: 0,
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(entry(await get("user"), "translation").version).toBe(0);
+
+    await controlPlane.updateProviderState(admin, "third-transcribe", {
+      state: "enabled",
+      expectedVersion: 1,
+      idempotencyKey: "policy-enable-transcription",
+    });
+    expect(entry(await get("user"), "transcription").forYou).toBe("off");
+    expect(entry(await get("viewer"), "transcription").forYou).toBe(
+      "not_for_viewers",
+    );
+    const races = await Promise.all([
+      put("admin", "transcription", {
+        policy: "producers",
+        expectedVersion: 1,
+      }),
+      put("user", "transcription", {
+        policy: "everyone_except_viewers",
+        expectedVersion: 1,
+      }),
+    ]);
+    expect(races.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    const winner = races.find((r) => r.statusCode === 200)!;
+    expect(entry(await get("user"), "transcription")).toEqual(winner.json());
+    expect(winner.json().version).toBe(2);
+    expect(winner.json().provider).toMatchObject({
+      id: "third-transcribe",
+      state: "enabled",
+    });
+    expect(winner.json().provider).not.toHaveProperty(
+      "protectedCredentialReference",
+    );
+    const independent = await Promise.all([
+      put("admin", "translation", { policy: "producers", expectedVersion: 0 }),
+      put("user", "narration", {
+        policy: "everyone_except_viewers",
+        expectedVersion: 0,
+      }),
+    ]);
+    expect(independent.map((r) => r.statusCode)).toEqual([200, 200]);
+    expect(entry(await get("user"), "transcription")).toEqual(winner.json());
+    expect(entry(await get("researcher"), "narration").forYou).toBe("allowed");
+    expect(entry(await get("viewer"), "narration").forYou).toBe(
+      "not_for_viewers",
+    );
+    expect(entry(await get("researcher"), "translation").forYou).toBe(
+      "not_set_up",
+    );
+
+    const account = await get("researcher", "/api/account/paid-services");
+    expect(account.statusCode).toBe(200);
+    expect(account.json()).toEqual(
+      expect.arrayContaining([
+        {
+          projectId: project.id,
+          name: project.name,
+          role: "researcher",
+          services: [
+            {
+              service: "transcription",
+              forYou:
+                winner.json().policy === "producers"
+                  ? "approval_required"
+                  : "allowed",
+            },
+            { service: "translation", forYou: "not_set_up" },
+            { service: "narration", forYou: "allowed" },
+          ],
+        },
+        {
+          projectId: second.id,
+          name: second.name,
+          role: "viewer",
+          services: ["transcription", "translation", "narration"].map(
+            (service) => ({ service, forYou: "not_for_viewers" }),
+          ),
+        },
+        {
+          projectId: owned.id,
+          name: owned.name,
+          role: "owner",
+          services: [
+            { service: "transcription", forYou: "approval_required" },
+            { service: "translation", forYou: "not_set_up" },
+            { service: "narration", forYou: "allowed" },
+          ],
+        },
+      ]),
+    );
+    expect(account.json()).toHaveLength(3);
+    for (const [service, payload] of [
+      ["unknown", { policy: "off", expectedVersion: 0 }],
+      ["translation", { policy: "unknown", expectedVersion: 1 }],
+      ["translation", { policy: "off", expectedVersion: -1 }],
+      ["translation", { policy: "off", expectedVersion: "1" }],
+      [
+        "translation",
+        { policy: "off", expectedVersion: 1, service: "narration" },
+      ],
+    ] as const) {
+      expect((await put("user", service, payload)).statusCode).toBe(400);
+    }
+    expect(entry(await get("user"), "translation").version).toBe(1);
   });
 });

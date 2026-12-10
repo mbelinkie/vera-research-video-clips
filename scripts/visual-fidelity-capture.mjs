@@ -317,6 +317,48 @@ async function runStep(page, step, side, viewport) {
   return "done";
 }
 
+/**
+ * How far to move a design frame so its page box starts on a whole pixel: to
+ * the nearest one, never further. A real window starts at 0, 0; the r14 review
+ * page puts #F1280 at y = 938.265625, so borders and text rows inside it snap
+ * to other pixel rows than in the app (RS-DF-21, #264).
+ */
+export function frameShift(box) {
+  const shift = (value) => Math.round(value) - value;
+  return { x: shift(box.x) || 0, y: shift(box.y) || 0 };
+}
+
+/**
+ * Move the design frame to a whole pixel with a relative offset (layout only:
+ * no transform, so nothing inside gains a containing block or a new layer).
+ * Inline styles are not compared, and the frame's contents keep their layout.
+ */
+async function alignFrame(page, selector) {
+  const box = await page
+    .locator(selector)
+    .first()
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + window.scrollX, y: rect.y + window.scrollY };
+    });
+  const shift = frameShift(box);
+  if (shift.x === 0 && shift.y === 0) return;
+  await page
+    .locator(selector)
+    .first()
+    .evaluate((element, { x, y }) => {
+      const style = getComputedStyle(element);
+      if (style.position !== "static" && style.position !== "relative")
+        throw new Error(
+          `design frame must be static or relative, not ${style.position}`,
+        );
+      const offset = (value) => Number.parseFloat(value) || 0;
+      element.style.position = "relative";
+      element.style.left = `${offset(style.left) + x}px`;
+      element.style.top = `${offset(style.top) + y}px`;
+    }, shift);
+}
+
 /** One block's box, in page coordinates. */
 async function blockBox(page, selector) {
   return page
@@ -631,6 +673,7 @@ export async function openDesign(
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
+  if (region.design.frame) await alignFrame(page, region.design.frame);
   return { context, page, log };
 }
 
@@ -666,6 +709,21 @@ async function newAppContext(browser, app) {
     `sign-in did not complete (${callback.status()})`,
   );
   return context;
+}
+
+/**
+ * True when a request from the app could change the host's records: any
+ * non-read method to its cloud API other than sign-in. The gate replaces the
+ * host after such a capture, so every capture starts from the sample records.
+ */
+export function changesAppRecords(method, url, origin) {
+  if (["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) return false;
+  const target = new URL(url);
+  return (
+    target.host === new URL(origin).host &&
+    target.pathname.startsWith("/cloud-api/") &&
+    !target.pathname.startsWith("/cloud-api/auth/")
+  );
 }
 
 const APP_WAIT = { state: "visible", timeout: 30_000 };
@@ -1078,6 +1136,7 @@ export async function runGate({
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
   let appContext;
+  let appChanged = false;
   const results = [];
   try {
     const font = await fontCheck(browser);
@@ -1090,8 +1149,7 @@ export async function runGate({
       !skipApp &&
       selectedRegions.some((region) => region.app !== null)
     ) {
-      app = await startAppHost();
-      appContext = await newAppContext(browser, app);
+      await startApp();
     }
     const viewportNames = Object.keys(VIEWPORTS).filter(
       (name) => !onlyViewports || onlyViewports.includes(name),
@@ -1146,6 +1204,26 @@ export async function runGate({
     await browser.close();
     await app?.stop();
     await server.close();
+  }
+
+  async function startApp() {
+    app = await startAppHost();
+    appContext = await newAppContext(browser, app);
+    appChanged = false;
+    appContext.on("request", (request) => {
+      if (changesAppRecords(request.method(), request.url(), app.origin))
+        appChanged = true;
+    });
+  }
+
+  /** A capture changed the sample records (e.g. hid a source): replace the host. */
+  async function freshApp() {
+    if (!appChanged) return;
+    await appContext?.close();
+    await app?.stop();
+    appContext = undefined;
+    app = undefined;
+    await startApp();
   }
 
   /** Render the design DESIGN_RENDERS times, compare each repeat with the first, then measure the app. */
@@ -1258,6 +1336,7 @@ export async function runGate({
         let opened;
         let appCapture;
         try {
+          await freshApp();
           opened = await openApp(appContext, app, region, viewportName);
           appCapture = await captureSide(
             opened.page,

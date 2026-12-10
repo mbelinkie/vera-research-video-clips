@@ -528,6 +528,12 @@ export function validateRegionMap(map, references) {
       );
       for (const step of design.setup ?? [])
         validateStep(`${label} design setup`, step);
+      // The frame that stands for the app's window on a page that shows
+      // several (the r14 review page). The gate moves it to a whole pixel.
+      invariant(
+        design.frame === undefined || typeof design.frame === "string",
+        `${label} ${viewport}: design frame must be a selector`,
+      );
     }
     if (region.app !== null) {
       invariant(
@@ -719,6 +725,8 @@ export function regionAt(region, viewport) {
     selector: perViewport(region.design.selector, viewport),
     setup: perViewport(region.design.setup, viewport),
   };
+  if (region.design.frame !== undefined)
+    design.frame = perViewport(region.design.frame, viewport);
   return { ...region, design };
 }
 

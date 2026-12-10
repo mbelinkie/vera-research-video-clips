@@ -106,14 +106,20 @@ Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
 state book gives it. `research.local-files.web` is VERA Web's File panel
 (r14 review, Web, `add-file`; in the app, Add a source on File in any window
 without the desktop bridge). It is the lifted `add-source-web-file` panel and
-stays `pending` for one reason, measured on 2026-12-10: the review page's
-sub-pixel offset above. The design's panel sits at y = 1308.640625 and the
-app's at 344.375 (1280×800), so the second text line and the Open in Desktop
-button land on different pixel rows (3,787 px at both sizes). Moved by that
-0.265625 px in a scratch run, the app matched with 0 px at both sizes.
+is `locked` at 0 px at both sizes. It names its review frame
+(`design.frame`: `#F1280`, `#F1024`), and the gate moves that frame to the
+nearest whole pixel before capturing. Without that, the review page's
+sub-pixel offset above put the second text line and the Open in Desktop
+button on other pixel rows (3,787 px, measured on 2026-12-10).
 `research.local-files.add` is the desktop panel (`local-file-add`) and has no
 app side: the gate's app is the browser, and the design's fixture picker list
-needs a pick-then-add Mac flow the app does not have yet.
+needs a pick-then-add Mac flow the app does not have yet. The ticket's other
+states (original missing, the relink prompt, relink refused for a different
+file, and the shared preview other members see) have no region: neither the
+state book nor any accepted design draws them (r14's map lists them only as
+the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the
+app's existing behaviour, covered by the stubbed e2e cases in
+`tests/e2e/research-catalog.spec.ts`.
 
 **The VERA header (RS-DF-10, #253).** `tl1104-shell-r2` (TL1104 VERA shell
 r2, the same bytes vera-script-to-timeline locks) governs header row 1, Research
@@ -205,7 +211,11 @@ A region (`regions.json`):
 }
 ```
 
-`selector: null` means the whole window. The design side's `selector` and
+`selector: null` means the whole window. `design.frame` (optional, a
+selector or one per viewport) names the design element that stands for the
+app's window on a page that shows several, such as `#F1280`; the gate moves
+it to the nearest whole pixel (a relative offset, never a transform) after
+setup, so it lands on the same pixel grid as a real window. The design side's `selector` and
 `setup` may instead be objects keyed by viewport, as in the state book, for a
 design that shows each width in its own frame; route steps take `viewport`. `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
