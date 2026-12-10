@@ -1045,6 +1045,8 @@ it("keeps one project reason and independent YouTube moments across replays", as
     post(path, alice.client, { ...moment, url: alias }),
   ]);
   for (const reply of replies) expect(reply.json()).toEqual(blank.json());
+  // Cut scope (#398): Bob's time-only save is sent after Alice's pair, so a
+  // noted and a time-only Moment arriving together is not covered here yet.
   expect((await post(path, bob.client, timeOnly)).json()).toEqual(blank.json());
   expect(
     (
