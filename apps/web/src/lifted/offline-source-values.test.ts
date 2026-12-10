@@ -1,0 +1,196 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  LibraryItemSchema,
+  LibrarySourceSchema,
+} from "@research-video/contracts";
+import {
+  offlineReceiptRead,
+  loadOfflineQuotes,
+} from "../offline-source-workspace.tsx";
+import type { ResearchRequest } from "../research-library-data.ts";
+import type { QuoteItem } from "../typed-quote-model.ts";
+import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
+import { LiftedSourceStatus } from "./source-status.generated.tsx";
+import {
+  offlineQuoteRows,
+  offlineSourceQuoteValues,
+  offlineSourceStatusValues,
+  pendingOfflineQuoteFocus,
+} from "./offline-source-values.ts";
+
+const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
+const sourceId = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
+const userId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
+const itemId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
+const source = LibrarySourceSchema.parse({
+  id: sourceId,
+  projectId,
+  kind: "offline",
+  bibliography: {},
+  details: { subtype: "book" },
+  version: 1,
+});
+function quote(overrides: Partial<QuoteItem> = {}): QuoteItem {
+  const parsed = LibraryItemSchema.parse({
+    id: itemId,
+    projectId,
+    sourceId,
+    kind: "quote",
+    createdBy: userId,
+    createdAt: "2026-11-19T12:00:00.000Z",
+    updatedAt: "2026-11-19T12:00:00.000Z",
+    version: 1,
+    notes: "",
+    topics: [],
+    content: { text: "  <script>literal</script>\nExact quote " },
+    ...overrides,
+  });
+  if (parsed.kind !== "quote") throw Error("not a quote");
+  return parsed;
+}
+
+describe("offline source lifts", () => {
+  it.each([
+    "book",
+    "print_article",
+    "interview",
+    "letter",
+    "document",
+    "other",
+  ])("uses the no-media status for %s", (subtype) => {
+    const s = LibrarySourceSchema.parse({ ...source, details: { subtype } });
+    const onType = vi.fn();
+    const props = offlineSourceStatusValues(s, true, onType)!;
+    expect(props.other.pill).toBe("Typed · no media");
+    expect(props.oTyped).toBe(onType);
+    expect(
+      renderToStaticMarkup(createElement(LiftedSourceStatus, props)),
+    ).toContain('data-f="type-quote"');
+    const readOnly = offlineSourceStatusValues(s, false, onType)!;
+    expect(readOnly.oTyped).toBeUndefined();
+    expect(
+      renderToStaticMarkup(createElement(LiftedSourceStatus, readOnly)),
+    ).not.toContain('data-f="type-quote"');
+  });
+  it("scopes receipts and list rows, deduplicates with latest versions, and orders by creation", () => {
+    const first = quote();
+    const second = quote({
+      id: crypto.randomUUID(),
+      createdAt: "2026-11-20T12:00:00.000Z",
+    });
+    const newerVersion = quote({ version: 2 });
+    const foreign = quote({ sourceId: crypto.randomUUID() });
+    const otherProject = quote({ projectId: crypto.randomUUID() });
+    expect(
+      offlineQuoteRows(
+        source,
+        [first, foreign, second, otherProject, newerVersion],
+        first,
+      ),
+    ).toEqual([second, newerVersion]);
+    expect(offlineQuoteRows(source, [first], newerVersion)).toEqual([
+      newerVersion,
+    ]);
+    expect(offlineQuoteRows(source, [], foreign)).toEqual([]);
+    expect(pendingOfflineQuoteFocus(source, second)).toBe(second.id);
+    expect(pendingOfflineQuoteFocus(source, foreign)).toBeUndefined();
+    expect(pendingOfflineQuoteFocus(source, otherProject)).toBeUndefined();
+  });
+  it("retires only the same receipt at its version or newer", () => {
+    const receipt = quote({ version: 2 });
+    expect(offlineReceiptRead(source, [quote()], receipt)).toBe(false);
+    expect(
+      offlineReceiptRead(
+        source,
+        [quote({ version: 2, sourceId: crypto.randomUUID() })],
+        receipt,
+      ),
+    ).toBe(false);
+    expect(offlineReceiptRead(source, [quote({ version: 3 })], receipt)).toBe(
+      true,
+    );
+    expect(offlineReceiptRead(source, [], receipt)).toBe(false);
+  });
+
+  it("reads verified source-scoped quote pages and rejects a foreign receipt", async () => {
+    const firstPage = Array.from({ length: 100 }, () =>
+      quote({ id: crypto.randomUUID() }),
+    );
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(firstPage))
+      .mockResolvedValueOnce(Response.json([quote()]));
+    const signal = new AbortController().signal;
+    expect(await loadOfflineQuotes(request, source, signal)).toHaveLength(101);
+    expect(request.mock.calls[0]?.[0]).toContain(
+      `kind=quote&sourceId=${sourceId}&limit=100&offset=0`,
+    );
+    expect(request.mock.calls[1]?.[0]).toContain("offset=100");
+    const foreign = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(
+        Response.json([quote({ projectId: crypto.randomUUID() })]),
+      );
+    await expect(loadOfflineQuotes(foreign, source, signal)).rejects.toThrow(
+      "selected project or source",
+    );
+  });
+
+  it("preserves exact text, real identity and location, and distinguishes speaker from catalog author", () => {
+    const item = quote({
+      content: {
+        text: quote().content.text,
+        location: "p. 12",
+        speaker: "Witness",
+        speakerTitle: "Editor",
+      },
+    });
+    const edit = vi.fn(),
+      library = vi.fn();
+    const props = offlineSourceQuoteValues(source, [item], {
+      canWrite: true,
+      currentUserId: userId,
+      authorName: () => "Catalog member",
+      onEdit: edit,
+      onLibrary: library,
+    });
+    const row = props.other.logged[0]!;
+    expect(row.text).toBe(item.content.text);
+    expect(row.whoText).toBe("— Witness, Editor");
+    expect(row.meta).toBe("p. 12 · Catalog member · 19 Nov");
+    expect(row.id).toBe(item.id);
+    expect(row.style).toContain("#806a3f");
+    expect(row.edit).toBeDefined();
+    expect(row.lib).toBeDefined();
+    const markup = renderToStaticMarkup(
+      createElement(LiftedOfflineSourceQuotes, props),
+    );
+    expect(markup).toContain(`data-lq="${item.id}"`);
+    expect(markup).toContain("&lt;script&gt;literal&lt;/script&gt;");
+    expect(markup).not.toContain("<script>");
+    expect(markup).toContain("white-space:pre-wrap");
+    expect(markup).toContain("Exact quote ");
+  });
+  it("does not invent missing fields or grant write callbacks", () => {
+    const props = offlineSourceQuoteValues(source, [quote()], {
+      canWrite: false,
+      onEdit: vi.fn(),
+    });
+    const row = props.other.logged[0]!;
+    expect(row.whoText).toBe("No quoted person");
+    expect(row.meta).toBe("19 Nov");
+    expect(row.edit).toBeUndefined();
+    expect(row.lib).toBeUndefined();
+    expect(row.style).toContain("#262b33");
+    expect(
+      renderToStaticMarkup(
+        createElement(
+          LiftedOfflineSourceQuotes,
+          offlineSourceQuoteValues(source, [], { canWrite: true }),
+        ),
+      ),
+    ).toBe("");
+  });
+});
