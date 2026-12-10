@@ -21,6 +21,12 @@ import {
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import {
+  createOperatorApi,
+  OperatorCounters,
+  PilotWriteGate,
+} from "../../apps/cloud-api/src/pilot-operations.ts";
+import { peopleFixture } from "./people-fixture.ts";
 import type {
   IdentityProvider,
   VerifiedTokens,
@@ -86,8 +92,25 @@ const catalog = new SharedProjectCatalog(
   () => new Date(),
   issuer,
 );
-const codes = ["alice", "bob", "carol"] as const;
-const subjects = new Map(codes.map((code) => [code, randomUUID()] as const));
+const codes = [
+  "alice",
+  "bob",
+  "carol",
+  "producer280",
+  "guest280",
+  "other280",
+] as const;
+const subjects = new Map(
+  codes.map(
+    (code) =>
+      [
+        code,
+        code in peopleFixture.subjects
+          ? peopleFixture.subjects[code as keyof typeof peopleFixture.subjects]
+          : randomUUID(),
+      ] as const,
+  ),
+);
 const emails = new Map(
   codes.map((code) => [code, `${code}@example.test`] as const),
 );
@@ -283,6 +306,23 @@ app.post<{
     )!.downloadUrl,
   };
 });
+// Dedicated private listener for the synthetic People walkthrough. This
+// is the actual operator API, not a public test backdoor or provider service.
+const operator = createOperatorApi({
+  port: peopleFixture.operatorPort,
+  gate: new PilotWriteGate(objectRoot),
+  counters: new OperatorCounters(),
+  people: {
+    issuer: peopleFixture.issuer,
+    publicOrigin,
+    audience: peopleFixture.audience,
+    token: peopleFixture.operatorToken,
+    producerSubject: subjectFor("producer280"),
+    catalog,
+    sessions: auth,
+  },
+});
+await operator.listen({ host: "127.0.0.1", port: peopleFixture.operatorPort });
 await app.register(fastifyStatic, { root: resolve("dist/web"), prefix: "/" });
 const upstreamAddress = await app.listen({ host: "127.0.0.1", port: 0 });
 const upstreamPort = Number(new URL(upstreamAddress).port);
@@ -317,8 +357,7 @@ proxy.listen(43177, "127.0.0.1", () =>
 );
 const shutdown = () => {
   proxy.close();
-  void app
-    .close()
+  void Promise.all([app.close(), operator.close()])
     .then(() => database.close())
     .finally(() => {
       rmSync(temp, { recursive: true, force: true });

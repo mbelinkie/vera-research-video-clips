@@ -41,9 +41,11 @@ import {
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
   detailNotAvailable,
+  libraryItemMenuValues,
   liftedLibraryDetailValues,
   type DetailPlayback,
 } from "./lifted/library-detail-values.ts";
+import { LiftedLibraryItemMenu } from "./lifted/library-item-menu.generated.tsx";
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
@@ -71,6 +73,7 @@ import {
   listItems,
   listSources,
   projectPath,
+  setItemHidden,
   setSourceHidden,
   readResearch,
   researchPageSize,
@@ -233,6 +236,13 @@ export function ResearchCatalog({
   // failure) and the source its Undo shows again.
   const [note, setNote] = useState("");
   const [undoSource, setUndoSource] = useState<LibrarySource>();
+  // Library's Show hidden view, and the note after Hide or Unhide with the
+  // item Hide's Undo shows again (r14 libHidden, libNote, libUndo).
+  const [libHidden, setLibHidden] = useState(false);
+  const [itemNote, setItemNote] = useState("");
+  const [undoItem, setUndoItem] = useState<LibraryItem>();
+  // After Undo, focus goes to the item's row once the list holds it again.
+  const [focusRow, setFocusRow] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState("");
   const visibilityWrite = useRef<AbortController | null>(null);
@@ -307,7 +317,10 @@ export function ResearchCatalog({
     offset: String(filters.page * researchPageSize),
   });
   if (sources) params.set("sort", "recent");
-  if (sources) params.set("hidden", listingHidden ? "only" : "exclude");
+  params.set(
+    "hidden",
+    (sources ? listingHidden : libHidden) ? "only" : "exclude",
+  );
   const kind = sources ? kindQuery(sk).kind : filters.kind;
   if (kind) params.set("kind", kind);
   if (filters.topic) params.set("topic", filters.topic);
@@ -374,15 +387,25 @@ export function ResearchCatalog({
     ["logger", filters.logger],
   ] as const)
     if (value) itemFilter[key] = value;
-  const itemFilterKey = new URLSearchParams(itemFilter).toString();
-  const filtered = !!itemFilterKey;
+  const filtered = !!Object.keys(itemFilter).length;
+  const itemFilterKey = new URLSearchParams({
+    ...itemFilter,
+    hidden: libHidden ? "only" : "exclude",
+  }).toString();
   const pageCount =
     !sources && data && !filters.page && data.length < researchPageSize
       ? data.length
       : undefined;
   const loadTotal = useCallback(
     async (signal: AbortSignal) =>
-      (await listAllItems(request, projectId, signal)).length,
+      (await listAllItems(request, projectId, signal, { hidden: "exclude" }))
+        .length,
+    [projectId, request],
+  );
+  const loadHidden = useCallback(
+    async (signal: AbortSignal) =>
+      (await listAllItems(request, projectId, signal, { hidden: "only" }))
+        .length,
     [projectId, request],
   );
   const loadMatched = useCallback(
@@ -397,20 +420,28 @@ export function ResearchCatalog({
       ).length,
     [itemFilterKey, projectId, request],
   );
+  // In Show hidden, the list holds hidden items: its own count is "matched".
+  const narrowed = filtered || libHidden;
   const totalRead = useResearchRead(
     loadTotal,
-    active && !sources && (filtered || pageCount === undefined),
+    active && !sources && (narrowed || pageCount === undefined),
     refresh + retry,
     true,
   ).data;
   const matchedRead = useResearchRead(
     loadMatched,
-    active && !sources && filtered && pageCount === undefined,
+    active && !sources && narrowed && pageCount === undefined,
     refresh + retry,
     true,
   ).data;
-  const itemTotal = filtered ? totalRead : (pageCount ?? totalRead);
-  const itemMatched = filtered ? (pageCount ?? matchedRead) : itemTotal;
+  const hiddenItems = useResearchRead(
+    loadHidden,
+    active && !sources,
+    refresh + retry,
+    true,
+  ).data;
+  const itemTotal = narrowed ? totalRead : (pageCount ?? totalRead);
+  const itemMatched = narrowed ? (pageCount ?? matchedRead) : itemTotal;
 
   const [arrivalIds, setArrivalIds] = useState(new Set<string>());
   useEffect(() => {
@@ -456,12 +487,13 @@ export function ResearchCatalog({
   function filterLibrary(patch: Partial<LibraryFilters>, focusSearch = false) {
     setFilters((current) => ({ ...current, ...patch, page: 0 }));
     setSelectedItemId("");
+    selectedId.current = "";
     // A chip or Show all goes away when pressed: focus moves to Search.
     setFocusTarget(focusSearch ? '[data-f="search"]' : "");
   }
   const notWired = [
     ...notAvailableControls({ userId }),
-    ...detailNotAvailable,
+    ...detailNotAvailable(canHide),
   ].join(", ");
   const [tip, setTip] = useState<{ left: number; top: number }>();
   // "Not available yet" shows only while a control that is not wired yet is
@@ -545,11 +577,78 @@ export function ResearchCatalog({
         visibilityWrite.current = null;
     }
   }
+  // Hide or Unhide an item for the whole project (r14 hideItem). Hiding in
+  // the default view closes its detail and Undo takes focus; unhiding in
+  // Show hidden closes it too. Show hidden ends with the last hidden item.
+  function hideFailed(caught: unknown, hide: boolean) {
+    setUndoItem(undefined);
+    const verb = hide ? "hide" : "unhide";
+    setItemNote(researchError(caught, `Could not ${verb} the item.`));
+  }
+  async function hideItem(item: LibraryItem, hide: boolean) {
+    const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
+    try {
+      await setItemHidden(request, item, hide);
+    } catch (caught) {
+      return hideFailed(caught, hide);
+    }
+    setItemNote(
+      hide
+        ? `${kindName} hidden from Library and Authoring pickers.`
+        : `${kindName} is back in Library.`,
+    );
+    setUndoItem(hide ? item : undefined);
+    const closes = hide !== libHidden;
+    if (closes) {
+      selectedId.current = "";
+      setSelectedItemId("");
+    }
+    if (!hide && libHidden && (hiddenItems ?? 0) <= 1) setLibHidden(false);
+    setFocusTarget(
+      hide
+        ? '[data-f="lib-undo"]'
+        : closes
+          ? '[data-f="search"]'
+          : '[data-f="item-menu"]',
+    );
+    setRetry((value) => value + 1);
+  }
+  async function undoHide() {
+    const item = undoItem;
+    if (!item) return;
+    try {
+      await setItemHidden(request, item, false);
+    } catch (caught) {
+      return hideFailed(caught, false);
+    }
+    setItemNote("");
+    setUndoItem(undefined);
+    setLibHidden(false);
+    setFocusId(item.id);
+    setFocusRow(item.id);
+    setRetry((value) => value + 1);
+  }
+  function showHiddenItems(on: boolean, fromChip = false) {
+    setLibHidden(on);
+    setFilters((current) => ({ ...current, page: 0 }));
+    selectedId.current = "";
+    setSelectedItemId("");
+    setItemNote("");
+    setUndoItem(undefined);
+    setFocusTarget(fromChip ? '[data-f="search"]' : "");
+  }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
   const selectedItem = itemRows?.find((item) => item.id === selectedItemId);
   const rowTabStop = itemRows?.some((item) => item.id === focusId)
     ? focusId
     : itemRows?.[0]?.id;
+  useEffect(() => {
+    if (!focusRow || !itemRows?.some((item) => item.id === focusRow)) return;
+    viewRef.current
+      ?.querySelector<HTMLElement>('[role="option"][tabindex="0"]')
+      ?.focus();
+    setFocusRow("");
+  }, [focusRow, itemRows]);
 
   // The design's list keys (r14 listKey): arrows, Home and End move, Enter opens.
   function listKey(event: KeyboardEvent<HTMLDivElement>) {
@@ -727,7 +826,7 @@ export function ResearchCatalog({
       {!sources && (
         <div
           ref={viewRef}
-          className="research-library-view"
+          className={`research-library-view${canHide ? "" : " research-library-view--no-hide"}`}
           onPointerOver={pointTo}
           onPointerLeave={() => setTip(undefined)}
           onFocus={pointTo}
@@ -741,6 +840,11 @@ export function ResearchCatalog({
               loggerName: (id) => memberName(id) || "a member",
               total: itemTotal,
               matched: itemMatched,
+              hiddenCount: hiddenItems,
+              showHidden: libHidden,
+              onShowHidden: showHiddenItems,
+              note: itemNote,
+              onUndo: undoItem ? () => void undoHide() : undefined,
               onSearch: (text) => setQuery(text.slice(0, 500)),
               onFilter: filterLibrary,
               onClearSearch: () => {
@@ -749,6 +853,7 @@ export function ResearchCatalog({
               },
               onReset: () => {
                 setQuery("");
+                setLibHidden(false);
                 filterLibrary(
                   { kind: "", topic: "", query: "", logger: "" },
                   true,
@@ -799,7 +904,11 @@ export function ResearchCatalog({
                   </p>
                 )}
                 {!data && !error && <p role="status">Loading {tab}…</p>}
-                {data?.length === 0 && <p>No logged items match this view.</p>}
+                {data?.length === 0 && (
+                  <p>
+                    No {libHidden ? "hidden" : "logged"} items match this view.
+                  </p>
+                )}
                 {itemRows && (
                   <div
                     className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
@@ -839,6 +948,8 @@ export function ResearchCatalog({
                         count={itemRows.length}
                         docked={!compact}
                         canWrite={canWrite}
+                        canHide={canHide}
+                        onHide={(hide) => void hideItem(selectedItem, hide)}
                         audioFile={
                           localAudio?.sourceId === selectedItem.sourceId
                             ? localAudio.file
@@ -955,6 +1066,8 @@ function LibraryDetail({
   request,
   item,
   canWrite,
+  canHide,
+  onHide,
   audioFile,
   ...options
 }: {
@@ -965,6 +1078,8 @@ function LibraryDetail({
   count: number;
   docked: boolean;
   canWrite: boolean;
+  canHide: boolean;
+  onHide(hidden: boolean): void;
   audioFile?: File | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
@@ -1070,8 +1185,31 @@ function LibraryDetail({
         }
       : playback;
 
+  // The ⋯ menu (r14 toggleMenu): opening it focuses Hide; Escape returns to ⋯.
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (menuOpen)
+      section.current
+        ?.querySelector<HTMLElement>('[data-f="mi-hide"]')
+        ?.focus();
+  }, [menuOpen]);
   const detailState = {
     ...options,
+    menu: {
+      open: menuOpen,
+      canHide,
+      onToggle: () => setMenuOpen((open) => !open),
+      onClose: () => {
+        setMenuOpen(false);
+        section.current
+          ?.querySelector<HTMLElement>('[data-f="item-menu"]')
+          ?.focus();
+      },
+      onHide: (hidden: boolean) => {
+        setMenuOpen(false);
+        onHide(hidden);
+      },
+    },
     item,
     source,
     sourceTitle: source ? sourceTitle(source) : "",
@@ -1117,7 +1255,9 @@ function LibraryDetail({
     <div ref={section} className="research-library-detail">
       <Detail
         {...values}
-        itemMenu={null}
+        itemMenu={
+          <LiftedLibraryItemMenu {...libraryItemMenuValues(detailState)} />
+        }
         qpEditor={null}
         platformActions={null}
         comments={null}

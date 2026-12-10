@@ -42,6 +42,7 @@ import {
   DeleteQuoteRequestSchema,
   CreateTranscriptClipItemRequestSchema,
   UpdateItemRequestSchema,
+  SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   GrantProjectMemberByEmailSchema,
   PublishedEnglishTranscriptSchema,
@@ -2316,6 +2317,16 @@ export function createCloudApi(
       projectId,
       itemId,
       UpdateItemRequestSchema.parse(request.body),
+    );
+  });
+
+  app.put("/api/projects/:projectId/items/:itemId/hidden", async (request) => {
+    const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
+    return catalog.library.setItemHidden(
+      await authenticate(request),
+      projectId,
+      itemId,
+      SetItemHiddenRequestSchema.parse(request.body).hidden,
     );
   });
 

@@ -136,3 +136,27 @@ describe("opaque browser sessions", () => {
     expect(await bad.get(misbound.id)).toBeUndefined();
   });
 });
+
+it("revokes every older session of one subject, including a refresh in flight, not a new generation", async () => {
+  let finish!: (tokens: VerifiedTokens) => void;
+  const store = new MemorySessionStore(
+    provider(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    ),
+    () => 0,
+  );
+  const alice = store.create(token("cognito:alice", 1000), 0, 1);
+  const second = store.create(token("cognito:alice", 100000), 0, 1);
+  const bob = store.create(token("cognito:bob", 100000), 0, 1);
+  const refreshing = store.get(alice.id);
+  store.invalidateSubject("cognito:alice", 2);
+  const fresh = store.create(token("cognito:alice", 100000), 0, 3);
+  finish(token("cognito:alice", 100000));
+  expect(await refreshing).toBeUndefined();
+  expect(await store.get(second.id)).toBeUndefined();
+  expect(await store.get(bob.id)).toBeDefined();
+  expect(await store.get(fresh.id)).toBeDefined();
+});

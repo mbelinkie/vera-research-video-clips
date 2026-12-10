@@ -43,6 +43,7 @@ export type PendingLogin = Readonly<{
   nonce: string;
   returnTo: string;
   expiresAtMs: number;
+  admissionClock?: number;
 }>;
 export function beginLogin(nowMs: number, returnTo: unknown) {
   const state = secret(),

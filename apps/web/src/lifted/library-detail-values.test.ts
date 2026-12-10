@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   detailNotAvailable,
+  libraryItemMenuValues,
   liftedLibraryDetailValues,
   type LibraryDetailState,
 } from "./library-detail-values.ts";
@@ -359,14 +360,103 @@ describe("Library detail values (r14 detail panel)", () => {
     values.d.pvStop?.(click);
     expect(handlers.onPause).toHaveBeenCalled();
 
-    // The ⋯ menu and the quoted person's Edit look as designed and do nothing.
+    // Without the right to hide, the ⋯ menu (Hide, Delete) and the quoted
+    // person's Edit look as designed and do nothing.
     values.toggleMenu?.(click);
     values.d.qpEdit?.(click);
     expect(values.menuAttr).toBe("false");
-    expect(detailNotAvailable).toEqual([
+    expect(detailNotAvailable(false)).toEqual([
       '[data-f="item-menu"]',
       '[data-f="qp-edit"]',
     ]);
+    // The Owner and Producers open the menu; only Delete is not wired yet.
+    expect(detailNotAvailable(true)).toEqual([
+      '[data-f="mi-delete"]',
+      '[data-f="qp-edit"]',
+    ]);
+  });
+
+  it("opens the ⋯ menu with Hide, or Unhide for a hidden item (r14 menu)", () => {
+    const menu = {
+      open: true,
+      canHide: true,
+      onToggle: vi.fn(),
+      onClose: vi.fn(),
+      onHide: vi.fn(),
+    };
+    const shown = state({ menu });
+    const values = liftedLibraryDetailValues(shown);
+    expect(values.menuAttr).toBe("true");
+    values.toggleMenu?.(click);
+    expect(menu.onToggle).toHaveBeenCalled();
+    const items = libraryItemMenuValues(shown);
+    expect(items).toMatchObject({
+      menuOpen: true,
+      menuAria: "Actions for this clip",
+      menuHideLabel: "Hide",
+      menuHideSub: "From Library and Authoring pickers",
+    });
+    items.menuHide();
+    expect(menu.onHide).toHaveBeenLastCalledWith(true);
+    // Delete is not wired yet: a click does nothing.
+    items.menuDelete();
+    expect(menu.onClose).not.toHaveBeenCalled();
+    expect(values.d.isHid).toBe(false);
+
+    const hiddenClip = { ...clip, hidden: true };
+    const hidden = state({ item: hiddenClip, menu });
+    const unhide = libraryItemMenuValues(hidden);
+    expect(unhide.menuHideLabel).toBe("Unhide");
+    expect(unhide.menuHideSub).toBe("Back in Library and Authoring pickers");
+    unhide.menuHide();
+    expect(menu.onHide).toHaveBeenLastCalledWith(false);
+    const d = liftedLibraryDetailValues(hidden).d;
+    expect(d.isHid).toBe(true);
+    expect(d.hidNote).toBe(
+      "Hidden from the default Library view and from Authoring pickers.",
+    );
+    d.unhide?.(click);
+    expect(menu.onHide).toHaveBeenLastCalledWith(false);
+
+    // Without the right to hide, the menu never opens.
+    const viewer = state({
+      item: hiddenClip,
+      menu: { ...menu, canHide: false },
+    });
+    expect(libraryItemMenuValues(viewer).menuOpen).toBe(false);
+    expect(liftedLibraryDetailValues(viewer).menuAttr).toBe("false");
+  });
+
+  it("moves between menu items with the arrows and closes on Escape", () => {
+    const menu = {
+      open: true,
+      canHide: true,
+      onToggle: vi.fn(),
+      onClose: vi.fn(),
+      onHide: vi.fn(),
+    };
+    const { menuKey } = libraryItemMenuValues(state({ menu }));
+    const hide = { focus: vi.fn() };
+    const remove = { focus: vi.fn() };
+    const list = { querySelectorAll: () => [hide, remove] };
+    const press = (key: string, target: unknown) => {
+      const event = {
+        key,
+        target,
+        currentTarget: list,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      };
+      menuKey?.(event as never);
+      return event;
+    };
+    expect(press("ArrowDown", hide).preventDefault).toHaveBeenCalled();
+    expect(remove.focus).toHaveBeenCalled();
+    press("ArrowUp", remove);
+    expect(hide.focus).toHaveBeenCalled();
+    const escape = press("Escape", hide);
+    expect(escape.stopPropagation).toHaveBeenCalled();
+    expect(menu.onClose).toHaveBeenCalled();
   });
 
   it("has a Back button instead of Close when the detail fills the frame", () => {
