@@ -1679,6 +1679,52 @@ describe("project Library API", () => {
     ).toBe(404);
   }, 45_000);
 
+  it("returns exact per-source logged counts in item order only when requested", async () => {
+    let now = new Date("2026-01-01T00:00:00Z");
+    const { register, database } = await createMigratedFixture(() => now);
+    const owner = await register("counts-owner");
+    const viewer = await register("counts-viewer");
+    const outsider = await register("counts-outsider");
+    const project = await owner.read("POST", "/api/projects", { name: "Counts" });
+    const other = await owner.read("POST", "/api/projects", { name: "Other counts" });
+    const base = `/api/projects/${project.id}`;
+    const otherBase = `/api/projects/${other.id}`;
+    expect((await owner.request("POST", `${base}/members`, { userId: viewer.id, role: "viewer" })).statusCode).toBe(204);
+    const legacy = await owner.read("POST", `${base}/clips`, clipFixture("counts:legacy"));
+    const [source] = await owner.read<VersionedRecord[]>("GET", `${base}/sources`);
+    if (!source) throw new Error("Missing legacy source");
+    const offline = await owner.read("POST", `${base}/sources`, { kind: "offline" });
+    const empty = await owner.read("POST", `${base}/sources`, { kind: "offline" });
+    await owner.read("POST", `${otherBase}/videos`, { youtubeVideoId: sourceIdentity.providerMediaId, canonicalUrl: sourceIdentity.canonicalUrl, title: "Shared counts" });
+    const quote = async (path: string, sourceId: string, topics: string[] = []) =>
+      owner.read("POST", `${path}/items`, { kind: "quote", sourceId, content: { text: "Fixture quote" }, topics });
+    now = new Date("2026-01-02T00:00:00Z");
+    const first = await quote(base, source.id, ["Archive", "Opening"]);
+    const second = await quote(base, source.id);
+    await quote(base, offline.id);
+    await quote(otherBase, source.id);
+    await database.query("UPDATE library_items SET created_at=$1 WHERE project_id=$2 AND id=ANY($3::uuid[])", [now.toISOString(), project.id, [first.id, second.id]]);
+    const expected = [{ kind: "quote", count: 2 }, { kind: "clip", count: 1 }];
+    type Counted = VersionedRecord & { loggedCounts?: { kind: string; count: number }[] };
+    const rows = async (path: string, query = "", reader = owner) =>
+      reader.read<Counted[]>("GET", `${path}/sources?includeLoggedCounts=true&limit=100${query}`);
+    const result = await rows(base);
+    expect(result.find(row => row.id === source.id)?.loggedCounts).toEqual(expected);
+    expect(result.find(row => row.id === offline.id)?.loggedCounts).toEqual([{ kind: "quote", count: 1 }]);
+    expect(result.find(row => row.id === empty.id)?.loggedCounts).toEqual([]);
+    expect((await rows(otherBase)).find(row => row.id === source.id)?.loggedCounts).toEqual([{ kind: "quote", count: 1 }]);
+    expect(await rows(base, "&topic=Archive", viewer)).toEqual([result.find(row => row.id === source.id)]);
+    expect((await rows(base, "&kind=youtube"))[0]?.loggedCounts).toEqual(expected);
+    const page = await owner.read<Counted[]>("GET", `${base}/sources?includeLoggedCounts=true&limit=1&offset=1`);
+    expect(page).toEqual(result.slice(1, 2));
+    expect(await owner.read("GET", `${base}/sources/${source.id}`)).not.toHaveProperty("loggedCounts");
+    for (const row of await owner.read<Counted[]>("GET", `${base}/sources`)) expect(row).not.toHaveProperty("loggedCounts");
+    expect((await outsider.request("GET", `${base}/sources?includeLoggedCounts=true`)).statusCode).toBe(403);
+    expect((await owner.request("DELETE", `${base}/items/${second.id}`, { expectedVersion: second.version })).statusCode).toBe(204);
+    expect((await rows(base)).find(row => row.id === source.id)?.loggedCounts).toEqual([{ kind: "quote", count: 1 }, { kind: "clip", count: 1 }]);
+    expect(await owner.read("GET", `${base}/items/${legacy.id}`)).toMatchObject({ kind: "clip" });
+  }, 120_000);
+
   it("shares YouTube source identity and transcript-backed clips with the legacy API", async () => {
     const { database, register } = await createMigratedFixture();
     const { id: ownerId, read } = await register("shared-library-owner");
