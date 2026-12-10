@@ -1725,9 +1725,24 @@ describe("source captions preference", () => {
     expect(await catalog.getProjectSourceCaptions(owner, project.id)).toEqual(
       second,
     );
+    const crossProject = await catalog.updateProjectSourceCaptions(
+      owner,
+      other.id,
+      command,
+    );
+    expect(crossProject).toEqual({
+      preferred: false,
+      version: 2,
+      updatedBy: expect.objectContaining({ userId: owner.userId }),
+      updatedAt: now.toISOString(),
+    });
+    expect(crossProject.updatedAt).not.toBe(first.updatedAt);
+    expect(await catalog.getProjectSourceCaptions(owner, other.id)).toEqual(
+      crossProject,
+    );
     expect(
-      await catalog.updateProjectSourceCaptions(owner, other.id, command),
-    ).toMatchObject({ preferred: false, version: 2 });
+      (await database.query("SELECT * FROM project_settings_commands")).rows,
+    ).toHaveLength(3);
     await database.query(
       "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
       [project.id, admin.userId],
