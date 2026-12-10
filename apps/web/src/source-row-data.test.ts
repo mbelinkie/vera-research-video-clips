@@ -137,6 +137,14 @@ describe("persisted source attribution", () => {
       );
     }
   });
+  it("words uploaded image and audio rows 'Uploaded by' as r14 does", () => {
+    const bare = { ...source, bibliography: {} };
+    for (const kind of ["image", "audio"] as const) {
+      const upload = { ...bare, kind } as unknown as LibrarySource;
+      expect(subtitle(upload, "creator", roster)).toBe("Uploaded by you");
+      expect(subtitle(upload, "viewer", roster)).toBe("Uploaded by Maya Chen");
+    }
+  });
   it("uses real URL host and omits dangling separators without bibliography", () => {
     const link = {
       ...source,

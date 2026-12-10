@@ -1610,7 +1610,7 @@ for (const viewport of [
         ),
       ).toBeVisible();
       await expect(
-        row("Fixture audio").getByText("added by Former member", {
+        row("Fixture audio").getByText("Uploaded by Former member", {
           exact: true,
         }),
       ).toBeVisible();

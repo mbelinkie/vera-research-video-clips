@@ -131,7 +131,12 @@ function sub(source: LibrarySource, creatorName?: string) {
   // Offline bibliography (including the locked book) has no attribution in
   // r14; do not invent typed or upload provenance from creator identity.
   if (source.kind !== "offline" && source.addedBy && name)
-    parts.push(`added by ${name}`);
+    // r14 words uploaded files "Uploaded by", and links "added by".
+    parts.push(
+      source.kind === "image" || source.kind === "audio"
+        ? `Uploaded by ${name}`
+        : `added by ${name}`,
+    );
   return parts.filter(Boolean).join(" · ");
 }
 
