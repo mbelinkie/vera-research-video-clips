@@ -998,10 +998,7 @@
       "kind": "region",
       "status": "pending",
       "authority": "research-r14",
-      "reference": {
-        "design": "research-r14",
-        "entry": "app"
-      },
+      "reference": { "design": "research-r14", "entry": "app" },
       "viewports": ["1280x800", "1024x768"],
       "design": {
         "selector": [
@@ -1011,9 +1008,7 @@
         "setup": [
           {
             "action": "click",
-            "design": {
-              "selector": "button[data-f=\"tab-library\"]"
-            }
+            "design": { "selector": "button[data-f=\"tab-library\"]" }
           }
         ]
       },
@@ -1030,12 +1025,8 @@
           "steps": [
             {
               "action": "focus",
-              "design": {
-                "selector": "[data-f=\"search\"]"
-              },
-              "app": {
-                "selector": "[data-f=\"search\"]"
-              }
+              "design": { "selector": "[data-f=\"search\"]" },
+              "app": { "selector": "[data-f=\"search\"]" }
             }
           ]
         },
@@ -1045,12 +1036,8 @@
             {
               "action": "press",
               "key": "s",
-              "design": {
-                "selector": "[data-f=\"kind\"]"
-              },
-              "app": {
-                "selector": "[data-f=\"kind\"]"
-              }
+              "design": { "selector": "[data-f=\"kind\"]" },
+              "app": { "selector": "[data-f=\"kind\"]" }
             }
           ]
         }
