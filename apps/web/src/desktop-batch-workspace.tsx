@@ -18,7 +18,6 @@ import {
   ApiErrorSchema,
   ArchiveTranscriptionBatchResponseSchema,
   BatchPreflightResponseSchema,
-  CancelTranscriptionBatchItemResponseSchema,
   CreateTranscriptionBatchResponseSchema,
   ClipCommentNoticePageSchema,
   ClipCommentNoticeSchema,
@@ -104,6 +103,11 @@ import {
   suggestedSpokenLanguages,
 } from "./spoken-language-choice.ts";
 import { selectTranscriptionBatchId } from "./transcription-action-batch.ts";
+import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
+import {
+  cancelBatchItem as cancelBatchItemRequest,
+  payloadIdempotencyKey,
+} from "./batch-item-cancel.ts";
 import {
   CollaborationAccessPanel,
   ProjectGovernanceControls,
@@ -874,26 +878,11 @@ export function BatchWorkspace({
     if (!projectId || !selectedBatch) return;
     setBusy(true);
     try {
-      const idempotencyKey = await payloadIdempotencyKey(
-        "transcription-batch-item-cancel",
-        {
-          projectId,
-          batchId: selectedBatch.batch.id,
-          itemId: item.id,
-          expectedVersion: item.version,
-        },
-      );
-      CancelTranscriptionBatchItemResponseSchema.parse(
-        await request(
-          `/api/projects/${projectId}/transcription-batches/${selectedBatch.batch.id}/items/${item.id}/cancel`,
-          {
-            method: "POST",
-            body: JSON.stringify({
-              idempotencyKey,
-              expectedVersion: item.version,
-            }),
-          },
-        ),
+      await cancelBatchItemRequest(
+        request,
+        projectId,
+        selectedBatch.batch.id,
+        item,
       );
       setMessage(
         transcriptionActiveItemStates.has(item.state)
@@ -4577,22 +4566,11 @@ function BatchDetail({
                 </td>
                 <td>{item.attempt}</td>
                 <td>
-                  <button
-                    type="button"
-                    className="danger-action"
-                    disabled={
-                      busy ||
-                      item.state === "canceling" ||
-                      item.state === "canceled"
-                    }
-                    onClick={() => onCancelItem(item)}
-                  >
-                    {item.state === "canceling"
-                      ? "Canceling…"
-                      : item.state === "canceled"
-                        ? "Canceled"
-                        : "Cancel"}
-                  </button>
+                  <BatchItemCancelButton
+                    item={item}
+                    busy={busy}
+                    onCancel={onCancelItem}
+                  />
                 </td>
               </tr>
             ))}
@@ -5273,16 +5251,6 @@ function capabilitySummary(capability: LanguageGate["speechCapability"]) {
 
 function titleCase(value: string) {
   return `${value.charAt(0).toUpperCase()}${value.slice(1).replaceAll("_", " ")}`;
-}
-
-async function payloadIdempotencyKey(scope: string, payload: unknown) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(payload)),
-  );
-  return `${scope}:${Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("")}`;
 }
 
 function errorMessage(error: unknown) {
