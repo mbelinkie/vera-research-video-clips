@@ -1279,19 +1279,14 @@ function App() {
     );
   }
   return (
-    <>
+    <main className="shell">
       {frameHeader}
-      <main className="shell">
-        {browserMode && session?.authenticated && (
-          <div
-            className="session-panel"
-            role="status"
-            hidden={
-              !frameHeader
-                ? undefined
-                : !(session.user && session.plannedDowntime) && !sessionIssue
-            }
-          >
+      {browserMode &&
+        session?.authenticated &&
+        (!frameHeader ||
+          (session.user && session.plannedDowntime) ||
+          sessionIssue) && (
+          <div className="session-panel" role="status">
             {!frameHeader && (
               <>
                 Signed in as {session.user?.displayName ?? "Invited member"}.
@@ -1328,838 +1323,827 @@ function App() {
             {sessionIssue && <p role="alert">{sessionIssue}</p>}
           </div>
         )}
-        {!frameHeader && (
-          <header className="topbar">
-            <div>
-              <h1>
-                {explicitFixture ? "Navigate video by transcript" : "Research"}
-              </h1>
-            </div>
-          </header>
-        )}
-        {browserMode &&
-          session?.authenticated &&
-          session.user &&
-          session.plannedDowntime && (
-            <PlannedDowntimeBanner
-              key={session.user.id}
-              userId={session.user.id}
-              projection={session.plannedDowntime}
-            />
-          )}
-
-        {managedResearch && managedIssue && (
-          <div className="session-panel" role="alert">
-            {managedIssue}{" "}
-            <button type="button" onClick={() => void connectManaged()}>
-              Reconnect
-            </button>
+      {!frameHeader && (
+        <header className="topbar">
+          <div>
+            <h1>
+              {explicitFixture ? "Navigate video by transcript" : "Research"}
+            </h1>
           </div>
-        )}
-
-        {projects.length > 0 && (
-          <label className="project-picker" htmlFor="batch-project">
-            <span>Target project</span>
-            <select
-              id="batch-project"
-              value={projectId}
-              onChange={(event) => {
-                if (sourceReceipt) closeSourceReceipt();
-                setProjectId(event.target.value);
-              }}
-            >
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {!frameHeader && (
-          <nav className="research-tabs" aria-label="Research">
-            <button
-              type="button"
-              aria-current={researchTab === "sources" ? "page" : undefined}
-              onClick={() => setResearchTab("sources")}
-            >
-              Sources
-            </button>
-            <button
-              type="button"
-              disabled={!activeProject}
-              aria-current={researchTab === "library" ? "page" : undefined}
-              onClick={() => setResearchTab("library")}
-            >
-              Library
-            </button>
-          </nav>
-        )}
-        {activeProject && (
-          <ResearchProject
-            key={JSON.stringify([projectId, authorization, csrfToken])}
-            project={activeProject}
-            userId={session?.authenticated ? session.user?.id : undefined}
-            onCounts={(counts) => setTabCounts({ projectId, counts })}
-            auth={{ authorization, csrfToken, onUnavailable }}
-            browserSession={browserMode || managedResearch}
-            localImport={managedResearch}
-            canWrite={
-              !("currentUserRole" in activeProject) ||
-              activeProject.currentUserRole !== "viewer"
-            }
-            canHide={
-              !("currentUserRole" in activeProject) ||
-              activeProject.currentUserRole === "owner" ||
-              activeProject.currentUserRole === "administrator"
-            }
-            tab={researchTab}
-            sourceId={activeReceipt?.sourceId}
-            onOpenSource={(id) => openSourceReceipt(projectId, id)}
-            onCloseSource={closeSourceReceipt}
-            onAddYouTube={(nextUrl) => {
-              if (nextUrl) loadVideoUrl(nextUrl);
-            }}
-            onBulkAdd={() => setBulkAddRequest((value) => value + 1)}
-            onSearchCandidatesSelected={handoff.select}
-            onReviewVideo={(source) => {
-              const videoUrl =
-                source.sourceIdentity?.canonicalUrl ??
-                source.bibliography.url?.value;
-              if (videoUrl) {
-                closeSourceReceipt();
-                loadVideoUrl(videoUrl);
-                window.requestAnimationFrame(() =>
-                  document.getElementById("video-url")?.focus(),
-                );
-              }
-            }}
-            legacyLibrary={
-              <button
-                type="button"
-                onClick={() => {
-                  closeSourceReceipt();
-                  setResearchTab("sources");
-                  window.requestAnimationFrame(() =>
-                    document.getElementById("queue-title")?.scrollIntoView(),
-                  );
-                }}
-              >
-                Clip queue and CSV export
-              </button>
-            }
+        </header>
+      )}
+      {browserMode &&
+        session?.authenticated &&
+        session.user &&
+        session.plannedDowntime && (
+          <PlannedDowntimeBanner
+            key={session.user.id}
+            userId={session.user.id}
+            projection={session.plannedDowntime}
           />
         )}
-        <form
-          className="loader"
-          hidden={hideResearchTools}
-          onSubmit={(event) => {
-            event.preventDefault();
-            loadVideo();
+
+      {managedResearch && managedIssue && (
+        <div className="session-panel" role="alert">
+          {managedIssue}{" "}
+          <button type="button" onClick={() => void connectManaged()}>
+            Reconnect
+          </button>
+        </div>
+      )}
+
+      {projects.length > 0 && (
+        <label className="project-picker" htmlFor="batch-project">
+          <span>Target project</span>
+          <select
+            id="batch-project"
+            value={projectId}
+            onChange={(event) => {
+              if (sourceReceipt) closeSourceReceipt();
+              setProjectId(event.target.value);
+            }}
+          >
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!frameHeader && (
+        <nav className="research-tabs" aria-label="Research">
+          <button
+            type="button"
+            aria-current={researchTab === "sources" ? "page" : undefined}
+            onClick={() => setResearchTab("sources")}
+          >
+            Sources
+          </button>
+          <button
+            type="button"
+            disabled={!activeProject}
+            aria-current={researchTab === "library" ? "page" : undefined}
+            onClick={() => setResearchTab("library")}
+          >
+            Library
+          </button>
+        </nav>
+      )}
+      {activeProject && (
+        <ResearchProject
+          key={JSON.stringify([projectId, authorization, csrfToken])}
+          project={activeProject}
+          userId={session?.authenticated ? session.user?.id : undefined}
+          onCounts={(counts) => setTabCounts({ projectId, counts })}
+          auth={{ authorization, csrfToken, onUnavailable }}
+          browserSession={browserMode || managedResearch}
+          localImport={managedResearch}
+          canWrite={
+            !("currentUserRole" in activeProject) ||
+            activeProject.currentUserRole !== "viewer"
+          }
+          canHide={
+            !("currentUserRole" in activeProject) ||
+            activeProject.currentUserRole === "owner" ||
+            activeProject.currentUserRole === "administrator"
+          }
+          tab={researchTab}
+          sourceId={activeReceipt?.sourceId}
+          onOpenSource={(id) => openSourceReceipt(projectId, id)}
+          onCloseSource={closeSourceReceipt}
+          onAddYouTube={(nextUrl) => {
+            if (nextUrl) loadVideoUrl(nextUrl);
           }}
-        >
-          <label htmlFor="video-url">YouTube URL or video ID</label>
-          <div className="loader-row">
-            <input
-              id="video-url"
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-              aria-invalid={Boolean(error)}
-            />
-            <button type="submit">Load video</button>
-          </div>
-          <p className={error ? "form-message error" : "form-message"}>
-            {error ??
-              (explicitFixture
-                ? "Explicit navigation test fixture; not a real video transcript."
-                : transcriptStatus ||
-                  "Paste an authorized YouTube link to load its verified transcript.")}
-          </p>
-        </form>
+          onBulkAdd={() => setBulkAddRequest((value) => value + 1)}
+          onSearchCandidatesSelected={handoff.select}
+          onReviewVideo={(source) => {
+            const videoUrl =
+              source.sourceIdentity?.canonicalUrl ??
+              source.bibliography.url?.value;
+            if (videoUrl) {
+              closeSourceReceipt();
+              loadVideoUrl(videoUrl);
+              window.requestAnimationFrame(() =>
+                document.getElementById("video-url")?.focus(),
+              );
+            }
+          }}
+          legacyLibrary={
+            <button
+              type="button"
+              onClick={() => {
+                closeSourceReceipt();
+                setResearchTab("sources");
+                window.requestAnimationFrame(() =>
+                  document.getElementById("queue-title")?.scrollIntoView(),
+                );
+              }}
+            >
+              Clip queue and CSV export
+            </button>
+          }
+        />
+      )}
+      <form
+        className="loader"
+        hidden={hideResearchTools}
+        onSubmit={(event) => {
+          event.preventDefault();
+          loadVideo();
+        }}
+      >
+        <label htmlFor="video-url">YouTube URL or video ID</label>
+        <div className="loader-row">
+          <input
+            id="video-url"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            aria-invalid={Boolean(error)}
+          />
+          <button type="submit">Load video</button>
+        </div>
+        <p className={error ? "form-message error" : "form-message"}>
+          {error ??
+            (explicitFixture
+              ? "Explicit navigation test fixture; not a real video transcript."
+              : transcriptStatus ||
+                "Paste an authorized YouTube link to load its verified transcript.")}
+        </p>
+      </form>
 
-        <section
-          className="workspace"
-          hidden={hideResearchTools}
-          aria-label="Research workspace"
-        >
-          <article className="panel transcript-panel">
-            {reloadNotice?.scope === videoScope ? (
-              <p role="status">{reloadNotice.message}</p>
-            ) : null}
-            <div className="panel-heading">
-              <div>
-                <span>
-                  {hosted &&
-                  transcript &&
-                  !languagesEquivalent(transcript.track.language, "en")
-                    ? `${transcript.track.language} transcript`
-                    : "English transcript"}
+      <section
+        className="workspace"
+        hidden={hideResearchTools}
+        aria-label="Research workspace"
+      >
+        <article className="panel transcript-panel">
+          {reloadNotice?.scope === videoScope ? (
+            <p role="status">{reloadNotice.message}</p>
+          ) : null}
+          <div className="panel-heading">
+            <div>
+              <span>
+                {hosted &&
+                transcript &&
+                !languagesEquivalent(transcript.track.language, "en")
+                  ? `${transcript.track.language} transcript`
+                  : "English transcript"}
+              </span>
+              {transcript ? (
+                <span className="precision">
+                  {hasDerivedCaptionEnds
+                    ? "Exact caption word starts · derived ends (estimates)"
+                    : `${transcript.track.timingPrecision} timing`}
                 </span>
-                {transcript ? (
-                  <span className="precision">
-                    {hasDerivedCaptionEnds
-                      ? "Exact caption word starts · derived ends (estimates)"
-                      : `${transcript.track.timingPrecision} timing`}
-                  </span>
-                ) : null}
-              </div>
-              <button
-                className="quiet-button"
-                type="button"
-                onClick={() => setFollow((value) => !value)}
-                aria-pressed={follow}
-              >
-                {follow ? "Following" : "Resume follow"}
-              </button>
-            </div>
-
-            {transcript ? (
-              <>
-                {explicitFixture && (
-                  <div className="fixture-warning">
-                    {timedCaptionDemo
-                      ? "Timed auto-caption test fixture—not the video's transcript or an acoustic alignment."
-                      : "Navigation fixture for the API demo—not a transcript of the video."}
-                  </div>
-                )}
-                <div className="search-field">
-                  <label htmlFor="transcript-search">Search transcript</label>
-                  <input
-                    id="transcript-search"
-                    type="search"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder="Find exact text"
-                  />
-                  <span className="search-navigation">
-                    <span>
-                      {visibleSegments.length === 0
-                        ? "0 matches"
-                        : `${matchIndex + 1} of ${visibleSegments.length}`}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={visibleSegments.length === 0}
-                      onClick={() => moveMatch(-1)}
-                    >
-                      Previous match
-                    </button>
-                    <button
-                      type="button"
-                      disabled={visibleSegments.length === 0}
-                      onClick={() => moveMatch(1)}
-                    >
-                      Next match
-                    </button>
-                  </span>
-                </div>
-                {visibleSegments.length > 0 ? (
-                  <VirtualTranscript
-                    segments={visibleSegments}
-                    tokens={transcript.tokens}
-                    {...(activeSegment
-                      ? { activeSegmentId: activeSegment.id }
-                      : {})}
-                    {...(activeToken ? { activeTokenId: activeToken.id } : {})}
-                    selectedTokenIds={selectedTokenIds}
-                    follow={follow}
-                    onFollowSuspended={() => setFollow(false)}
-                    onSeek={seekTo}
-                    onActivateToken={playFromToken}
-                    onSelect={(anchor, focus) => {
-                      const nextSelection = deriveTranscriptSelection({
-                        transcript,
-                        anchor,
-                        focus,
-                      });
-                      if (previewingSelection) {
-                        if (
-                          !playerRef.current?.playRange(
-                            nextSelection.exportStartMs,
-                            nextSelection.exportEndMs,
-                          )
-                        )
-                          setPreviewingSelection(false);
-                      } else {
-                        playerRef.current?.pause();
-                      }
-                      selectedScope.current = transcriptScope;
-                      setReloadNotice(undefined);
-                      setSelection(nextSelection);
-                      setClipNotes("");
-                      setClipTags("");
-                      setSelectionCommandId(crypto.randomUUID());
-                      setClipActionBusy(false);
-                      setClipActionMessage(undefined);
-                      setLoggedClipId(undefined);
-                      setLoggedExportRequestId(undefined);
-                      setExportOnlyRequestId(undefined);
-                      setSelectionError(undefined);
-                    }}
-                  />
-                ) : (
-                  <p className="no-results">No transcript matches.</p>
-                )}
-              </>
-            ) : (
-              <div className="empty-state">
-                <span className="step">01</span>
-                <h2>
-                  {videoId
-                    ? browserMode
-                      ? "Published transcript"
-                      : "Preparing transcript"
-                    : "Load a video"}
-                </h2>
-                <p>
-                  {videoId
-                    ? transcriptStatus ||
-                      "Connect and choose a project to load its transcript."
-                    : "Paste an authorized YouTube URL to review its transcript."}
-                </p>
-              </div>
-            )}
-          </article>
-
-          <aside className="panel video-panel">
-            {videoId ? (
-              <YouTubePlayer
-                ref={playerRef}
-                videoId={videoId}
-                onRangeInterrupted={() => setPreviewingSelection(false)}
-                onReady={replayTranscriptSeek}
-                onTimeChange={setCurrentMs}
-              />
-            ) : (
-              <div className="video-placeholder">16:9 YouTube player</div>
-            )}
-            <div className="video-details">
-              <p className="eyebrow">Playback position</p>
-              <strong>{formatTime(currentMs)}</strong>
-              <p className="muted">
-                {lastSeekMs === undefined
-                  ? "Click a timed word or cue to seek."
-                  : lastSeekPrecision === "caption-start"
-                    ? `Exact caption start requested ${formatPreciseTime(lastSeekMs)}; word end is derived (estimate).`
-                    : lastSeekPrecision === "estimated"
-                      ? `Estimated word requested ${formatTime(lastSeekMs)}.`
-                      : `${lastSeekPrecision === "word" ? "Word" : "Cue"} requested ${formatTime(lastSeekMs)}.`}
-              </p>
-              {seekNotApplied ? (
-                <p className="muted" role="status">
-                  Seek has not been applied.
-                </p>
               ) : null}
             </div>
-            {selection ? (
-              <section className="selection-panel" aria-label="Clip selection">
-                <div className="selection-heading">
-                  <div>
-                    <p className="eyebrow">Selected passage</p>
-                    <strong>
-                      {selection.endTiming === "derived"
-                        ? "Exact caption start · derived end (estimate)"
-                        : `${selection.timingPrecision} bounds`}
-                    </strong>
-                  </div>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => setFollow((value) => !value)}
+              aria-pressed={follow}
+            >
+              {follow ? "Following" : "Resume follow"}
+            </button>
+          </div>
+
+          {transcript ? (
+            <>
+              {explicitFixture && (
+                <div className="fixture-warning">
+                  {timedCaptionDemo
+                    ? "Timed auto-caption test fixture—not the video's transcript or an acoustic alignment."
+                    : "Navigation fixture for the API demo—not a transcript of the video."}
+                </div>
+              )}
+              <div className="search-field">
+                <label htmlFor="transcript-search">Search transcript</label>
+                <input
+                  id="transcript-search"
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Find exact text"
+                />
+                <span className="search-navigation">
+                  <span>
+                    {visibleSegments.length === 0
+                      ? "0 matches"
+                      : `${matchIndex + 1} of ${visibleSegments.length}`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={visibleSegments.length === 0}
+                    onClick={() => moveMatch(-1)}
+                  >
+                    Previous match
+                  </button>
+                  <button
+                    type="button"
+                    disabled={visibleSegments.length === 0}
+                    onClick={() => moveMatch(1)}
+                  >
+                    Next match
+                  </button>
+                </span>
+              </div>
+              {visibleSegments.length > 0 ? (
+                <VirtualTranscript
+                  segments={visibleSegments}
+                  tokens={transcript.tokens}
+                  {...(activeSegment
+                    ? { activeSegmentId: activeSegment.id }
+                    : {})}
+                  {...(activeToken ? { activeTokenId: activeToken.id } : {})}
+                  selectedTokenIds={selectedTokenIds}
+                  follow={follow}
+                  onFollowSuspended={() => setFollow(false)}
+                  onSeek={seekTo}
+                  onActivateToken={playFromToken}
+                  onSelect={(anchor, focus) => {
+                    const nextSelection = deriveTranscriptSelection({
+                      transcript,
+                      anchor,
+                      focus,
+                    });
+                    if (previewingSelection) {
+                      if (
+                        !playerRef.current?.playRange(
+                          nextSelection.exportStartMs,
+                          nextSelection.exportEndMs,
+                        )
+                      )
+                        setPreviewingSelection(false);
+                    } else {
+                      playerRef.current?.pause();
+                    }
+                    selectedScope.current = transcriptScope;
+                    setReloadNotice(undefined);
+                    setSelection(nextSelection);
+                    setClipNotes("");
+                    setClipTags("");
+                    setSelectionCommandId(crypto.randomUUID());
+                    setClipActionBusy(false);
+                    setClipActionMessage(undefined);
+                    setLoggedClipId(undefined);
+                    setLoggedExportRequestId(undefined);
+                    setExportOnlyRequestId(undefined);
+                    setSelectionError(undefined);
+                  }}
+                />
+              ) : (
+                <p className="no-results">No transcript matches.</p>
+              )}
+            </>
+          ) : (
+            <div className="empty-state">
+              <span className="step">01</span>
+              <h2>
+                {videoId
+                  ? browserMode
+                    ? "Published transcript"
+                    : "Preparing transcript"
+                  : "Load a video"}
+              </h2>
+              <p>
+                {videoId
+                  ? transcriptStatus ||
+                    "Connect and choose a project to load its transcript."
+                  : "Paste an authorized YouTube URL to review its transcript."}
+              </p>
+            </div>
+          )}
+        </article>
+
+        <aside className="panel video-panel">
+          {videoId ? (
+            <YouTubePlayer
+              ref={playerRef}
+              videoId={videoId}
+              onRangeInterrupted={() => setPreviewingSelection(false)}
+              onReady={replayTranscriptSeek}
+              onTimeChange={setCurrentMs}
+            />
+          ) : (
+            <div className="video-placeholder">16:9 YouTube player</div>
+          )}
+          <div className="video-details">
+            <p className="eyebrow">Playback position</p>
+            <strong>{formatTime(currentMs)}</strong>
+            <p className="muted">
+              {lastSeekMs === undefined
+                ? "Click a timed word or cue to seek."
+                : lastSeekPrecision === "caption-start"
+                  ? `Exact caption start requested ${formatPreciseTime(lastSeekMs)}; word end is derived (estimate).`
+                  : lastSeekPrecision === "estimated"
+                    ? `Estimated word requested ${formatTime(lastSeekMs)}.`
+                    : `${lastSeekPrecision === "word" ? "Word" : "Cue"} requested ${formatTime(lastSeekMs)}.`}
+            </p>
+            {seekNotApplied ? (
+              <p className="muted" role="status">
+                Seek has not been applied.
+              </p>
+            ) : null}
+          </div>
+          {selection ? (
+            <section className="selection-panel" aria-label="Clip selection">
+              <div className="selection-heading">
+                <div>
+                  <p className="eyebrow">Selected passage</p>
+                  <strong>
+                    {selection.endTiming === "derived"
+                      ? "Exact caption start · derived end (estimate)"
+                      : `${selection.timingPrecision} bounds`}
+                  </strong>
+                </div>
+                <button
+                  type="button"
+                  className="quiet-button"
+                  onClick={() => {
+                    playerRef.current?.pause();
+                    setPreviewingSelection(false);
+                    selectedScope.current = undefined;
+                    setSelectionCommandId(crypto.randomUUID());
+                    setSelection(undefined);
+                    setSelectionError(undefined);
+                    setClipNotes("");
+                    setClipTags("");
+                    setClipActionBusy(false);
+                    setClipActionMessage(undefined);
+                    setLoggedClipId(undefined);
+                    setLoggedExportRequestId(undefined);
+                    setExportOnlyRequestId(undefined);
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+              <blockquote>{selection.text}</blockquote>
+              <div className="selection-project">
+                <div className="selection-project-heading">
+                  <label htmlFor="selection-project">Logging project</label>
                   <button
                     type="button"
                     className="quiet-button"
-                    onClick={() => {
-                      playerRef.current?.pause();
-                      setPreviewingSelection(false);
-                      selectedScope.current = undefined;
-                      setSelectionCommandId(crypto.randomUUID());
-                      setSelection(undefined);
-                      setSelectionError(undefined);
-                      setClipNotes("");
-                      setClipTags("");
-                      setClipActionBusy(false);
-                      setClipActionMessage(undefined);
-                      setLoggedClipId(undefined);
-                      setLoggedExportRequestId(undefined);
-                      setExportOnlyRequestId(undefined);
-                    }}
+                    disabled={!authorization || Boolean(loggedClipId)}
+                    onClick={() => setCreatingProject((current) => !current)}
                   >
-                    Clear
+                    {creatingProject ? "Cancel new project" : "New project"}
                   </button>
                 </div>
-                <blockquote>{selection.text}</blockquote>
-                <div className="selection-project">
-                  <div className="selection-project-heading">
-                    <label htmlFor="selection-project">Logging project</label>
+                <select
+                  id="selection-project"
+                  value={projectId}
+                  disabled={projects.length === 0 || Boolean(loggedClipId)}
+                  onChange={(event) => setProjectId(event.target.value)}
+                >
+                  <option value="">Choose a project</option>
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </select>
+                {creatingProject ? (
+                  <div className="quick-project-form">
+                    <label>
+                      Project name
+                      <input
+                        value={newProjectName}
+                        maxLength={160}
+                        onChange={(event) =>
+                          setNewProjectName(event.target.value)
+                        }
+                      />
+                    </label>
+                    <label>
+                      Description (optional)
+                      <textarea
+                        value={newProjectDescription}
+                        maxLength={2_000}
+                        rows={2}
+                        onChange={(event) =>
+                          setNewProjectDescription(event.target.value)
+                        }
+                      />
+                    </label>
                     <button
                       type="button"
-                      className="quiet-button"
-                      disabled={!authorization || Boolean(loggedClipId)}
-                      onClick={() => setCreatingProject((current) => !current)}
+                      className="handle-button"
+                      disabled={projectBusy || !newProjectName.trim()}
+                      onClick={() => void createProjectFromSelection()}
                     >
-                      {creatingProject ? "Cancel new project" : "New project"}
+                      Create and select project
                     </button>
                   </div>
-                  <select
-                    id="selection-project"
-                    value={projectId}
-                    disabled={projects.length === 0 || Boolean(loggedClipId)}
-                    onChange={(event) => setProjectId(event.target.value)}
-                  >
-                    <option value="">Choose a project</option>
-                    {projects.map((project) => (
-                      <option key={project.id} value={project.id}>
-                        {project.name}
-                      </option>
-                    ))}
-                  </select>
-                  {creatingProject ? (
-                    <div className="quick-project-form">
-                      <label>
-                        Project name
-                        <input
-                          value={newProjectName}
-                          maxLength={160}
-                          onChange={(event) =>
-                            setNewProjectName(event.target.value)
-                          }
-                        />
-                      </label>
-                      <label>
-                        Description (optional)
-                        <textarea
-                          value={newProjectDescription}
-                          maxLength={2_000}
-                          rows={2}
-                          onChange={(event) =>
-                            setNewProjectDescription(event.target.value)
-                          }
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className="handle-button"
-                        disabled={projectBusy || !newProjectName.trim()}
-                        onClick={() => void createProjectFromSelection()}
-                      >
-                        Create and select project
-                      </button>
-                    </div>
-                  ) : null}
-                  <p className="form-message" role="status">
-                    {projectMessage ??
-                      (authorization
-                        ? projects.length
-                          ? "Logging actions will show this destination explicitly."
-                          : "Connect below to load projects, or create one here."
-                        : "Connect a development session below to choose or create a logging project.")}
-                  </p>
-                </div>
-                <div className="clip-research-fields">
-                  <label>
-                    Notes / intended use
-                    <textarea
-                      rows={3}
-                      maxLength={20_000}
-                      value={clipNotes}
-                      disabled={Boolean(loggedClipId)}
-                      onChange={(event) => setClipNotes(event.target.value)}
-                      placeholder="How might this clip support the essay?"
-                    />
-                  </label>
-                  <label>
-                    Clip tags
-                    <input
-                      value={clipTags}
-                      disabled={Boolean(loggedClipId)}
-                      onChange={(event) => setClipTags(event.target.value)}
-                      placeholder="topic, person, argument"
-                    />
-                    <span>Separate reusable project tags with commas.</span>
-                  </label>
-                </div>
-                <p className="immutable-bounds">
-                  Transcript selection:{" "}
-                  {formatPreciseTime(selection.transcriptStartMs)}–
-                  {formatPreciseTime(selection.transcriptEndMs)}
-                  {selection.endTiming === "derived"
-                    ? " (source-reported word start; last-word end derived, not exact)"
-                    : null}
+                ) : null}
+                <p className="form-message" role="status">
+                  {projectMessage ??
+                    (authorization
+                      ? projects.length
+                        ? "Logging actions will show this destination explicitly."
+                        : "Connect below to load projects, or create one here."
+                      : "Connect a development session below to choose or create a logging project.")}
                 </p>
-                <div className="export-bounds">
+              </div>
+              <div className="clip-research-fields">
+                <label>
+                  Notes / intended use
+                  <textarea
+                    rows={3}
+                    maxLength={20_000}
+                    value={clipNotes}
+                    disabled={Boolean(loggedClipId)}
+                    onChange={(event) => setClipNotes(event.target.value)}
+                    placeholder="How might this clip support the essay?"
+                  />
+                </label>
+                <label>
+                  Clip tags
+                  <input
+                    value={clipTags}
+                    disabled={Boolean(loggedClipId)}
+                    onChange={(event) => setClipTags(event.target.value)}
+                    placeholder="topic, person, argument"
+                  />
+                  <span>Separate reusable project tags with commas.</span>
+                </label>
+              </div>
+              <p className="immutable-bounds">
+                Transcript selection:{" "}
+                {formatPreciseTime(selection.transcriptStartMs)}–
+                {formatPreciseTime(selection.transcriptEndMs)}
+                {selection.endTiming === "derived"
+                  ? " (source-reported word start; last-word end derived, not exact)"
+                  : null}
+              </p>
+              <div className="export-bounds">
+                <label>
+                  Export start (seconds)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    disabled={Boolean(loggedClipId)}
+                    value={(selection.exportStartMs / 1_000).toFixed(3)}
+                    onChange={(event) =>
+                      changeExportBound("start", event.target.value)
+                    }
+                  />
+                </label>
+                <label>
+                  Export end (seconds)
+                  <input
+                    type="number"
+                    min="0.001"
+                    step="0.1"
+                    disabled={Boolean(loggedClipId)}
+                    value={(selection.exportEndMs / 1_000).toFixed(3)}
+                    onChange={(event) =>
+                      changeExportBound("end", event.target.value)
+                    }
+                  />
+                </label>
+              </div>
+              <div className="selection-controls">
+                <button
+                  type="button"
+                  className="handle-button"
+                  onClick={toggleSelectionPreview}
+                >
+                  {previewingSelection ? "Stop preview" : "Loop preview"}
+                </button>
+                <button
+                  type="button"
+                  className="handle-button"
+                  disabled={Boolean(loggedClipId)}
+                  onClick={addExportHandles}
+                >
+                  Add 0.5s handles
+                </button>
+                <button
+                  type="button"
+                  className="handle-button"
+                  disabled={
+                    Boolean(loggedClipId) ||
+                    currentMs > selection.transcriptStartMs ||
+                    currentMs >= selection.exportEndMs
+                  }
+                  onClick={() => setExportBoundFromPlayhead("start")}
+                >
+                  Set start from playhead
+                </button>
+                <button
+                  type="button"
+                  className="handle-button"
+                  disabled={
+                    Boolean(loggedClipId) ||
+                    currentMs < selection.transcriptEndMs ||
+                    currentMs <= selection.exportStartMs
+                  }
+                  onClick={() => setExportBoundFromPlayhead("end")}
+                >
+                  Set end from playhead
+                </button>
+              </div>
+              <details className="export-settings-panel">
+                <summary>Export settings — {exportPreset.name}</summary>
+                <div className="export-settings-grid">
                   <label>
-                    Export start (seconds)
+                    Container
+                    <select
+                      value={exportContainer}
+                      onChange={(event) => {
+                        const container = event.target.value as
+                          "mp4" | "mov" | "mkv";
+                        setExportContainer(container);
+                        if (
+                          container === "mp4" &&
+                          exportVideoCodec === "prores"
+                        )
+                          setExportVideoCodec("h264");
+                      }}
+                    >
+                      <option value="mp4">MP4</option>
+                      <option value="mov">MOV</option>
+                      <option value="mkv">MKV</option>
+                    </select>
+                  </label>
+                  <label>
+                    Video codec
+                    <select
+                      value={exportVideoCodec}
+                      onChange={(event) => {
+                        const codec = event.target.value as
+                          "h264" | "hevc" | "prores";
+                        setExportVideoCodec(codec);
+                        if (codec === "prores" && exportContainer === "mp4")
+                          setExportContainer("mov");
+                      }}
+                    >
+                      <option value="h264">H.264</option>
+                      <option value="hevc">HEVC</option>
+                      <option value="prores">ProRes</option>
+                    </select>
+                  </label>
+                  <label>
+                    Quality (CRF)
                     <input
                       type="number"
                       min="0"
-                      step="0.1"
-                      disabled={Boolean(loggedClipId)}
-                      value={(selection.exportStartMs / 1_000).toFixed(3)}
-                      onChange={(event) =>
-                        changeExportBound("start", event.target.value)
-                      }
+                      max="51"
+                      value={exportCrf}
+                      onChange={(event) => {
+                        const value = Number(event.target.value);
+                        if (
+                          Number.isInteger(value) &&
+                          value >= 0 &&
+                          value <= 51
+                        )
+                          setExportCrf(value);
+                      }}
                     />
                   </label>
                   <label>
-                    Export end (seconds)
+                    Maximum width
                     <input
                       type="number"
-                      min="0.001"
-                      step="0.1"
-                      disabled={Boolean(loggedClipId)}
-                      value={(selection.exportEndMs / 1_000).toFixed(3)}
+                      min="320"
+                      max="7680"
+                      step="2"
+                      value={exportMaxWidth}
+                      onChange={(event) => {
+                        const value = Number(event.target.value);
+                        if (
+                          Number.isInteger(value) &&
+                          value >= 320 &&
+                          value <= 7_680
+                        )
+                          setExportMaxWidth(value);
+                      }}
+                    />
+                  </label>
+                  <label>
+                    Frame rate
+                    <select
+                      value={exportFrameRate}
                       onChange={(event) =>
-                        changeExportBound("end", event.target.value)
+                        setExportFrameRate(
+                          event.target.value as
+                            "source" | "23.976" | "24" | "25" | "29.97" | "30",
+                        )
                       }
+                    >
+                      <option value="source">Source</option>
+                      <option value="23.976">23.976</option>
+                      <option value="24">24</option>
+                      <option value="25">25</option>
+                      <option value="29.97">29.97</option>
+                      <option value="30">30</option>
+                    </select>
+                  </label>
+                  <label>
+                    AAC audio (kbps)
+                    <input
+                      type="number"
+                      min="64"
+                      max="1536"
+                      step="16"
+                      value={exportAudioBitrate}
+                      onChange={(event) => {
+                        const value = Number(event.target.value);
+                        if (
+                          Number.isInteger(value) &&
+                          value >= 64 &&
+                          value <= 1_536
+                        )
+                          setExportAudioBitrate(value);
+                      }}
                     />
                   </label>
                 </div>
-                <div className="selection-controls">
-                  <button
-                    type="button"
-                    className="handle-button"
-                    onClick={toggleSelectionPreview}
-                  >
-                    {previewingSelection ? "Stop preview" : "Loop preview"}
-                  </button>
-                  <button
-                    type="button"
-                    className="handle-button"
-                    disabled={Boolean(loggedClipId)}
-                    onClick={addExportHandles}
-                  >
-                    Add 0.5s handles
-                  </button>
-                  <button
-                    type="button"
-                    className="handle-button"
-                    disabled={
-                      Boolean(loggedClipId) ||
-                      currentMs > selection.transcriptStartMs ||
-                      currentMs >= selection.exportEndMs
-                    }
-                    onClick={() => setExportBoundFromPlayhead("start")}
-                  >
-                    Set start from playhead
-                  </button>
-                  <button
-                    type="button"
-                    className="handle-button"
-                    disabled={
-                      Boolean(loggedClipId) ||
-                      currentMs < selection.transcriptEndMs ||
-                      currentMs <= selection.exportStartMs
-                    }
-                    onClick={() => setExportBoundFromPlayhead("end")}
-                  >
-                    Set end from playhead
-                  </button>
-                </div>
-                <details className="export-settings-panel">
-                  <summary>Export settings — {exportPreset.name}</summary>
-                  <div className="export-settings-grid">
-                    <label>
-                      Container
-                      <select
-                        value={exportContainer}
-                        onChange={(event) => {
-                          const container = event.target.value as
-                            "mp4" | "mov" | "mkv";
-                          setExportContainer(container);
-                          if (
-                            container === "mp4" &&
-                            exportVideoCodec === "prores"
-                          )
-                            setExportVideoCodec("h264");
-                        }}
-                      >
-                        <option value="mp4">MP4</option>
-                        <option value="mov">MOV</option>
-                        <option value="mkv">MKV</option>
-                      </select>
-                    </label>
-                    <label>
-                      Video codec
-                      <select
-                        value={exportVideoCodec}
-                        onChange={(event) => {
-                          const codec = event.target.value as
-                            "h264" | "hevc" | "prores";
-                          setExportVideoCodec(codec);
-                          if (codec === "prores" && exportContainer === "mp4")
-                            setExportContainer("mov");
-                        }}
-                      >
-                        <option value="h264">H.264</option>
-                        <option value="hevc">HEVC</option>
-                        <option value="prores">ProRes</option>
-                      </select>
-                    </label>
-                    <label>
-                      Quality (CRF)
-                      <input
-                        type="number"
-                        min="0"
-                        max="51"
-                        value={exportCrf}
-                        onChange={(event) => {
-                          const value = Number(event.target.value);
-                          if (
-                            Number.isInteger(value) &&
-                            value >= 0 &&
-                            value <= 51
-                          )
-                            setExportCrf(value);
-                        }}
-                      />
-                    </label>
-                    <label>
-                      Maximum width
-                      <input
-                        type="number"
-                        min="320"
-                        max="7680"
-                        step="2"
-                        value={exportMaxWidth}
-                        onChange={(event) => {
-                          const value = Number(event.target.value);
-                          if (
-                            Number.isInteger(value) &&
-                            value >= 320 &&
-                            value <= 7_680
-                          )
-                            setExportMaxWidth(value);
-                        }}
-                      />
-                    </label>
-                    <label>
-                      Frame rate
-                      <select
-                        value={exportFrameRate}
-                        onChange={(event) =>
-                          setExportFrameRate(
-                            event.target.value as
-                              | "source"
-                              | "23.976"
-                              | "24"
-                              | "25"
-                              | "29.97"
-                              | "30",
-                          )
-                        }
-                      >
-                        <option value="source">Source</option>
-                        <option value="23.976">23.976</option>
-                        <option value="24">24</option>
-                        <option value="25">25</option>
-                        <option value="29.97">29.97</option>
-                        <option value="30">30</option>
-                      </select>
-                    </label>
-                    <label>
-                      AAC audio (kbps)
-                      <input
-                        type="number"
-                        min="64"
-                        max="1536"
-                        step="16"
-                        value={exportAudioBitrate}
-                        onChange={(event) => {
-                          const value = Number(event.target.value);
-                          if (
-                            Number.isInteger(value) &&
-                            value >= 64 &&
-                            value <= 1_536
-                          )
-                            setExportAudioBitrate(value);
-                        }}
-                      />
-                    </label>
-                  </div>
-                  <label className="export-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={omitEnglishSubtitles}
-                      onChange={(event) =>
-                        setOmitEnglishSubtitles(event.target.checked)
-                      }
-                    />
-                    Omit subtitle files for confirmed-English videos
-                  </label>
-                  <label className="export-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={embedEnglishSubtitles}
-                      onChange={(event) =>
-                        setEmbedEnglishSubtitles(event.target.checked)
-                      }
-                    />
-                    Embed an English soft-subtitle track
-                  </label>
-                </details>
                 <label className="export-checkbox">
                   <input
                     type="checkbox"
-                    checked={sourceRightsConfirmed}
+                    checked={omitEnglishSubtitles}
                     onChange={(event) =>
-                      setConfirmedSourceRights(
-                        event.target.checked && videoId && sourceRightsScope
-                          ? {
-                              scope: sourceRightsScope,
-                              snapshot: exportSourceRights(videoId),
-                            }
-                          : undefined,
-                      )
+                      setOmitEnglishSubtitles(event.target.checked)
                     }
                   />
-                  I confirm I am authorized to process this exact YouTube source
-                  for export.
+                  Omit subtitle files for confirmed-English videos
                 </label>
-                <div className="selection-actions">
-                  <button
-                    type="button"
-                    className="primary-action"
-                    disabled={
-                      clipActionBusy ||
-                      Boolean(loggedClipId) ||
-                      !authorization ||
-                      !projectId
+                <label className="export-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={embedEnglishSubtitles}
+                    onChange={(event) =>
+                      setEmbedEnglishSubtitles(event.target.checked)
                     }
-                    onClick={() => void queueClipOnly()}
-                  >
-                    {loggedClipId ? "Logged" : "Queue / log only"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      clipActionBusy ||
-                      Boolean(loggedExportRequestId) ||
-                      !sourceRightsConfirmed ||
-                      !authorization ||
-                      !projectId
-                    }
-                    onClick={() => void requestLoggedExport()}
-                  >
-                    {loggedExportRequestId ? "Export queued" : "Export + log"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      browserMode ||
-                      clipActionBusy ||
-                      !sourceRightsConfirmed ||
-                      Boolean(exportOnlyRequestId)
-                    }
-                    onClick={() => void requestExportOnly()}
-                  >
-                    {browserMode
-                      ? "Local export unavailable in browser"
-                      : exportOnlyRequestId
-                        ? "Export-only queued"
-                        : "Export only"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void copySelectionText()}
-                  >
-                    Copy
-                  </button>
-                </div>
-                <span className="selection-action-help">
-                  Queue-only starts no media work. Export-only creates no
-                  project research record.
-                </span>
-                <p className="form-message" role="status">
-                  {clipActionMessage ??
-                    (!projectId
-                      ? "Choose a visible project before logging this selection."
-                      : "Ready to log this selection without exporting it.")}
-                </p>
-                <p
-                  className={
-                    selectionError ? "form-message error" : "form-message"
+                  />
+                  Embed an English soft-subtitle track
+                </label>
+              </details>
+              <label className="export-checkbox">
+                <input
+                  type="checkbox"
+                  checked={sourceRightsConfirmed}
+                  onChange={(event) =>
+                    setConfirmedSourceRights(
+                      event.target.checked && videoId && sourceRightsScope
+                        ? {
+                            scope: sourceRightsScope,
+                            snapshot: exportSourceRights(videoId),
+                          }
+                        : undefined,
+                    )
                   }
+                />
+                I confirm I am authorized to process this exact YouTube source
+                for export.
+              </label>
+              <div className="selection-actions">
+                <button
+                  type="button"
+                  className="primary-action"
+                  disabled={
+                    clipActionBusy ||
+                    Boolean(loggedClipId) ||
+                    !authorization ||
+                    !projectId
+                  }
+                  onClick={() => void queueClipOnly()}
                 >
-                  {selectionError ??
-                    "Export padding is adjustable; the transcript selection remains unchanged."}
-                </p>
-              </section>
-            ) : null}
-          </aside>
-        </section>
-        <BatchWorkspace
-          hidden={hideResearchTools}
-          batchScope={handoff.scope}
-          bulkAddRequest={bulkAddRequest}
-          {...(handoff.request
-            ? { externalInputsRequest: handoff.request }
-            : {})}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          onAuthorizationChange={(value) => {
-            setDevAuthorization(value);
-            setProjects([]);
-            setProjectId(sourceReceipt?.projectId ?? "");
-            setProjectMessage(undefined);
-          }}
-          onOpenSource={(sourceId) => openSourceReceipt(projectId, sourceId)}
-          onOpenVideo={(canonicalUrl) => {
-            if (sourceReceipt) closeSourceReceipt();
-            loadVideoUrl(canonicalUrl);
-            window.scrollTo({ top: 0, behavior: "smooth" });
-          }}
-          onProjectChange={(nextProjectId) => {
-            if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
-              closeSourceReceipt();
-            setProjectId(nextProjectId);
-          }}
-          onProjectsChange={setProjects}
-          projectId={projectId}
-          projects={projects}
-          hideProjectPicker={Boolean(projects.length)}
-        />
-        <StillsWorkspace
-          canWrite={Boolean(
-            activeProject &&
-            (!("currentUserRole" in activeProject) ||
-              activeProject.currentUserRole !== "viewer"),
-          )}
-          hidden={hideResearchTools}
-          key={JSON.stringify([
-            "stills",
-            projectId,
-            authorization,
-            session?.authenticated ? session.user?.id : null,
-          ])}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          projectId={projectId}
-          projects={projects}
-        />
-        <TypedQuotesWorkspace
-          hidden={hideResearchTools}
-          key={JSON.stringify([
-            "quotes",
-            projectId,
-            authorization,
-            session?.authenticated ? session.user?.id : null,
-          ])}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          projectId={projectId}
-          projects={projects}
-        />
-      </main>
-    </>
+                  {loggedClipId ? "Logged" : "Queue / log only"}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    clipActionBusy ||
+                    Boolean(loggedExportRequestId) ||
+                    !sourceRightsConfirmed ||
+                    !authorization ||
+                    !projectId
+                  }
+                  onClick={() => void requestLoggedExport()}
+                >
+                  {loggedExportRequestId ? "Export queued" : "Export + log"}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    browserMode ||
+                    clipActionBusy ||
+                    !sourceRightsConfirmed ||
+                    Boolean(exportOnlyRequestId)
+                  }
+                  onClick={() => void requestExportOnly()}
+                >
+                  {browserMode
+                    ? "Local export unavailable in browser"
+                    : exportOnlyRequestId
+                      ? "Export-only queued"
+                      : "Export only"}
+                </button>
+                <button type="button" onClick={() => void copySelectionText()}>
+                  Copy
+                </button>
+              </div>
+              <span className="selection-action-help">
+                Queue-only starts no media work. Export-only creates no project
+                research record.
+              </span>
+              <p className="form-message" role="status">
+                {clipActionMessage ??
+                  (!projectId
+                    ? "Choose a visible project before logging this selection."
+                    : "Ready to log this selection without exporting it.")}
+              </p>
+              <p
+                className={
+                  selectionError ? "form-message error" : "form-message"
+                }
+              >
+                {selectionError ??
+                  "Export padding is adjustable; the transcript selection remains unchanged."}
+              </p>
+            </section>
+          ) : null}
+        </aside>
+      </section>
+      <BatchWorkspace
+        hidden={hideResearchTools}
+        batchScope={handoff.scope}
+        bulkAddRequest={bulkAddRequest}
+        {...(handoff.request ? { externalInputsRequest: handoff.request } : {})}
+        authorization={authorization}
+        browserSession={browserMode || managedResearch}
+        csrfToken={csrfToken}
+        onAuthUnavailable={
+          managedResearch ? loseManagedConnection : loseSession
+        }
+        onAuthorizationChange={(value) => {
+          setDevAuthorization(value);
+          setProjects([]);
+          setProjectId(sourceReceipt?.projectId ?? "");
+          setProjectMessage(undefined);
+        }}
+        onOpenSource={(sourceId) => openSourceReceipt(projectId, sourceId)}
+        onOpenVideo={(canonicalUrl) => {
+          if (sourceReceipt) closeSourceReceipt();
+          loadVideoUrl(canonicalUrl);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        onProjectChange={(nextProjectId) => {
+          if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
+            closeSourceReceipt();
+          setProjectId(nextProjectId);
+        }}
+        onProjectsChange={setProjects}
+        projectId={projectId}
+        projects={projects}
+        hideProjectPicker={Boolean(projects.length)}
+      />
+      <StillsWorkspace
+        canWrite={Boolean(
+          activeProject &&
+          (!("currentUserRole" in activeProject) ||
+            activeProject.currentUserRole !== "viewer"),
+        )}
+        hidden={hideResearchTools}
+        key={JSON.stringify([
+          "stills",
+          projectId,
+          authorization,
+          session?.authenticated ? session.user?.id : null,
+        ])}
+        authorization={authorization}
+        browserSession={browserMode || managedResearch}
+        csrfToken={csrfToken}
+        onAuthUnavailable={
+          managedResearch ? loseManagedConnection : loseSession
+        }
+        projectId={projectId}
+        projects={projects}
+      />
+      <TypedQuotesWorkspace
+        hidden={hideResearchTools}
+        key={JSON.stringify([
+          "quotes",
+          projectId,
+          authorization,
+          session?.authenticated ? session.user?.id : null,
+        ])}
+        authorization={authorization}
+        browserSession={browserMode || managedResearch}
+        csrfToken={csrfToken}
+        onAuthUnavailable={
+          managedResearch ? loseManagedConnection : loseSession
+        }
+        projectId={projectId}
+        projects={projects}
+      />
+    </main>
   );
 }
 
