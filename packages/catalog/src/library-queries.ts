@@ -45,6 +45,7 @@ function mapItem(row: DbRow) {
     version: row.version,
     createdAt: new Date(row.created_at as string | Date).toISOString(),
     updatedAt: new Date(row.updated_at as string | Date).toISOString(),
+    hidden: row.hidden === true,
   });
 }
 
@@ -126,7 +127,10 @@ const itemWithTopics = `SELECT i.*, ARRAY(
   JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id
   WHERE it.item_id = i.id
   ORDER BY t.normalized_name, t.id
-) AS topics FROM project_library_items i`;
+) AS topics, EXISTS (
+  SELECT 1 FROM library_item_hides h
+  WHERE h.project_id = i.project_id AND h.item_id = i.id
+) AS hidden FROM project_library_items i`;
 
 export async function readLibraryItemRow(
   db: LibraryQueryDatabase,
@@ -172,6 +176,10 @@ export async function listLibraryItems(
        ) OR ${sourceTextMatches})
        AND ($5::uuid IS NULL OR i.created_by = $5)
        AND ($8::uuid IS NULL OR i.source_id = $8)
+       AND ($9::text IS NULL OR (EXISTS (
+         SELECT 1 FROM library_item_hides h
+         WHERE h.project_id = i.project_id AND h.item_id = i.id
+       ) = ($9 = 'only')))
      ORDER BY i.created_at DESC, i.id
      LIMIT $6 OFFSET $7`,
     [
@@ -183,6 +191,7 @@ export async function listLibraryItems(
       query.limit,
       query.offset,
       query.sourceId ?? null,
+      query.hidden ?? null,
     ],
   );
   return rows.map(mapItem);

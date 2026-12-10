@@ -61,11 +61,12 @@ async function research(
   page: Page,
   options: {
     reader?: boolean;
+    /** The signed-in member's project role, when not the reader's or owner's. */
+    role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
-    role?: "owner" | "administrator" | "researcher" | "viewer";
     hiddenArticle?: boolean;
     hideFailures?: ("error" | "identity" | "visibility")[];
     replyFailures?: ("error" | "identity" | "malformed")[];
@@ -342,11 +343,20 @@ async function research(
           .slice(offset, offset + limit),
       });
     }
+    const hiding = /^\/items\/([^/]+)\/hidden$/u.exec(path);
+    if (hiding && method === "PUT") {
+      const item = items.find((record) => record.id === hiding[1]);
+      if (!item) return route.fulfill({ status: 404, json: {} });
+      item.hidden = req.postDataJSON().hidden === true;
+      return route.fulfill({ json: item });
+    }
     if (path === "/items" && method === "GET")
       return route.fulfill({
         json: (scope === projectId ? items : [])
           .filter(
             (item) =>
+              (query.get("hidden") !== "only" || item.hidden === true) &&
+              (query.get("hidden") !== "exclude" || item.hidden !== true) &&
               (!kind || item.kind === kind) &&
               (!sourceId || item.sourceId === sourceId) &&
               (!topic || item.topics.includes(topic)) &&
@@ -3107,6 +3117,123 @@ const youtubeApiStub = `window.__veraSeekCalls=[];
     unMute(){this.muted=false}
   }};window.onYouTubeIframeAPIReady?.();`;
 
+test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and unhides (RS-DF-19d)", async ({
+  page,
+}) => {
+  await research(page);
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  await expect(rows).toHaveCount(3);
+  await expect(library.getByText("All 3 items", { exact: true })).toBeVisible();
+  // No hidden items yet: no Show hidden.
+  await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
+  const text = await rows.first().getAttribute("aria-label");
+  await rows.first().click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const more = detail.locator('[data-f="item-menu"]');
+  await more.click();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  const menu = detail.getByRole("menu");
+  const hide = menu.getByRole("menuitem", { name: /^Hide/ });
+  await expect(hide).toBeFocused();
+  await expect(hide).toHaveText("HideFrom Library and Authoring pickers");
+  await page.keyboard.press("ArrowDown");
+  const remove = menu.getByRole("menuitem", { name: /^Delete/ });
+  await expect(remove).toBeFocused();
+  // Delete is not wired yet: the hint, and a click does nothing.
+  await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
+  await remove.click();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await more.click();
+  await expect(hide).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  // Hidden: the detail closes, Undo takes focus, the counts follow.
+  await expect(detail).toHaveCount(0);
+  const note = library.locator('[data-f="libnote"]');
+  await expect(note).toHaveText(
+    /^(Clip|Quote|Still|Audio) hidden from Library and Authoring pickers\.Undo$/,
+  );
+  await expect(library.locator('[data-f="lib-undo"]')).toBeFocused();
+  await expect(rows).toHaveCount(2);
+  await expect(library.getByText("All 2 items", { exact: true })).toBeVisible();
+  await expect(
+    library.getByRole("button", { name: "Show hidden (1)" }),
+  ).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Enter");
+  await expect(rows).toHaveCount(3);
+  await expect(note).toHaveCount(0);
+  await expect(rows.first()).toBeFocused();
+  await expect(rows.first()).toHaveAttribute("aria-label", text ?? "");
+  await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
+
+  // Hide again, then Show hidden lists only it, tagged Hidden.
+  await rows.first().click();
+  await more.click();
+  await page.keyboard.press("Enter");
+  await library.getByRole("button", { name: "Show hidden (1)" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Hidden");
+  await expect(
+    library.getByText("1 hidden item", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    library.getByRole("button", { name: "← Back to Library" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    library.getByRole("button", { name: "Leave hidden items" }),
+  ).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await rows.first().click();
+  await expect(detail.locator('[data-f="hiditemnote"]')).toHaveText(
+    "Hidden from the default Library view and from Authoring pickers.Unhide",
+  );
+  await detail.locator('[data-f="unhide"]').click();
+  // The last hidden item is back: Show hidden ends, focus goes to Search.
+  await expect(note).toHaveText(
+    /^(Clip|Quote|Still|Audio) is back in Library\.$/,
+  );
+  await expect(rows).toHaveCount(3);
+  await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
+  await expect(library.locator('[data-f="search"]')).toBeFocused();
+});
+
+test("a researcher can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
+  page,
+}) => {
+  const { items } = await research(page, { role: "researcher" });
+  const [hidden] = items;
+  if (!hidden) throw new Error("Missing fixture item");
+  hidden.hidden = true;
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library" })
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  await expect(rows).toHaveCount(2);
+  await rows.first().click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const more = detail.locator('[data-f="item-menu"]');
+  await more.focus();
+  await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
+  await more.click();
+  await expect(detail.getByRole("menu")).toHaveCount(0);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await library.getByRole("button", { name: "Show hidden (1)" }).click();
+  await expect(rows).toHaveCount(1);
+  await rows.first().click();
+  await expect(detail.locator('[data-f="hiditemnote"]')).toBeVisible();
+  await expect(detail.locator('[data-f="unhide"]')).toBeHidden();
+});
+
 test.describe("video source player and transport (RS-DF-13b)", () => {
   // The page's CSP (script-src 'self') refuses the hosted YouTube API script,
   // so the stand-in above can only load with CSP bypassed. The app's CSP is
@@ -3660,16 +3787,16 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await detail.getByRole("button", { name: "‹ Previous" }).click();
     await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Clip");
 
-    // The ⋯ menu needs Hide and Delete: as designed, with a hint, inert.
+    // The Owner's ⋯ opens the menu (RS-DF-19d); Escape closes it.
     const menu = detail.getByRole("button", { name: "Actions for this clip" });
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await menu.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await menu.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(menu).toHaveAttribute("aria-expanded", "false");
     await page.mouse.move(0, 0);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
 
     // Close returns focus to the clip's row.
     await detail.getByRole("button", { name: "Close detail" }).click();

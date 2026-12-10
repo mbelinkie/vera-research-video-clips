@@ -46,7 +46,7 @@ function createFixture(database: PGlite, now?: () => Date) {
       const id = randomUUID();
       const headers = { authorization: `Bearer ${id}|fixture:${label}` };
       const request = (
-        method: "POST" | "GET" | "PATCH" | "DELETE",
+        method: "POST" | "GET" | "PATCH" | "PUT" | "DELETE",
         url: string,
         payload?: Record<string, unknown> | string[],
       ) =>
@@ -61,7 +61,7 @@ function createFixture(database: PGlite, now?: () => Date) {
           .statusCode,
       ).toBe(200);
       const read = async <T = VersionedRecord>(
-        method: "POST" | "GET" | "PATCH",
+        method: "POST" | "GET" | "PATCH" | "PUT",
         url: string,
         payload?: Record<string, unknown>,
       ) => {
@@ -399,7 +399,7 @@ describe("project Library API", () => {
       ).rows,
       clips: (
         await database.query(
-          // Migration 0072 adds the range-revision columns; every pre-existing
+          // Migration 0073 adds the range-revision columns; every pre-existing
           // column must be untouched (the new ones are checked below).
           `SELECT (to_jsonb(c) - 'range_revision' - 'range_revision_first_version'
                    - 'range_revised_by' - 'range_revised_at')::text AS row
@@ -423,16 +423,18 @@ describe("project Library API", () => {
       ).rows,
     });
     const before = await snapshot();
-    const itemsBefore = await owner.read<VersionedRecord[]>(
-      "GET",
-      `${base}/items`,
-    );
-    expect(itemsBefore.map(({ id }) => id).slice(-4)).toEqual([
+    // The item API needs the hide table (0071), so items are read through it
+    // only after migrating; the snapshot above proves the rows are unchanged.
+    await runCloudMigrations(database);
+    const itemsAfter = await owner.read<
+      (VersionedRecord & { hidden: boolean })[]
+    >("GET", `${base}/items`);
+    expect(itemsAfter.map(({ id }) => id).slice(-4)).toEqual([
       ...[recentItem, tiedItem].sort(),
       oldItem,
       legacy.id,
     ]);
-    await runCloudMigrations(database);
+    expect(itemsAfter.every(({ hidden }) => hidden === false)).toBe(true);
     expect(await snapshot()).toEqual(before);
     expect(
       (
@@ -450,7 +452,6 @@ describe("project Library API", () => {
         )
       ).rows,
     ).toEqual([{ n: 0 }]);
-    expect(await owner.read("GET", `${base}/items`)).toEqual(itemsBefore);
     const listIds = async (query: string) =>
       (
         await owner.read<VersionedRecord[]>("GET", `${base}/sources?${query}`)
@@ -1043,6 +1044,106 @@ describe("project Library API", () => {
         })
       ).hidden,
     ).toBe(false);
+    expect(await ids(owner, "hidden=only")).toEqual([]);
+  }, 120_000);
+
+  it("lets producers hide a Library item for the whole project; everyone can list hidden items", async () => {
+    const { register } = await createMigratedFixture();
+    const owner = await register("item-hide-owner");
+    const researcher = await register("item-hide-researcher");
+    const producer = await register("item-hide-producer");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Item hide fixture",
+    });
+    const base = `/api/projects/${project.id}`;
+    for (const [member, role] of [
+      [researcher, "researcher"],
+      [producer, "administrator"],
+    ] as const)
+      await owner.request("POST", `${base}/members`, {
+        userId: member.id,
+        role,
+      });
+    const source = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+    });
+    type Item = VersionedRecord & { hidden: boolean };
+    const quote = (text: string) =>
+      owner.read<Item>("POST", `${base}/items`, {
+        sourceId: source.id,
+        kind: "quote",
+        content: { text },
+      });
+    const kept = await quote("Kept in Library");
+    const hidden = await quote("Hidden from Library");
+    // A transcript clip logged before the Library (clip_candidates) hides too.
+    const legacy = await owner.read<Item>(
+      "POST",
+      `${base}/clips`,
+      clipFixture("item-hide:legacy"),
+    );
+    const ids = async (reader: typeof owner, query: string) =>
+      (await reader.read<{ id: string }[]>("GET", `${base}/items?${query}`))
+        .map(({ id }) => id)
+        .sort();
+    const all = [kept.id, hidden.id, legacy.id].sort();
+    expect(kept.hidden).toBe(false);
+    expect(await ids(owner, "hidden=only")).toEqual([]);
+
+    const put = (member: typeof owner, id: string, on: boolean) =>
+      member.request("PUT", `${base}/items/${id}/hidden`, { hidden: on });
+    // Researchers log and edit items, but hiding one is the Owner's or a Producer's call.
+    expect((await put(researcher, hidden.id, true)).statusCode).toBe(403);
+    expect(await ids(researcher, "hidden=exclude")).toEqual(all);
+
+    const saved = await owner.read<Item>(
+      "PUT",
+      `${base}/items/${hidden.id}/hidden`,
+      { hidden: true },
+    );
+    // The hide is the project's view state, not an edit: the version stays.
+    expect(saved).toMatchObject({
+      id: hidden.id,
+      hidden: true,
+      version: hidden.version,
+    });
+    // Repeating it (a retried request) changes nothing.
+    expect((await put(owner, hidden.id, true)).statusCode).toBe(200);
+    expect((await put(producer, legacy.id, true)).statusCode).toBe(200);
+    // Everyone in the project sees the hide and can list hidden items.
+    expect(await ids(researcher, "hidden=exclude")).toEqual([kept.id]);
+    expect(await ids(researcher, "hidden=only")).toEqual(
+      [hidden.id, legacy.id].sort(),
+    );
+    expect(await ids(researcher, "")).toEqual(all);
+    expect(
+      (await researcher.read<Item>("GET", `${base}/items/${legacy.id}`)).hidden,
+    ).toBe(true);
+    // An edit keeps the hide.
+    const edited = await owner.read<Item>(
+      "PATCH",
+      `${base}/items/${hidden.id}`,
+      {
+        expectedVersion: hidden.version,
+        notes: "Still hidden",
+      },
+    );
+    expect(edited.hidden).toBe(true);
+
+    expect((await put(researcher, hidden.id, false)).statusCode).toBe(403);
+    expect(
+      (await put(owner, "00000000-0000-4000-8000-000000000000", true))
+        .statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await producer.read<Item>("PUT", `${base}/items/${hidden.id}/hidden`, {
+          hidden: false,
+        })
+      ).hidden,
+    ).toBe(false);
+    expect((await put(owner, legacy.id, false)).statusCode).toBe(200);
+    expect(await ids(owner, "hidden=exclude")).toEqual(all);
     expect(await ids(owner, "hidden=only")).toEqual([]);
   }, 120_000);
 

@@ -396,6 +396,7 @@ function fakeSnapshot(
         }));
       } else if (sql.includes("FROM project_library_items i")) {
         expect(sql).toContain("WHERE i.project_id = $1");
+        // The export reads every item, hidden or not (hidden: null).
         expect(params?.slice(1)).toEqual([
           null,
           null,
@@ -403,6 +404,7 @@ function fakeSnapshot(
           null,
           100,
           params?.[6],
+          null,
           null,
         ]);
         const offset = Number(params?.[6]);
