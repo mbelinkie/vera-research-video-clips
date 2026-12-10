@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  veraHeaderValues,
+  type VeraHeaderInput,
+} from "./vera-header-values.ts";
+
+const input = (over: Partial<VeraHeaderInput> = {}): VeraHeaderInput => ({
+  projectName: "Urban Heat Research",
+  role: "owner",
+  account: { name: "Alex Rivera", handle: "alex" },
+  wide: true,
+  tab: "sources",
+  counts: { sources: 12, library: 153 },
+  sync: "synced",
+  onTab: () => {},
+  onSyncRetry: () => {},
+  ...over,
+});
+
+describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
+  it("shows the project as a plain title in Research mode", () => {
+    const v = veraHeaderValues(input());
+    expect(v.hdrProj).toBe(true);
+    expect(v.hdrHome).toBe(false);
+    expect(v.isRes).toBe(true);
+    expect(v.isAuth).toBe(false);
+    expect(v.projName).toBe("Urban Heat Research");
+    // The design's l1Style and navStyle at 1280 and 1024.
+    expect(v.l1Style).toContain("gap:12px");
+    expect(veraHeaderValues(input({ wide: false })).l1Style).toContain(
+      "gap:8px",
+    );
+    expect(v.navStyle).toContain("padding:8px 14px");
+    expect(veraHeaderValues(input({ wide: false })).navStyle).toContain(
+      "padding:7px 10px",
+    );
+  });
+
+  it("selects Research in gold and keeps Authoring disabled (Not available yet)", () => {
+    const v = veraHeaderValues(input());
+    expect(v.swR.cur).toBe("page");
+    expect(v.swR.style).toContain("background:#2e2717");
+    expect(v.swR.style).toContain("border-radius:5px 0 0 5px");
+    expect(v.swA.cur).toBe("false");
+    expect(v.swA.dis).toBe("true");
+    expect(v.swA.desc).toBe("na-tip");
+    expect(v.swA.style).toContain("background:#171a20");
+    expect(v.swA.style).toContain("color:#7b828c");
+  });
+
+  it("maps every project role to the four VERA roles", () => {
+    const chip = (role: VeraHeaderInput["role"]) =>
+      veraHeaderValues(input({ role })).chip;
+    expect(chip("owner")).toBe("Producer");
+    expect(chip("administrator")).toBe("Producer");
+    expect(chip("editor")).toBe("Editor");
+    expect(chip("researcher")).toBe("Researcher");
+    // A Viewer is read only in either mode.
+    expect(chip("viewer")).toBe("Viewer · read only");
+    expect(veraHeaderValues(input({ role: "viewer" })).chipAria).toBe(
+      "Your role: Viewer, read only",
+    );
+    // A Researcher reserves the read-only width in Research (r2 item 9).
+    expect(veraHeaderValues(input({ role: "researcher" })).chipPad).toBe(
+      " · read only",
+    );
+    expect(veraHeaderValues(input()).chipPad).toBe("");
+  });
+
+  it("shows sync honestly and offers Try again only when it failed", () => {
+    const ok = veraHeaderValues(input());
+    expect(ok.syncLabel).toBe("Synced");
+    expect(ok.syncFailed).toBe(false);
+    expect(ok.syncDot).toContain("#6fbf8a");
+    const failed = veraHeaderValues(input({ sync: "failed" }));
+    expect(failed.syncLabel).toBe("Sync failed");
+    expect(failed.syncFailed).toBe(true);
+    expect(failed.syncDot).toContain("#e07a7a");
+    expect(failed.syncStyle).toContain("#f6d4d4");
+  });
+
+  it("keeps presence's width but hides it in Research", () => {
+    const v = veraHeaderValues(input());
+    expect(v.presStyle).toContain("visibility:hidden");
+    expect(v.presHidden).toBe("true");
+  });
+
+  it("builds Sources | Library from the real counts and the open tab", () => {
+    let picked = "";
+    const v = veraHeaderValues(
+      input({ tab: "library", onTab: (tab) => (picked = tab) }),
+    );
+    expect(v.resTabs.map((t) => [t.k, t.label, t.n, t.cur])).toEqual([
+      ["sources", "Sources", "12", "false"],
+      ["library", "Library", "153", "page"],
+    ]);
+    expect(v.resTabs[1]!.style).toContain("background:#2e2717");
+    v.resTabs[0]!.go!({ preventDefault() {} } as never);
+    expect(picked).toBe("sources");
+    // Counts the app has not loaded yet are blank, never invented.
+    const none = veraHeaderValues(input({ counts: {} }));
+    expect(none.resTabs.map((t) => t.n)).toEqual(["", ""]);
+  });
+
+  it("names the signed-in account and its initials", () => {
+    const v = veraHeaderValues(input());
+    expect(v.who).toBe("Alex Rivera");
+    expect(v.ini).toBe("AR");
+    expect(v.acctAria).toBe("Account: Alex Rivera, @alex");
+    expect(v.acctTitle).toBe("Alex Rivera · @alex");
+  });
+});
