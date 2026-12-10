@@ -544,19 +544,17 @@ export function ResearchCatalog({
   // Hide or Unhide an item for the whole project (r14 hideItem). Hiding in
   // the default view closes its detail and Undo takes focus; unhiding in
   // Show hidden closes it too. Show hidden ends with the last hidden item.
+  function hideFailed(caught: unknown, hide: boolean) {
+    setUndoItem(undefined);
+    const verb = hide ? "hide" : "unhide";
+    setItemNote(researchError(caught, `Could not ${verb} the item.`));
+  }
   async function hideItem(item: LibraryItem, hide: boolean) {
     const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
     try {
       await setItemHidden(request, item, hide);
     } catch (caught) {
-      setUndoItem(undefined);
-      setItemNote(
-        researchError(
-          caught,
-          hide ? "Could not hide the item." : "Could not unhide the item.",
-        ),
-      );
-      return;
+      return hideFailed(caught, hide);
     }
     setItemNote(
       hide
@@ -585,9 +583,7 @@ export function ResearchCatalog({
     try {
       await setItemHidden(request, item, false);
     } catch (caught) {
-      setUndoItem(undefined);
-      setItemNote(researchError(caught, "Could not unhide the item."));
-      return;
+      return hideFailed(caught, false);
     }
     setItemNote("");
     setUndoItem(undefined);
@@ -863,9 +859,7 @@ export function ResearchCatalog({
                 {!data && !error && <p role="status">Loading {tab}…</p>}
                 {data?.length === 0 && (
                   <p>
-                    {libHidden
-                      ? "No hidden items match this view."
-                      : "No logged items match this view."}
+                    No {libHidden ? "hidden" : "logged"} items match this view.
                   </p>
                 )}
                 {itemRows && (
