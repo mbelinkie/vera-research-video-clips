@@ -1042,12 +1042,10 @@ it("keeps one project reason and independent YouTube moments across replays", as
   const timeOnly = capture({ kind: "moment", timecodeMs: 0, note: "" });
   const replies = await Promise.all([
     post(path, alice.client, moment),
+    post(path, alice.client, { ...moment, url: alias }),
     post(path, bob.client, timeOnly),
   ]);
   for (const reply of replies) expect(reply.json()).toEqual(blank.json());
-  expect(
-    (await post(path, alice.client, { ...moment, url: alias })).json(),
-  ).toEqual(blank.json());
   expect(
     (
       await post(path, alice.client, {

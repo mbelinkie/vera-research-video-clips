@@ -1,4 +1,10 @@
 import {
+  addReuseDraft,
+  dismissReuseDraft,
+  reuseDraftUrl,
+  type ReuseDrafts,
+} from "./reuse-drafts";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -110,11 +116,7 @@ export function ResearchProject({
     | "audio-file"
   >();
   const [intakeUrl, setIntakeUrl] = useState("");
-  const [reuseDraft, setReuseDraft] = useState<{
-    projectId: string;
-    sourceId: string;
-    url: string;
-  }>();
+  const [reuseDrafts, setReuseDrafts] = useState<ReuseDrafts>({});
   const [localAudio, setLocalAudio] = useState<{
     sourceId: string;
     file: File;
@@ -368,7 +370,9 @@ export function ResearchProject({
           onCancel={closeIntake}
           onCreated={(id, reusedUrl) => {
             if (reusedUrl)
-              setReuseDraft({ projectId, sourceId: id, url: reusedUrl });
+              setReuseDrafts((drafts) =>
+                addReuseDraft(drafts, projectId, id, reusedUrl),
+              );
             closeIntake();
             onOpenSource(id);
           }}
@@ -537,21 +541,31 @@ export function ResearchProject({
             <p role="status">Opening source…</p>
           )}
           {source &&
-            reuseDraft?.projectId === projectId &&
-            reuseDraft.sourceId === source.id && (
+            reuseDraftUrl(reuseDrafts, projectId, source.id) !== undefined && (
               <section aria-label="Reused page draft">
                 <p role="status">
                   This page is already in the project. The shared source is
                   open; your submitted address was not applied.
                 </p>
                 <label>
-                  Your submitted URL <input readOnly value={reuseDraft.url} />
+                  Your submitted URL{" "}
+                  <input
+                    readOnly
+                    value={reuseDraftUrl(reuseDrafts, projectId, source.id)}
+                  />
                 </label>
                 <p>
                   Copy your address or apply it in Details after reviewing the
                   saved citation.
                 </p>
-                <button type="button" onClick={() => setReuseDraft(undefined)}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReuseDrafts((drafts) =>
+                      dismissReuseDraft(drafts, projectId, source.id),
+                    )
+                  }
+                >
                   Dismiss draft
                 </button>
               </section>
