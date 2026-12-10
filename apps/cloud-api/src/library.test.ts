@@ -1210,6 +1210,52 @@ describe("project Library API", () => {
     expect(await ids(owner, "hidden=only")).toEqual([]);
   }, 120_000);
 
+  it("refuses an item hide Undo when a later hide replaced the one it would undo", async () => {
+    let tick = 0;
+    const { register } = await createMigratedFixture(
+      () => new Date(Date.UTC(2026, 11, 1, 0, 0, tick++)),
+    );
+    const owner = await register("undo-owner");
+    const producer = await register("undo-producer");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Item undo fixture",
+    });
+    const base = `/api/projects/${project.id}`;
+    await owner.request("POST", `${base}/members`, {
+      userId: producer.id,
+      role: "administrator",
+    });
+    const source = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+    });
+    const quote = await owner.read<{ id: string }>("POST", `${base}/items`, {
+      sourceId: source.id,
+      kind: "quote",
+      content: { text: "Hidden quote" },
+    });
+    const path = `${base}/items/${quote.id}/hidden`;
+    type Item = { hidden: boolean; hiddenAt: string | null };
+    const first = await owner.read<Item>("PUT", path, { hidden: true });
+    expect(first.hiddenAt).toEqual(expect.any(String));
+    await producer.read("PUT", path, { hidden: false });
+    const second = await producer.read<Item>("PUT", path, { hidden: true });
+    expect(second.hiddenAt).not.toBe(first.hiddenAt);
+    const stale = await owner.request("PUT", path, {
+      hidden: false,
+      undoHiddenAt: first.hiddenAt!,
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.body).toContain("hid this item again");
+    expect(
+      (await owner.read<Item>("GET", `${base}/items/${quote.id}`)).hidden,
+    ).toBe(true);
+    const fresh = await owner.read<Item>("PUT", path, {
+      hidden: false,
+      undoHiddenAt: second.hiddenAt!,
+    });
+    expect(fresh.hidden).toBe(false);
+  }, 120_000);
+
   it("keeps source discussion counts, read receipts and reply rights scoped by actor and source", async () => {
     const { register } = await createMigratedFixture();
     const owner = await register("discussion-owner");

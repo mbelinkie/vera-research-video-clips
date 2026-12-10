@@ -3,7 +3,7 @@ import {
   addReuseDraft,
   dismissReuseDraft,
   reuseDraftUrl,
-} from "./reuse-drafts";
+} from "./reuse-drafts.js";
 
 describe("reuse drafts", () => {
   it("keeps the first unsaved URL when a second reused page is added", () => {

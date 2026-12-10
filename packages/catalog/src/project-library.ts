@@ -1914,6 +1914,7 @@ export class ProjectLibrary {
     projectId: string,
     id: string,
     hidden: boolean,
+    undoHiddenAt?: string,
   ) {
     return this.write(actor, projectId, async (tx, role) => {
       if (role !== "owner" && role !== "administrator")
@@ -1921,6 +1922,22 @@ export class ProjectLibrary {
           "Only the project's Owner or a Producer can hide or show an item.",
         );
       await readLibraryItemRow(tx, projectId, id);
+      if (!hidden && undoHiddenAt !== undefined) {
+        // Undo only removes the hide it was given. Lock the row so a
+        // simultaneous hide or unhide waits for this decision.
+        const { rows } = await tx.query<{ same: boolean; name: string | null }>(
+          `SELECT h.hidden_at = $3::timestamptz AS same, u.display_name AS name
+             FROM library_item_hides h LEFT JOIN users u ON u.id=h.hidden_by
+            WHERE h.project_id=$1 AND h.item_id=$2 FOR UPDATE OF h`,
+          [projectId, id, undoHiddenAt],
+        );
+        if (rows[0] && !rows[0].same)
+          throw new CatalogConflictError(
+            rows[0].name
+              ? `${rows[0].name} hid this item again. Reload to see it.`
+              : "This item was hidden again. Reload to see it.",
+          );
+      }
       if (hidden)
         await tx.query(
           `INSERT INTO library_item_hides(project_id,item_id,hidden_at,hidden_by)

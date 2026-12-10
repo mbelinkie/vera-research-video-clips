@@ -3,7 +3,7 @@ import {
   dismissReuseDraft,
   reuseDraftUrl,
   type ReuseDrafts,
-} from "./reuse-drafts";
+} from "./reuse-drafts.js";
 import {
   useCallback,
   useEffect,

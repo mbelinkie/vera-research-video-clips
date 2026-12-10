@@ -207,12 +207,13 @@ export async function setItemHidden(
   request: ResearchRequest,
   item: { id: string; projectId: string },
   hidden: boolean,
+  undoHiddenAt?: string,
 ) {
   const saved = await readResearch(
     request,
     `${projectPath(item.projectId)}/items/${item.id}/hidden`,
     LibraryItemSchema,
-    jsonWrite("PUT", { hidden }),
+    jsonWrite("PUT", { hidden, ...(undoHiddenAt ? { undoHiddenAt } : {}) }),
   );
   return verifyItem(saved, item.projectId);
 }

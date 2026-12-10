@@ -593,6 +593,8 @@ export const UpdateItemRequestSchema = z.union([
 /** Hide an item from the default Library view for the whole team, or show it. */
 export const SetItemHiddenRequestSchema = z.strictObject({
   hidden: z.boolean(),
+  /** Undo of a hide: show the item only if the hide saved at this time is still the current one. */
+  undoHiddenAt: TimestampSchema.optional(),
 });
 
 export const DeleteQuoteRequestSchema = z.strictObject({
@@ -611,6 +613,8 @@ const ItemReadFields = {
   updatedAt: TimestampSchema,
   /** Hidden from the default Library view for the whole team. Optional so payloads from older servers still parse. */
   hidden: z.boolean().optional(),
+  /** When the current hide was saved; Undo sends it back so it cannot undo a later hide. */
+  hiddenAt: TimestampSchema.nullable().optional(),
 };
 
 export const LibraryItemSchema = z.discriminatedUnion("kind", [

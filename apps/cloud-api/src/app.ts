@@ -2322,11 +2322,15 @@ export function createCloudApi(
 
   app.put("/api/projects/:projectId/items/:itemId/hidden", async (request) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
+    const { hidden, undoHiddenAt } = SetItemHiddenRequestSchema.parse(
+      request.body,
+    );
     return catalog.library.setItemHidden(
       await authenticate(request),
       projectId,
       itemId,
-      SetItemHiddenRequestSchema.parse(request.body).hidden,
+      hidden,
+      undoHiddenAt,
     );
   });
 
