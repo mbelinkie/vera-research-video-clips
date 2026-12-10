@@ -140,6 +140,24 @@ before the first screenshot: screenshotting at the moment of promotion fixed
 the layer's raster phase at one of two values for a region at a fractional
 offset, so TL1104 at 1024×768 did not render the same three times.
 
+Source comments and hiding (RS-DF-20, #263) has two regions, both measured
+against r14 `app`, like the Sources row. The review page's frames draw the
+view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
+margin (Producer, 2026-12-07, #251), so in the review frames the app is
+always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
+in Show hidden, with "Show in Sources" (Owner and Producers only). It is
+`locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
+interview, so Shade is not the last row: the design frame (radius 10) rounds
+the corners of whatever comes last, and the app has no frame yet (RS-DF-10,
+#253). `research.sources.hide-status` is the note after Hide with Undo. It
+matches structurally but stays `pending`: it is always the frame's last
+element, so its two bottom corners differ, and the r14 top bar's fractional
+height puts its text half a pixel away from the app's. r14 draws no comment
+thread, mention or draft for a source (its comments belong to Library items,
+RS-DF-19) and no confirmation before Hide (the note and Undo are the
+confirmation), so those states have no region. They stay as the app's
+existing behaviour, covered by the RS-DF-20 e2e cases.
+
 There are also three overview regions, all `pending`:
 
 | Region                            | Design                               | App                         |
