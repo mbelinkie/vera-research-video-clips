@@ -69,7 +69,7 @@ export async function requirePaidServiceAllowed(
   projectId: string,
   accountId: string,
   service: PaidService,
-): Promise<void> {
+): Promise<ProjectRole | undefined> {
   const role = await lockPaidServiceMembership(database, projectId, accountId);
   const policy = await database.query(
     "SELECT policy FROM project_paid_service_policies WHERE project_id = $1 AND service = $2",
@@ -87,4 +87,5 @@ export async function requirePaidServiceAllowed(
     service === "narration" || Boolean(providers.rows[0]),
   );
   if (decision !== "allowed") throw new PaidServiceNotAllowedError(decision);
+  return role;
 }
