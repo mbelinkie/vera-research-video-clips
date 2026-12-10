@@ -77,6 +77,14 @@ describe("overview answers the Producer's three questions", () => {
     offline: [/Cloudflare isn't connected/u, "check-again"],
     "research-stopped": [/Research stopped/u, "start-research"],
   };
+  it("does not require the optional external monitor for a connected tunnel", () => {
+    const s = scenario("access-on", now);
+    s.service.monitoring = { ...s.service.monitoring!, publicProof: false };
+    const o = overview(s, now);
+    expect(o.headline).toMatch(/Tunnel connected while this Mac/u);
+    expect(o.headline).not.toMatch(/unverified/u);
+    expect(o.primary?.action).toBe("pause-access");
+  });
   for (const id of Object.keys(SCENARIOS) as ScenarioId[])
     it(`${id}: one headline and one next action`, () => {
       const o = overview(scenario(id, now), now);

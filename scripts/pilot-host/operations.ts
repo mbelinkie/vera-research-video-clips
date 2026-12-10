@@ -926,8 +926,7 @@ export async function collectStatus(
       diagnostics?.publicPort === s.publicPort &&
       database &&
       jobs.tunnel.running &&
-      tunnelReady &&
-      monitor.publicProof === true,
+      tunnelReady,
     api: diagnostics
       ? {
           running: true,
@@ -979,7 +978,7 @@ export function formatStatus(status: PilotStatus): string {
       ? `\nNeeds attention:\n${status.problems.map((p) => `  • ${p}`).join("\n")}`
       : "\nNothing needs attention.",
     ...status.warnings.map((w) => `Warning: ${w}`),
-    `Friends can reach it right now: ${status.reachableByFriends ? "recent protected public probe passed (not a friend sign-in)" : "NO positive proof"}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
+    `Friends can reach it right now: ${status.reachableByFriends ? (status.monitor.publicProof ? "recent protected public probe passed (not a friend sign-in)" : "tunnel and API are up; no external public probe configured (not a friend sign-in)") : "NO positive proof"}${status.publicOrigin ? ` (${status.publicOrigin})` : ""}`,
     `External monitor command: ${status.monitor.access ? status.monitor.access.action + " " + status.monitor.access.result + " at " + status.monitor.access.at : "unverified"}; last heartbeat receipt: ${status.monitor.reach ? status.monitor.reach.result + " at " + status.monitor.reach.at : "none"}; backup report: ${status.monitor.backup ? status.monitor.backup.result + " at " + status.monitor.backup.at : "none"}. Provider receipts do not prove phone delivery.`,
     `Expected access: API ${status.access.intent.api ? "on" : "off"}, remote ${status.access.intent.tunnel ? "open" : "closed"} (${status.access.kind}); external monitor: ${status.monitor.configuration}; AC assertion: ${status.monitor.assertion}.`,
     "FileVault: after a reboot, the Producer must log in at the Mac before services can start.",

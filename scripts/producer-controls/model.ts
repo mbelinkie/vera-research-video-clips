@@ -710,7 +710,9 @@ export function overview(s: Snapshot, now = new Date()): Overview {
             ? "Expected open, but tunnel is not loaded."
             : remoteOn
               ? s.service.reachableByFriends
-                ? "Recent protected public probe passed; friend-specific sign-in is not verified."
+                ? s.service.monitoring?.publicProof === false
+                  ? "Tunnel and Research are up; no external public probe is configured, and friend-specific sign-in is not verified."
+                  : "Recent protected public probe passed; friend-specific sign-in is not verified."
                 : s.service.remoteConnected
                   ? "Tunnel connected, but no recent protected public proof."
                   : "Access expected open, but Cloudflare isn't connected."
@@ -768,9 +770,13 @@ export function overview(s: Snapshot, now = new Date()): Overview {
     return {
       ...base,
       headline:
-        "Protected public check passed while this Mac is awake and online",
+        s.service.monitoring?.publicProof === false
+          ? "Tunnel connected while this Mac is awake and online"
+          : "Protected public check passed while this Mac is awake and online",
       detail:
-        "Recent protected public response verified, not an individual tester's sign-in. If the Mac sleeps or goes offline, the site may be unavailable.",
+        s.service.monitoring?.publicProof === false
+          ? "Research and the tunnel are up, but no external public probe is configured, so public reachability is not independently verified. If the Mac sleeps or goes offline, the site may be unavailable."
+          : "Recent protected public response verified, not an individual tester's sign-in. If the Mac sleeps or goes offline, the site may be unavailable.",
       tone: "live",
       primary: { action: "pause-access", label: "Pause access" },
       secondary: ["back-up-now", "check-again"],

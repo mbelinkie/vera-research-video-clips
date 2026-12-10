@@ -172,6 +172,7 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
           expectedRemote: "open",
           remoteConnected: true,
           reachableByFriends: true,
+          monitoring: { ...s.service.monitoring!, publicProof: true },
         },
       };
     case "paused":
