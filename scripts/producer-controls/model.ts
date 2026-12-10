@@ -51,6 +51,18 @@ export type Snapshot = {
     apiSince?: string;
     databaseReachable: boolean;
     remoteLoaded: boolean;
+    expectedRemote?: "open" | "closed" | "unknown";
+    expectedApi?: "on" | "off" | "unknown";
+    monitoring?: {
+      configuration: "configured" | "not-configured" | "invalid";
+      backupConfigured: boolean;
+      publicProof: boolean;
+      assertion: "observed" | "unverified";
+      reachReport?: "accepted" | "failed";
+      reachAction?: string;
+      accessReport?: "accepted" | "failed";
+      backupReport?: "accepted" | "failed";
+    };
     remoteConnected: boolean;
     reachableByFriends: boolean;
     restartsLast24h: number;
@@ -208,7 +220,7 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
           : "unverified",
     summary:
       s.mac.fileVault === "yes"
-        ? "FileVault is on. Research data on this disk is encrypted."
+        ? "FileVault is on. Research data on this disk is encrypted. After a restart, log in at this Mac before Research can start."
         : s.mac.fileVault === "no"
           ? "FileVault is off. Turn it on before storing friends' research here."
           : "VERA couldn't read FileVault's status.",
@@ -567,7 +579,40 @@ export function overview(s: Snapshot, now = new Date()): Overview {
   const byId = Object.fromEntries(steps.map((step) => [step.id, step]));
   const gate = openAccessGate(s, now);
   const setupComplete = steps.every((step) => step.state === "done");
-  const remoteOn = s.service.remoteLoaded;
+  const remoteOn =
+    s.service.expectedRemote === "open" || s.service.remoteLoaded;
+  const monitor = s.service.monitoring;
+  const monitorText = monitor
+    ? [
+        monitor.configuration === "configured"
+          ? "External reachability monitor configured (phone delivery unverified)."
+          : "External reachability monitor not configured correctly.",
+        monitor.reachReport === "failed" || monitor.accessReport === "failed"
+          ? "Latest monitor request not acknowledged; check the external dashboard."
+          : "",
+        monitor.configuration === "configured" &&
+        s.service.expectedRemote === "open" &&
+        (monitor.reachAction !== "resume" ||
+          monitor.accessReport !== "accepted")
+          ? "Monitor arming not confirmed; pause then reopen access or run pilot connect, and check its dashboard."
+          : "",
+        monitor.configuration === "configured" &&
+        s.service.expectedRemote === "closed" &&
+        (monitor.reachAction !== "pause" || monitor.accessReport !== "accepted")
+          ? "Monitor pause not confirmed; alerts may still arrive."
+          : "",
+        monitor.backupConfigured
+          ? monitor.backupReport === "failed"
+            ? "Backup monitor report failed."
+            : "External backup monitor configured."
+          : "External backup monitor not configured.",
+        monitor.assertion === "observed"
+          ? "AC-only power assertion recently observed."
+          : "Power assertion not verified.",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "External monitoring unverified.";
 
   const backupStep = byId.backup!;
   const recoveryStep = byId["recovery-test"]!;
@@ -591,7 +636,11 @@ export function overview(s: Snapshot, now = new Date()): Overview {
           : s.mac.fileVault === "no"
             ? "attention"
             : "unverified",
-      text: byId["mac-protection"]!.summary,
+      text:
+        byId["mac-protection"]!.summary +
+        (s.mac.fileVault !== "yes"
+          ? " After a restart, log in at this Mac before Research can start."
+          : ""),
     },
     {
       id: "storage",
@@ -601,15 +650,20 @@ export function overview(s: Snapshot, now = new Date()): Overview {
         : storageOk
           ? "ready"
           : "attention",
-      text: s.service.savingPaused
-        ? s.service.savingPaused === "disk"
-          ? "Saving is paused: the disk is nearly full. Reading still works."
-          : "Saving is paused for a few seconds while a backup runs."
-        : storageOk
-          ? `Running since ${new Date(s.service.apiSince ?? s.checkedAt).toLocaleString()}.`
-          : !s.service.databaseReachable
-            ? "PostgreSQL isn't answering."
-            : "Research isn't running on this Mac.",
+      text:
+        s.service.expectedApi === "on" && !s.service.apiRunning
+          ? "Research is expected on but not running. Start Research."
+          : s.service.expectedApi === "off" && s.service.apiRunning
+            ? "Research is expected off but is running. Check controls."
+            : s.service.savingPaused
+              ? s.service.savingPaused === "disk"
+                ? "Saving is paused: the disk is nearly full. Reading still works."
+                : "Saving is paused for a few seconds while a backup runs."
+              : storageOk
+                ? `Running since ${new Date(s.service.apiSince ?? s.checkedAt).toLocaleString()}.`
+                : !s.service.databaseReachable
+                  ? "PostgreSQL isn't answering."
+                  : "Research isn't running on this Mac.",
     },
     {
       id: "site",
@@ -645,21 +699,63 @@ export function overview(s: Snapshot, now = new Date()): Overview {
       id: "remote",
       label: "Remote access",
       state: remoteOn
-        ? s.service.reachableByFriends
+        ? s.service.reachableByFriends && s.service.expectedRemote !== "closed"
           ? "on"
           : "attention"
         : "off",
-      text: remoteOn
-        ? s.service.reachableByFriends
-          ? "On. Invited testers can connect while this Mac is awake and online."
-          : "On, but Cloudflare isn't connected. Check this Mac's internet connection."
-        : "Off. Nobody outside this Mac can reach Research.",
+      text:
+        (s.service.expectedRemote === "closed" && s.service.remoteLoaded
+          ? "Expected closed, but tunnel is loaded. Pause access again."
+          : s.service.expectedRemote === "open" && !s.service.remoteLoaded
+            ? "Expected open, but tunnel is not loaded."
+            : remoteOn
+              ? s.service.reachableByFriends
+                ? s.service.monitoring?.publicProof === false
+                  ? "Tunnel and Research are up; no external public probe is configured, and friend-specific sign-in is not verified."
+                  : "Recent protected public probe passed; friend-specific sign-in is not verified."
+                : s.service.remoteConnected
+                  ? "Tunnel connected, but no recent protected public proof."
+                  : "Access expected open, but Cloudflare isn't connected."
+              : s.service.expectedRemote === "unknown"
+                ? "Saved access intent unknown; restoration stays closed."
+                : "Off. Tunnel not loaded.") +
+        " " +
+        monitorText,
     },
   ];
 
   const nextStep = steps.find((step) => step.state !== "done");
   const base = { areas, setupComplete, openGate: gate };
 
+  if (
+    s.service.remoteLoaded &&
+    (s.service.expectedRemote === "closed" ||
+      s.service.expectedRemote === "unknown")
+  )
+    return {
+      ...base,
+      headline: "Remote access does not match saved consent",
+      detail: "Pause access to close the loaded tunnel, then check again.",
+      tone: "bad",
+      primary: { action: "pause-access", label: "Pause access" },
+      secondary: ["check-again"],
+    };
+  if (
+    s.service.expectedRemote === "open" &&
+    !s.service.remoteLoaded &&
+    s.service.apiRunning
+  )
+    return {
+      ...base,
+      headline: "Remote access expected open, but tunnel is not loaded",
+      detail:
+        "Check setup and explicitly open access again, or pause access to record closure.",
+      tone: "warn",
+      primary: gate.allowed
+        ? { action: "open-access", label: "Open access" }
+        : { action: "check-again", label: "Check again" },
+      secondary: ["pause-access"],
+    };
   if (remoteOn && !s.service.apiRunning)
     return {
       ...base,
@@ -674,9 +770,13 @@ export function overview(s: Snapshot, now = new Date()): Overview {
     return {
       ...base,
       headline:
-        "Invited testers can connect while this Mac is awake and online",
+        s.service.monitoring?.publicProof === false
+          ? "Tunnel connected while this Mac is awake and online"
+          : "Protected public check passed while this Mac is awake and online",
       detail:
-        "If the Mac sleeps or goes offline, testers see an unavailable page and their saved work stays safe.",
+        s.service.monitoring?.publicProof === false
+          ? "Research and the tunnel are up, but no external public probe is configured, so public reachability is not independently verified. If the Mac sleeps or goes offline, the site may be unavailable."
+          : "Recent protected public response verified, not an individual tester's sign-in. If the Mac sleeps or goes offline, the site may be unavailable.",
       tone: "live",
       primary: { action: "pause-access", label: "Pause access" },
       secondary: ["back-up-now", "check-again"],
@@ -684,9 +784,12 @@ export function overview(s: Snapshot, now = new Date()): Overview {
   if (remoteOn)
     return {
       ...base,
-      headline: "Remote access is on, but Cloudflare isn't connected",
-      detail:
-        "This Mac may be offline or asleep, or the tunnel settings may have changed. Testers can't connect right now.",
+      headline: s.service.remoteConnected
+        ? "Tunnel connected, but public reachability is unverified"
+        : "Remote access is on, but Cloudflare isn't connected",
+      detail: s.service.remoteConnected
+        ? "Check monitor configuration and the protected public response. A connected tunnel alone is not proof."
+        : "This Mac may be offline or asleep, or the tunnel settings may have changed. Testers may not be able to connect.",
       tone: "warn",
       primary: { action: "check-again", label: "Check again" },
       secondary: ["pause-access"],
@@ -769,7 +872,7 @@ export function diagnosticSummary(s: Snapshot, now = new Date()): string {
       (step) => `  ${step.state.padEnd(10)} ${step.title} — ${step.summary}`,
     ),
     `Edge checks: access=${s.edge.access}, sign-in=${s.edge.signIn}, sign-out=${s.edge.signOut} (${s.edge.checkedAt ?? "not run"})`,
-    `Restarts in 24h: ${s.service.restartsLast24h}`,
+    `API starts (including intentional) in 24h: ${s.service.restartsLast24h}`,
     s.service.counts
       ? `Counters: ${Object.entries(s.service.counts)
           .map(([key, value]) => `${key}=${value}`)
