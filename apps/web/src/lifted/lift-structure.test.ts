@@ -30,6 +30,8 @@ import { LiftedResearchApp } from "./research-app.generated.tsx";
 import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
 import { LiftedWebPageArticle } from "./web-page-article.generated.tsx";
 import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
+import { LiftedAudioSelectionCard } from "./audio-selection-card.generated.tsx";
+import { audioSelectionCardValues } from "./audio-selection-card-values.ts";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
   "still-detail": LiftedStillDetail as unknown as ComponentType<
@@ -262,4 +264,57 @@ test("offline quote list matches the complete conditional design subtree", async
   expect(markupStructure(markup)).toEqual(expected);
   expect(markup).toContain('data-f="other-logged"');
   expect(markup).toContain('tabindex="-1"');
+});
+
+test("audio-selection-card preserves the complete locked fixture with live text fills", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "audio-selection-card",
+  );
+  if (!region) throw new Error("no audio-selection-card region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const lifted = liftRegion(html, region);
+  let filled = html;
+  // The generator supports fills; its shared declaration omits this field.
+  const fills = (region as typeof region & { fills: Record<string, string> })
+    .fills;
+  for (const [literal, replacement] of Object.entries(fills)) {
+    expect(filled.split(literal)).toHaveLength(2);
+    filled = filled.replace(literal, replacement);
+  }
+  const props = sampleValues(lifted.shape);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedAudioSelectionCard, props as never),
+  );
+  expect(markupStructure(markup)).toEqual(designStructure(filled, region));
+  expect(markup).toContain('id="card-audio"');
+  expect(
+    [...markup.matchAll(/<dt[^>]*>(.*?)<\/dt>/g)].map((match) => match[1]),
+  ).toEqual(["Range", "Name", "Audio role", "Speaker", "Transcript"]);
+  expect(markup.match(/<dd[ >]/g)).toHaveLength(5);
+
+  const actual = renderToStaticMarkup(
+    createElement(
+      LiftedAudioSelectionCard,
+      audioSelectionCardValues({
+        durationMs: 12000,
+        range: { startMs: 1000, endMs: 2500 },
+        name: "Room tone",
+        sourceRole: "ambience",
+        role: undefined,
+        transcript: "absent",
+      }),
+    ),
+  );
+  expect(actual).toContain("0:01.0 – 0:02.5");
+  expect(actual).toContain("Room tone");
+  expect(actual).toContain("Ambience");
+  expect(actual).not.toMatch(
+    /Uneven heat|Lena Ortiz|12:40|proposal P-B|design fixture/,
+  );
 });

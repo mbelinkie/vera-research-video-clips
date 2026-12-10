@@ -1216,3 +1216,26 @@ test("a select step needs the option value", () => {
     /select needs the option value/,
   );
 });
+
+test("the source-audio opener waits for the interview's audio card", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  await APP_STATE_OPENERS["source-audio"](page, {
+    origin: "http://127.0.0.1:1",
+  });
+  assert.equal(
+    page.waited.at(-1),
+    'role=region {"name":"Audio workspace"} >> #card-audio',
+  );
+});
+
+test("the audio card is measured in the app's source-audio state", () => {
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.source.audio.selection",
+  );
+  assert.ok(region);
+  assert.equal(region.design.selector, "#card-audio");
+  assert.equal(region.app?.state, "source-audio");
+  assert.equal(region.app.selector, "#card-audio");
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+});
