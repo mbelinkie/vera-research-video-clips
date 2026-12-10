@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AddFileWebPanel,
   AddSourceActions,
   AddSourceDialog,
   dispatchAddAction,
@@ -160,6 +161,72 @@ describe("Add source controller", () => {
       );
     }
   });
+
+  it.each([true, false])(
+    "does not launch the file action on opening (native capability=%s)",
+    (canChooseFile) => {
+      const launch = vi.fn();
+      const markup = renderToStaticMarkup(
+        createElement(AddSourceActions, {
+          kind: "file",
+          canWrite: true,
+          busy: true,
+          pilot: false,
+          canChooseFile,
+          launch,
+        }),
+      );
+      expect(markup).toContain(
+        canChooseFile ? "File from this Mac" : "File copy or preview",
+      );
+      expect(markup).toContain('disabled=""');
+      expect(launch).not.toHaveBeenCalled();
+      dispatchAddAction(true, true, "file", launch);
+      expect(launch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "the File panel without a Mac picker (VERA Web=%s) keeps copies and previews",
+    (web) => {
+      const launch = vi.fn();
+      const openDesktop = vi.fn();
+      const markup = renderToStaticMarkup(
+        createElement(AddFileWebPanel, {
+          web,
+          canWrite: true,
+          busy: false,
+          launch,
+          onOpenDesktop: openDesktop,
+        }),
+      );
+      expect(markup).toContain(">File copy or preview</button>");
+      expect(markup).not.toContain("File from this Mac");
+      expect(launch).not.toHaveBeenCalled();
+      expect(openDesktop).not.toHaveBeenCalled();
+      if (web) {
+        // The design's own words replace the pilot sentence.
+        expect(markup).toContain(
+          '<div data-f="add-file-web" style="display:grid;gap:8px;padding:10px 12px;border:1px dashed #6b98b5;border-radius:7px">',
+        );
+        expect(markup).toContain(
+          "Files from your computer are added in VERA Desktop, which keeps the original on that Mac. VERA Web can’t read local files.",
+        );
+        expect(markup).toContain(
+          '<button type="button" data-f="add-open-desktop"',
+        );
+        expect(markup).not.toContain("unavailable in the pilot");
+        expect(markup).not.toContain("(simulated)");
+        expect(markup).not.toContain("Open Research desktop");
+      } else {
+        // Desktop without the picker: no claim that this is VERA Web.
+        expect(markup).not.toContain("Open in Desktop");
+        expect(markup).toContain(
+          "Open Research desktop to register an original by reference",
+        );
+      }
+    },
+  );
 
   it("writes a real offline source then an exact quote; reuses source for another quote", async () => {
     const request = vi

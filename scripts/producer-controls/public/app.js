@@ -508,7 +508,8 @@ function renderOverview() {
         data.snapshot.service.apiRunning
           ? button("stop-research", { key: "o", class: "danger" })
           : button("start-research", { key: "o" }),
-        data.snapshot.service.remoteLoaded
+        data.snapshot.service.remoteLoaded ||
+          data.snapshot.service.expectedRemote === "open"
           ? button("pause-access", { key: "o", class: "pause" })
           : null,
         h(

@@ -798,6 +798,40 @@ export class LiveProvider implements Provider {
         ...(status?.api.running ? { apiSince: status.api.since } : {}),
         databaseReachable: Boolean(status?.database.reachable),
         remoteLoaded: Boolean(status?.tunnel.loaded),
+        expectedRemote:
+          status?.access.kind === "known"
+            ? status.access.intent.tunnel
+              ? "open"
+              : "closed"
+            : "unknown",
+        expectedApi:
+          status?.access.kind === "known"
+            ? status.access.intent.api
+              ? "on"
+              : "off"
+            : "unknown",
+        ...(status
+          ? {
+              monitoring: {
+                configuration: status.monitor.configuration,
+                backupConfigured: status.monitor.backupConfigured,
+                publicProof: status.monitor.publicProof === true,
+                assertion: status.monitor.assertion,
+                ...(status.monitor.reach
+                  ? { reachReport: status.monitor.reach.result }
+                  : {}),
+                ...(status.monitor.access
+                  ? {
+                      reachAction: status.monitor.access.action,
+                      accessReport: status.monitor.access.result,
+                    }
+                  : {}),
+                ...(status.monitor.backup
+                  ? { backupReport: status.monitor.backup.result }
+                  : {}),
+              },
+            }
+          : {}),
         remoteConnected: Boolean(status?.tunnel.connected),
         reachableByFriends: Boolean(status?.reachableByFriends),
         restartsLast24h: status?.restartsLast24h ?? 0,

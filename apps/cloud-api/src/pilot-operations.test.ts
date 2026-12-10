@@ -1,8 +1,10 @@
+import { PlannedDowntime } from "./planned-downtime.ts";
 import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   chmod,
   mkdtemp,
   mkdir,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -129,6 +131,7 @@ describe("Cloudflare Access verification at the laptop", () => {
     const app = createCloudApi({
       catalog,
       browserAuth: auth,
+      plannedDowntime: new PlannedDowntime(await realpath(root), undefined),
       authenticate: (request) => auth.authenticate(request),
       ingressGuard: guard,
       counters,
@@ -161,6 +164,15 @@ describe("Cloudflare Access verification at the laptop", () => {
       });
       expect(session.statusCode).toBe(200);
       expect(session.json()).toMatchObject({ authenticated: false });
+      expect(session.json()).not.toHaveProperty("plannedDowntime");
+      for (const method of ["PUT", "DELETE"] as const) {
+        const refused = await app.inject({
+          method,
+          url: "/cloud-api/api/planned-downtime",
+          headers: tunnel,
+        });
+        expect(refused.statusCode).toBe(403);
+      }
       // Maintenance state is never served on the tunnel-facing listener,
       // even to an invited friend, because the tunnel connects from loopback.
       for (const url of [
@@ -179,7 +191,7 @@ describe("Cloudflare Access verification at the laptop", () => {
             })
           ).statusCode,
         ).toBe(404);
-      expect(counters.snapshot().counts.accessDenied).toBe(1);
+      expect(counters.snapshot().counts.accessDenied).toBe(3);
     } finally {
       await app.close();
     }

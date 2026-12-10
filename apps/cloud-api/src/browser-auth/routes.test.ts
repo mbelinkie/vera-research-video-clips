@@ -1,3 +1,7 @@
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PlannedDowntime } from "../planned-downtime.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,7 +51,7 @@ function identityProvider(
     async revoke() {},
   };
 }
-async function setup() {
+async function setup(noticeHome?: string) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
     alice: "alice@example.com",
@@ -72,13 +76,22 @@ async function setup() {
     catalog,
     authenticate: (request) => auth.authenticate(request),
     browserAuth: auth,
+    ...(noticeHome
+      ? {
+          plannedDowntime: new PlannedDowntime(
+            noticeHome,
+            `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
+            () => now,
+          ),
+        }
+      : {}),
     videoMetadataProvider: {
       resolve: async (videoId) => ({ videoId, title: "Synthetic video" }),
     },
   });
   apps.push(app);
   const inject = (options: {
-    method: "GET" | "HEAD" | "POST";
+    method: "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
     url: string;
     headers?: Record<string, string>;
     payload?: object;
@@ -1195,3 +1208,99 @@ it("rejects an untouched stale cookie after catalog revoke and regrant", async (
     ).statusCode,
   ).toBe(200);
 }, 60_000);
+
+it("projects host-wide downtime only to registered sessions, and restricts mutations to the verified admin", async () => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "vera-notice-route-")),
+  );
+  try {
+    const { login, inject, advance } = await setup(root);
+    const alice = await login("alice");
+    const bob = await login("bob");
+    const headers = (actor: typeof alice) => ({
+      cookie: actor.cookie,
+      origin,
+      "x-vera-csrf": actor.csrf,
+    });
+    const put = (actor: typeof alice, payload: object, overrides = {}) =>
+      inject({
+        method: "PUT",
+        url: "/cloud-api/api/planned-downtime",
+        headers: { ...headers(actor), ...overrides },
+        payload,
+      });
+    const read = (actor?: typeof alice) =>
+      inject({
+        method: "GET",
+        url: "/cloud-api/api/session",
+        ...(actor ? { headers: { cookie: actor.cookie } } : {}),
+      });
+    const payload = {
+      message: "Research offline",
+      endsAt: "1970-01-01T00:05:00Z",
+    };
+    expect((await put(alice, payload)).statusCode).toBe(401);
+    expect((await read(alice)).json()).not.toHaveProperty("plannedDowntime");
+    for (const actor of [alice, bob])
+      expect(
+        (
+          await inject({
+            method: "POST",
+            url: "/cloud-api/api/session/register",
+            headers: headers(actor),
+            payload: { displayName: "Member" },
+          })
+        ).statusCode,
+      ).toBe(200);
+    expect((await put(bob, payload)).statusCode).toBe(403);
+    expect(
+      (await put(alice, payload, { origin: "https://evil.example" }))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (await put(alice, payload, { "x-vera-csrf": "wrong" })).statusCode,
+    ).toBe(403);
+    expect(
+      (await put(alice, { ...payload, endsAt: "tomorrow" })).statusCode,
+    ).toBe(400);
+    const response = await put(alice, payload);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    const saved = response.json().notice;
+    expect((await read()).json()).toEqual({
+      authenticated: false,
+      registered: false,
+    });
+    expect((await read(bob)).json().plannedDowntime).toEqual({
+      canManage: false,
+      notice: saved,
+    });
+    expect((await read(alice)).json().plannedDowntime).toEqual({
+      canManage: true,
+      notice: saved,
+    });
+    const remove = (actor: typeof alice) =>
+      inject({
+        method: "DELETE",
+        url: "/cloud-api/api/planned-downtime",
+        headers: headers(actor),
+      });
+    expect((await remove(bob)).statusCode).toBe(403);
+    expect((await put(alice, payload)).json().notice.revision).not.toBe(
+      saved.revision,
+    );
+    advance(300000);
+    expect((await read(bob)).json().plannedDowntime.notice).toBeNull();
+    expect((await remove(alice)).statusCode).toBe(200);
+    // Session polling (including the notice projection) must not extend idle life.
+    advance(1499999);
+    expect((await read(bob)).json().authenticated).toBe(true);
+    advance(1);
+    expect((await read(bob)).json()).toEqual({
+      authenticated: false,
+      registered: false,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);

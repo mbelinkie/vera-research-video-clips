@@ -6,6 +6,7 @@ import {
   LibrarySourceSchema,
   type LibraryItem,
   type LibrarySource,
+  type ProjectMemberSummary,
 } from "@research-video/contracts";
 
 const id = (number: number) =>
@@ -13,6 +14,8 @@ const id = (number: number) =>
 const projectId = id(1);
 const userId = id(2);
 const secondMemberId = id(20);
+const otherProjectId = id(21);
+const formerMemberId = id(22);
 const articleId = id(3);
 const videoId = id(4);
 const audioId = id(11);
@@ -64,6 +67,10 @@ async function research(
     sessionUserId?: string;
     localVideo?: boolean;
     localImage?: boolean;
+    attribution?: {
+      browserSession: boolean;
+      roster: (scope: string) => Promise<ProjectMemberSummary[] | null>;
+    };
   } = {},
 ) {
   const sessionUserId = options.sessionUserId ?? userId;
@@ -155,6 +162,18 @@ async function research(
       }),
     ),
   ];
+  if (options.attribution) {
+    article.addedBy = secondMemberId;
+    video.addedBy = userId;
+    sources.find(({ id: sourceId }) => sourceId === id(10))!.addedBy = null;
+    sources.find(({ id: sourceId }) => sourceId === audioId)!.addedBy =
+      formerMemberId;
+    // The PDF fixture deliberately omits addedBy, as an older API would.
+    const book = sources.find(({ kind }) => kind === "offline")!;
+    book.addedBy = userId;
+    book.details = { subtype: "book" };
+    book.bibliography.publisher = confirmed("Fixture Press");
+  }
   const items: LibraryItem[] = [
     {
       kind: "clip",
@@ -217,9 +236,14 @@ async function research(
   await page.route("**/cloud-api/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
+    const scope =
+      options.attribution &&
+      url.pathname.startsWith(`/cloud-api/api/projects/${otherProjectId}/`)
+        ? otherProjectId
+        : projectId;
     const path = url.pathname
       .replace("/cloud-api", "")
-      .replace(`/api/projects/${projectId}`, "");
+      .replace(`/api/projects/${scope}`, "");
     const method = req.method();
     const query = url.searchParams;
     const offset = Number(query.get("offset") ?? "0");
@@ -230,28 +254,56 @@ async function research(
     const q = query.get("q")?.toLowerCase() ?? "";
     const logger = query.get("logger");
 
+    if (path === "/api/session" && options.attribution?.browserSession)
+      return route.fulfill({
+        json: {
+          authenticated: true,
+          registered: true,
+          csrfToken: "fixture-csrf",
+          user: { id: sessionUserId, displayName: "Fixture Owner" },
+        },
+      });
+    if (path === "/members" && options.attribution) {
+      const roster = await options.attribution.roster(scope);
+      return roster === null
+        ? route.fulfill({ status: 403, json: {} })
+        : route.fulfill({ json: roster });
+    }
     if (path === "/api/projects")
       return route.fulfill({
-        json: [
-          {
-            id: projectId,
-            name: "Research fixture",
-            description: "",
-            kind: "shared",
-            visibility: "invitation_only",
-            createdAt: now,
-            updatedAt: now,
-            version: 1,
-            memberCount: sessionUserId === userId ? 1 : 2,
-            currentUserRole: options.reader ? "viewer" : "owner",
-          },
-        ],
+        json: (options.attribution
+          ? [projectId, otherProjectId]
+          : [projectId]
+        ).map((scope) => ({
+          id: scope,
+          name: scope === projectId ? "Research fixture" : "Other fixture",
+          description: "",
+          kind: "shared",
+          visibility: "invitation_only",
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
+          memberCount: sessionUserId === userId ? 1 : 2,
+          currentUserRole: options.reader ? "viewer" : "owner",
+        })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
       return route.fulfill({
-        json: sources
+        json: (scope === projectId
+          ? sources
+          : [
+              {
+                ...article,
+                projectId: scope,
+                bibliography: {
+                  ...article.bibliography,
+                  title: confirmed("Other project article"),
+                },
+              },
+            ]
+        )
           .filter(
             (source) =>
               (!kind || source.kind === kind) &&
@@ -271,7 +323,7 @@ async function research(
     }
     if (path === "/items" && method === "GET")
       return route.fulfill({
-        json: items
+        json: (scope === projectId ? items : [])
           .filter(
             (item) =>
               (!kind || item.kind === kind) &&
@@ -431,10 +483,12 @@ async function research(
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto("/");
-  await page
-    .getByLabel("Development session credential")
-    .fill(`Bearer ${sessionUserId}|fixture:research`);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  if (!options.attribution?.browserSession) {
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${sessionUserId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+  }
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
@@ -787,120 +841,199 @@ test("plays a shared local video preview and logs a cue-backed clip in Library",
   ).toBeVisible();
 });
 
-test("registers and relinks a local original through the desktop picker bridge", async ({
-  page,
-}) => {
-  const { sources } = await research(page, { localVideo: true });
-  const source = sources.find(({ id }) => id === localVideoId)!;
-  const asset = await readFile(
-    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
-  );
-  const original = `/api/projects/${projectId}/local-files/${localVideoId}/original`;
-  await page.route(`**${original}`, (route) =>
-    route.fulfill({ contentType: "video/mp4", body: asset }),
-  );
-  await page.route(
-    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
-    (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
-  );
-  await page.route(
-    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
-    (route) => route.fulfill({ json: { transcript: null } }),
-  );
-  await page.evaluate(
-    ({ source, userId }) => {
-      const picks: { projectId: string; sourceId?: string }[] = [];
-      let linked = false;
-      Object.assign(window, {
-        localFileTestPicks: picks,
-        researchVideoDesktop: {
-          async chooseLocalFile(input: (typeof picks)[number]) {
-            picks.push(input);
-            if (input.sourceId) {
-              if (picks.length === 2)
-                throw new Error(
-                  "This file does not match the registered original.",
-                );
-              linked = true;
-            }
-            return source;
-          },
-          async request(input: {
-            target: "cloud" | "local";
-            path: string;
-            method: string;
-          }) {
-            if (
-              input.target === "local" &&
-              input.path.endsWith("/availability")
-            )
-              return {
-                status: 200,
-                body: JSON.stringify({
-                  status: linked ? "available" : "relink_required",
-                }),
-                contentType: "application/json",
-              };
-            if (input.target !== "cloud") return { status: 404, body: "{}" };
-            const response = await fetch("/cloud-api" + input.path, {
-              method: input.method,
-              headers: { authorization: `Bearer ${userId}|fixture:research` },
-            });
-            const contentType =
-              response.headers.get("content-type") ?? "application/json";
-            if (contentType === "video/mp4")
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`registers and relinks a local original through the desktop picker bridge at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sources } = await research(page, { localVideo: true });
+    const source = sources.find(({ id }) => id === localVideoId)!;
+    const asset = await readFile(
+      new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+    );
+    const original = `/api/projects/${projectId}/local-files/${localVideoId}/original`;
+    await page.route(`**${original}`, (route) =>
+      route.fulfill({ contentType: "video/mp4", body: asset }),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+      (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
+      (route) => route.fulfill({ json: { transcript: null } }),
+    );
+    await page.evaluate(
+      ({ source, userId }) => {
+        const picks: { projectId: string; sourceId?: string }[] = [];
+        let linked = false;
+        let registrations = 0;
+        let relinks = 0;
+        Object.assign(window, {
+          localFileTestPicks: picks,
+          researchVideoDesktop: {
+            async chooseLocalFile(input: (typeof picks)[number]) {
+              picks.push(input);
+              if (input.sourceId) {
+                if (++relinks === 1)
+                  throw new Error(
+                    "This file does not match the registered original.",
+                  );
+                if (relinks === 2) return { ...source, id: userId };
+                linked = true;
+              } else {
+                registrations++;
+                if (registrations === 1)
+                  return await new Promise<null>((resolve) => {
+                    Object.assign(window, {
+                      cancelLocalFileTestPick: () => resolve(null),
+                    });
+                  });
+                if (registrations === 2)
+                  return { ...source, projectId: userId };
+              }
+              return source;
+            },
+            async request(input: {
+              target: "cloud" | "local";
+              path: string;
+              method: string;
+            }) {
+              if (
+                input.target === "local" &&
+                input.path.endsWith("/availability")
+              )
+                return {
+                  status: 200,
+                  body: JSON.stringify({
+                    status: linked ? "available" : "relink_required",
+                  }),
+                  contentType: "application/json",
+                };
+              if (input.target !== "cloud") return { status: 404, body: "{}" };
+              const response = await fetch("/cloud-api" + input.path, {
+                method: input.method,
+                headers: { authorization: `Bearer ${userId}|fixture:research` },
+              });
+              const contentType =
+                response.headers.get("content-type") ?? "application/json";
+              if (contentType === "video/mp4")
+                return {
+                  status: response.status,
+                  contentType,
+                  body: "",
+                  bytes: new Uint8Array(await response.arrayBuffer()),
+                };
               return {
                 status: response.status,
                 contentType,
-                body: "",
-                bytes: new Uint8Array(await response.arrayBuffer()),
+                body: await response.text(),
               };
-            return {
-              status: response.status,
-              contentType,
-              body: await response.text(),
-            };
+            },
           },
-        },
+        });
+      },
+      { source, userId },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    const picks = () =>
+      page.evaluate(() => Reflect.get(window, "localFileTestPicks"));
+    const openFile = async () => {
+      await add.click();
+      await dialog.getByRole("tab", { name: "File", exact: true }).click();
+      const panel = dialog.getByRole("group", {
+        name: "Choose a file on this Mac",
+        exact: true,
       });
-    },
-    { source, userId },
-  );
-  await page
-    .getByRole("region", { name: "Research sources" })
-    .getByRole("button", { name: "+ Add source" })
-    .click();
-  await page
-    .getByRole("dialog", { name: "Add a source" })
-    .getByRole("tab", { name: "File", exact: true })
-    .click();
-  await page.getByRole("button", { name: "File from this Mac" }).click();
-  await expect(page.getByText("Relink required on this Mac")).toBeVisible();
-  await expect(
-    page.getByLabel("Shared video preview", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Relink", exact: true }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "does not match" }),
-  ).toBeVisible();
-  await expect(page.getByText("Relink required on this Mac")).toBeVisible();
-  await page.getByRole("button", { name: "Relink", exact: true }).click();
-  await expect(page.getByText("Original available on this Mac")).toBeVisible();
-  const player = page.getByLabel("Original video", { exact: true });
-  await expect(player).toHaveAttribute("src", original);
-  await expect
-    .poll(() =>
-      player.evaluate((element: HTMLVideoElement) => element.duration),
-    )
-    .toBe(4);
-  expect(
-    await page.evaluate(() => Reflect.get(window, "localFileTestPicks")),
-  ).toEqual([
-    { projectId },
-    { projectId, sourceId: localVideoId },
-    { projectId, sourceId: localVideoId },
-  ]);
-});
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText("available shared previews");
+      await expect(panel.getByRole("radio")).toHaveCount(0);
+      await expect(
+        panel.getByRole("button", { name: "File from this Mac" }),
+      ).toBeInViewport();
+      return panel;
+    };
+    const panel = await openFile();
+    await test.info().attach("desktop-file-add", {
+      body: await dialog.screenshot(),
+      contentType: "image/png",
+    });
+    expect(await picks()).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(await picks()).toEqual([]);
+    await expect(add).toBeFocused();
+    await openFile();
+    await panel.getByRole("button", { name: "File from this Mac" }).click();
+    await expect(
+      page.getByText(
+        "Choose a file in the Mac picker. Research will prepare its shared preview.",
+      ),
+    ).toBeVisible();
+    expect(await picks()).toEqual([{ projectId }]);
+    await expect(
+      page.getByRole("button", { name: "Choose file again" }),
+    ).toHaveCount(0);
+    await page.evaluate(() => Reflect.get(window, "cancelLocalFileTestPick")());
+    await expect(add).toBeFocused();
+    await expect(page).not.toHaveURL(/sourceId=/);
+    expect(await picks()).toEqual([{ projectId }]);
+    await openFile();
+    // The footer uses the same guarded native picker path.
+    await dialog.getByRole("button", { name: "Add file", exact: true }).click();
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: "Source does not belong to the selected project or workspace",
+      }),
+    ).toBeVisible();
+    await expect(page).not.toHaveURL(/sourceId=/);
+    await page.getByRole("button", { name: "Choose file again" }).click();
+    await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+    await expect(
+      page.getByLabel("Shared video preview", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Relink", exact: true }).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "does not match" }),
+    ).toBeVisible();
+    await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+    await page.getByRole("button", { name: "Relink", exact: true }).click();
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: "Source does not belong to the selected project or workspace",
+      }),
+    ).toBeVisible();
+    await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+    await expect(
+      page.getByLabel("Shared video preview", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Relink", exact: true }).click();
+    await expect(
+      page.getByText("Original available on this Mac"),
+    ).toBeVisible();
+    const player = page.getByLabel("Original video", { exact: true });
+    await expect(player).toHaveAttribute("src", original);
+    await expect
+      .poll(() =>
+        player.evaluate((element: HTMLVideoElement) => element.duration),
+      )
+      .toBe(4);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "localFileTestPicks")),
+    ).toEqual([
+      { projectId },
+      { projectId },
+      { projectId },
+      { projectId, sourceId: localVideoId },
+      { projectId, sourceId: localVideoId },
+      { projectId, sourceId: localVideoId },
+    ]);
+  });
+}
 
 test("shows a missing local original beside a saved clip in Library and relinks it", async ({
   page,
@@ -1390,6 +1523,162 @@ test("shows a missing local image original in saved still detail and relinks it"
   ).toBeVisible();
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`Sources creator attribution and scoped roster at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(viewport);
+    const browserSession = testInfo.project.name === "chromium-attribution";
+    const roster = (scope: string): ProjectMemberSummary[] =>
+      [userId, secondMemberId].map((member, index) => ({
+        projectId: scope,
+        userId: member,
+        role: index ? "researcher" : "owner",
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        user: {
+          id: member,
+          handle: index ? "jun" : "fixture",
+          displayName: index ? "Jun Park" : "Fixture Owner",
+        },
+      }));
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const first = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const rosterRequests: string[] = [];
+    // Dev StrictMode mounts effects twice, so the first roster read is aborted
+    // and re-issued. Only a request that finishes is a real roster fetch.
+    const rosterFetches: string[] = [];
+    page.on("requestfinished", (request) => {
+      const match = /\/api\/projects\/([^/]+)\/members$/.exec(
+        new URL(request.url()).pathname,
+      );
+      if (match?.[1]) rosterFetches.push(match[1]);
+    });
+    try {
+      const { sources } = await research(page, {
+        attribution: {
+          browserSession,
+          roster: async (scope) => {
+            rosterRequests.push(scope);
+            if (scope === projectId) {
+              await first;
+              return roster(scope);
+            }
+            await second;
+            return null;
+          },
+        },
+      });
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      const row = (name: string) =>
+        catalog
+          .getByRole("listitem")
+          .filter({ has: page.getByRole("button", { name, exact: true }) });
+      const article = row("A fixture article");
+      const video = row("A fixture video");
+      await expect(
+        article.getByText("example.org", { exact: true }),
+      ).toBeVisible();
+      await expect(article).not.toContainText("added by");
+      await expect(
+        video.getByText(
+          browserSession ? "youtube.com · added by you" : "youtube.com",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect.poll(() => rosterRequests.includes(projectId)).toBe(true);
+      releaseFirst();
+      await expect(
+        article.getByText("example.org · added by Jun Park", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        video.getByText(
+          browserSession
+            ? "youtube.com · added by you"
+            : "youtube.com · added by Fixture Owner",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        row("Fixture audio").getByText("Uploaded by Former member", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      for (const name of ["Fixture image", "Fixture pdf", "Fixture offline"]) {
+        await expect(row(name)).toBeVisible();
+        await expect(row(name)).not.toContainText("added by");
+      }
+      await expect(
+        row("Fixture offline").getByText("Fixture Press", { exact: true }),
+      ).toBeVisible();
+      await expect(catalog).not.toContainText(formerMemberId);
+      await expect
+        .poll(() => rosterFetches.filter((scope) => scope === projectId).length)
+        .toBe(1);
+      // Hide/restore and a fresh arrival preserve the creator, not the viewer.
+      await catalog
+        .getByRole("button", { name: "Hide source: A fixture article" })
+        .click();
+      await catalog.getByRole("button", { name: "Show hidden (1)" }).click();
+      await expect(
+        article.getByText("example.org · added by Jun Park", { exact: true }),
+      ).toBeVisible();
+      await catalog
+        .getByRole("button", { name: "Show in Sources: A fixture article" })
+        .click();
+      await expect(
+        article.getByText("example.org · added by Jun Park", { exact: true }),
+      ).toBeVisible();
+      sources.unshift({
+        ...sources.find((source) => source.id === articleId)!,
+        id: id(901),
+        bibliography: { title: confirmed("Attributed arrival") },
+      });
+      await expect(
+        row("Attributed arrival").getByText("added by Jun Park", {
+          exact: true,
+        }),
+      ).toBeVisible({ timeout: 8000 });
+      // Same source/creator UUID in another project must never reuse its old roster.
+      await page.getByLabel("Target project").selectOption(otherProjectId);
+      const other = row("Other project article");
+      await expect(
+        other.getByText("example.org", { exact: true }),
+      ).toBeVisible();
+      await expect(other).not.toContainText("Jun Park");
+      await expect
+        .poll(() => rosterRequests.includes(otherProjectId))
+        .toBe(true);
+      const response = page.waitForResponse(
+        (r) =>
+          r.url().endsWith(`/api/projects/${otherProjectId}/members`) &&
+          r.status() === 403,
+      );
+      releaseSecond();
+      await response;
+      await expect(other).not.toContainText("added by");
+      await expect(other).not.toContainText("Former member");
+      await page.getByLabel("Target project").selectOption(projectId);
+      await expect(
+        article.getByText("example.org · added by Jun Park", { exact: true }),
+      ).toBeVisible();
+    } finally {
+      releaseFirst();
+      releaseSecond();
+    }
+  });
+}
+
 test("pages mixed Sources, filters by Topic and notices a newly arrived source", async ({
   page,
 }) => {
@@ -1539,6 +1828,26 @@ for (const viewport of [
       }),
     ).toBeVisible();
     await expect(dialog.getByText("fixture picker")).toHaveCount(0);
+    // VERA Web (RS-DF-21): the design's web File panel. Open in Desktop is
+    // not wired yet: it says so only on hover or focus, and a click changes
+    // nothing.
+    const webFile = dialog.locator('[data-f="add-file-web"]');
+    await expect(webFile).toContainText(
+      "Files from your computer are added in VERA Desktop, which keeps the original on that Mac. VERA Web can’t read local files.",
+    );
+    const openDesktop = webFile.getByRole("button", {
+      name: "Open in Desktop",
+      exact: true,
+    });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await openDesktop.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await page.mouse.move(2, 2);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await openDesktop.focus();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await openDesktop.click();
+    await expect(webFile.getByRole("status")).toHaveText("");
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(
       dialog.getByRole("button", { name: "Save", exact: true }),

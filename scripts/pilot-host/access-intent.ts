@@ -1,0 +1,261 @@
+/** Durable Producer consent, independent of the currently loaded LaunchAgents. */
+import { constants } from "node:fs";
+import { lstat, mkdir, open, rmdir } from "node:fs/promises";
+import { join } from "node:path";
+
+import { ensurePrivateDir, writeState } from "./files.ts";
+import type { PilotJob } from "./launchd.ts";
+
+export type AccessIntent = { version: 1; api: boolean; tunnel: boolean };
+export type AccessState =
+  | { kind: "known"; intent: AccessIntent }
+  | { kind: "missing" | "invalid"; intent: AccessIntent };
+export type AccessJob = "api" | "tunnel";
+export type AccessLaunchd = {
+  loaded(job: PilotJob): Promise<boolean>;
+  load(job: PilotJob): Promise<void>;
+  unload(job: PilotJob): Promise<void>;
+  setEnabled(job: AccessJob, enabled: boolean): Promise<void>;
+};
+const closed = (): AccessIntent => ({ version: 1, api: false, tunnel: false });
+export const accessIntentPath = (home: string) =>
+  join(home, "state", "access-intent.json");
+
+export const pilotUpdateJournalPath = (home: string) =>
+  join(home, "state", "update.json");
+
+export async function assertNoPendingUpdate(home: string) {
+  try {
+    await lstat(pilotUpdateJournalPath(home));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  throw new Error(
+    "A pilot update is in progress or needs recovery. Check `npm run pilot -- status`.",
+  );
+}
+
+export async function readAccessIntent(home: string): Promise<AccessState> {
+  try {
+    const file = await open(
+      accessIntentPath(home),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stat = await file.stat();
+      if (
+        !stat.isFile() ||
+        (stat.mode & 0o077) !== 0 ||
+        (process.getuid && stat.uid !== process.getuid()) ||
+        stat.size > 4096
+      )
+        return { kind: "invalid", intent: closed() };
+      const value: unknown = JSON.parse(await file.readFile("utf8"));
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "version" in value &&
+        value.version === 1 &&
+        "api" in value &&
+        typeof value.api === "boolean" &&
+        "tunnel" in value &&
+        typeof value.tunnel === "boolean" &&
+        (!value.tunnel || value.api) &&
+        Object.keys(value).length === 3
+      )
+        return {
+          kind: "known",
+          intent: { version: 1, api: value.api, tunnel: value.tunnel },
+        };
+      return { kind: "invalid", intent: closed() };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    return {
+      kind:
+        (error as NodeJS.ErrnoException).code === "ENOENT"
+          ? "missing"
+          : "invalid",
+      intent: closed(),
+    };
+  }
+}
+
+export async function writeAccessIntent(home: string, intent: AccessIntent) {
+  if (
+    intent.version !== 1 ||
+    typeof intent.api !== "boolean" ||
+    typeof intent.tunnel !== "boolean" ||
+    (intent.tunnel && !intent.api)
+  )
+    throw new Error("Invalid pilot access intent");
+  await ensurePrivateDir(join(home, "state"));
+  await writeState(accessIntentPath(home), intent);
+}
+
+/** Use the existing update lock for all consent-changing commands. A stale
+ * lock is deliberately not stolen: follow the existing recovery runbook. */
+export async function withAccessLock<T>(home: string, work: () => Promise<T>) {
+  await ensurePrivateDir(join(home, "state"));
+  const lock = join(home, "state", "update.lock");
+  await mkdir(lock, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EEXIST")
+      throw new Error(
+        "A pilot access change or update is running or was interrupted. See the update recovery runbook.",
+      );
+    throw error;
+  });
+  try {
+    return await work();
+  } finally {
+    await rmdir(lock);
+  }
+}
+
+/** First migration is an operator action, never a supervisor/login action.
+ * A loaded tunnel is not itself evidence of consent. The operator must
+ * explicitly adopt it after the caller verifies the exact origin. */
+export async function initializeAccessIntent(
+  home: string,
+  launchd: AccessLaunchd,
+  options: {
+    adoptOpen?: boolean;
+    checkOrigin?: () => Promise<boolean>;
+    log: (line: string) => void;
+  },
+): Promise<AccessIntent> {
+  const state = await readAccessIntent(home);
+  if (state.kind === "known") {
+    if (options.adoptOpen)
+      throw new Error(
+        "Access intent already exists; use connect or disconnect.",
+      );
+    return state.intent;
+  }
+  if (options.adoptOpen && state.kind !== "missing")
+    throw new Error("Invalid access intent; use start and connect explicitly.");
+  const api = state.kind === "missing" && (await launchd.loaded("api"));
+  const tunnel = state.kind === "missing" && (await launchd.loaded("tunnel"));
+  if (
+    options.adoptOpen &&
+    (!api || !tunnel || !(await options.checkOrigin?.()))
+  )
+    throw new Error(
+      "Cannot adopt open access: the existing API and tunnel must be loaded and the exact pilot origin healthy.",
+    );
+  if (tunnel && !options.adoptOpen)
+    throw new Error(
+      "Legacy tunnel is loaded but consent is unknown. Run install --adopt-open to confirm it, or disconnect to close it.",
+    );
+  const intent: AccessIntent = {
+    version: 1,
+    api,
+    tunnel: Boolean(options.adoptOpen),
+  };
+  // Disable legacy plists before recording closed intent; old code has no
+  // supervisor guard. An explicit adoption may preserve an existing service.
+  if (!intent.tunnel) await disableAccessJob(launchd, "tunnel");
+  if (!intent.api) await disableAccessJob(launchd, "api");
+  await writeAccessIntent(home, intent);
+  if (intent.api) await launchd.setEnabled("api", true);
+  if (intent.tunnel) await launchd.setEnabled("tunnel", true);
+  options.log(
+    `Initialized access intent: API ${intent.api ? "on" : "off"}, tunnel ${intent.tunnel ? "open" : "closed"}.`,
+  );
+  return intent;
+}
+
+export async function disableAccessJob(launchd: AccessLaunchd, job: AccessJob) {
+  // Even a failed override must not prevent an attempted runtime stop.
+  try {
+    await launchd.setEnabled(job, false);
+  } finally {
+    await launchd.unload(job);
+  }
+}
+
+export async function enableAccessJob(launchd: AccessLaunchd, job: AccessJob) {
+  await launchd.setEnabled(job, true);
+  await launchd.load(job);
+}
+
+/** Called with the shared lock held; opening requires the caller's exact
+ * origin check. Persist consent before enabling; failed opens roll back.
+ * Closing disables the legacy login path before bootout and records closed
+ * intent even if launchctl fails. */
+export async function changeAccess(
+  home: string,
+  launchd: AccessLaunchd,
+  command: "start" | "stop" | "connect" | "disconnect",
+  checkOrigin?: () => Promise<boolean>,
+) {
+  const state = await readAccessIntent(home);
+  const previous = state.intent;
+  if (command === "stop" || command === "disconnect") {
+    const api =
+      command === "disconnect" &&
+      (state.kind === "known"
+        ? previous.api
+        : state.kind === "missing" && (await launchd.loaded("api")));
+    const next: AccessIntent = { version: 1, api, tunnel: false };
+    const errors: unknown[] = [];
+    const attempt = async (work: () => Promise<void>) => {
+      try {
+        await work();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    await attempt(() => launchd.setEnabled("tunnel", false));
+    if (!api) await attempt(() => launchd.setEnabled("api", false));
+    await attempt(() => writeAccessIntent(home, next));
+    if (api && state.kind === "missing")
+      await attempt(() => launchd.setEnabled("api", true));
+    await attempt(() => launchd.unload("tunnel"));
+    if (!api) await attempt(() => launchd.unload("api"));
+    if (errors.length)
+      throw new AggregateError(
+        errors,
+        "Could not fully close pilot access; check status and retry.",
+      );
+    return;
+  }
+  await assertNoPendingUpdate(home);
+  if (command === "connect" && !(await checkOrigin?.()))
+    throw new Error(
+      "The pilot API is not running on this Mac; run `npm run pilot -- start` first",
+    );
+  if (
+    command === "connect" &&
+    (state.kind === "invalid" || (state.kind === "known" && !previous.api))
+  )
+    throw new Error("The pilot API is intentionally stopped; run start first.");
+  if (command === "start" && !previous.tunnel)
+    await disableAccessJob(launchd, "tunnel");
+  const next: AccessIntent = {
+    version: 1,
+    api: true,
+    tunnel: command === "connect" || previous.tunnel,
+  };
+  const job = command === "connect" ? "tunnel" : "api";
+  await writeAccessIntent(home, next);
+  try {
+    if (command === "connect") await launchd.setEnabled("api", true);
+    await enableAccessJob(launchd, job);
+  } catch (error) {
+    // A partial enable/bootstrap must never leave a newly authorized job
+    // configured to launch next login after reporting that opening failed.
+    if (!previous[job]) {
+      const rollback: AccessIntent =
+        job === "api" ? closed() : { ...next, tunnel: false };
+      try {
+        await writeAccessIntent(home, rollback);
+      } finally {
+        await disableAccessJob(launchd, job);
+      }
+    }
+    throw error;
+  }
+}

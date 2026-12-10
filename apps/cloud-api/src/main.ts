@@ -1,3 +1,4 @@
+import { PlannedDowntime } from "./planned-downtime.ts";
 import { readFileSync } from "node:fs";
 import {
   createPrivateKey,
@@ -308,6 +309,14 @@ const jobQueue = sqs
   : undefined;
 const app = createCloudApi({
   ...(browserAuth ? { browserAuth } : {}),
+  ...(pilot && browserAuth && process.env.PILOT_HOME
+    ? {
+        plannedDowntime: new PlannedDowntime(
+          process.env.PILOT_HOME,
+          process.env.PILOT_NOTICE_ADMIN_SUBJECT,
+        ),
+      }
+    : {}),
   ...(ingressGuard ? { ingressGuard } : {}),
   counters,
   catalog,

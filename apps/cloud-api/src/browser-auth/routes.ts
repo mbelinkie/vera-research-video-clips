@@ -23,10 +23,11 @@ import {
   cookieHeader,
   readCookie,
 } from "./sessions.ts";
+import type { PlannedDowntime } from "../planned-downtime.ts";
 import type { IdentityProvider } from "./provider.ts";
 
 export interface BrowserAuth {
-  routes(app: FastifyInstance): void;
+  routes(app: FastifyInstance, downtime?: PlannedDowntime): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -96,6 +97,16 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     const session = await admittedSession(request);
     if (!session) throw AuthRejected();
     return session;
+  };
+  const noticeActor = async (
+    request: FastifyRequest,
+  ): Promise<AuthenticatedActor> => {
+    const session = await resolveSession(request);
+    const user = await options.catalog.findUserByVerifiedSubject(
+      session.subject,
+    );
+    if (!user) throw AuthRejected();
+    return { userId: user.id, externalSubject: session.subject };
   };
   return {
     invalidateSubject(subject, beforeGeneration) {
@@ -175,7 +186,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app) {
+    routes(app, downtime) {
       app.addHook("onRequest", (request) => this.onRequest(request));
       app.addHook("onSend", async (request, reply, payload) => {
         if (
@@ -288,7 +299,8 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           throw invalidCallback();
         }
       });
-      app.get("/api/session", async (request) => {
+      app.get("/api/session", async (request, reply) => {
+        reply.header("cache-control", "no-store");
         // Background status checks must not turn an idle session into an immortal one.
         const session = await admittedSession(request, false);
         if (!session) return { authenticated: false, registered: false };
@@ -300,8 +312,24 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           registered: Boolean(user),
           user: user ? { id: user.id, displayName: user.displayName } : null,
           csrfToken: session.csrf,
+          ...(user && downtime
+            ? {
+                plannedDowntime: await downtime.project({
+                  userId: user.id,
+                  externalSubject: session.subject,
+                }),
+              }
+            : {}),
         };
       });
+      if (downtime) {
+        app.put("/api/planned-downtime", async (request) =>
+          downtime.set(await noticeActor(request), request.body),
+        );
+        app.delete("/api/planned-downtime", async (request) =>
+          downtime.remove(await noticeActor(request)),
+        );
+      }
       app.post("/auth/logout", async (request, reply) => {
         await sessions.invalidate(cookieId(request));
         reply.header("set-cookie", [
