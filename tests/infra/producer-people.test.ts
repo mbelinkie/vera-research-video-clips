@@ -1122,6 +1122,30 @@ describe("private People adapters", () => {
       "access",
     ]);
   });
+  it("retries and undoes a half-finished invite after another person's Access entry changes", async () => {
+    for (const mode of ["retry", "undo"] as const) {
+      const f = adapterFixture();
+      f.options.failGrant = true;
+      expect(
+        await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+      ).toMatchObject({ ok: false, layer: "membership" });
+      // Someone else is invited: the shared Access list changes (including
+      // its metadata) but this person's own entry does not.
+      (f.policy().include as unknown[]).push({
+        email: { email: "other@example.test" },
+      });
+      f.policy().updated_at = "2026-12-10T00:00:00Z";
+      f.options.failGrant = false;
+      const result = await runPeopleSteps(
+        f.port("invite"),
+        f.journal,
+        f.t,
+        "invite",
+        mode === "undo" ? "undo" : undefined,
+      );
+      expect(result).toMatchObject({ ok: true });
+    }
+  });
   it("does not advance after a conflicting policy readback", async () => {
     const f = adapterFixture();
     f.options.mutatePolicy = true;

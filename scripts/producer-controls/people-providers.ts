@@ -743,7 +743,11 @@ export class ProviderPeoplePort implements PeoplePort {
     const entry = policy.include.some((i) => i.email.email === target.email);
     const access = known(
       entry ? "present" : "absent",
-      hash(policy),
+      // Per-person revision: the shared list changes whenever anyone else is
+      // invited or removed, which must not look like an outside change to
+      // this person's pending operation. Concurrent writes are still caught
+      // by the whole-policy re-read immediately before the PUT in apply().
+      hash({ email: target.email, entry }),
       entry ? target.email : null,
       null,
       null,
