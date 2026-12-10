@@ -557,6 +557,8 @@ export function ResearchProject({
               }
               comments={
                 <SourceDiscussion
+                  key={JSON.stringify([projectId, source.id, userId])}
+                  canWrite={canWrite}
                   request={request}
                   projectId={projectId}
                   sourceId={source.id}
@@ -623,7 +625,8 @@ export function ResearchProject({
                 toolbar={
                   <div className="research-toolbar">
                     <SourceDiscussion
-                      key={source.id}
+                      key={JSON.stringify([projectId, source.id, userId])}
+                      canWrite={canWrite}
                       request={request}
                       projectId={projectId}
                       sourceId={source.id}

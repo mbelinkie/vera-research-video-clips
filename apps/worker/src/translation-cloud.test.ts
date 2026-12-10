@@ -133,6 +133,43 @@ describe("HttpClaimedTranslationClient", () => {
     });
   });
 
+  it("preserves paid-service denial without exposing the remote message", async () => {
+    const client = new HttpClaimedTranslationClient({
+      baseUrl: "https://api.example.test",
+      authorization: "Bearer fixture",
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "paid_service_not_allowed",
+              decision: "off",
+              message: "private fixture detail",
+              retryable: false,
+            },
+          }),
+          { status: 403 },
+        ),
+    });
+    await expect(
+      client.translate({
+        jobId: "019fbb95-cd76-7920-93fa-e23ba755ee35",
+        attempt: 1,
+        consent: {
+          provider: "amazon-translate",
+          disclosureVersion: 1,
+          transcriptTextTransferAccepted: true,
+        },
+        uploadId: "019fbb95-cd76-7920-93fa-e23ba755ee36",
+        sourceArtifact,
+        targetLanguage: "en",
+      }),
+    ).rejects.toMatchObject({
+      code: "paid_service_not_allowed",
+      retryable: false,
+      message: "This project does not allow this paid service for your role.",
+    });
+  });
+
   it("returns only the bounded API failure", async () => {
     const client = new HttpClaimedTranslationClient({
       baseUrl: "https://api.example.test",
