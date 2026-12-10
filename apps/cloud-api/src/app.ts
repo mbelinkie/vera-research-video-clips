@@ -16,13 +16,19 @@ import {
 import {
   CatalogConflictError,
   CatalogStaleChangeError,
+  PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
   TranscriptIntegrityError,
   type SharedProjectCatalog,
 } from "@research-video/catalog";
-import type { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
 import {
+  deterministicProviderOperationId,
+  type LanguageServiceControlPlane,
+} from "@research-video/catalog/language-services";
+import {
+  PaidServiceSchema,
+  UpdatePaidServicePolicySchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   UpdateProjectMemberRequestSchema,
@@ -378,6 +384,9 @@ export function createCloudApi(
         ...(error instanceof CatalogStaleChangeError
           ? { current: error.current }
           : {}),
+        ...(error instanceof PaidServiceNotAllowedError
+          ? { decision: error.decision }
+          : {}),
       },
     });
   });
@@ -580,6 +589,7 @@ export function createCloudApi(
   });
   const requireTranscriptionProviderAccess = async (
     actor: AuthenticatedActor,
+    projectId: string,
     options: BatchOptions,
   ) => {
     const policy = options.transcriptionExecutionPolicy;
@@ -589,11 +599,8 @@ export function createCloudApi(
         "Cloud transcription requires a provider identifier.",
       );
     }
-    if (!languageServices) {
-      throw new CatalogInvalidRequestError(
-        "Cloud transcription is not configured for this deployment.",
-      );
-    }
+    await catalog.requirePaidServiceAllowed(actor, projectId, "transcription");
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
     return languageServices.requireApprovedProviderAccess(
       actor,
       policy.providerId,
@@ -602,15 +609,13 @@ export function createCloudApi(
   };
   const requireTranslationProviderAccess = async (
     actor: AuthenticatedActor,
+    projectId: string,
     options: BatchOptions,
   ) => {
     const consent = options.translationConsent;
     if (!consent) return undefined;
-    if (!languageServices) {
-      throw new CatalogInvalidRequestError(
-        "Cloud translation is not configured for this deployment.",
-      );
-    }
+    await catalog.requirePaidServiceAllowed(actor, projectId, "translation");
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
     return languageServices.requireApprovedProviderAccess(
       actor,
       consent.provider,
@@ -1254,6 +1259,34 @@ export function createCloudApi(
 
   app.get("/api/projects", async (request) =>
     catalog.listProjects(await authenticate(request)),
+  );
+
+  app.get("/api/account/paid-services", async (request) =>
+    catalog.getAccountPaidServices(await authenticate(request)),
+  );
+
+  app.get("/api/projects/:projectId/paid-services", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getProjectPaidServices(actor, projectId);
+  });
+
+  app.put(
+    "/api/projects/:projectId/paid-services/:service",
+    async (request) => {
+      const actor = await authenticate(request);
+      const { projectId, service } = IdParamsSchema.extend({
+        service: PaidServiceSchema,
+      })
+        .strict()
+        .parse(request.params);
+      return catalog.updateProjectPaidService(
+        actor,
+        projectId,
+        service,
+        UpdatePaidServicePolicySchema.parse(request.body),
+      );
+    },
   );
 
   app.post("/api/projects", async (request, reply) => {
@@ -2695,8 +2728,8 @@ export function createCloudApi(
       const actor = await authenticate(request);
       const body = BatchPreflightRequestSchema.parse(request.body);
       const options = await resolveBatchOptions(actor, projectId, body);
-      await requireTranscriptionProviderAccess(actor, options);
-      await requireTranslationProviderAccess(actor, options);
+      await requireTranscriptionProviderAccess(actor, projectId, options);
+      await requireTranslationProviderAccess(actor, projectId, options);
       return preflightTranscriptionBatch(
         catalog,
         dependencies.videoMetadataProvider!,
@@ -2717,10 +2750,12 @@ export function createCloudApi(
         const options = await resolveBatchOptions(actor, projectId, body);
         const transcriptionAccess = await requireTranscriptionProviderAccess(
           actor,
+          projectId,
           options,
         );
         const translationAccess = await requireTranslationProviderAccess(
           actor,
+          projectId,
           options,
         );
         const transcriptionGrant = transcriptionAccess
@@ -2977,25 +3012,40 @@ export function createCloudApi(
       body.consent.provider,
     );
     let translationProvider = dependencies.translationProvider;
-    let translationGrantId: string | undefined;
-    if (dependencies.languageServices) {
-      translationGrantId = await catalog.requireActiveClaimedTranslationGrant(
-        actor,
-        jobId,
-        body.attempt,
-        body.consent.provider,
-        operationId,
-      );
-    }
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
+    const { grantId, projectId } = await catalog.requireClaimedTranslationGrant(
+      actor,
+      jobId,
+      body.attempt,
+      body.consent.provider,
+    );
+    const operation = {
+      operationId,
+      jobId,
+      projectId,
+      grantId,
+      providerId: body.consent.provider,
+      service: "translation" as const,
+      attempt: body.attempt,
+      policySnapshot: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: body.consent.provider,
+        fallback: "local",
+        disclosureVersion: body.consent.disclosureVersion,
+      },
+      inputMode: "text_segments" as const,
+    };
+    await languageServices.checkProviderOperation(operation);
     if (dependencies.languageServiceRegistry) {
       try {
-        await dependencies.languageServices?.requireProviderAvailable(
+        await languageServices.requireProviderAvailable(
           body.consent.provider,
           "translation",
           operationId,
         );
         const runtimeConfiguration =
-          await dependencies.languageServices?.getProviderRuntimeConfiguration(
+          await languageServices.getProviderRuntimeConfiguration(
             body.consent.provider,
           );
         translationProvider =
@@ -3010,23 +3060,7 @@ export function createCloudApi(
     if (!translationProvider) {
       throw new CloudTranslationUnavailableError();
     }
-    if (dependencies.languageServices && translationGrantId) {
-      await dependencies.languageServices.beginProviderOperation({
-        operationId,
-        providerId: body.consent.provider,
-        service: "translation",
-        grantId: translationGrantId,
-        attempt: body.attempt,
-        policySnapshot: {
-          schemaVersion: 1,
-          execution: "cloud",
-          providerId: body.consent.provider,
-          fallback: "local",
-          disclosureVersion: body.consent.disclosureVersion,
-        },
-        inputMode: "text_segments",
-      });
-    }
+    await languageServices.beginProviderOperation(operation);
     let transcript;
     try {
       transcript = await translateCanonicalTranscript(
@@ -3034,7 +3068,7 @@ export function createCloudApi(
         source,
         body.targetLanguage,
       );
-      await dependencies.languageServices?.finishProviderOperation({
+      await languageServices.finishProviderOperation({
         operationId,
         attempt: body.attempt,
         state: "succeeded",
@@ -3045,7 +3079,7 @@ export function createCloudApi(
         ),
       });
     } catch (error) {
-      await dependencies.languageServices?.finishProviderOperation({
+      await languageServices.finishProviderOperation({
         operationId,
         attempt: body.attempt,
         state: "failed",
@@ -3427,18 +3461,6 @@ function buildSourceProviderCapabilities(
       ),
     })),
   };
-}
-
-function deterministicProviderOperationId(
-  jobId: string,
-  service: "translation" | "transcription",
-  providerId: string,
-) {
-  const hex = createHash("sha256")
-    .update(`${jobId}\0${service}\0${providerId}`)
-    .digest("hex")
-    .slice(0, 32);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function providerDisplayName(provider: SourceProvider) {

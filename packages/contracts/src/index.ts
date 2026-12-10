@@ -5342,6 +5342,84 @@ export const CloudProviderDescriptorSchema = z
     }
   });
 
+export const PaidServiceSchema = z.enum([
+  "transcription",
+  "translation",
+  "narration",
+]);
+export const PaidServicePolicySchema = z.enum([
+  "off",
+  "approval_required",
+  "producers",
+  "producers_and_editors",
+  "everyone_except_viewers",
+]);
+export const PaidServiceDenialSchema = z.enum([
+  "approval_required",
+  "off",
+  "not_set_up",
+  "not_for_viewers",
+]);
+export const PaidServiceDecisionSchema = z.enum([
+  "allowed",
+  ...PaidServiceDenialSchema.options,
+]);
+const PaidServiceVersionSchema = z.number().int().min(0).max(2147483647);
+export const PaidServiceEntrySchema = z
+  .object({
+    service: PaidServiceSchema,
+    policy: PaidServicePolicySchema,
+    version: PaidServiceVersionSchema,
+    provider: CloudProviderDescriptorSchema.nullable(),
+    forYou: PaidServiceDecisionSchema,
+  })
+  .strict()
+  .refine(
+    (entry) =>
+      entry.provider === null || entry.provider.service === entry.service,
+    { path: ["provider"], message: "Provider must match the paid service." },
+  );
+export const ProjectPaidServicesSchema = z
+  .object({
+    services: z
+      .array(PaidServiceEntrySchema)
+      .length(3)
+      .refine(
+        (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
+      ),
+    canEdit: z.boolean(),
+  })
+  .strict();
+export const UpdatePaidServicePolicySchema = z
+  .object({
+    policy: PaidServicePolicySchema,
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+export const AccountPaidServiceProjectSchema = z
+  .object({
+    projectId: IdSchema,
+    name: z.string(),
+    role: ProjectRoleSchema,
+    services: z
+      .array(
+        z
+          .object({
+            service: PaidServiceSchema,
+            forYou: PaidServiceDecisionSchema,
+          })
+          .strict(),
+      )
+      .length(3)
+      .refine(
+        (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
+      ),
+  })
+  .strict();
+export const AccountPaidServicesSchema = z.array(
+  AccountPaidServiceProjectSchema,
+);
+
 /** Server-only configuration: it intentionally contains a protected reference,
  * never a credential value, and is never nested in a public descriptor. */
 export const CloudProviderServerConfigurationSchema = z
@@ -9121,13 +9199,25 @@ export const ClaimedTranscriptionJobSchema = z.object({
 });
 
 export const ApiErrorSchema = z.object({
-  error: z.object({
-    code: z.string().min(1),
-    message: z.string().min(1),
-    retryable: z.boolean(),
-    details: z.record(z.string(), z.unknown()).optional(),
-    current: z.unknown().optional(),
-  }),
+  error: z
+    .object({
+      code: z.string().min(1),
+      message: z.string().min(1),
+      retryable: z.boolean(),
+      details: z.record(z.string(), z.unknown()).optional(),
+      decision: PaidServiceDenialSchema.optional(),
+      current: z.unknown().optional(),
+    })
+    .refine(
+      (error) =>
+        error.code === "paid_service_not_allowed"
+          ? error.decision !== undefined
+          : error.decision === undefined,
+      {
+        path: ["decision"],
+        message: "Decision is required only for paid service denial.",
+      },
+    ),
 });
 
 export const HealthResponseSchema = z.object({
@@ -9933,6 +10023,19 @@ export type ProtectedCredentialReference = z.infer<
 export type CloudProviderDescriptor = z.infer<
   typeof CloudProviderDescriptorSchema
 >;
+export type PaidService = z.infer<typeof PaidServiceSchema>;
+export type PaidServicePolicy = z.infer<typeof PaidServicePolicySchema>;
+export type PaidServiceDenial = z.infer<typeof PaidServiceDenialSchema>;
+export type PaidServiceDecision = z.infer<typeof PaidServiceDecisionSchema>;
+export type PaidServiceEntry = z.infer<typeof PaidServiceEntrySchema>;
+export type ProjectPaidServices = z.infer<typeof ProjectPaidServicesSchema>;
+export type UpdatePaidServicePolicy = z.infer<
+  typeof UpdatePaidServicePolicySchema
+>;
+export type AccountPaidServiceProject = z.infer<
+  typeof AccountPaidServiceProjectSchema
+>;
+export type AccountPaidServices = z.infer<typeof AccountPaidServicesSchema>;
 export type CloudProviderServerConfiguration = z.infer<
   typeof CloudProviderServerConfigurationSchema
 >;
