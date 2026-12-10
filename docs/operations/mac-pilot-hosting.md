@@ -60,6 +60,117 @@ test with membership comparison, portable project export, and the #48 acceptance
 [Research #107](../../specs/completed/research-107-producer-controls.md).
 `npm run controls -- --demo` shows the same screens with example data.
 
+### People: invitation and removal (#280)
+
+People is a separate, private Mac-only panel. It does not change the Open/Pause
+access gates or the existing project sharing panel. The default installation
+does **not** enable People administration. Configure it only after the new
+release and matching Producer Controls have been installed, with the pilot
+operator's explicit approval. Do not create new credentials or broaden the
+existing pilot permissions just to make this panel work.
+
+The existing private `pilot.env` must identify the same Cognito issuer,
+HTTPS public origin and Cloudflare Access audience as the running browser
+service. The following additional settings are opt-in; values below are
+descriptions, not credentials.
+
+| Private setting                 | Meaning                                                                                                                                                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PILOT_PEOPLE_PRODUCER_SUBJECT` | Exact existing Producer subject, `cognito:<configured issuer>#<immutable sub>`, owning the selected shared project.                                                                                                          |
+| `PILOT_PEOPLE_TOKEN_FILE`       | Absolute path to a separate owner-private regular file (0600), containing a random base64url token of 43–128 characters. The service and controls read it independently; never use a browser token or Cognito client secret. |
+| `PILOT_PEOPLE_AWS_ACCOUNT`      | Expected 12-digit AWS account for the configured Cognito pool.                                                                                                                                                               |
+| `PILOT_PEOPLE_AWS_PROFILE`      | Existing named, authorized AWS CLI profile on the Mac. The profile must be usable from the Finder-launched process; no automatic login or credential discovery.                                                              |
+| `PILOT_PEOPLE_AWS_CLI`          | Absolute path to the installed AWS CLI v2 executable.                                                                                                                                                                        |
+| `PILOT_PEOPLE_CF_ACCOUNT`       | Expected Cloudflare account ID.                                                                                                                                                                                              |
+| `PILOT_PEOPLE_CF_APP`           | Exact self-hosted Access application ID matching the HTTPS hostname and configured audience.                                                                                                                                 |
+| `PILOT_PEOPLE_CF_POLICY`        | Existing single application-specific explicit-email Allow policy ID.                                                                                                                                                         |
+| `PILOT_PEOPLE_CF_TOKEN_FILE`    | Absolute path to an owner-private regular file (0600) holding the existing scoped management API token. This is not the tunnel credential.                                                                                   |
+| `PILOT_PEOPLE_SOLE_WRITER`      | Set to `yes` only when the Producer agrees that no other panel, console, automation or operator edits this policy during People operations. Otherwise the panel refuses mutations.                                           |
+
+Leave both token files outside the repository, and do not paste their contents
+into the panel, issue, acceptance comment, logs or shell arguments. The local
+operator endpoint is separately authenticated on the existing loopback operator
+port (default 43114); never tunnel it. The private token and Producer subject
+must also be read by the running Mac pilot service. Configuration changes
+require the normal operator-approved service update/restart, not a build-lane
+deployment.
+
+The AWS profile must already have the appropriate authority for the exact
+pool: identity/pool and user reads, admin-create, enable/disable and global
+sign-out. The Cloudflare token must already be authorized to read the exact
+application and its policies and update the designated application-specific
+policy. Incomplete pagination, malformed results, conflicting identities,
+unknown policy fields, alternate Allow/Bypass/service-token rules, missing
+credentials and provider failures fail closed. Consult the current provider
+documentation before configuring:
+
+- [AWS Cognito admin-create-user](https://docs.aws.amazon.com/cli/latest/reference/cognito-idp/admin-create-user.html)
+- [AWS Cognito admin-user-global-sign-out](https://docs.aws.amazon.com/cli/latest/reference/cognito-idp/admin-user-global-sign-out.html)
+- [Cloudflare list application policies](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/list/)
+- [Cloudflare update application policy](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/update/)
+
+The application-specific policy update API is deprecated and updates the
+whole policy rather than a conditional email patch. The panel rereads and
+compares before and after each write, preserves the other policy fields and
+email ordering, and refuses ambiguous or unsupported topology. There is no
+provider atomic compare-and-swap guarantee. Do not edit the policy concurrently.
+If the API no longer supports the designated application-specific policy,
+stop and reconcile it manually rather than adapting a broader reusable policy.
+
+Open People, press **Refresh** to load the eligible shared projects, choose
+one, then refresh its roster. Ordinary status polling does not contact either
+management provider. The roster is a dated private observation, not an
+authorization token. Unknown is not absent; a mismatch is not proof that a
+grant should be created or removed. Choose the exact email and role, check
+the project and deployment in the confirmation, then Invite or Remove.
+Editor and Researcher both currently store Researcher; Viewer is read-only.
+No owner/admin invitation, password reset, automatic resend or self-sign-up
+is offered. The initial Cognito account may require an initial password
+change; the panel does not claim that the invitation email was received.
+
+Removal fences catalog membership and browser admission first, then disables
+the account and confirms Cognito global sign-out, then removes its exact
+Access email. It retains research history and immutable account identity.
+An account with another project membership, a pending invitation, a protected
+role or an ambiguous identity is refused. The panel never revokes all
+Cloudflare application tokens or all user sessions across unrelated
+applications. An existing edge token may remain valid until expiry; the VERA
+catalog/session fence is what rejects the removed subject on its next request.
+Already admitted work is not promised to be cancelled mid-request.
+
+A failed operation stops at the recorded layer. Refresh and inspect the
+recorded operation; Retry uses the exact original target and confirmed
+baseline, and Undo reverses only the changes proven to belong to that invite.
+If an account was created but grant failed, Undo first attempts the local
+admission fence. A response lost after a provider write without independent
+ownership proof, or a concurrent external edit, requires manual reconciliation;
+never start a new invitation to circumvent an unresolved journal entry.
+Only a previously confirmed, locally fenced disabled account with matching
+recorded identity/revision is eligible for re-enable.
+
+The private journal lives in `state/people/journal.json` under the pilot home
+(0700 directory, 0600 file). It records personal identifiers and durable intent
+but no credentials or raw responses. Do not share it or copy it into an
+acceptance report. If a process crashes while holding `state/people/operation.lock`,
+close the controls and establish that no People operation is still running
+before removing **only the empty lock directory**. Do not delete or rewrite the
+journal to clear a conflict; inspect the three providers and retain the evidence.
+If a record is corrupt, missing required evidence or the journal is full,
+stop for operator reconciliation. The demo has an in-memory roster and
+journal only; `partial@example.test` simulates a one-time account failure,
+`unknown@example.test` is refused as unknown, and
+`producer@example.test` is protected.
+
+**Separate live acceptance:** after merge and operator-approved deployment,
+use a dedicated consenting guest and disposable shared project with synthetic
+data. Verify an invite from another network, log a synthetic clip, keep two
+tabs signed in, remove once, and confirm each tab's next protected request
+is denied while unrelated guests remain unaffected. Reconcile all three
+layers and clean up the dedicated guest using the confirmed removal flow.
+Do not use an owner, existing collaborator, or account with other project
+grants. The automated tests use synthetic providers and do not establish
+live credentials, provider availability or real invitation delivery.
+
 ## Commands (`npm run pilot -- <command>`)
 
 All commands read the private env file at

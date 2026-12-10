@@ -1,4 +1,4 @@
--- 0073_clip_range_revisions.sql
+-- 0074_clip_range_revisions.sql
 -- Additive only. A logged clip keeps one stable id. Saving a new in/out range
 -- archives the superseded range, evidence and source snapshot here before the
 -- clip row is rewritten, so anything pinned to an earlier clip version can

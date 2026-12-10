@@ -136,6 +136,7 @@ export async function startControls(options: {
   const tokenBuffer = Buffer.from(token);
   let port = options.port ?? DEFAULT_PORT;
   let operation: Operation | undefined;
+  let peopleBusy = false;
   const history: Operation[] = [];
 
   const allowedHosts = () => [`127.0.0.1:${port}`, `localhost:${port}`];
@@ -177,6 +178,7 @@ export async function startControls(options: {
         comment: acceptanceComment(snapshot, controls.acceptance),
       },
       operation,
+      peopleBusy,
       history: history.slice(-12).reverse(),
       ...(provider instanceof DemoProvider
         ? { demo: { scenarios: SCENARIOS, current: provider.scenarioId } }
@@ -215,7 +217,12 @@ export async function startControls(options: {
   const server = createServer((req, res) => {
     void (async () => {
       // Local-only boundary.
-      if (PROXY_HEADERS.some((name) => req.headers[name] !== undefined))
+      if (
+        PROXY_HEADERS.some((name) => req.headers[name] !== undefined) ||
+        Object.keys(req.headers).some(
+          (name) => name.startsWith("cf-") || name.startsWith("x-forwarded-"),
+        )
+      )
         return send(
           res,
           403,
@@ -261,6 +268,8 @@ export async function startControls(options: {
 
       if (req.method === "GET" && path === "/api/state")
         return json(res, 200, await statePayload());
+      if (req.method === "GET" && path === "/api/people" && provider.people)
+        return json(res, 200, { ...provider.people.state(), busy: peopleBusy });
       if (req.method === "GET" && path === "/api/diagnostics")
         return send(
           res,
@@ -278,13 +287,32 @@ export async function startControls(options: {
         return json(res, 415, { message: "JSON only." });
       const input = await body(req);
 
+      if (path === "/api/people" && provider.people) {
+        if (
+          typeof origin !== "string" ||
+          origin !== "http://" + req.headers.host
+        )
+          return json(res, 403, { message: "Wrong origin." });
+        if (peopleBusy || operation?.state === "running")
+          return json(res, 409, { message: "Another operation is running." });
+        peopleBusy = true;
+        try {
+          const ok = await provider.people.act(input);
+          return json(res, ok ? 200 : 409, {
+            ...provider.people.state(),
+            busy: false,
+          });
+        } finally {
+          peopleBusy = false;
+        }
+      }
       if (path === "/api/action") {
         const action = String(input.action ?? "") as ActionId;
         if (!(action in ACTIONS))
           return json(res, 400, { message: "Unknown action." });
-        if (operation?.state === "running")
+        if (peopleBusy || operation?.state === "running")
           return json(res, 409, {
-            message: `Wait for “${operation.label}” to finish.`,
+            message: "Wait for the current operation to finish.",
           });
         if (
           action === "export-project" &&
@@ -314,6 +342,8 @@ export async function startControls(options: {
         return json(res, result.ok ? 200 : 409, result);
       }
       if (path === "/api/demo" && provider instanceof DemoProvider) {
+        if (peopleBusy || operation?.state === "running")
+          return json(res, 409, { message: "Another operation is running." });
         const scenario = String(input.scenario ?? "");
         if (scenario in SCENARIOS) provider.setScenario(scenario as ScenarioId);
         if (input.simulate === "sleep" || input.simulate === "wake")
