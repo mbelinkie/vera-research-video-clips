@@ -884,6 +884,10 @@ export function stateBookRegions(book, references) {
       Array.isArray(state.viewports) && state.viewports.length > 0,
       `${label}: needs viewports`,
     );
+    invariant(
+      state.alignFrame === undefined || typeof state.alignFrame === "boolean",
+      `${label}: alignFrame must be a boolean`,
+    );
     for (const viewport of state.viewports) {
       invariant(
         Object.hasOwn(VIEWPORTS, viewport),
@@ -893,6 +897,10 @@ export function stateBookRegions(book, references) {
       invariant(
         frame === null || typeof frame === "string",
         `${label} ${viewport}: frame must be a selector, or null for the window`,
+      );
+      invariant(
+        !state.alignFrame || typeof frame === "string",
+        `${label} ${viewport}: alignFrame requires a frame selector`,
       );
       const setup = perViewport(state.setup, viewport);
       invariant(
@@ -910,6 +918,8 @@ export function stateBookRegions(book, references) {
         design: {
           selector: frame,
           setup,
+          // Match the named region's pixel grid for opted-in review frames.
+          ...(state.alignFrame ? { frame } : {}),
           ...(state.window ? { window: state.window } : {}),
         },
         app: state.app ? { state: state.app, selector: null, setup: [] } : null,

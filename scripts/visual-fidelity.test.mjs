@@ -661,6 +661,21 @@ test("the state book expands every design state into one region per viewport", a
   );
   assert.equal(frame.design.selector, "#F1024 > :last-child");
   assert.equal(frame.design.setup.length, 2);
+  assert.equal(frame.design.frame, undefined);
+
+  const invalidAlignment = clone(book);
+  invalidAlignment.states[0].alignFrame = "yes";
+  assert.throws(
+    () => stateBookRegions(invalidAlignment, references),
+    /alignFrame must be a boolean/,
+  );
+  const missingFrame = clone(book);
+  missingFrame.states[0].alignFrame = true;
+  missingFrame.states[0].frame = null;
+  assert.throws(
+    () => stateBookRegions(missingFrame, references),
+    /alignFrame requires a frame selector/,
+  );
 
   const duplicate = clone(book);
   duplicate.states.push(clone(duplicate.states[0]));
@@ -977,9 +992,14 @@ test("RS-DF-10: the state book holds every TL1104 state the ticket names", async
     assert.equal(state.setup["1024x768"][0].target.name, "1024 × 768");
   }
   const regions = stateBookRegions(book, inputs.references);
-  assert.ok(
-    regions.some((r) => r.id === "state.tl1104.research-producer.1024x768"),
-  );
+  for (const id of ids) {
+    for (const viewport of ["1280x800", "1024x768"]) {
+      const region = regions.find((r) => r.id === `state.${id}.${viewport}`);
+      assert.ok(region);
+      assert.equal(region.design.selector, "[data-frame]");
+      assert.equal(region.design.frame, "[data-frame]");
+    }
+  }
 });
 
 test("a select step needs the option value", () => {
