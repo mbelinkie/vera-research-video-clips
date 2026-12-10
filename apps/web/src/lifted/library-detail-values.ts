@@ -4,12 +4,15 @@
  * (library-detail-code.generated.ts). The design builds the same values in
  * its render (r14 lines 513–539 and 613–628); the labels follow its text.
  *
- * Live: Close (or Back to Library), Previous and Next, Open source, Copy, and
- * a clip's Play and Pause over its saved range. Not available yet: the ⋯ menu
- * (Hide and Delete need item hiding and deletion in the catalog) and the
- * quoted person's Edit. Comments, the Export sheet and the Hidden notes are
- * other slices: their slots render nothing.
+ * Live: Close (or Back to Library), Previous and Next, Open source, Copy, a
+ * clip's Play and Pause over its saved range, and for the project's Owner and
+ * Producers the ⋯ menu's Hide or Unhide and the hidden note's Unhide
+ * (RS-DF-19d). Not available yet: Delete (the catalog deletes quotes only, with
+ * no used-in check), the whole ⋯ menu for everyone else, and the quoted
+ * person's Edit. Comments and the Export sheet are other slices: their slots
+ * render nothing.
  */
+import type { KeyboardEvent } from "react";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
 
 import { addedDay, sourceRowData } from "../source-row-data.ts";
@@ -65,13 +68,62 @@ export type LibraryDetailState = {
   onCopy(text: string): void;
   onPlay(startMs: number, endMs: number): void;
   onPause(): void;
+  /** The ⋯ menu; without it (or the right to hide) the menu is inert. */
+  menu?: ItemMenuState | undefined;
+};
+
+export type ItemMenuState = {
+  open: boolean;
+  /** The project's Owner or a Producer ("administrator") may hide items. */
+  canHide: boolean;
+  onToggle(): void;
+  /** Escape: close, and focus goes back to ⋯. */
+  onClose(): void;
+  onHide(hidden: boolean): void;
 };
 
 /** Detail controls that look as designed but are not wired yet. */
-export const detailNotAvailable = [
-  '[data-f="item-menu"]',
-  '[data-f="qp-edit"]',
-];
+export function detailNotAvailable(canHide: boolean) {
+  return [
+    canHide ? '[data-f="mi-delete"]' : '[data-f="item-menu"]',
+    '[data-f="qp-edit"]',
+  ];
+}
+
+const HIDE_SUB = "From Library and Authoring pickers";
+const UNHIDE_SUB = "Back in Library and Authoring pickers";
+
+/** The lifted ⋯ menu's values (r14 menuOpen … menuDelete). */
+export function libraryItemMenuValues(state: LibraryDetailState) {
+  const { item, menu } = state;
+  const hidden = item.hidden === true;
+  return {
+    menuOpen: !!menu?.canHide && menu.open,
+    menuAria: `Actions for this ${code.KNAME[item.kind].toLowerCase()}`,
+    menuHideLabel: hidden ? "Unhide" : "Hide",
+    // The catalog records no script uses yet, so never "Keeps its script use".
+    menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
+    menuHide: () => menu?.onHide(!hidden),
+    // Delete is not wired yet ("Not available yet" on hover or focus).
+    menuDelete: () => {},
+    menuKey: (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        menu?.onClose();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const items = [
+          ...event.currentTarget.querySelectorAll<HTMLElement>(
+            '[role="menuitem"]',
+          ),
+        ];
+        const at = items.indexOf(event.target as HTMLElement);
+        items[at === 0 ? 1 : 0]?.focus();
+      }
+    },
+  };
+}
 
 const at = (ms: number) => {
   const seconds = clipDisplaySeconds(ms);
@@ -172,9 +224,11 @@ export function liftedLibraryDetailValues(
     noNext,
     prevStyle: noPrev ? code.BTN_OFF : code.BTN,
     nextStyle: noNext ? code.BTN_OFF : code.BTN,
-    // Hide and Delete wait for item hiding and deletion (RS-DF-20).
-    toggleMenu: () => {},
-    menuAttr: "false",
+    // Only the Owner and Producers can hide; for everyone else ⋯ is inert.
+    toggleMenu: () => {
+      if (state.menu?.canHide) state.menu.onToggle();
+    },
+    menuAttr: state.menu?.canHide && state.menu.open ? "true" : "false",
     menuAria: `Actions for this ${kindName.toLowerCase()}`,
     d: {
       // The catalog has no short item codes (the design's "RC-0131") yet:
@@ -182,9 +236,10 @@ export function liftedLibraryDetailValues(
       id: kindName,
       kindName,
       tagStyle: code.tagStyle(code.famOf(item.kind)),
-      isHid: false,
-      hidNote: "",
-      unhide: () => {},
+      isHid: item.hidden === true,
+      hidNote:
+        "Hidden from the default Library view and from Authoring pickers.",
+      unhide: () => state.menu?.onHide(false),
       hasUses: false,
       uses: [],
       hidden: false,
