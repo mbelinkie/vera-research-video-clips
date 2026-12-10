@@ -145,8 +145,15 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
   const dir = await mkdtemp(join(tmpdir(), "source-recent-history-"));
   try {
     const names = (await readdir(migrations)).filter(
-      (name) => /^\d{4}_.*\.sql$/u.test(name) && name < upperExclusive,
+      (name) =>
+        /^\d{4}_.*\.sql$/u.test(name) &&
+        (name < upperExclusive || name === "0069_pilot_subject_admission.sql"),
     );
+    // These fixtures use today's catalog API to write historical Library
+    // data. Its registration checks require the independent admission schema
+    // (users, memberships and invitations), even before the Library exists.
+    // Apply that real migration without advancing the Library migrations
+    // under test; the normal migration runner records it exactly once.
     for (const name of names) {
       await copyFile(join(migrations, name), join(dir, name));
     }
@@ -1499,31 +1506,10 @@ describe("project Library API", () => {
 
   it("upgrades legacy clips and preserves their snapshots, dependents and shared version", async () => {
     const { database, register } = createFixture(new PGlite());
-    const migrations = fileURLToPath(
-      new URL("../../../packages/db-cloud/migrations/", import.meta.url),
-    );
-    const legacyMigrations = await mkdtemp(join(tmpdir(), "library-legacy-"));
-    try {
-      // Legacy state is every migration before the Library tables (0053):
-      // the hosted API needs the identity, provider and comment schema that
-      // the pilot added before the Library, so 0001-0009 alone cannot serve it.
-      const filenames = (await readdir(migrations)).filter(
-        (filename) => /^\d{4}_.*\.sql$/u.test(filename) && filename < "0053_",
-      );
-      expect(filenames.length).toBeGreaterThan(0);
-      expect(filenames).not.toContain("0053_project_library.sql");
-      await Promise.all(
-        filenames.map((filename) =>
-          copyFile(
-            join(migrations, filename),
-            join(legacyMigrations, filename),
-          ),
-        ),
-      );
-      await runCloudMigrations(database, legacyMigrations);
-    } finally {
-      await rm(legacyMigrations, { recursive: true, force: true });
-    }
+    const applied = await migrateBefore(database, "0053_");
+    expect(applied).toContain("0052_cloud_provider_account_preferences");
+    expect(applied).toContain("0069_pilot_subject_admission");
+    expect(applied).not.toContain("0053_project_library");
 
     const { id: ownerId, read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
