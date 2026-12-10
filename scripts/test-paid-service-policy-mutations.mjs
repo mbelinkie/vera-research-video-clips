@@ -63,8 +63,8 @@ const cases = [
   [store, "AND version=$6", "AND version >= $6", apiTests, policyTest],
   [
     store,
-    "candidate.service === service",
-    'candidate.service === "transcription"',
+    "rows.rows.find((candidate) => candidate.service === service)",
+    'rows.rows.find((candidate) => candidate.service === "transcription")',
     apiTests,
     policyTest,
   ],
