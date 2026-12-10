@@ -151,8 +151,13 @@ interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last, and the app has no frame yet (RS-DF-10,
 #253). `research.sources.hide-status` is the note after Hide with Undo. It
 matches structurally but stays `pending`: it is always the frame's last
-element, so its two bottom corners differ, and the r14 top bar's fractional
-height puts its text half a pixel away from the app's. r14 draws no comment
+element, so its two bottom corners differ (57 px at each size, rows 38–46,
+re-measured after the app frame, #372). The Producer did not accept them
+(2026-12-10). `research.sources.hide-status.content` is the same note's text
+and Undo, which leave the corners out. It is `locked` with one named
+difference, `hide-status-subpixel-text`: the r14 top bar's fractional height
+puts the text half a pixel away from the app's, masked over the text rows
+only (x 1–473, y 6–19 of the 539×26 box). r14 draws no comment
 thread, mention or draft for a source (its comments belong to Library items,
 RS-DF-19) and no confirmation before Hide (the note and Undo are the
 confirmation), so those states have no region. They stay as the app's
