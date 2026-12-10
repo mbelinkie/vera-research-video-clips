@@ -1,4 +1,683 @@
 {
   "schemaVersion": 1,
-  "exceptions": []
+  "exceptions": [
+    {
+      "id": "tl1104-window-border",
+      "difference": "The design's window has a 1 px border inside its 1280 (1024) px width, so its header rows are 2 px narrower than the app's (1250 vs 1252, 1002 vs 1004) and its right-aligned controls 2 px further left.",
+      "reason": "TL1104 r2 draws its 1280 (1024) window with a 1 px border inside that width; the app's window has none, so its header rows are 2 px wider and right-aligned controls sit 2 px further right. Those controls are held by research.frame.row1.end.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
+      },
+      "applies": [
+        {
+          "region": "research.frame.row1",
+          "viewport": "1280x800",
+          "difference": "Row 1 is 1252×42 in the app and 1250×42 in the design; compared over the design's 1250 px, with the right-aligned controls (x 946–1244) masked",
+          "size": {
+            "design": { "width": 1250, "height": 42 },
+            "app": { "width": 1252, "height": 42 }
+          },
+          "pixels": {
+            "rectangles": [{ "x": 946, "y": 6, "width": 299, "height": 30 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "div", "properties": ["box.width"] },
+              { "path": "div>div:6", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:7", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:8", "subtree": true, "properties": ["box.x"] }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row2",
+          "viewport": "1280x800",
+          "difference": "Row 2 is 1252×38 in the app and 1250×38 in the design; compared over the design's 1250 px",
+          "size": {
+            "design": { "width": 1250, "height": 38 },
+            "app": { "width": 1252, "height": 38 }
+          },
+          "structure": {
+            "ignore": [{ "path": "div", "properties": ["box.width"] }]
+          }
+        },
+        {
+          "region": "research.frame.row1",
+          "viewport": "1024x768",
+          "difference": "Row 1 is 1004×42 in the app and 1002×42 in the design; compared over the design's 1002 px, with the right-aligned controls (x 779–996) masked",
+          "size": {
+            "design": { "width": 1002, "height": 42 },
+            "app": { "width": 1004, "height": 42 }
+          },
+          "pixels": {
+            "rectangles": [{ "x": 779, "y": 6, "width": 218, "height": 30 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "div", "properties": ["box.width"] },
+              { "path": "div>div:6", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:7", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:8", "subtree": true, "properties": ["box.x"] }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row2",
+          "viewport": "1024x768",
+          "difference": "Row 2 is 1004×38 in the app and 1002×38 in the design; compared over the design's 1002 px",
+          "size": {
+            "design": { "width": 1002, "height": 38 },
+            "app": { "width": 1004, "height": 38 }
+          },
+          "structure": {
+            "ignore": [{ "path": "div", "properties": ["box.width"] }]
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104-subpixel-offset",
+      "difference": "Some text and rounded corners at the same CSS positions anti-alias to different pixels (see each region).",
+      "reason": "Text and rounded corners that sit at the same CSS position rasterize to different pixels: in row 1 the sample title's width puts what follows at another fractional x (.58 in the design, .78 in the app), and at 1024 the design's frame (inside a 1600 px harness window) anti-aliases some edges and 11.5 px text one level differently. Same cause as #353's add-review-page-subpixel. Positions and styles are still compared exactly.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
+      },
+      "applies": [
+        {
+          "region": "research.frame.row1.home",
+          "viewport": "1024x768",
+          "difference": "Anti-aliasing differs at the VERA button's two top corners.",
+          "pixels": {
+            "rectangles": [
+              { "x": 2, "y": 0, "width": 4, "height": 3 },
+              { "x": 53, "y": 0, "width": 4, "height": 3 }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1.role",
+          "viewport": "1280x800",
+          "difference": "Anti-aliasing differs at the role chip's text and the sync dot and text.",
+          "pixels": {
+            "rectangles": [
+              { "x": 10, "y": 6, "width": 51, "height": 10 },
+              { "x": 82, "y": 7, "width": 57, "height": 12 }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1.role",
+          "viewport": "1024x768",
+          "difference": "Anti-aliasing differs at the role chip's top corners and text, and the sync dot and text.",
+          "pixels": {
+            "rectangles": [
+              { "x": 7, "y": 0, "width": 5, "height": 2 },
+              { "x": 59, "y": 0, "width": 5, "height": 2 },
+              { "x": 10, "y": 6, "width": 51, "height": 10 },
+              { "x": 78, "y": 7, "width": 57, "height": 12 }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1.end",
+          "viewport": "1280x800",
+          "difference": "Anti-aliasing differs at the gear glyph and the View settings caret.",
+          "pixels": {
+            "rectangles": [
+              { "x": 9, "y": 9, "width": 12, "height": 12 },
+              { "x": 141, "y": 13, "width": 6, "height": 7 }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1.end",
+          "viewport": "1024x768",
+          "difference": "Anti-aliasing differs at the gear, View settings and account buttons' top corners, the gear glyph, the View settings label and caret, and the avatar's initials.",
+          "pixels": {
+            "rectangles": [
+              { "x": 2, "y": 0, "width": 4, "height": 3 },
+              { "x": 24, "y": 0, "width": 4, "height": 2 },
+              { "x": 40, "y": 0, "width": 4, "height": 3 },
+              { "x": 147, "y": 0, "width": 4, "height": 2 },
+              { "x": 9, "y": 9, "width": 11, "height": 12 },
+              { "x": 49, "y": 8, "width": 82, "height": 14 },
+              { "x": 136, "y": 13, "width": 7, "height": 7 },
+              { "x": 184, "y": 9, "width": 16, "height": 9 }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row2",
+          "viewport": "1024x768",
+          "difference": "Anti-aliasing differs at the top and bottom edges of the Sources | Library group (rows 7–13 and 31–37); the labels are compared.",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 7, "width": 177, "height": 7 },
+              { "x": 0, "y": 31, "width": 177, "height": 7 }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.account-menu",
+          "viewport": "1024x768",
+          "difference": "Anti-aliasing differs at the two 11.5 px lines “Signed in to VERA as” and “Signs you out of VERA in this browser.”.",
+          "pixels": {
+            "rectangles": [
+              { "x": 15, "y": 36, "width": 117, "height": 13 },
+              { "x": 15, "y": 92, "width": 207, "height": 13 }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104-sample-data",
+      "difference": "The design's sample project, counts, email and presence are not the fixture's (see each region).",
+      "reason": "The design's sample project (Harbor Lights Explainer, 12 sources, 153 Library items, alex@harborlights.org, Jonah Lee editing) is not the gate's fixture project (Urban Heat Research, 10 sources, 9 Library items), and the app's session carries no email or presence. The title's width moves everything after it in row 1.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
+      },
+      "applies": [
+        {
+          "region": "research.frame.row1",
+          "viewport": "1280x800",
+          "difference": "The project title, and the switch, role chip and sync status it moves (x 86–604); the presence sample (Jonah Lee) the app does not have.",
+          "pixels": {
+            "rectangles": [{ "x": 86, "y": 6, "width": 519, "height": 30 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>h1:2",
+                "subtree": true,
+                "properties": ["text", "box.width"]
+              },
+              { "path": "div>div:3", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:4", "properties": ["box.x", "box.width"] },
+              { "path": "div>div:4", "subtree": true, "properties": ["box.x"] },
+              {
+                "path": "div>div:4>span:2",
+                "subtree": true,
+                "properties": [
+                  "aria.aria-label",
+                  "text",
+                  "box.width",
+                  "box.height",
+                  "box.y"
+                ]
+              },
+              { "path": "div>span:5", "properties": ["box.x", "box.width"] },
+              {
+                "path": "div>div:8>button:0",
+                "properties": ["aria.aria-label"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1",
+          "viewport": "1024x768",
+          "difference": "The project title, and the switch, role chip and sync status it moves (x 78–582); the presence sample (Jonah Lee) the app does not have.",
+          "pixels": {
+            "rectangles": [{ "x": 78, "y": 6, "width": 505, "height": 30 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>h1:2",
+                "subtree": true,
+                "properties": ["text", "box.width"]
+              },
+              { "path": "div>div:3", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:4", "properties": ["box.x", "box.width"] },
+              { "path": "div>div:4", "subtree": true, "properties": ["box.x"] },
+              {
+                "path": "div>div:4>span:2",
+                "subtree": true,
+                "properties": [
+                  "aria.aria-label",
+                  "text",
+                  "box.width",
+                  "box.height",
+                  "box.y"
+                ]
+              },
+              { "path": "div>span:5", "properties": ["box.x", "box.width"] },
+              {
+                "path": "div>div:8>button:0",
+                "properties": ["aria.aria-label"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row2",
+          "difference": "The Sources and Library counts (12 / 153 vs 10 / 9), and the Library tab and group edge they move.",
+          "pixels": {
+            "rectangles": [
+              { "x": 71, "y": 18, "width": 7, "height": 8 },
+              { "x": 88, "y": 8, "width": 89, "height": 30 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>nav:0",
+                "subtree": true,
+                "properties": ["text", "box.width", "box.x"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1.end",
+          "difference": "The account button's label names the email in the design (Account: Alex Rivera, alex@harborlights.org); the app has none.",
+          "structure": {
+            "ignore": [
+              { "path": "div:2>button:0", "properties": ["aria.aria-label"] }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.account-menu",
+          "difference": "The name and email lines (Dana Reyes, dana@harborlights.org in the design's non-admin menu; the member's name twice in the app), and the page under the menu's two bottom corners.",
+          "pixels": {
+            "rectangles": [
+              { "x": 15, "y": 18, "width": 74, "height": 13 },
+              { "x": 132, "y": 36, "width": 124, "height": 13 },
+              { "x": 0, "y": 113, "width": 8, "height": 8 },
+              { "x": 292, "y": 113, "width": 8, "height": 8 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:0>span:0>span:0",
+                "properties": ["text", "box.width"]
+              },
+              {
+                "path": "div>div:0>span:1>span:0",
+                "properties": ["text", "box.width"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "authoring-gated-in-research",
+      "difference": "Authoring is shown gated in the Research | Authoring switch; the design's Producer state shows it enabled.",
+      "reason": "Research cannot open Authoring, so the switch uses the design's own rollout-gate look (pinned in vera-header-values.test.ts).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
+      },
+      "applies": [
+        {
+          "region": "research.frame.row1",
+          "difference": "Authoring in the Research | Authoring switch is drawn gated (aria-disabled, grey #7b828c on #171a20, not-allowed, Not available yet) where the design's Producer state draws it enabled. Its pixels are inside the sample-data mask.",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:3>a:1",
+                "properties": [
+                  "aria.aria-disabled",
+                  "aria.aria-describedby",
+                  "style.background-color",
+                  "style.border-top-color",
+                  "style.border-right-color",
+                  "style.border-bottom-color",
+                  "style.border-left-color",
+                  "style.color",
+                  "style.cursor",
+                  "style.outline-color"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "account-menu-downtime",
+      "difference": "The account menu has no “Planned downtime notice…” item for admins.",
+      "reason": "The existing planned-downtime control stays below the header for admins for now (pinned in tests/e2e/browser-auth.spec.ts).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
+      },
+      "applies": [
+        {
+          "region": "research.frame.account-menu",
+          "difference": "The design's admin menu has a “Planned downtime notice…” item; the app's menu does not, so the menu is compared with the design's non-admin menu (state research-viewer)."
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-still-item-code",
+      "difference": "The still has no short item code: the design says “S-0003”, the app says “Still” (header, the detail label and the actions button label). Everything to its right in the header moves 9 px left.",
+      "reason": "The catalog has no short item codes yet (the same gap as the Library row, #262).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1280x800",
+          "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
+          "pixels": {
+            "rectangles": [{ "x": 30, "y": 15, "width": 94, "height": 18 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["aria.aria-label"] },
+              {
+                "path": "section>div:0>h2:0",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>h2:0>span:0", "properties": ["text"] },
+              {
+                "path": "section>div:0>span:1",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>span:2",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>div:3",
+                "properties": ["box.x", "box.width"]
+              },
+              {
+                "path": "section>div:0>div:4>button:0",
+                "properties": ["aria.aria-label"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
+          "pixels": {
+            "rectangles": [{ "x": 146, "y": 10, "width": 99, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["aria.aria-label"] },
+              {
+                "path": "section>div:0>h2:1",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>h2:1>span:0", "properties": ["text"] },
+              {
+                "path": "section>div:0>span:2",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>span:3",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>div:4",
+                "properties": ["box.x", "box.width"]
+              },
+              {
+                "path": "section>div:0>div:5>button:0",
+                "properties": ["aria.aria-label"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-still-list-position",
+      "difference": "The list position says “14 of 17” in the design and “8 of 9” in the app.",
+      "reason": "The design has r14's 17 items; the gate's sample project has 9 until the Library tickets seed the rest.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1280x800",
+          "difference": "The position text and its width.",
+          "pixels": {
+            "rectangles": [{ "x": 115, "y": 15, "width": 53, "height": 18 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:0>span:2",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>span:2>span:0", "properties": ["text"] }
+            ]
+          }
+        },
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The position text and its width.",
+          "pixels": {
+            "rectangles": [{ "x": 245, "y": 10, "width": 55, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:0>span:3",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>span:3>span:0", "properties": ["text"] }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-image-source-uploader",
+      "difference": "The image source line says “Uploaded by you · 2400 × 1600” in the design and “2400 × 1600” in the app.",
+      "reason": "The source read model (LibrarySourceSchema) has no field for who added a source; adding one is a contract change outside this region.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "difference": "The source card's line under the title.",
+          "pixels": {
+            "rectangles": [{ "x": 33, "y": 435, "width": 186, "height": 13 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:1>div:2>span:1>span:0",
+                "properties": ["text", "box.width"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-prototype-open-source",
+      "difference": "r14 disables Open source and adds a note that the prototype only opens two sources; the app keeps the live gold Open source button with no note, which moves Copy 2.6 px.",
+      "reason": "A prototype limit: the app really opens the image source.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "difference": "The Open source button's colours, weight and padding, Copy moved 2.6 px right, and the design's note under the buttons.",
+          "pixels": {
+            "rectangles": [
+              { "x": 20, "y": 506, "width": 280, "height": 30 },
+              { "x": 20, "y": 553, "width": 443, "height": 11 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:1>div:4>button:0",
+                "properties": [
+                  "box.width",
+                  "box.x",
+                  "style.background-color",
+                  "style.border-top-color",
+                  "style.border-right-color",
+                  "style.border-bottom-color",
+                  "style.border-left-color",
+                  "style.color",
+                  "style.cursor",
+                  "style.font-weight",
+                  "style.outline-color",
+                  "style.padding-left",
+                  "style.padding-right"
+                ],
+                "subtree": true
+              },
+              {
+                "path": "section>div:1>div:4>button:1",
+                "properties": ["box.x"],
+                "subtree": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-still-comments",
+      "difference": "The design's “COMMENTS (0)” block and reply field are missing from the app, so the detail is shorter.",
+      "reason": "Library comments are another slice; the detail's comments slot renders nothing yet.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1280x800",
+          "difference": "The detail is 520×564 in the app and 520×624 in the design; compared over the app's 564 px.",
+          "size": {
+            "design": { "width": 520, "height": 624 },
+            "app": { "width": 520, "height": 564 }
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["box.height"] },
+              { "path": "section>div:1", "properties": ["box.height"] }
+            ]
+          }
+        },
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The detail is 1008×564 in the app and 1024×594 in the design; compared over the app's 1008×564 (the width is rs-df-17-compact-page-scrollbar).",
+          "size": {
+            "design": { "width": 1024, "height": 594 },
+            "app": { "width": 1008, "height": 564 }
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["box.height"] },
+              { "path": "section>div:1", "properties": ["box.height"] }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-compact-page-scrollbar",
+      "difference": "At 1024×768 the app's detail is 1008 px wide, not 1024, so the header's right-hand controls sit 16 px further left.",
+      "reason": "The interim page under Research scrolls and its scrollbar takes 16 px; this closes with the r14 frame (RS-DF-10, #253).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The section and header are 16 px narrower; ⋯, Previous / Next and Close move 16 px left.",
+          "pixels": {
+            "rectangles": [{ "x": 802, "y": 10, "width": 202, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["box.width"] },
+              { "path": "section>div:0", "properties": ["box.width"] },
+              {
+                "path": "section>div:0>div:5",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>button:6",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>button:7",
+                "properties": ["box.x"],
+                "subtree": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-compact-open-focus",
+      "difference": "At 1024×768 the app shows a focus ring on the heading.",
+      "reason": "Opening the full-width detail moves focus to its heading (RS-DF-19); the design reaches this state from the review page's jump button, so its focus stays outside the frame.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The heading's focus outline and its 3 px corner radius.",
+          "pixels": {
+            "rectangles": [{ "x": 146, "y": 10, "width": 57, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:0>h2:1",
+                "properties": [
+                  "style.border-top-left-radius",
+                  "style.border-top-right-radius",
+                  "style.border-bottom-left-radius",
+                  "style.border-bottom-right-radius",
+                  "style.outline-color",
+                  "style.outline-style",
+                  "style.outline-width"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
 }

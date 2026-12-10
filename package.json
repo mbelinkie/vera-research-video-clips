@@ -23,6 +23,7 @@
     "build:desktop": "npm run build:web && node --import tsx scripts/build-desktop.ts",
     "build:web": "vite build --config apps/web/vite.config.ts",
     "check": "npm run format:check && npm run typecheck && npm run test && npm run build:web && npm run db:migrate:local:test && npm run db:migrate:cloud:test",
+    "backfill:local-video-dimensions": "node --import tsx apps/local-agent/src/local-video-dimensions-backfill-cli.ts",
     "clip:cut": "node --import tsx apps/local-agent/src/clip-cut-cli.ts",
     "db:migrate:cloud:test": "node --import tsx packages/db-cloud/src/cli.ts --test",
     "pilot:backup": "node --import tsx scripts/pilot-data.ts backup",
@@ -54,6 +55,7 @@
     "typecheck": "tsc --noEmit",
     "design:lift": "node scripts/design-lift.mjs",
     "test:project-export:postgres": "node scripts/test-project-export-postgres.mjs",
+    "test:local-video-dimensions:mutations": "node scripts/test-local-video-dimensions-mutations.mjs",
     "test:project-export:mutations": "node scripts/test-project-export-mutations.mjs",
     "test:paid-service-policy:postgres": "node scripts/test-paid-service-policy-postgres.mjs",
     "test:paid-service-policy:mutations": "node scripts/test-paid-service-policy-mutations.mjs"

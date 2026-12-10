@@ -7,6 +7,7 @@ import {
   LocalFileThumbnailUploadMaxBytes,
   LocalFileVisualRegistrationSchema,
   LocalVideoTranscriptSchema,
+  LocalVideoDimensionsRepairSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
 import { prepareReferenceThumbnail } from "@research-video/media/still-images";
@@ -15,6 +16,7 @@ import type { CloudApiDependencies } from "./app.ts";
 import { localFilesUnavailableInPilot } from "./browser-auth/routes.ts";
 
 const base = "/api/projects/:projectId/local-files";
+const repairDimensions = base + "/:sourceId/display-dimensions";
 const ProjectParams = z.object({ projectId: z.uuid() });
 const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
 const AssetParams = SourceParams.extend({
@@ -46,7 +48,11 @@ export function registerLocalFilePublication(
   };
   app.addHook("onRequest", async (request) => {
     if (request.method !== "POST") return;
-    if (browserAuth && request.routeOptions.url === base)
+    if (
+      browserAuth &&
+      (request.routeOptions.url === base ||
+        request.routeOptions.url === repairDimensions)
+    )
       throw localFilesUnavailableInPilot();
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
@@ -134,6 +140,17 @@ export function registerLocalFilePublication(
       }
     },
   );
+
+  app.post(repairDimensions, { bodyLimit: 4096 }, async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    reply.header("Cache-Control", "private, no-store");
+    return catalog.library.repairLocalVideoDisplayDimensions(
+      writers.get(request)!,
+      projectId,
+      sourceId,
+      LocalVideoDimensionsRepairSchema.parse(request.body),
+    );
+  });
 
   app.get(base + "/:sourceId/:role", async (request, reply) => {
     const { projectId, sourceId, role } = AssetParams.parse(request.params);
