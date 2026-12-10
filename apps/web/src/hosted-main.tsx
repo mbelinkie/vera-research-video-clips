@@ -1376,27 +1376,25 @@ function App() {
             </select>
           </label>
         )}
-        <nav
-          className="research-tabs"
-          aria-label="Research"
-          hidden={Boolean(frameHeader)}
-        >
-          <button
-            type="button"
-            aria-current={researchTab === "sources" ? "page" : undefined}
-            onClick={() => setResearchTab("sources")}
-          >
-            Sources
-          </button>
-          <button
-            type="button"
-            disabled={!activeProject}
-            aria-current={researchTab === "library" ? "page" : undefined}
-            onClick={() => setResearchTab("library")}
-          >
-            Library
-          </button>
-        </nav>
+        {!frameHeader && (
+          <nav className="research-tabs" aria-label="Research">
+            <button
+              type="button"
+              aria-current={researchTab === "sources" ? "page" : undefined}
+              onClick={() => setResearchTab("sources")}
+            >
+              Sources
+            </button>
+            <button
+              type="button"
+              disabled={!activeProject}
+              aria-current={researchTab === "library" ? "page" : undefined}
+              onClick={() => setResearchTab("library")}
+            >
+              Library
+            </button>
+          </nav>
+        )}
         {activeProject && (
           <ResearchProject
             key={JSON.stringify([projectId, authorization, csrfToken])}
