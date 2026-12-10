@@ -82,7 +82,7 @@
           {
             "action": "focus",
             "app": {
-              "selector": "nav[aria-label=\"Research\"] button"
+              "selector": "[data-restab=\"sources\"]"
             }
           }
         ]
@@ -130,7 +130,7 @@
           {
             "action": "focus",
             "target": {
-              "selector": "nav[aria-label=\"Research\"] button"
+              "selector": "[data-restab=\"sources\"]"
             }
           }
         ]

@@ -395,6 +395,14 @@ export async function settle(page, selector) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
+  // Promote the region's layer(s) and let the compositor commit them before
+  // the first screenshot. Screenshotting in the same moment as the promotion
+  // fixed the layer's raster phase at one of two values when the region sits
+  // at a fractional page offset (RS-DF-10, #253: TL1104's frame at y =
+  // 283.78125 rendered two ways at 1024x768; promoted first, 6 of 6 alike).
+  if (selector)
+    for (const entry of [selector].flat()) await blockBox(page, entry);
+  await page.waitForTimeout(250);
   let previous = await screenshotRegion(page, selector);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
