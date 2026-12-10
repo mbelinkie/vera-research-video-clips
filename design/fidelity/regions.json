@@ -2394,6 +2394,7 @@
           "1280x800": "#F1280 div:has(> [data-f=\"other-pill\"])",
           "1024x768": "#F1024 div:has(> [data-f=\"other-pill\"])"
         },
+        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
         "window": {
           "width": 1600,
           "height": 1000
@@ -2457,7 +2458,30 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "add",
+        "selector": "div:has(> [data-f=\"other-pill\"])",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": { "selector": "[data-f=\"addt-title\"]" }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": { "selector": "[data-f=\"addt-text\"]" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addgo\"]" }
+          }
+        ]
+      }
     },
     {
       "id": "research.source.offline.quotes",
@@ -2474,6 +2498,7 @@
           "1280x800": "#F1280 [data-f=\"other-logged\"]",
           "1024x768": "#F1024 [data-f=\"other-logged\"]"
         },
+        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
         "window": {
           "width": 1600,
           "height": 1000
@@ -2537,7 +2562,30 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "add",
+        "selector": "[data-f=\"other-logged\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": { "selector": "[data-f=\"addt-title\"]" }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": { "selector": "[data-f=\"addt-text\"]" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addgo\"]" }
+          }
+        ]
+      }
     }
   ]
 }
