@@ -23,7 +23,7 @@ const browser = [
   "--",
   "tests/e2e/research-catalog.spec.ts",
   "--grep",
-  "Add dialog branches.*1280x800",
+  "Add dialog URL handoff and cancel: example[.]org/news/cooling-centers at 1280x800",
 ];
 
 function run(args, expectedFailure) {

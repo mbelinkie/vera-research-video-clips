@@ -1890,64 +1890,87 @@ for (const viewport of [
     await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
     await page.mouse.move(2, 2);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
-    // Each pasted link goes to the existing intake for its kind.
-    for (const [pasted, expected, field, close] of [
-      [
-        "example.org/news/cooling-centers",
-        "https://example.org/news/cooling-centers",
-        "Web page URL",
-        "Cancel",
-      ],
-      [
-        "http://example.org/news/cooling-centers",
-        "http://example.org/news/cooling-centers",
-        "Web page URL",
-        "Cancel",
-      ],
-      [
-        "https://example.org/news/cooling-centers",
-        "https://example.org/news/cooling-centers",
-        "Web page URL",
-        "Cancel",
-      ],
-      [
-        "example.org/map.png",
-        "https://example.org/map.png",
-        "Public image URL",
-        "Close stills",
-      ],
-      [
-        "http://example.org/map.png",
-        "http://example.org/map.png",
-        "Public image URL",
-        "Close stills",
-      ],
-      [
-        "https://example.org/map.png",
-        "https://example.org/map.png",
-        "Public image URL",
-        "Close stills",
-      ],
-      [
-        "example.org/interview.m4a",
-        "https://example.org/interview.m4a",
-        "Audio URL",
-        "Cancel",
-      ],
-      [
-        "http://example.org/interview.m4a",
-        "http://example.org/interview.m4a",
-        "Audio URL",
-        "Cancel",
-      ],
-      [
-        "https://example.org/interview.m4a",
-        "https://example.org/interview.m4a",
-        "Audio URL",
-        "Cancel",
-      ],
-    ] as const) {
-      if (!(await dialog.isVisible())) await add.click();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(add).toBeFocused();
+    expect(writes).toEqual([]);
+  });
+
+  // Independent cases keep each handoff within the normal test deadline.
+  for (const [pasted, expected, field, close] of [
+    [
+      "example.org/news/cooling-centers",
+      "https://example.org/news/cooling-centers",
+      "Web page URL",
+      "Cancel",
+    ],
+    [
+      "http://example.org/news/cooling-centers",
+      "http://example.org/news/cooling-centers",
+      "Web page URL",
+      "Cancel",
+    ],
+    [
+      "https://example.org/news/cooling-centers",
+      "https://example.org/news/cooling-centers",
+      "Web page URL",
+      "Cancel",
+    ],
+    [
+      "example.org/map.png",
+      "https://example.org/map.png",
+      "Public image URL",
+      "Close stills",
+    ],
+    [
+      "http://example.org/map.png",
+      "http://example.org/map.png",
+      "Public image URL",
+      "Close stills",
+    ],
+    [
+      "https://example.org/map.png",
+      "https://example.org/map.png",
+      "Public image URL",
+      "Close stills",
+    ],
+    [
+      "example.org/interview.m4a",
+      "https://example.org/interview.m4a",
+      "Audio URL",
+      "Cancel",
+    ],
+    [
+      "http://example.org/interview.m4a",
+      "http://example.org/interview.m4a",
+      "Audio URL",
+      "Cancel",
+    ],
+    [
+      "https://example.org/interview.m4a",
+      "https://example.org/interview.m4a",
+      "Audio URL",
+      "Cancel",
+    ],
+  ] as const) {
+    test(`Add dialog URL handoff and cancel: ${pasted} at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await research(page);
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() !== "GET" &&
+          request.url().includes(`/api/projects/${projectId}/`)
+        )
+          writes.push(request.url());
+      });
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      const add = catalog.getByRole("button", { name: "+ Add source" });
+      await add.click();
+      const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+      await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
       await dialog.getByLabel("Link", { exact: true }).fill(pasted);
       await dialog
         .getByRole("button", { name: "Add source", exact: true })
@@ -1968,9 +1991,9 @@ for (const viewport of [
         .click();
       await expect(input).toHaveCount(0);
       await expect(add).toBeFocused();
-    }
-    expect(writes).toEqual([]);
-  });
+      expect(writes).toEqual([]);
+    });
+  }
 }
 
 for (const fixture of [
