@@ -700,6 +700,23 @@
         }
       ],
       "codeParameters": ["video", "cmp", "big"]
+    },
+    {
+      "id": "web-page-failed-head",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-height:46px",
+      "component": "LiftedWebPageFailedHead",
+      "slots": {
+        "whyPopover": "<sc-if value=\"{{ oWhyOpen }}\""
+      },
+      "code": [
+        {
+          "name": "oWhyChip",
+          "start": "oWhyChip: \"flex:1;min-width:0;display:flex",
+          "expression": "s"
+        }
+      ]
     }
   ]
 }

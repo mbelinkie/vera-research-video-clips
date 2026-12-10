@@ -10,7 +10,12 @@
  * (`data-c`) and the text's own characters between its words, so a selection
  * maps back to an exact slice of the clean text.
  */
-import type { KeyboardEvent, MouseEvent } from "react";
+import {
+  createElement,
+  Fragment,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 
 import { findExactQuoteSpan } from "../quote-spans.ts";
 import { liftedCode as bodyCode } from "./web-page-body-code.generated.ts";
@@ -88,6 +93,20 @@ export function wordsOf(
   return ids.length ? [ids[0]!, ids[ids.length - 1]!] : undefined;
 }
 
+/**
+ * The whole words a selection from `start` to `end` touches (the design's
+ * "Drag to select whole words"), or undefined when it holds no word.
+ */
+export function snapToWords(
+  words: ArticleWords,
+  start: number,
+  end: number,
+): [number, number] | undefined {
+  const [from, to] = start <= end ? [start, end] : [end, start];
+  const range = wordsOf(words, { start: from, end: to });
+  return range && to > from ? range : undefined;
+}
+
 /** Words `a`..`b` (either order) as an exact span of the clean text. */
 export function spanOf(words: ArticleWords, a: number, b: number) {
   const [first, last] = a <= b ? [a, b] : [b, a];
@@ -97,16 +116,20 @@ export function spanOf(words: ArticleWords, a: number, b: number) {
   };
 }
 
-/** The design's runs, but carrying the text's own characters between words. */
-export function exactRuns(text: string, runs: readonly Run[]): Run[] {
-  return runs.map((run, index) => {
-    const next = runs[index + 1];
-    return {
-      ...run,
-      t: text.slice(run.c, next ? next.c : run.c + run.t.length),
-    };
-  });
+/**
+ * The design's runs, but carrying the text's own characters between words:
+ * each run reaches the next one, and the last reaches `end`, the end of its
+ * paragraph's last word.
+ */
+export function exactRuns(text: string, runs: readonly Run[], end: number) {
+  return runs.map((run, index) => ({
+    ...run,
+    t: text.slice(run.c, runs[index + 1]?.c ?? end),
+  }));
 }
+
+/** Text where the design has literal text: no interpolation span. */
+const literal = (text: string) => createElement(Fragment, null, text);
 
 export type ArticleState = Pick<
   TranscriptState,
@@ -249,7 +272,7 @@ export function webPageBodyValues(
     isArticle: true,
     // The app does not extract a page's inline pictures (Not available yet).
     showImgs: false,
-    showImgsLabel: "Show images",
+    showImgsLabel: literal("Show images"),
     kwChips: hits.map(({ label, os }) => {
       const on = s.kwOn === label;
       const at = s.kwAt[label];
@@ -270,13 +293,17 @@ export function webPageBodyValues(
     }),
     kwRest: none.length ? `+${none.length} no hits` : "",
     kwRestNames: `No hits here: ${none.join(", ")}`,
-    articleTitle: webPageTitle(data.source),
-    articleByline: articleByline(data.source),
+    articleTitle: literal(webPageTitle(data.source)),
+    articleByline: literal(articleByline(data.source)),
     blocks: paragraphs.map((idx) => ({
       isP: true,
       isFig: false,
       cap: "",
-      runs: exactRuns(data.text, d.runsFor(idx)),
+      runs: exactRuns(
+        data.text,
+        d.runsFor(idx),
+        spanOf(data.words, idx[0]!, idx[idx.length - 1]!).end,
+      ),
     })),
     textAria:
       "Article text. Drag to select whole words. Arrow keys move by word, Shift with arrows selects. Escape clears.",
@@ -324,7 +351,7 @@ export function webPageBodyValues(
         swatch: rail.swatch({ mine: mine(quote) }),
       };
     }),
-    picsHead: "Pictures",
+    picsHead: literal("Pictures"),
     pics: [],
     bodyGrid: design.bodyGrid(design.rail),
     videoText: null,

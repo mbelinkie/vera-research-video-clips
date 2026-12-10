@@ -630,7 +630,7 @@ test("the web page openers wait for the article text and the failed status", asy
   });
   assert.equal(
     article.waited.at(-1),
-    'role=region {"name":"Source workspace"} >> [aria-label="Clean article text"]',
+    'role=region {"name":"Source workspace"} >> [data-text="1"]',
   );
   const failed = recordingPage();
   await APP_STATE_OPENERS["source-failed"](failed, {

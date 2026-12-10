@@ -52,6 +52,25 @@ export function useVideoTranscript(
     },
     [projectId, request, providerMediaId],
   );
+  const enabled = Boolean(providerMediaId);
+  const transcript = useResearchRead(loadTranscript, enabled, refresh);
+  // Keywords only add chips and bold words; without them the text still shows.
+  const keywords = useProjectKeywords(request, projectId, enabled, refresh);
+  const load: TranscriptLoad = transcript.data
+    ? transcript.data
+    : transcript.error
+      ? { state: "error", message: transcript.error }
+      : { state: "loading" };
+  return { load, keywords };
+}
+
+/** The project's enabled keyword labels, in the project's order. */
+export function useProjectKeywords(
+  request: ResearchRequest,
+  projectId: string,
+  enabled: boolean,
+  refresh: number,
+): readonly string[] {
   const loadKeywords = useCallback(
     async (signal: AbortSignal) =>
       (
@@ -66,14 +85,5 @@ export function useVideoTranscript(
         .map((keyword) => keyword.label),
     [projectId, request],
   );
-  const enabled = Boolean(providerMediaId);
-  const transcript = useResearchRead(loadTranscript, enabled, refresh);
-  // Keywords only add chips and bold words; without them the text still shows.
-  const keywords = useResearchRead(loadKeywords, enabled, refresh).data ?? [];
-  const load: TranscriptLoad = transcript.data
-    ? transcript.data
-    : transcript.error
-      ? { state: "error", message: transcript.error }
-      : { state: "loading" };
-  return { load, keywords };
+  return useResearchRead(loadKeywords, enabled, refresh).data ?? [];
 }

@@ -38,6 +38,7 @@ import {
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
+import { WebPageFailedHead } from "./web-page-body.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import {
@@ -159,6 +160,8 @@ export function ResearchProject({
       ? updatedSource
       : loadedSource;
   const video = source?.kind === "youtube" ? source : undefined;
+  // Sources shown in Capture Frame r13: videos, and web pages (RS-DF-15).
+  const framed = video ?? (source?.kind === "web_page" ? source : undefined);
   const [videoDetails, setVideoDetails] = useState<YouTubeSourceDetails>();
   const railRecords = useVideoRailRecords(
     request,
@@ -192,11 +195,11 @@ export function ResearchProject({
 
   // A video's head replaces the loading heading, and focus would go with it:
   // put it back on the video's own (visually hidden) heading.
-  const videoId = video?.id;
+  const framedId = framed?.id;
   useEffect(() => {
-    if (videoId && document.activeElement === document.body)
+    if (framedId && document.activeElement === document.body)
       sourceHeading.current?.focus();
-  }, [videoId]);
+  }, [framedId]);
 
   function closeIntake() {
     chooseFile.current?.abort();
@@ -283,6 +286,41 @@ export function ResearchProject({
       void registerFile();
     } else setIntake(action);
   }
+
+  // Stills and the manual quote editor follow a source's own records; a web
+  // page shows them below its Capture Frame body (RS-DF-15).
+  const sourceRecords = (
+    <>
+      {source &&
+        ((source.kind === "image" && !registeredFile(source)) ||
+          source.kind === "web_page") && (
+          <StillsWorkspace
+            {...sharedIntake}
+            source={source}
+            canWrite={canWrite}
+            memberId={userId}
+            onSaved={bump}
+          />
+        )}
+      {canWrite && source && manualQuote?.sourceId === source.id && (
+        <TypedQuotesWorkspace
+          key={`manual-quote:${manualQuote.quote?.id ?? source.id}`}
+          {...sharedIntake}
+          initialOpen
+          initialSource={source}
+          initialQuote={manualQuote.quote}
+          onSaved={(item, continueAdding) => {
+            bump();
+            if (!continueAdding) {
+              setRecentQuote(item);
+              setManualQuote(undefined);
+            }
+          }}
+          onClose={() => setManualQuote(undefined)}
+        />
+      )}
+    </>
+  );
 
   return (
     <section
@@ -462,33 +500,46 @@ export function ResearchProject({
       {tab === "sources" && sourceId && (
         <section
           className={
-            video
+            framed
               ? "research-source-workspace research-source-workspace--video"
               : "research-source-workspace"
           }
           aria-label="Source workspace"
         >
-          {video ? (
+          {framed ? (
             <>
               {/* The design's head has no heading; this one keeps the
                   workspace's heading and focus target for assistive tech. */}
               <h2 ref={sourceHeading} tabIndex={-1} className="visually-hidden">
-                {sourceTitle(video)}
+                {sourceTitle(framed)}
               </h2>
-              <VideoSourceHead
-                title={sourceTitle(video)}
-                durationMs={
-                  "durationMs" in video.details
-                    ? video.details.durationMs
-                    : undefined
-                }
-                reason={
-                  videoDetails?.sourceId === video.id
-                    ? videoDetails.reason
-                    : undefined
-                }
-                onBack={onCloseSource}
-              />
+              {framed.kind === "web_page" &&
+              !(
+                "extraction" in framed.details &&
+                framed.details.extraction?.status === "ready"
+              ) ? (
+                <WebPageFailedHead
+                  title={sourceTitle(framed)}
+                  kind={sourceKinds[framed.kind]}
+                  onBack={onCloseSource}
+                />
+              ) : (
+                <VideoSourceHead
+                  title={sourceTitle(framed)}
+                  kindLine={video ? undefined : sourceKinds[framed.kind]}
+                  durationMs={
+                    "durationMs" in framed.details
+                      ? framed.details.durationMs
+                      : undefined
+                  }
+                  reason={
+                    video && videoDetails?.sourceId === video.id
+                      ? videoDetails.reason
+                      : undefined
+                  }
+                  onBack={onCloseSource}
+                />
+              )}
             </>
           ) : (
             <div className="section-heading research-source-heading">
@@ -556,6 +607,7 @@ export function ResearchProject({
               recentQuote={
                 recentQuote?.sourceId === source.id ? recentQuote : undefined
               }
+              records={sourceRecords}
               comments={
                 <SourceDiscussion
                   key={JSON.stringify([projectId, source.id, userId])}
@@ -699,34 +751,7 @@ export function ResearchProject({
                 )}
               </div>
             )}
-          {source &&
-            ((source.kind === "image" && !registeredFile(source)) ||
-              source.kind === "web_page") && (
-              <StillsWorkspace
-                {...sharedIntake}
-                source={source}
-                canWrite={canWrite}
-                memberId={userId}
-                onSaved={bump}
-              />
-            )}
-          {canWrite && source && manualQuote?.sourceId === source.id && (
-            <TypedQuotesWorkspace
-              key={`manual-quote:${manualQuote.quote?.id ?? source.id}`}
-              {...sharedIntake}
-              initialOpen
-              initialSource={source}
-              initialQuote={manualQuote.quote}
-              onSaved={(item, continueAdding) => {
-                bump();
-                if (!continueAdding) {
-                  setRecentQuote(item);
-                  setManualQuote(undefined);
-                }
-              }}
-              onClose={() => setManualQuote(undefined)}
-            />
-          )}
+          {source?.kind !== "web_page" && sourceRecords}
         </section>
       )}
     </section>

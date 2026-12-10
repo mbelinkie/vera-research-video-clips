@@ -783,7 +783,7 @@ export const APP_STATE_OPENERS = {
   // The design's web page article (r14 s4, jump article): its clean text.
   "source-article": (page, app) =>
     openWebPage(page, app, /^The block where the shade came back/, {
-      selector: '[aria-label="Clean article text"]',
+      selector: '[data-text="1"]',
     }),
   // The design's paywalled web page (r14 s11, jump failed): its status pill.
   "source-failed": (page, app) =>

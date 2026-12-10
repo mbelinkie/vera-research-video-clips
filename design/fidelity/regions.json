@@ -1594,7 +1594,7 @@
       },
       "app": {
         "state": "source-article",
-        "selector": "div:has(> aside[data-f=\"rail\"]):has([aria-label=\"Clean article text\"])"
+        "selector": "div:has(> aside[data-f=\"rail\"]):has([data-text=\"1\"])"
       }
     },
     {

@@ -1,9 +1,11 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
 
 import {
   articleWords,
   initialArticle,
+  snapToWords,
   spanOf,
   webPageBodyValues,
   wordsOf,
@@ -110,6 +112,16 @@ describe("web page body values", () => {
     ).toEqual([4, 6]);
   });
 
+  it("snaps a selection to whole words, either way round", () => {
+    const words = articleWords(text);
+    const at = text.indexOf("avement");
+    expect(snapToWords(words, at, at + 10)).toEqual([4, 5]);
+    expect(snapToWords(words, at + 10, at)).toEqual([4, 5]);
+    // Only the space between two words: no word.
+    expect(snapToWords(words, at + 7, at + 8)).toBeUndefined();
+    expect(snapToWords(words, at, at)).toBeUndefined();
+  });
+
   it("renders each paragraph's runs as the exact clean text", () => {
     const { blocks } = values();
     const paragraphs = text.split("\n\n");
@@ -119,6 +131,22 @@ describe("web page body values", () => {
     for (const block of blocks)
       for (const run of block.runs)
         expect(text.slice(Number(run.c)).startsWith(String(run.t))).toBe(true);
+  });
+
+  it("keeps a plain paragraph's own spacing to its last character", () => {
+    const plain = "First  line.\nLiteral <b>x</b> end.";
+    const v = values({
+      source: {
+        ...source,
+        details: { extraction: { status: "ready", text: plain } },
+      } as LibrarySource,
+      text: plain,
+      words: articleWords(plain),
+      quotes: [],
+    });
+    expect(v.blocks.map((b) => b.runs.map((r) => r.t).join(""))).toEqual([
+      plain,
+    ]);
   });
 
   it("underlines logged quotes, mine in gold, and bolds keywords", () => {
@@ -166,8 +194,8 @@ describe("web page body values", () => {
       ],
     });
     expect(v.logged).toEqual([]);
-    expect(v.showImgsLabel).toBe("Show images");
-    expect(v.picsHead).toBe("Pictures");
+    expect(renderToStaticMarkup(v.showImgsLabel)).toBe("Show images");
+    expect(renderToStaticMarkup(v.picsHead)).toBe("Pictures");
     expect(v.pics).toEqual([]);
   });
 
