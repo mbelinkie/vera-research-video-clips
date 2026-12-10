@@ -856,8 +856,154 @@ test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF
   );
   assert.equal(regionAt(region, "1280x800").design.frame, "#F1280");
   assert.equal(regionAt(region, "1024x768").design.frame, "#F1024");
-  // Not locked: the ⋯ and ✕ glyphs still differ (app font-synthesis: none).
+  // Not locked: see the next test.
   assert.equal(region.status, "pending");
+});
+
+test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)", async () => {
+  // Each part as [viewport, accepted size, masked rectangles, ignored
+  // "path[/* for its subtree] properties"]. Growing a mask, ignoring another
+  // element or property, or changing a size fails here.
+  const pinned = {
+    "still-item-code": [
+      [
+        "1280x800",
+        "",
+        "30,15,94,18",
+        "section aria.aria-label",
+        "section>div:0>h2:0/* box.width",
+        "section>div:0>h2:0>span:0 text",
+        "section>div:0>span:1/* box.x",
+        "section>div:0>span:2/* box.x",
+        "section>div:0>div:3 box.x box.width",
+        "section>div:0>div:4>button:0 aria.aria-label",
+      ],
+      [
+        "1024x768",
+        "",
+        "146,10,99,28",
+        "section aria.aria-label",
+        "section>div:0>h2:1/* box.width",
+        "section>div:0>h2:1>span:0 text",
+        "section>div:0>span:2/* box.x",
+        "section>div:0>span:3/* box.x",
+        "section>div:0>div:4 box.x box.width",
+        "section>div:0>div:5>button:0 aria.aria-label",
+      ],
+    ],
+    "still-list-position": [
+      [
+        "1280x800",
+        "",
+        "115,15,53,18",
+        "section>div:0>span:2/* box.width",
+        "section>div:0>span:2>span:0 text",
+      ],
+      [
+        "1024x768",
+        "",
+        "245,10,55,28",
+        "section>div:0>span:3/* box.width",
+        "section>div:0>span:3>span:0 text",
+      ],
+    ],
+    "image-source-uploader": [
+      [
+        "both",
+        "",
+        "33,435,186,13",
+        "section>div:1>div:2>span:1>span:0 text box.width",
+      ],
+    ],
+    "prototype-open-source": [
+      [
+        "both",
+        "",
+        "20,506,280,30 20,553,443,11",
+        "section>div:1>div:4>button:0/* box.width box.x style.background-color style.border-top-color style.border-right-color style.border-bottom-color style.border-left-color style.color style.cursor style.font-weight style.outline-color style.padding-left style.padding-right",
+        "section>div:1>div:4>button:1/* box.x",
+      ],
+    ],
+    "still-comments": [
+      [
+        "1280x800",
+        "520x624>520x564",
+        "",
+        "section box.height",
+        "section>div:1 box.height",
+      ],
+      [
+        "1024x768",
+        "1024x594>1008x564",
+        "",
+        "section box.height",
+        "section>div:1 box.height",
+      ],
+    ],
+    "compact-page-scrollbar": [
+      [
+        "1024x768",
+        "",
+        "802,10,202,28",
+        "section box.width",
+        "section>div:0 box.width",
+        "section>div:0>div:5/* box.x",
+        "section>div:0>button:6/* box.x",
+        "section>div:0>button:7/* box.x",
+      ],
+    ],
+    "compact-open-focus": [
+      [
+        "1024x768",
+        "",
+        "146,10,57,28",
+        "section>div:0>h2:1 style.border-top-left-radius style.border-top-right-radius style.border-bottom-left-radius style.border-bottom-right-radius style.outline-color style.outline-style style.outline-width",
+      ],
+    ],
+  };
+  const accepted = inputs.exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some(
+      (part) => part.region === "research.stills.detail",
+    ),
+  );
+  assert.deepEqual(
+    accepted.map((exception) => exception.id),
+    Object.keys(pinned).map((id) => `rs-df-17-${id}`),
+  );
+  for (const exception of accepted) {
+    assert.equal(
+      exception.approval.link,
+      "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578",
+    );
+    const parts = exception.applies.map((part) => {
+      assert.equal(part.region, "research.stills.detail");
+      const size = part.size
+        ? `${part.size.design.width}x${part.size.design.height}>${part.size.app.width}x${part.size.app.height}`
+        : "";
+      return [
+        part.viewport ?? "both",
+        size,
+        (part.pixels?.rectangles ?? [])
+          .map(({ x, y, width, height }) => [x, y, width, height].join(","))
+          .join(" "),
+        ...(part.structure?.ignore ?? []).map(
+          (entry) =>
+            `${entry.path}${entry.subtree ? "/*" : ""} ${entry.properties.join(" ")}`,
+        ),
+      ];
+    });
+    assert.deepEqual(parts, pinned[exception.id.slice("rs-df-17-".length)]);
+  }
+  // With these, both sizes compare at 0 px; the one difference left is the
+  // element count (40 vs 35, the design's comments block), which no
+  // exceptions.json field can accept, so the region stays pending.
+  // The ⋯ and ✕ fallback glyphs match only because the still detail lets
+  // Chromium synthesize bold, as the design does (#397).
+  const css = await readFile("apps/web/src/styles.css", "utf8");
+  assert.match(
+    css,
+    /\.research-still-detail > section \{\s*font-synthesis: weight style small-caps;/,
+  );
 });
 
 test("a region may name the design frame that stands for the app's window, per viewport", () => {
