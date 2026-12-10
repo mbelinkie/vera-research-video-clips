@@ -8,8 +8,8 @@
  * - Secrets stay server-side. The settings file is edited in TextEdit, the
  *   backup key goes straight to the clipboard or is typed into a native macOS
  *   dialog, and nothing returned to the page contains them.
- * - Outside services are contacted only when the Producer presses Check
- *   again, and only with public, unauthenticated requests.
+ * - Outside services are contacted only on explicit actions: Check again
+ *   uses public probes, People uses separately configured scoped transports.
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -29,6 +29,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { Pool } from "pg";
+import { PeoplePanel, livePeopleBackend } from "./people-providers.ts";
+import { FilePeopleJournal } from "./people-journal.ts";
 
 import { keyId, readKeyFile } from "../pilot-host/backup-crypto.ts";
 import {
@@ -39,6 +41,7 @@ import {
   ensurePrivateDir,
   parseEnvFile,
   readState,
+  readPrivateEnvFile,
   writeState,
 } from "../pilot-host/files.ts";
 import { listExportProjects } from "../pilot-host/project-export.ts";
@@ -103,6 +106,7 @@ export type ActionResult = { ok: boolean; message: string; output?: string };
 
 export interface Provider {
   readonly mode: "live" | "demo";
+  readonly people?: PeoplePanel;
   snapshot(): Promise<Snapshot>;
   state(): Promise<ControlsState>;
   act(action: ActionId, input: Record<string, unknown>): Promise<ActionResult>;
@@ -556,6 +560,7 @@ export class LiveProvider implements Provider {
   private readonly envFile: string;
   private readonly home: string;
   private readonly stateFile: string;
+  readonly people: PeoplePanel;
 
   constructor(envFile = process.env.PILOT_ENV_FILE ?? defaultEnvFile) {
     if (!isAbsolute(envFile))
@@ -563,6 +568,15 @@ export class LiveProvider implements Provider {
     this.envFile = envFile;
     this.home = dirname(envFile);
     this.stateFile = join(this.home, "state", "producer-controls.json");
+    this.people = new PeoplePanel(async () => {
+      const env = await readPrivateEnvFile(this.envFile);
+      await ensurePrivateDir(this.home);
+      await ensurePrivateDir(join(this.home, "state"));
+      return livePeopleBackend(
+        env,
+        new FilePeopleJournal(join(this.home, "state", "people")),
+      );
+    });
   }
 
   async state(): Promise<ControlsState> {

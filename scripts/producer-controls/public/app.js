@@ -12,6 +12,7 @@ const TABS = [
   ["overview", "Overview"],
   ["setup", "Setup"],
   ["walkthrough", "#48 walkthrough"],
+  ["people", "People"],
   ["activity", "Activity"],
 ];
 const ISSUE_48 =
@@ -23,6 +24,12 @@ let selectedStep = readPref("step", "");
 let showOutput = false;
 let pollTimer;
 let loadError = "";
+let peopleView = null;
+let peopleProject = "";
+let peopleEmail = "";
+let peopleRole = "researcher";
+let peopleLoading = false;
+let peopleError = "";
 
 function readPref(key, fallback) {
   try {
@@ -88,6 +95,13 @@ async function refresh() {
         ? "Producer Controls isn't answering. Reopen VERA Producer Controls from Applications."
         : error.message;
   }
+  if (tab === "people" && !peopleLoading) {
+    try {
+      peopleView = (await api("/api/people")).payload;
+    } catch {
+      peopleView = null;
+    }
+  }
   render();
   schedule();
 }
@@ -122,6 +136,7 @@ function ask({ title, text, yes }) {
   return new Promise((done) => {
     const finish = (value) => {
       dialog.close();
+      document.getElementById("confirm-text").textContent = "";
       done(value);
     };
     yesButton.onclick = () => finish(true);
@@ -210,6 +225,7 @@ function render() {
   else if (!data) main.append(h("p", { class: "hint" }, "Checking this Mac…"));
   else if (tab === "setup") main.append(renderSetup());
   else if (tab === "walkthrough") main.append(renderWalkthrough());
+  else if (tab === "people") main.append(renderPeople());
   else if (tab === "activity") main.append(renderActivity());
   else main.append(renderOverview());
   if (focused)
@@ -297,7 +313,9 @@ function renderTabs() {
 function selectTab(id) {
   tab = id;
   writePref("tab", id);
-  render();
+  if (id === "people") {
+    void refresh();
+  } else render();
 }
 
 function renderOp() {
@@ -1196,3 +1214,353 @@ function renderActivity() {
 
 window.addEventListener("focus", refresh);
 refresh();
+
+// This private panel is deliberately separate from diagnostic/activity state.
+// Form values live only in this page's memory and survive ordinary polling.
+
+async function peopleRequest(input) {
+  peopleLoading = true;
+  peopleError = "";
+  render();
+  try {
+    const { payload } = await api("/api/people", input);
+    if (payload.projects) peopleView = payload;
+    else peopleError = payload.message || "People operation unavailable.";
+  } catch {
+    peopleError = "People operation unavailable. Refresh before retrying.";
+  } finally {
+    peopleLoading = false;
+    await refresh();
+  }
+}
+
+async function peopleChange(action, record) {
+  if (
+    !peopleView ||
+    !peopleProject ||
+    peopleView.projectId !== peopleProject ||
+    !peopleView.checkedAt
+  )
+    return;
+  const email = record?.target.email ?? peopleEmail.trim().toLowerCase();
+  const role = record?.target.role ?? peopleRole;
+  const project = peopleView.projects.find((p) => p.id === peopleProject);
+  if (!project || !email) return;
+  const label = action[0].toUpperCase() + action.slice(1);
+  const effect =
+    action === "remove" ||
+    action === "undo" ||
+    (action === "retry" && record?.goal === "remove")
+      ? "This may disable the VERA account and remove its Access entry, not just project membership. Other project grants and protected accounts are refused."
+      : "This may add the exact Access email, create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
+  const request = {
+    action,
+    deployment: peopleView.deployment,
+    projectId: peopleProject,
+    email,
+    role,
+    confirmed: true,
+    ...(record ? { operationId: record.target.operationId } : {}),
+  };
+  if (
+    !(await ask({
+      title: label + " this person?",
+      text:
+        email +
+        " · " +
+        project.name +
+        " (" +
+        project.id +
+        ") · " +
+        role +
+        ". Deployment " +
+        peopleView.deployment +
+        ". " +
+        effect,
+      yes: label,
+    }))
+  )
+    return;
+  await peopleRequest(request);
+}
+
+function renderPeople() {
+  const view = peopleView;
+  const busy =
+    peopleLoading ||
+    view?.busy ||
+    data?.peopleBusy ||
+    data?.operation?.state === "running";
+  const fresh =
+    view?.checkedAt && view?.projectId === peopleProject && peopleProject;
+  const available =
+    fresh &&
+    !busy &&
+    view.roster &&
+    Object.values(view.roster.complete).every(Boolean);
+  const root = h(
+    "section",
+    { class: "card people-panel" },
+    h("h2", {}, "People"),
+    h(
+      "p",
+      { class: "detail" },
+      "This Mac only. Check the three layers explicitly. Remove is account-wide; protected and multi-project accounts are refused. No other guests are signed out.",
+    ),
+    h(
+      "p",
+      { role: "status", class: "detail" },
+      peopleLoading
+        ? "Working… do not close the controls."
+        : view?.message || "Refresh to load the configured projects.",
+    ),
+    peopleError
+      ? h("p", { role: "alert", class: "detail" }, peopleError)
+      : null,
+    h(
+      "div",
+      { class: "people-fields" },
+      h("label", { for: "people-project" }, "Shared project"),
+      h(
+        "select",
+        {
+          id: "people-project",
+          "data-key": "people-project",
+          disabled: busy,
+          onchange: (e) => {
+            peopleProject = e.target.value;
+            render();
+          },
+        },
+        h(
+          "option",
+          { value: "", selected: !peopleProject },
+          "Choose a project",
+        ),
+        (view?.projects || []).map((p) =>
+          h(
+            "option",
+            { value: p.id, selected: p.id === peopleProject },
+            p.name,
+          ),
+        ),
+      ),
+      h(
+        "button",
+        {
+          class: "btn",
+          type: "button",
+          disabled: busy,
+          onclick: () =>
+            peopleRequest({
+              action: "refresh",
+              projectId: peopleProject || null,
+            }),
+        },
+        "Refresh",
+      ),
+      h("label", { for: "people-email" }, "Email"),
+      h("input", {
+        id: "people-email",
+        "data-key": "people-email",
+        type: "email",
+        autocomplete: "off",
+        value: peopleEmail,
+        disabled: busy,
+        oninput: (e) => {
+          peopleEmail = e.target.value;
+        },
+      }),
+      h("label", { for: "people-role" }, "Role"),
+      h(
+        "select",
+        {
+          id: "people-role",
+          "data-key": "people-role",
+          disabled: busy,
+          onchange: (e) => {
+            peopleRole = e.target.value;
+          },
+        },
+        ["editor", "researcher", "viewer"].map((r) =>
+          h(
+            "option",
+            { value: r, selected: peopleRole === r },
+            r[0].toUpperCase() + r.slice(1),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "people-actions" },
+        h(
+          "button",
+          {
+            class: "btn",
+            type: "button",
+            disabled: !available,
+            onclick: () => {
+              if (
+                document.getElementById("people-email").reportValidity() &&
+                peopleEmail.trim()
+              )
+                void peopleChange("invite");
+            },
+          },
+          "Invite",
+        ),
+        h(
+          "button",
+          {
+            class: "btn",
+            type: "button",
+            disabled: !available,
+            onclick: () => {
+              if (
+                document.getElementById("people-email").reportValidity() &&
+                peopleEmail.trim()
+              )
+                void peopleChange("remove");
+            },
+          },
+          "Remove",
+        ),
+      ),
+    ),
+    h(
+      "p",
+      { class: "detail" },
+      fresh
+        ? "Checked " +
+            new Date(view.checkedAt).toLocaleString() +
+            " · refresh before acting if anything changed."
+        : "Choose a project and refresh its roster. No provider requests are made by ordinary polling.",
+    ),
+  );
+  if (fresh && view.roster) {
+    const table = h(
+      "table",
+      { class: "people-table" },
+      h(
+        "thead",
+        {},
+        h(
+          "tr",
+          {},
+          ["Person", "Access", "Account", "Project", "Status"].map((t) =>
+            h("th", { scope: "col" }, t),
+          ),
+        ),
+      ),
+      h(
+        "tbody",
+        {},
+        view.roster.rows.map((r) =>
+          h(
+            "tr",
+            {},
+            h("td", {}, r.email || "Unmatched catalog subject"),
+            h("td", {}, r.layers.access),
+            h("td", {}, r.accountStatus),
+            h("td", {}, r.membershipRole || r.layers.membership),
+            h(
+              "td",
+              {},
+              r.protected
+                ? "Protected"
+                : r.conflict
+                  ? "Conflict"
+                  : r.mismatch
+                    ? "Mismatch"
+                    : "Consistent",
+            ),
+          ),
+        ),
+      ),
+    );
+    root.append(h("div", { class: "people-scroll" }, table));
+    if (!Object.values(view.roster.complete).every(Boolean))
+      root.append(
+        h(
+          "p",
+          { role: "alert" },
+          "One or more layers are unknown. Changes are disabled.",
+        ),
+      );
+  }
+  if (fresh && view.records?.length) {
+    root.append(h("h3", {}, "Recorded operations"));
+    for (const record of view.records) {
+      const statuses = ["access", "account", "membership"]
+        .map((layer) => {
+          const step = record.steps[layer],
+            undo = record.undo[layer];
+          return (
+            layer +
+            ": " +
+            (undo?.confirmed
+              ? "undone"
+              : undo?.intermediate
+                ? "undo partially confirmed"
+                : undo
+                  ? "undo pending"
+                  : step?.confirmed
+                    ? "confirmed"
+                    : step?.intermediate
+                      ? "partially confirmed"
+                      : step
+                        ? "pending"
+                        : "unchanged")
+          );
+        })
+        .join(" · ");
+      root.append(
+        h(
+          "div",
+          { class: "people-record" },
+          h(
+            "strong",
+            {},
+            record.goal +
+              " · " +
+              record.target.email +
+              " · " +
+              record.target.role +
+              " · " +
+              record.status,
+          ),
+          h("p", { class: "detail" }, statuses),
+          h(
+            "div",
+            { class: "people-actions" },
+            record.status === "pending"
+              ? h(
+                  "button",
+                  {
+                    class: "btn",
+                    type: "button",
+                    disabled: !available,
+                    onclick: () => peopleChange("retry", record),
+                  },
+                  "Retry",
+                )
+              : null,
+            record.goal === "invite"
+              ? h(
+                  "button",
+                  {
+                    class: "btn",
+                    type: "button",
+                    disabled: !available,
+                    onclick: () => peopleChange("undo", record),
+                  },
+                  record.status === "undoing" ? "Continue undo" : "Undo invite",
+                )
+              : null,
+          ),
+        ),
+      );
+    }
+  }
+  return root;
+}

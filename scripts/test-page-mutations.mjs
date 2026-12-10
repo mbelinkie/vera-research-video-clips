@@ -108,7 +108,7 @@ const cases = [
   ],
   [
     "one Page per source",
-    "packages/db-cloud/migrations/0072_library_pages.sql",
+    "packages/db-cloud/migrations/0075_library_pages.sql",
     "CREATE UNIQUE INDEX library_one_page_per_source",
     "CREATE INDEX library_one_page_per_source",
     catalog,
@@ -125,8 +125,8 @@ const cases = [
   [
     "transaction rollback",
     "packages/catalog/src/project-library.ts",
-    "return (db as PGlite).transaction(work);",
-    "return work(db);",
+    "if (db.withTransaction) return db.withTransaction(() => work(db));",
+    "if (db.withTransaction) return work(db);",
     catalog,
     tests.catalog,
   ],

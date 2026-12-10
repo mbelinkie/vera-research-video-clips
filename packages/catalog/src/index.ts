@@ -400,6 +400,10 @@ import {
   type UpdateProjectLocalProcessingRequest,
   type UpdateProjectLocalProcessingResponse,
   type UpdateClipCandidateRequest,
+  type ReviseClipRangeRequest,
+  type ClipRangeRevisionList,
+  ReviseClipRangeRequestSchema,
+  ClipRangeRevisionListSchema,
   type UpdateSessionProfileRequest,
   type TranscriptSourcePlan,
   type LanguageDecisionSnapshot,
@@ -1059,28 +1063,289 @@ export class SharedProjectCatalog {
   async associateVerifiedMemberEmail(
     subject: string,
     observation: EmailObservation,
+    generation?: number,
   ): Promise<void> {
-    const user = await this.findUserByVerifiedSubject(subject);
-    if (user) await saveMemberEmail(this.database, user.id, observation);
+    await this.transaction(async () => {
+      await this.database.query(
+        "LOCK TABLE verified_member_emails IN ROW EXCLUSIVE MODE",
+      );
+      await this.assertSubjectAdmission(subject, generation, true);
+      const user = await this.findUserByVerifiedSubject(subject);
+      if (user) await saveMemberEmail(this.database, user.id, observation);
+      await this.assertSubjectAdmission(subject, generation, true);
+    });
   }
 
   async registerVerifiedSubject(
     subject: string,
     displayName: string,
     observation: EmailObservation,
+    generation?: number,
   ): Promise<User> {
     if (!subject.startsWith("cognito:"))
       throw new AuthenticationError("A verified Cognito identity is required.");
     // The conflict target is the stable provider subject, and RETURNING yields
     // the canonical stored UUID even when two browsers register concurrently.
     return this.transaction(async () => {
+      await this.database.query(
+        "LOCK TABLE verified_member_emails IN ROW EXCLUSIVE MODE",
+      );
+      await this.assertSubjectAdmission(subject, generation, true);
       const existing = await this.findUserByVerifiedSubject(subject);
       const user = await this.registerUser(
         { userId: existing?.id ?? randomUUID(), externalSubject: subject },
         displayName,
       );
+      await this.assertSubjectAdmission(subject, generation, true);
       await saveMemberEmail(this.database, user.id, observation);
       return user;
+    });
+  }
+
+  /** Transactionally published login-attempt fence. */
+  async pilotAdmissionClock(): Promise<number> {
+    const result = await this.database.query<{ generation: string }>(
+      "SELECT generation FROM pilot_admission_clock WHERE singleton",
+    );
+    return Number(result.rows[0]!.generation);
+  }
+
+  async subjectAdmission(
+    subject: string,
+    lock = false,
+  ): Promise<{ generation: number; disabled: boolean }> {
+    const result = await this.database.query<{
+      admission_generation: string;
+      admission_disabled: boolean;
+    }>(
+      `SELECT admission_generation, admission_disabled FROM users WHERE external_subject = $1${lock ? " FOR UPDATE" : ""}`,
+      [subject],
+    );
+    return {
+      generation: Number(result.rows[0]?.admission_generation ?? 0),
+      disabled: result.rows[0]?.admission_disabled ?? false,
+    };
+  }
+
+  private async assertSubjectAdmission(
+    subject: string,
+    generation?: number,
+    lock = false,
+  ) {
+    const admission = await this.subjectAdmission(subject, lock);
+    if (
+      admission.disabled ||
+      (generation !== undefined && admission.generation !== generation)
+    )
+      throw new AuthenticationError("Sign in to continue.");
+  }
+
+  /** Local operator only: require actual owner of the selected shared project. */
+  async pilotPeopleState(
+    producerSubject: string,
+    projectId: string,
+    subject: string,
+  ) {
+    return this.transaction(async () =>
+      this.lockedPilotPeopleState(producerSubject, projectId, subject),
+    );
+  }
+
+  async pilotPeopleProjects(producerSubject: string) {
+    const result = await this.database.query<{ id: string; name: string }>(
+      `SELECT p.id, p.name FROM projects p JOIN project_members pm ON pm.project_id = p.id
+       JOIN users u ON u.id = pm.user_id WHERE u.external_subject = $1
+       AND NOT u.admission_disabled AND pm.role = 'owner' AND p.kind = 'shared'
+       ORDER BY p.name, p.id`,
+      [producerSubject],
+    );
+    return result.rows;
+  }
+
+  async pilotPeopleRoster(producerSubject: string, projectId: string) {
+    return this.transaction(async () => {
+      const project = await this.database.query<DbRow>(
+        "SELECT kind FROM projects WHERE id = $1 FOR UPDATE",
+        [projectId],
+      );
+      const producer = await this.database.query<DbRow>(
+        `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = $1 AND u.external_subject = $2 AND NOT u.admission_disabled`,
+        [projectId, producerSubject],
+      );
+      if (
+        project.rows[0]?.kind !== "shared" ||
+        producer.rows[0]?.role !== "owner"
+      )
+        throw new AuthorizationError("Project owner authority required.");
+      const rows = await this.database.query<{
+        subject: string;
+        identity: string;
+        role: ProjectRole;
+        version: number;
+      }>(
+        `SELECT u.external_subject AS subject, u.id AS identity, pm.role, pm.version
+         FROM project_members pm JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = $1 ORDER BY u.id`,
+        [projectId],
+      );
+      return rows.rows.map((row) => ({ ...row, version: Number(row.version) }));
+    });
+  }
+
+  private async lockedPilotPeopleState(
+    producerSubject: string,
+    projectId: string,
+    subject: string,
+  ) {
+    if (!subject.startsWith("cognito:") || subject === producerSubject)
+      throw new AuthorizationError("Protected account.");
+    const project = await this.database.query<DbRow>(
+      "SELECT kind FROM projects WHERE id = $1 FOR UPDATE",
+      [projectId],
+    );
+    const producer = await this.database.query<DbRow>(
+      `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
+       WHERE pm.project_id = $1 AND u.external_subject = $2 AND NOT u.admission_disabled`,
+      [projectId, producerSubject],
+    );
+    if (
+      project.rows[0]?.kind !== "shared" ||
+      producer.rows[0]?.role !== "owner"
+    )
+      throw new AuthorizationError("Project owner authority required.");
+    const target = await this.database.query<DbRow>(
+      "SELECT id, admission_generation, admission_disabled FROM users WHERE external_subject = $1 FOR UPDATE",
+      [subject],
+    );
+    const user = target.rows[0];
+    const userId = user ? String(user.id) : null;
+    const generation = Number(user?.admission_generation ?? 0);
+    const disabled = user?.admission_disabled === true;
+    const members = userId
+      ? (
+          await this.database.query<{
+            project_id: string;
+            role: ProjectRole;
+            version: number;
+          }>(
+            "SELECT project_id, role, version FROM project_members WHERE user_id = $1",
+            [userId],
+          )
+        ).rows
+      : [];
+    const current = members.find((m) => m.project_id === projectId);
+    const revoked = userId
+      ? (
+          await this.database.query<{ last_version: number }>(
+            "SELECT last_version FROM revoked_project_member_versions WHERE project_id = $1 AND user_id = $2",
+            [projectId, userId],
+          )
+        ).rows[0]
+      : undefined;
+    const pending = userId
+      ? (
+          await this.database.query(
+            "SELECT 1 FROM project_invitations WHERE invitee_user_id = $1 AND state = 'pending' AND expires_at > $2 LIMIT 1",
+            [userId, this.now().toISOString()],
+          )
+        ).rows.length > 0
+      : false;
+    const version = current ? Number(current.version) : null;
+    return {
+      subject,
+      userId,
+      generation,
+      disabled,
+      role: current?.role ?? null,
+      version,
+      otherMemberships: members.filter((m) => m.project_id !== projectId)
+        .length,
+      protected: members.some(
+        (m) => m.role === "owner" || m.role === "administrator",
+      ),
+      pending,
+      revision: `${userId ?? "absent"}:${generation}:${version ?? 0}:${Number(revoked?.last_version ?? 0)}`,
+    };
+  }
+
+  async changePilotPerson(input: {
+    producerSubject: string;
+    projectId: string;
+    subject: string;
+    expectedRevision: string;
+    action: "grant" | "remove";
+    role: "editor" | "researcher" | "viewer";
+  }) {
+    if (
+      !["editor", "researcher", "viewer"].includes(input.role) ||
+      !["grant", "remove"].includes(input.action)
+    )
+      throw new CatalogInvalidRequestError("Invalid people action.");
+    const { producerSubject, projectId, subject } = input;
+    return this.transaction(async () => {
+      const before = await this.lockedPilotPeopleState(
+        producerSubject,
+        projectId,
+        subject,
+      );
+      if (before.revision !== input.expectedRevision)
+        throw new CatalogConflictError("People state changed.");
+      if (
+        before.protected ||
+        before.pending ||
+        (input.action === "remove" && before.otherMemberships !== 0)
+      )
+        throw new AuthorizationError("Protected or conflicting account.");
+      const stored = storedMemberRole(input.role);
+      if (
+        input.action === "grant" &&
+        before.role !== null &&
+        before.role !== stored
+      )
+        throw new CatalogConflictError("Member already has a different role.");
+      if (
+        (input.action === "grant" &&
+          before.role === stored &&
+          !before.disabled) ||
+        (input.action === "remove" && before.role === null && before.disabled)
+      )
+        return before;
+      let userId = before.userId;
+      if (!userId) {
+        userId = randomUUID();
+        const handle = normalizeUserHandle(
+          `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+        );
+        const inserted = await this.database.query(
+          `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at)
+           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+          [userId, subject, handle, this.now().toISOString()],
+        );
+        if (!inserted.rows[0])
+          throw new CatalogConflictError("People state changed.");
+      }
+      if (input.action === "remove" || before.disabled || !before.userId) {
+        const clock = await this.database.query<{ generation: string }>(
+          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+        );
+        await this.database.query(
+          "UPDATE users SET admission_generation = $1, admission_disabled = $2 WHERE id = $3",
+          [clock.rows[0]!.generation, input.action === "remove", userId],
+        );
+      }
+      if (input.action === "grant") {
+        await this.grantMember(this.database, projectId, userId, input.role);
+      } else if (before.version !== null) {
+        await this.revokeMemberRow(
+          this.database,
+          projectId,
+          userId,
+          before.version,
+        );
+      }
+      return this.lockedPilotPeopleState(producerSubject, projectId, subject);
     });
   }
 
@@ -3767,20 +4032,10 @@ export class SharedProjectCatalog {
     });
   }
 
-  async listClipCandidates(
-    actor: AuthenticatedActor,
-    projectId: string,
-  ): Promise<ClipCandidate[]> {
-    await this.authorize(actor, projectId, "read");
-    const result = await this.database.query<DbRow>(
-      `${clipCandidateSelect}
-       WHERE c.project_id = $1
-       ORDER BY c.created_at DESC, c.id
-       LIMIT 500`,
-      [projectId],
-    );
+  /** Map rows and their evidence on the caller's single transaction connection. */
+  private async snapshotClipRows(rows: DbRow[]): Promise<ClipCandidate[]> {
     return Promise.all(
-      result.rows.map(async (row) =>
+      rows.map(async (row) =>
         mapClipCandidate(
           row,
           await this.loadClipTags(String(row.id)),
@@ -3790,15 +4045,50 @@ export class SharedProjectCatalog {
     );
   }
 
+  private async readClipCandidate(
+    projectId: string,
+    clipId: string,
+    lock = false,
+  ): Promise<ClipCandidate> {
+    const result = await this.database.query<DbRow>(
+      `${clipCandidateSelect}
+       WHERE c.project_id = $1 AND c.id = $2${lock ? " FOR SHARE OF c" : ""}`,
+      [projectId, clipId],
+    );
+    const [clip] = await this.snapshotClipRows(result.rows);
+    if (!clip) throw new CatalogNotFoundError("Clip candidate not found.");
+    return clip;
+  }
+
+  async listClipCandidates(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ClipCandidate[]> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const result = await this.database.query<DbRow>(
+          `${clipCandidateSelect}
+         WHERE c.project_id = $1
+         ORDER BY c.created_at DESC, c.id
+         LIMIT 500`,
+          [projectId],
+        );
+        return this.snapshotClipRows(result.rows);
+      },
+      { repeatableRead: true },
+    );
+  }
+
   async listClipLibrary(
     actor: AuthenticatedActor,
     projectId: string,
     query: ClipLibraryQuery,
   ): Promise<ClipLibraryPage> {
-    await this.authorize(actor, projectId, "read");
     const parsed = ClipLibraryQuerySchema.parse(query);
     return this.transaction(
       async () => {
+        await this.authorize(actor, projectId, "read");
         const normalizedQuery = parsed.query
           ? parsed.query.normalize("NFKC").toLocaleLowerCase("en-US")
           : undefined;
@@ -4187,18 +4477,12 @@ export class SharedProjectCatalog {
     projectId: string,
     clipId: string,
   ): Promise<ClipCandidate> {
-    await this.authorize(actor, projectId, "read");
-    const result = await this.database.query<DbRow>(
-      `${clipCandidateSelect}
-       WHERE c.project_id = $1 AND c.id = $2`,
-      [projectId, clipId],
-    );
-    const row = result.rows[0];
-    if (!row) throw new CatalogNotFoundError("Clip candidate not found.");
-    return mapClipCandidate(
-      row,
-      await this.loadClipTags(clipId),
-      await this.loadClipLanguageEvidence(clipId),
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return this.readClipCandidate(projectId, clipId);
+      },
+      { repeatableRead: true },
     );
   }
 
@@ -4247,6 +4531,258 @@ export class SharedProjectCatalog {
       );
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /**
+   * Saves a new in/out range for an existing logged clip. The superseded range,
+   * evidence and source snapshot are archived as an immutable revision in the
+   * same transaction that rewrites the clip row, behind the clip version guard.
+   * Transcript-backed ranges are refused until they can be validated against the
+   * published transcript; this method never trusts request-supplied evidence.
+   */
+  async reviseClipRange(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+    input: ReviseClipRangeRequest,
+  ): Promise<ClipCandidate> {
+    const parsed = ReviseClipRangeRequestSchema.parse(input);
+    const now = this.now().toISOString();
+    await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
+      const user = await this.getCurrentUser(actor);
+      const locked = await this.database.query<DbRow>(
+        `${clipCandidateSelect}
+         WHERE c.project_id = $1 AND c.id = $2
+         FOR UPDATE OF c`,
+        [projectId, clipId],
+      );
+      const row = locked.rows[0];
+      if (!row) throw new CatalogNotFoundError("Clip candidate not found.");
+      if (Number(row.version) !== parsed.expectedVersion) {
+        throw new CatalogConflictError(
+          "This clip changed elsewhere. Reload it before saving a new range.",
+        );
+      }
+      if (
+        ["queued", "processing", "failed"].includes(String(row.export_status))
+      ) {
+        // A queued, running or retryable export is bound to the range it was
+        // requested for; saving a new range now would let it finish (or be
+        // retried) and mark the clip complete under a different range.
+        throw new CatalogConflictError(
+          "This clip has an export in progress or awaiting retry. Wait for it to finish or cancel it before saving a new range.",
+        );
+      }
+      const selection = parsed.selection;
+      if (
+        selection.selectionType !== "player_time_range" ||
+        selection.transcriptAttachment ||
+        parsed.languageEvidence
+      ) {
+        throw new CatalogValidationError(
+          "Transcript-backed range revisions are not available yet; save a player range without transcript evidence.",
+        );
+      }
+      const duration = await this.database.query<DbRow>(
+        "SELECT duration_ms FROM videos WHERE id = $1",
+        [row.video_id],
+      );
+      const durationMs = duration.rows[0]?.duration_ms;
+      if (
+        durationMs !== null &&
+        durationMs !== undefined &&
+        selection.exportEndMs > Number(durationMs)
+      ) {
+        throw new CatalogValidationError(
+          "The saved range must end inside the source video.",
+        );
+      }
+      if (selection.speechStatus === "no_speech") {
+        const attester = selection.noSpeechAttestation?.actor;
+        if (
+          attester?.id !== user.id ||
+          attester.handle !== user.handle ||
+          attester.displayName !== user.displayName
+        ) {
+          throw new CatalogValidationError(
+            "No-speech attestation must identify the current authenticated user snapshot.",
+          );
+        }
+      }
+      if (selection.speechStatus !== "speech" && !String(row.notes).trim()) {
+        const comments = await this.database.query(
+          "SELECT 1 FROM clip_comments WHERE project_id = $1 AND clip_id = $2 AND deleted_at IS NULL LIMIT 1",
+          [projectId, clipId],
+        );
+        if (!comments.rows[0]) {
+          throw new CatalogValidationError(
+            "No-speech and transcript-unavailable clips require a description or first comment.",
+          );
+        }
+      }
+      const [tags, evidence] = await Promise.all([
+        this.loadClipTags(clipId),
+        this.loadClipLanguageEvidence(clipId),
+      ]);
+      const current = mapClipCandidate(row, tags, evidence);
+      await this.database.query(
+        `INSERT INTO clip_range_revisions
+           (clip_id, project_id, range_revision, first_clip_version,
+            last_clip_version, video_snapshot, selection_snapshot,
+            language_evidence, english_text, original_text, created_by,
+            created_at, superseded_by, superseded_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [
+          clipId,
+          projectId,
+          Number(row.range_revision),
+          Number(row.range_revision_first_version),
+          Number(row.version),
+          JSON.stringify(current.video),
+          JSON.stringify(current.selection),
+          JSON.stringify(current.languageEvidence),
+          row.english_text ?? null,
+          row.original_text ?? null,
+          row.range_revised_by ?? row.created_by,
+          iso(row.range_revised_at ?? row.created_at),
+          actor.userId,
+          now,
+        ],
+      );
+      await this.database.query(
+        "DELETE FROM clip_language_evidence WHERE clip_id = $1",
+        [clipId],
+      );
+      const attestation = selection.noSpeechAttestation;
+      const updated = await this.database.query<DbRow>(
+        `UPDATE clip_candidates
+         SET transcript_track_id = NULL, transcript_version = NULL,
+             first_segment_id = NULL, last_segment_id = NULL,
+             first_token_id = NULL, last_token_id = NULL,
+             transcript_start_ms = NULL, transcript_end_ms = NULL,
+             timing_precision = NULL, end_timing = NULL,
+             english_text = NULL, original_text = NULL, selection_text = NULL,
+             language_evidence_schema_version = 3,
+             export_start_ms = $3, export_end_ms = $4,
+             selection_kind = 'player_time_range', speech_status = $5,
+             selection_snapshot = $6,
+             no_speech_attested_by = $7, no_speech_attested_handle = $8,
+             no_speech_attested_display_name = $9, no_speech_attested_at = $10,
+             no_speech_attestation_version = $11,
+             range_revision = range_revision + 1,
+             range_revision_first_version = version + 1,
+             range_revised_by = $12, range_revised_at = $13,
+             version = version + 1, updated_at = $13
+         WHERE project_id = $1 AND id = $2
+         RETURNING version, range_revision`,
+        [
+          projectId,
+          clipId,
+          selection.exportStartMs,
+          selection.exportEndMs,
+          selection.speechStatus,
+          JSON.stringify(selection),
+          attestation?.actor.id ?? null,
+          attestation?.actor.handle ?? null,
+          attestation?.actor.displayName ?? null,
+          attestation?.attestedAt ?? null,
+          attestation?.schemaVersion ?? null,
+          actor.userId,
+          now,
+        ],
+      );
+      await this.database.query(
+        `INSERT INTO sync_events
+           (project_id, event_type, entity_id, server_version, payload, created_at)
+         VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
+        [
+          projectId,
+          clipId,
+          updated.rows[0]!.version,
+          JSON.stringify({
+            clipId,
+            rangeRevision: Number(updated.rows[0]!.range_revision),
+          }),
+          now,
+        ],
+      );
+    });
+    return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /** Every saved range of a clip, oldest first, from one consistent snapshot. */
+  async listClipRangeRevisions(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipRangeRevisionList> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const current = await this.readClipCandidate(projectId, clipId);
+        const rowResult = await this.database.query<DbRow>(
+          `SELECT range_revision_first_version, range_revised_by,
+                  range_revised_at, created_by, created_at
+           FROM clip_candidates WHERE project_id = $1 AND id = $2`,
+          [projectId, clipId],
+        );
+        const currentRow = rowResult.rows[0]!;
+        const archived = await this.database.query<DbRow>(
+          `SELECT * FROM clip_range_revisions
+           WHERE project_id = $1 AND clip_id = $2
+           ORDER BY range_revision`,
+          [projectId, clipId],
+        );
+        const revisions = [
+          ...archived.rows.map((row) => ({
+            clipId,
+            projectId,
+            rangeRevision: Number(row.range_revision),
+            firstClipVersion: Number(row.first_clip_version),
+            lastClipVersion: Number(row.last_clip_version),
+            current: false,
+            video: row.video_snapshot,
+            selection: row.selection_snapshot,
+            languageEvidence: row.language_evidence,
+            ...(row.english_text ? { englishText: row.english_text } : {}),
+            ...(row.original_text ? { originalText: row.original_text } : {}),
+            createdBy: row.created_by,
+            createdAt: iso(row.created_at),
+            supersededBy: row.superseded_by,
+            supersededAt: iso(row.superseded_at),
+          })),
+          {
+            clipId,
+            projectId,
+            rangeRevision: current.rangeRevision ?? 1,
+            firstClipVersion: Number(currentRow.range_revision_first_version),
+            current: true,
+            video: current.video,
+            selection: current.selection,
+            languageEvidence: current.languageEvidence,
+            ...(current.englishText
+              ? { englishText: current.englishText }
+              : {}),
+            ...(current.originalText
+              ? { originalText: current.originalText }
+              : {}),
+            createdBy: currentRow.range_revised_by ?? currentRow.created_by,
+            createdAt: iso(
+              currentRow.range_revised_at ?? currentRow.created_at,
+            ),
+          },
+        ];
+        return ClipRangeRevisionListSchema.parse({
+          projectId,
+          clipId,
+          revisions,
+          currentClipVersion: current.version,
+          fetchedAt: this.now().toISOString(),
+        });
+      },
+      { repeatableRead: true },
+    );
   }
 
   async listClipComments(
@@ -4807,6 +5343,7 @@ export class SharedProjectCatalog {
     const parsed = CreateAuthoringBuildSnapshotRequestSchema.parse(input);
     const fingerprint = sha256Fingerprint({ projectId, input: parsed });
     return this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "read");
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, snapshot_json
          FROM authoring_build_snapshots
@@ -4823,10 +5360,10 @@ export class SharedProjectCatalog {
       }
       const clips = [];
       for (const requested of parsed.clips) {
-        const clip = await this.getClipCandidate(
-          actor,
+        const clip = await this.readClipCandidate(
           projectId,
           requested.clipId,
+          true,
         );
         if (clip.version !== requested.expectedClipVersion) {
           throw new CatalogConflictError(
@@ -6671,7 +7208,7 @@ export class SharedProjectCatalog {
     role: "administrator" | "researcher" | "editor" | "viewer",
   ): Promise<void> {
     const registered = await this.database.query(
-      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2",
+      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
       [actor.userId, actor.externalSubject],
     );
     if (!registered.rows[0]) {
@@ -6710,6 +7247,12 @@ export class SharedProjectCatalog {
     userId: string,
     role: "administrator" | "researcher" | "editor" | "viewer",
   ) {
+    const admission = await tx.query<{ admission_disabled: boolean }>(
+      "SELECT admission_disabled FROM users WHERE id = $1 FOR UPDATE",
+      [userId],
+    );
+    if (admission.rows[0]?.admission_disabled)
+      throw new AuthorizationError("Account admission is disabled.");
     const project = await tx.query<DbRow>(
       "SELECT kind FROM projects WHERE id = $1",
       [projectId],
@@ -6810,21 +7353,30 @@ export class SharedProjectCatalog {
           throw new CatalogConflictError("Cannot remove the last Owner.");
         }
       }
-      // A revoked member may be invited again. Preserve their last version
-      // so that old PATCH/DELETE/transfer preconditions can never target the
-      // new membership, even when the old row has been deleted.
-      await tx.query(
-        `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version)
+      await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
+    });
+  }
+
+  private async revokeMemberRow(
+    tx: CatalogQuery,
+    projectId: string,
+    userId: string,
+    expectedVersion: number,
+  ) {
+    // A revoked member may be invited again. Preserve their last version
+    // so that old PATCH/DELETE/transfer preconditions can never target the
+    // new membership, even when the old row has been deleted.
+    await tx.query(
+      `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version)
          VALUES ($1, $2, $3)
          ON CONFLICT (project_id, user_id) DO UPDATE
          SET last_version = GREATEST(revoked_project_member_versions.last_version, EXCLUDED.last_version)`,
-        [projectId, userId, Number(member.version)],
-      );
-      await tx.query(
-        "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND version = $3",
-        [projectId, userId, expectedVersion],
-      );
-    });
+      [projectId, userId, expectedVersion],
+    );
+    await tx.query(
+      "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND version = $3",
+      [projectId, userId, expectedVersion],
+    );
   }
 
   async transferOwnership(
@@ -17646,7 +18198,7 @@ export class SharedProjectCatalog {
 
   private async requireRegistered(actor: AuthenticatedActor) {
     const result = await this.database.query(
-      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2",
+      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
       [actor.userId, actor.externalSubject],
     );
     if (!result.rows[0])
@@ -18386,7 +18938,7 @@ export class SharedProjectCatalog {
         throw new AuthorizationError("You do not have access to this project.");
       }
       const registered = await tx.query(
-        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2",
+        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
         [actor.userId, actor.externalSubject],
       );
       if (!registered.rows[0]) {
@@ -18409,6 +18961,26 @@ export class SharedProjectCatalog {
     await this.requireRegistered(actor);
     const result = await this.database.query<{ role: ProjectRole }>(
       "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [projectId, actor.userId],
+    );
+    requirePermission(result.rows[0]?.role, permission);
+  }
+
+  /**
+   * Re-checks a permission inside the caller's open transaction and holds a
+   * share lock on the membership row until it ends, so a removal or downgrade
+   * cannot commit between this check and the writes that depend on it.
+   */
+  private async authorizeLocked(
+    actor: AuthenticatedActor,
+    projectId: string,
+    permission: "read" | "write" | "manage_members",
+  ) {
+    await this.requireRegistered(actor);
+    const result = await this.database.query<{ role: ProjectRole }>(
+      `SELECT role FROM project_members
+       WHERE project_id = $1 AND user_id = $2
+       FOR SHARE`,
       [projectId, actor.userId],
     );
     requirePermission(result.rows[0]?.role, permission);
@@ -19246,6 +19818,7 @@ function mapClipCandidate(
     exportStatus: row.export_status,
     createdBy: row.created_by,
     version: Number(row.version),
+    rangeRevision: Number(row.range_revision ?? 1),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   });
