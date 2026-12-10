@@ -2,9 +2,16 @@ import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
-import { UpdatePaidServiceLimitSchema } from "@research-video/contracts";
+import {
+  BatchOptionsSchema,
+  type CloudProviderDescriptor,
+  type BatchPreflightItem,
+  UpdatePaidServiceLimitSchema,
+} from "@research-video/contracts";
 import {
   computeSpending,
+  estimateBatchPaidWork,
+  projectBatchBudget,
   durationSeconds,
   estimateMicros,
   fitsEstimate,
@@ -98,6 +105,92 @@ describe("monthly project spending", () => {
       new MonthlyLimitReachedError("paid_estimate_unavailable", null, -10)
         .details.remainingMicros,
     ).toBe(-10);
+  });
+
+  it("prices only new work at the exact chosen provider, including translation", () => {
+    const provider = (
+      id: string,
+      service: "transcription" | "translation",
+      amountMicros: number,
+    ) =>
+      ({
+        id,
+        service,
+        pricing: {
+          ...price,
+          unit: service === "translation" ? "characters" : "audio_seconds",
+          amountMicros,
+          quantity: 1,
+        },
+      }) as CloudProviderDescriptor;
+    const providers = [
+      provider("recommended", "transcription", 99),
+      provider("chosen", "transcription", 2),
+      provider("translate", "translation", 3),
+    ];
+    const options = BatchOptionsSchema.parse({
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: "chosen",
+      },
+      translationConsent: {
+        provider: "translate",
+        disclosureVersion: 1,
+        transcriptTextTransferAccepted: true,
+      },
+    });
+    const ready: BatchPreflightItem = {
+      inputIndex: 0,
+      input: "fixture",
+      status: "ready",
+      processingNeed: "transcription",
+      durationMs: 1001,
+      sourceLanguage: "fr",
+    };
+    const duplicate: BatchPreflightItem = {
+      ...ready,
+      inputIndex: 1,
+      status: "duplicate",
+      processingNeed: "none",
+    };
+    const reuse: BatchPreflightItem = {
+      ...ready,
+      inputIndex: 2,
+      status: "existing-transcript",
+      processingNeed: "reuse-shared",
+    };
+    expect(
+      estimateBatchPaidWork([ready, duplicate, reuse], options, providers),
+    ).toEqual({ estimateMicros: 154 });
+    expect(
+      estimateBatchPaidWork(
+        [{ ...ready, sourceLanguage: "en-US" }],
+        options,
+        providers,
+      ),
+    ).toEqual({ estimateMicros: 4 });
+    expect(
+      estimateBatchPaidWork([reuse, duplicate], options, providers),
+    ).toBeNull();
+    expect(
+      estimateBatchPaidWork([{ ...ready, durationMs: 0 }], options, providers),
+    ).toEqual({ estimateMicros: null });
+    const snapshot = {
+      ...computeSpending(200, 100, 0),
+      version: 1,
+      uncertainOutstanding: false,
+    };
+    const estimate = { estimateMicros: 154 };
+    expect(projectBatchBudget(snapshot, "researcher", estimate, false)).toEqual(
+      {
+        limitMicros: 200,
+        paidEstimate: { currency: "USD", estimateMicros: 154, fits: false },
+      },
+    );
+    expect(() =>
+      projectBatchBudget(snapshot, "researcher", estimate, true),
+    ).toThrow(MonthlyLimitReachedError);
   });
 
   it("validates strict safe limit updates", () => {

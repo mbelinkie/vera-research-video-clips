@@ -16,6 +16,7 @@ import {
 import {
   CatalogConflictError,
   PaidServiceNotAllowedError,
+  MonthlyLimitReachedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
   TranscriptIntegrityError,
@@ -28,6 +29,7 @@ import {
 import {
   PaidServiceSchema,
   UpdatePaidServicePolicySchema,
+  UpdatePaidServiceLimitSchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   UpdateProjectMemberRequestSchema,
@@ -378,6 +380,9 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
+        ...(error instanceof MonthlyLimitReachedError
+          ? { details: error.details }
+          : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
         ...(error instanceof PaidServiceNotAllowedError
           ? { decision: error.decision }
@@ -1250,6 +1255,16 @@ export function createCloudApi(
     const actor = await authenticate(request);
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.getProjectPaidServices(actor, projectId);
+  });
+
+  app.put("/api/projects/:projectId/paid-service-limit", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectPaidServiceLimit(
+      actor,
+      projectId,
+      UpdatePaidServiceLimitSchema.parse(request.body),
+    );
   });
 
   app.put(
@@ -2738,6 +2753,7 @@ export function createCloudApi(
           body.inputs,
           body,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
+          true,
         );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
@@ -3446,6 +3462,7 @@ export async function preflightTranscriptionBatch(
   inputs: readonly string[],
   options: BatchOptions,
   verifyActiveTranscriptArtifacts = false,
+  refuseOverBudget = false,
 ): Promise<BatchPreflightResponse> {
   const normalized = inputs.map((input, inputIndex) => {
     try {
@@ -3590,7 +3607,15 @@ export async function preflightTranscriptionBatch(
       });
     }
   }
+  const budget = await catalog.estimateProjectPaidBatch(
+    actor,
+    projectId,
+    items,
+    options,
+    refuseOverBudget,
+  );
   return BatchPreflightResponseSchema.parse({
+    ...budget,
     projectId,
     options,
     items,

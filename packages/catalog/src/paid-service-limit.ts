@@ -1,6 +1,11 @@
 import { requirePermission } from "@research-video/auth";
 import {
   MonthlyPaidServiceLimitSchema,
+  PaidServiceEstimateSchema,
+  languagesEquivalent,
+  type BatchOptions,
+  type BatchPreflightItem,
+  type CloudProviderDescriptor,
   PaidServiceBudgetDenialDetailsSchema,
   PaidServiceSpendingSchema,
   ProviderPricingScheduleSchema,
@@ -13,7 +18,7 @@ import {
   type UpdatePaidServiceLimit,
 } from "@research-video/contracts";
 import type { CloudDatabase } from "@research-video/db-cloud";
-import { CatalogConflictError } from "./catalog-errors.ts";
+
 import { lockPaidServiceMembership } from "./paid-service-policy.ts";
 
 export const ESTIMATED_TRANSLATION_CHARS_PER_SECOND = 25;
@@ -145,7 +150,7 @@ export class MonthlyLimitReachedError extends Error {
   }
 }
 
-function isProducer(role: ProjectRole): boolean {
+export function isProducer(role: ProjectRole): boolean {
   return role === "owner" || role === "administrator";
 }
 
@@ -255,6 +260,16 @@ export async function readSpending(
   };
 }
 
+export class PaidServiceLimitVersionConflictError extends Error {
+  readonly statusCode = 409;
+  readonly code = "version_conflict";
+  constructor() {
+    super(
+      "Paid service limit version is stale or exhausted; reload before trying again.",
+    );
+  }
+}
+
 /** Explicit null saves persist the version, unlike a never-saved limit. */
 export async function updateMonthlyLimit(
   db: CloudDatabase,
@@ -286,10 +301,7 @@ export async function updateMonthlyLimit(
             [...values, expectedVersion],
           );
     const row = result.rows[0];
-    if (!row)
-      throw new CatalogConflictError(
-        "Paid service limit version is stale or exhausted; reload before trying again.",
-      );
+    if (!row) throw new PaidServiceLimitVersionConflictError();
     return MonthlyPaidServiceLimitSchema.parse({
       limitMicros: row.limit_micros === null ? null : micros(row.limit_micros),
       currency: row.currency,
@@ -297,4 +309,79 @@ export async function updateMonthlyLimit(
       canEdit: true,
     });
   });
+}
+
+/** Only new, deduplicated work contributes to the advisory estimate. */
+export function estimateBatchPaidWork(
+  items: readonly BatchPreflightItem[],
+  options: BatchOptions,
+  providers: readonly CloudProviderDescriptor[],
+): { estimateMicros: number | null } | null {
+  let total = 0;
+  let paid = false;
+  let unknown = false;
+  const add = (
+    service: "transcription" | "translation",
+    providerId: string | undefined,
+    quantity: number,
+  ) => {
+    paid = true;
+    const provider = providers.find(
+      (p) => p.id === providerId && p.service === service,
+    );
+    const amount = estimateMicros(provider?.pricing, quantity, service);
+    if (amount === null || !Number.isSafeInteger(total + amount))
+      unknown = true;
+    else total += amount;
+  };
+  for (const item of items) {
+    if (item.status !== "ready" || item.processingNeed !== "transcription")
+      continue;
+    const seconds = durationSeconds(item.durationMs);
+    if (options.transcriptionExecutionPolicy?.execution === "cloud")
+      add(
+        "transcription",
+        options.transcriptionExecutionPolicy.providerId,
+        seconds,
+      );
+    if (
+      options.translationConsent &&
+      (!item.sourceLanguage ||
+        !languagesEquivalent(item.sourceLanguage, options.targetLanguage))
+    )
+      add(
+        "translation",
+        options.translationConsent.provider,
+        seconds === 0 ? -1 : seconds * ESTIMATED_TRANSLATION_CHARS_PER_SECOND,
+      );
+  }
+  return paid ? { estimateMicros: unknown ? null : total } : null;
+}
+
+export function projectBatchBudget(
+  snapshot: SpendingSnapshot,
+  role: ProjectRole,
+  estimate: ReturnType<typeof estimateBatchPaidWork>,
+  refuse: boolean,
+) {
+  const producer = isProducer(role);
+  const paidEstimate =
+    estimate === null
+      ? null
+      : PaidServiceEstimateSchema.parse({
+          currency: "USD",
+          estimateMicros: estimate.estimateMicros,
+          fits: fitsEstimate(snapshot, estimate.estimateMicros),
+          ...(producer ? { warning: snapshot.warning } : {}),
+        });
+  if (refuse && paidEstimate && !paidEstimate.fits) {
+    throw new MonthlyLimitReachedError(
+      paidEstimate.estimateMicros === null || snapshot.uncertainOutstanding
+        ? "paid_estimate_unavailable"
+        : "monthly_limit_reached",
+      paidEstimate.estimateMicros,
+      producer ? (snapshot.remainingMicros ?? undefined) : undefined,
+    );
+  }
+  return { ...projectSpending(snapshot, role), paidEstimate };
 }

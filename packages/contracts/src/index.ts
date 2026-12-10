@@ -5349,17 +5349,6 @@ export const PaidServiceEntrySchema = z
       entry.provider === null || entry.provider.service === entry.service,
     { path: ["provider"], message: "Provider must match the paid service." },
   );
-export const ProjectPaidServicesSchema = z
-  .object({
-    services: z
-      .array(PaidServiceEntrySchema)
-      .length(3)
-      .refine(
-        (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
-      ),
-    canEdit: z.boolean(),
-  })
-  .strict();
 export const UpdatePaidServicePolicySchema = z
   .object({
     policy: PaidServicePolicySchema,
@@ -5423,6 +5412,19 @@ export const PaidServiceBudgetDenialDetailsSchema = z
   })
   .strict();
 
+export const ProjectPaidServicesSchema = z
+  .object({
+    services: z
+      .array(PaidServiceEntrySchema)
+      .length(3)
+      .refine(
+        (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
+      ),
+    canEdit: z.boolean(),
+    monthlyLimit: MonthlyPaidServiceLimitSchema.optional(),
+    spending: PaidServiceSpendingSchema.optional(),
+  })
+  .strict();
 export const AccountPaidServiceProjectSchema = z
   .object({
     projectId: IdSchema,
@@ -6354,6 +6356,9 @@ export const BatchPreflightResponseSchema = z.object({
   options: BatchOptionsSchema,
   items: z.array(BatchPreflightItemSchema),
   summary: BatchPreflightSummarySchema,
+  paidEstimate: PaidServiceEstimateSchema.nullable().optional(),
+  limitMicros: PaidMicrosSchema.nullable().optional(),
+  spending: PaidServiceSpendingSchema.optional(),
 });
 
 export const SourceSearchRequestSchema = z

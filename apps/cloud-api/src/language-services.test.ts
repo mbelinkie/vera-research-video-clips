@@ -110,6 +110,7 @@ async function fixture(
         title: "Provider policy fixture",
         channel: "Fixture channel",
         sourceLanguage: "en",
+        ...(videoId === "Unknown0001" ? {} : { durationMs: 90_000 }),
       }),
     },
   });
@@ -382,6 +383,108 @@ describe("provider-neutral language-service API", () => {
         decision: "off",
       });
     }
+    const setLimit = (limitMicros: number | null, expectedVersion: number) =>
+      app.inject({
+        method: "PUT",
+        url: `/api/projects/${project.id}/paid-service-limit`,
+        headers: { authorization: "Bearer user" },
+        payload: { limitMicros, expectedVersion },
+      });
+    expect((await setLimit(89, 0)).statusCode).toBe(200);
+    const before = await db.query(
+      "SELECT (SELECT count(*) FROM transcription_batches) AS batches, (SELECT count(*) FROM jobs) AS jobs",
+    );
+    const estimate = await preflight();
+    expect(estimate.statusCode).toBe(200);
+    expect(estimate.json()).toMatchObject({
+      limitMicros: 89,
+      paidEstimate: { currency: "USD", estimateMicros: 90, fits: false },
+      spending: { spentMicros: 0, heldMicros: 0, remainingMicros: 89 },
+    });
+    const duplicates = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/videos/preflight`,
+      headers: { authorization: "Bearer user" },
+      payload: {
+        ...payload,
+        inputs: ["M7lc1UVf-VE", "https://youtu.be/M7lc1UVf-VE"],
+      },
+    });
+    expect(duplicates.json().paidEstimate.estimateMicros).toBe(90);
+    const refusal = await create();
+    expect(refusal.statusCode).toBe(409);
+    expect(refusal.json().error).toMatchObject({
+      code: "monthly_limit_reached",
+      retryable: false,
+      details: {
+        freeRoute: "local",
+        estimateMicros: 90,
+        fits: false,
+        remainingMicros: 89,
+      },
+    });
+    // The same approved account loses Producer privileges, not its grant.
+    await db.query(
+      "UPDATE project_members SET role='researcher' WHERE project_id=$1 AND user_id=$2",
+      [project.id, user.userId],
+    );
+    await db.query(
+      "UPDATE project_paid_service_policies SET policy='everyone_except_viewers' WHERE project_id=$1 AND service='transcription'",
+      [project.id],
+    );
+    const privateEstimate = await preflight();
+    expect(privateEstimate.statusCode).toBe(200);
+    expect(privateEstimate.json().paidEstimate).toEqual({
+      currency: "USD",
+      estimateMicros: 90,
+      fits: false,
+    });
+    const privateRefusal = await create();
+    expect(privateRefusal.statusCode).toBe(409);
+    expect(privateRefusal.json().error.details).toEqual({
+      freeRoute: "local",
+      estimateMicros: 90,
+      fits: false,
+    });
+    for (const response of [privateEstimate, privateRefusal]) {
+      expect(response.body).not.toMatch(
+        /"(spentMicros|heldMicros|remainingMicros|spending|byService|warning|uncertainOutstanding)"/,
+      );
+    }
+    await db.query(
+      "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
+      [project.id, user.userId],
+    );
+    const unknown = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/transcription-batches`,
+      headers: { authorization: "Bearer user" },
+      payload: {
+        ...payload,
+        name: "Unknown duration",
+        inputs: ["Unknown0001"],
+      },
+    });
+    expect(unknown.statusCode).toBe(409);
+    expect(unknown.json().error).toMatchObject({
+      code: "paid_estimate_unavailable",
+      details: { estimateMicros: null, freeRoute: "local", fits: false },
+    });
+    expect(
+      (
+        await db.query(
+          "SELECT (SELECT count(*) FROM transcription_batches) AS batches, (SELECT count(*) FROM jobs) AS jobs",
+        )
+      ).rows,
+    ).toEqual(before.rows);
+    const free = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/transcription-batches`,
+      headers: { authorization: "Bearer user" },
+      payload: { name: "Local despite limit", inputs: ["FreeVideo01"] },
+    });
+    expect(free.statusCode).toBe(201);
+    expect((await setLimit(null, 1)).statusCode).toBe(200);
     const created = await create();
     expect(created.statusCode).toBe(201);
     expect(created.json().batch.transcriptionExecutionPolicy).toEqual({
@@ -547,8 +650,20 @@ describe("project paid-service policy API", () => {
         .services.find((item: { service: string }) => item.service === service);
     const defaults = await get("user");
     expect(defaults.statusCode).toBe(200);
-    expect(defaults.json()).toEqual({
+    expect(defaults.json()).toMatchObject({
       canEdit: true,
+      monthlyLimit: {
+        limitMicros: null,
+        currency: "USD",
+        version: 0,
+        canEdit: true,
+      },
+      spending: {
+        spentMicros: 0,
+        heldMicros: 0,
+        remainingMicros: null,
+        warning: false,
+      },
       services: [
         {
           service: "transcription",
@@ -599,6 +714,54 @@ describe("project paid-service policy API", () => {
       ).statusCode,
     ).toBe(403);
 
+    const limitPut = (
+      actor: string,
+      limitMicros: number | null,
+      expectedVersion: number,
+    ) =>
+      app.inject({
+        method: "PUT",
+        url: `/api/projects/${project.id}/paid-service-limit`,
+        headers: { authorization: `Bearer ${actor}` },
+        payload: { limitMicros, expectedVersion },
+      });
+    for (const actor of ["researcher", "viewer", "outsider"]) {
+      expect((await limitPut(actor, 0, 0)).statusCode).toBe(403);
+    }
+    const limitRace = await Promise.all([
+      limitPut("admin", 100, 0),
+      limitPut("user", 0, 0),
+    ]);
+    expect(limitRace.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(limitRace.find((r) => r.statusCode === 409)!.json().error.code).toBe(
+      "version_conflict",
+    );
+    const limit = (await get("user")).json().monthlyLimit;
+    expect(limit.version).toBe(1);
+    for (const actor of ["researcher", "viewer"]) {
+      const response = (await get(actor)).json();
+      expect(response.monthlyLimit).toEqual({ ...limit, canEdit: false });
+      expect(JSON.stringify(response)).not.toMatch(
+        /"(spentMicros|heldMicros|remainingMicros|spending|byService|warning|uncertainOutstanding)"/,
+      );
+      const preview = await app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/videos/preflight`,
+        headers: { authorization: `Bearer ${actor}` },
+        payload: { inputs: ["Fixture0001"] },
+      });
+      if (actor === "researcher" || actor === "viewer") {
+        expect(preview.statusCode).toBe(200);
+        expect(preview.json()).toMatchObject({
+          limitMicros: limit.limitMicros,
+          paidEstimate: null,
+        });
+        expect(preview.body).not.toMatch(
+          /"(spentMicros|heldMicros|remainingMicros|spending|byService|warning|uncertainOutstanding)"/,
+        );
+      }
+    }
+    expect((await limitPut("user", null, 1)).statusCode).toBe(200);
     // First-save CAS must not insert if a caller expects an existing row.
     expect(
       (
