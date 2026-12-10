@@ -27,6 +27,7 @@ import {
 } from "@research-video/export-settings";
 import {
   buildClipLanguageEvidence,
+  derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
 } from "@research-video/transcript";
@@ -14254,7 +14255,7 @@ describe("clip range revision transcript evidence", () => {
     });
     const track = (
       language: string,
-      kind: "original" | "english",
+      kind: "original" | "english" | "translation",
       words: string[][],
       sourceTrackId?: string,
     ) => {
@@ -14399,7 +14400,11 @@ describe("clip range revision transcript evidence", () => {
       firstWord: number,
       lastWord: number,
       cue = 0,
-      options: { cues?: boolean; display?: NormalizedTranscript } = {},
+      options: {
+        cues?: boolean;
+        display?: NormalizedTranscript;
+        preferred?: NormalizedTranscript;
+      } = {},
     ) => {
       const display = options.display ?? linkedEnglish;
       const segment = display.segments[cue]!;
@@ -14420,6 +14425,7 @@ describe("clip range revision transcript evidence", () => {
       const languageEvidence = buildClipLanguageEvidence({
         original: spanish ?? english,
         english: linkedEnglish,
+        ...(options.preferred ? { preferred: options.preferred } : {}),
         startMs: selection.transcriptStartMs,
         endMs: selection.transcriptEndMs,
       });
@@ -14440,6 +14446,8 @@ describe("clip range revision transcript evidence", () => {
       clip,
       english: linkedEnglish,
       spanish,
+      transcriptVersionId,
+      track,
       publish,
       request,
       row,
@@ -14447,8 +14455,9 @@ describe("clip range revision transcript evidence", () => {
         input: Omit<ReviseClipRangeRequest, "expectedVersion"> & {
           expectedVersion?: number;
         },
+        as: AuthenticatedActor = owner,
       ) =>
-        catalog.reviseClipRange(owner, project.id, clip.id, {
+        catalog.reviseClipRange(as, project.id, clip.id, {
           expectedVersion: clip.version,
           ...input,
         }),
@@ -14590,5 +14599,191 @@ describe("clip range revision transcript evidence", () => {
     const saved = await f.revise(input);
     expect(saved.languageEvidence).toEqual(evidence);
     expect(saved.originalText).toBe("no publicar");
+  });
+  it("refuses a clip logged with unpublished transcript evidence when the same track IDs are replayed", async () => {
+    const f = await evidenceFixture("evidence-no-fallback");
+    const logged = clipCandidateFixtureInput("evidence-logged-local");
+    const clip = await f.catalog.createClipCandidate(f.owner, f.project.id, {
+      ...logged,
+    });
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, clip.id, {
+        expectedVersion: clip.version,
+        selection: logged.selection,
+        languageEvidence: logged.languageEvidence,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(
+      (
+        await f.database.query<{ range_revision: number }>(
+          "SELECT range_revision FROM clip_candidates WHERE id = $1",
+          [clip.id],
+        )
+      ).rows[0]!.range_revision,
+    ).toBe(1);
+  });
+
+  it("saves a clipped player attachment exactly as the desktop client derives it", async () => {
+    const f = await evidenceFixture("evidence-clipped");
+    await f.publish();
+    const marks = {
+      sourceStartMs: 10_700,
+      sourceEndMs: 11_500,
+      exportStartMs: 10_500,
+      exportEndMs: 11_700,
+    };
+    const attachment = derivePlayerRangeTranscriptAttachment({
+      transcript: f.english,
+      ...marks,
+    })!;
+    expect(attachment.transcriptStartMs).toBeGreaterThan(10_000);
+    const selection = {
+      selectionType: "player_time_range" as const,
+      ...marks,
+      origin: "manual_player" as const,
+      speechStatus: "speech" as const,
+      transcriptAttachment: attachment,
+    };
+    const languageEvidence = buildClipLanguageEvidence({
+      original: f.english,
+      english: f.english,
+      startMs: attachment.transcriptStartMs,
+      endMs: attachment.transcriptEndMs,
+    });
+    await expect(
+      f.revise({ selection, languageEvidence }),
+    ).resolves.toMatchObject({ rangeRevision: 2, selection });
+    const row = await f.row();
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: row.version,
+        selection: {
+          ...selection,
+          transcriptAttachment: {
+            ...attachment,
+            transcriptEndMs: attachment.transcriptEndMs - 1,
+            exportEndMs: attachment.exportEndMs,
+          },
+        },
+        languageEvidence,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+  });
+
+  it("selects the display track from the revising editor's preference", async () => {
+    const f = await evidenceFixture("evidence-editor-pref", "es");
+    const editor = authorityActor("evidence-editor-pref-editor");
+    await f.catalog.registerUser(editor, "Spanish Editor", "spanish_editor");
+    await f.catalog.addMember(
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "researcher",
+    );
+    await f.catalog.updateSessionProfile(editor, { preferredLanguage: "es" });
+    await f.publish();
+    const spanishView = f.request(0, 1, 0, { display: f.spanish! });
+    const englishView = f.request(0, 1);
+    // The English-preferring owner cannot save a Spanish display selection,
+    // and the Spanish-preferring editor cannot save an English one.
+    await expect(f.revise(spanishView)).rejects.toMatchObject({
+      code: "invalid_language_evidence",
+    });
+    await expect(f.revise(englishView, editor)).rejects.toMatchObject({
+      code: "invalid_language_evidence",
+    });
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
+    await expect(f.revise(spanishView, editor)).resolves.toMatchObject({
+      rangeRevision: 2,
+      selection: { trackId: f.spanish!.track.id },
+    });
+    // The same English view is the owner's own display track.
+    await expect(
+      f.revise({ ...englishView, expectedVersion: (await f.row()).version }),
+    ).resolves.toMatchObject({
+      rangeRevision: 3,
+      selection: { trackId: f.english.track.id },
+    });
+  });
+
+  it("requires the active derived translation for a French-preferring editor", async () => {
+    const f = await evidenceFixture("evidence-french", "es");
+    const editor = authorityActor("evidence-french-editor");
+    await f.catalog.registerUser(editor, "French Editor", "french_editor");
+    await f.catalog.addMember(
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "researcher",
+    );
+    await f.catalog.updateSessionProfile(editor, { preferredLanguage: "fr" });
+    await f.publish();
+    const french = f.track(
+      "fr",
+      "translation",
+      [
+        ["ne", "pas", "publier"],
+        ["ceci", "va", "bien"],
+      ],
+      f.spanish!.track.id,
+    );
+    const asFrench = (display = french) =>
+      f.request(0, 1, 0, { display, preferred: display });
+    // No active translation yet: nothing to display, so the save is refused.
+    await expect(f.revise(asFrench(), editor)).rejects.toMatchObject({
+      code: "invalid_language_evidence",
+    });
+    await f.catalog.publishDerivedTranslation(f.owner, f.project.id, {
+      identity: {
+        projectId: f.project.id,
+        catalogVideoId: f.clip.catalogVideoId,
+        baseTranscriptVersionId: f.transcriptVersionId,
+        originalTrackId: f.spanish!.track.id,
+        originalContentSha256: f.spanish!.track.contentSha256,
+        targetLanguage: "fr",
+        provider: "fixture",
+        normalizationSchemaVersion: 1,
+      },
+      idempotencyKey: "evidence-french-translation",
+      transcript: french,
+    });
+    const input = asFrench();
+    expect(input.languageEvidence.preferred).toMatchObject({
+      role: "preferred",
+      language: "fr",
+      sourceTrackId: f.spanish!.track.id,
+    });
+    // Evidence that leaves out or rewrites the preferred role is refused.
+    await expect(
+      f.revise(
+        {
+          ...input,
+          languageEvidence: {
+            ...input.languageEvidence,
+            preferred: undefined,
+          },
+        },
+        editor,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    await expect(
+      f.revise(
+        {
+          ...input,
+          languageEvidence: {
+            ...input.languageEvidence,
+            preferred: {
+              ...input.languageEvidence.preferred!,
+              text: "autre texte",
+            },
+          },
+        },
+        editor,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
+    const saved = await f.revise(input, editor);
+    expect(saved.languageEvidence).toEqual(input.languageEvidence);
+    expect(saved.selection).toMatchObject({ trackId: french.track.id });
   });
 });

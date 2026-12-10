@@ -442,6 +442,7 @@ import {
 import {
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
+  derivePlayerRangeTranscriptAttachment,
   normalizeManualTimedBilingualImport,
   normalizeSelectionText,
 } from "@research-video/transcript";
@@ -4661,6 +4662,9 @@ export class SharedProjectCatalog {
             durationMs === null || durationMs === undefined
               ? undefined
               : Number(durationMs),
+            selection.selectionType === "player_time_range"
+              ? selection
+              : undefined,
           )
         : undefined;
       const [tags, evidence] = await Promise.all([
@@ -4819,6 +4823,12 @@ export class SharedProjectCatalog {
     requested: TranscriptSelection,
     languageEvidence: ClipLanguageEvidenceV2,
     sourceDurationMs: number | undefined,
+    player?: {
+      sourceStartMs: number;
+      sourceEndMs: number;
+      exportStartMs: number;
+      exportEndMs: number;
+    },
   ): Promise<{
     selection: TranscriptSelection;
     evidence: ClipLanguageEvidenceV2;
@@ -4853,22 +4863,33 @@ export class SharedProjectCatalog {
     const display = selectDisplayTrack(tracks);
     if (!tracks.original || !display) throw invalid("tracks unavailable.");
     try {
-      const derived = deriveTranscriptSelection({
-        transcript: display,
-        anchor: {
-          segmentId: requested.firstSegmentId,
-          ...(requested.firstTokenId
-            ? { tokenId: requested.firstTokenId }
-            : {}),
-        },
-        focus: {
-          segmentId: requested.lastSegmentId,
-          ...(requested.lastTokenId ? { tokenId: requested.lastTokenId } : {}),
-        },
-        paddingBeforeMs: requested.transcriptStartMs - requested.exportStartMs,
-        paddingAfterMs: requested.exportEndMs - requested.transcriptEndMs,
-        ...(sourceDurationMs ? { sourceDurationMs } : {}),
-      });
+      // A player attachment is derived from the player marks alone, by the
+      // same clipping helper the desktop client uses.
+      const derived = player
+        ? derivePlayerRangeTranscriptAttachment({
+            transcript: display,
+            ...player,
+          })
+        : deriveTranscriptSelection({
+            transcript: display,
+            anchor: {
+              segmentId: requested.firstSegmentId,
+              ...(requested.firstTokenId
+                ? { tokenId: requested.firstTokenId }
+                : {}),
+            },
+            focus: {
+              segmentId: requested.lastSegmentId,
+              ...(requested.lastTokenId
+                ? { tokenId: requested.lastTokenId }
+                : {}),
+            },
+            paddingBeforeMs:
+              requested.transcriptStartMs - requested.exportStartMs,
+            paddingAfterMs: requested.exportEndMs - requested.transcriptEndMs,
+            ...(sourceDurationMs ? { sourceDurationMs } : {}),
+          });
+      if (!derived) throw invalid("no transcript overlaps the player range.");
       // Text is compared after whitespace normalization; every other field
       // must equal the server-derived interval exactly.
       const selection = {
