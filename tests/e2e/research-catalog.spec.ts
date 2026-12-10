@@ -2634,6 +2634,48 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   await expect(rows.first()).toBeFocused();
   await detail.getByRole("button", { name: "Close detail" }).click();
   await expect(rows.first()).toBeFocused();
+
+  // A kept still's picture is named by its kept copy's alt text (r14 D.alt),
+  // read from the still's file details, not by its title (RS-DF-17).
+  const asset = (width: number, height: number) => ({
+    versionId: "v1",
+    sha256: "a".repeat(64),
+    byteCount: 1024,
+    mimeType: "image/png",
+    width,
+    height,
+  });
+  const manifestRequests: string[] = [];
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/stills/*/assets`,
+    (route) => {
+      manifestRequests.push(new URL(route.request().url()).pathname);
+      return route.fulfill({
+        json: {
+          assets: {
+            original: asset(2400, 1600),
+            display: asset(1200, 800),
+            thumbnail: asset(320, 213),
+          },
+          provenance: {
+            kind: "file",
+            altText: "Fixture photographer's rooftop picture",
+            inputSha256: "b".repeat(64),
+          },
+        },
+      });
+    },
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/stills/*/assets/display`,
+    (route) => route.fulfill({ contentType: "image/png", body: picture }),
+  );
+  await still.click();
+  await expect(
+    detail.getByRole("img", { name: "Fixture photographer's rooftop picture" }),
+  ).toBeVisible();
+  expect(manifestRequests).toHaveLength(1);
+  expect(manifestRequests[0]).toMatch(/\/stills\/[^/]+\/assets$/u);
 });
 
 test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all (RS-DF-19b)", async ({
