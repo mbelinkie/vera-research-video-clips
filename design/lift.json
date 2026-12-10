@@ -436,6 +436,13 @@
       ]
     },
     {
+      "id": "library-item-menu",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ menuOpen }}\"",
+      "component": "LiftedLibraryItemMenu"
+    },
+    {
       "id": "capture-frame-tools",
       "design": "research-r14",
       "file": "Capture Frame r13.dc.html",

@@ -59,6 +59,11 @@ export function dispatchAddAction(
 export type LinkAction = Exclude<AddAction, "file" | "quote"> | "search";
 const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const AUDIO = /\.(?:mp3|m4a|wav|aac|ogg|oga|flac|opus)$/i;
+const LINK_SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
+
+function linkCandidate(value: string): string {
+  return LINK_SCHEME.test(value) ? value : `https://${value}`;
+}
 
 /** r14's Link field takes any link: route it to the existing intake for its
  * kind. Plain words are not a link; they search YouTube instead. */
@@ -73,9 +78,7 @@ export function linkAction(text: string): LinkAction {
   }
   let link: URL;
   try {
-    link = new URL(
-      /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? value : `https://${value}`,
-    );
+    link = new URL(linkCandidate(value));
   } catch {
     return "search";
   }
@@ -83,6 +86,35 @@ export function linkAction(text: string): LinkAction {
   if (IMAGE.test(link.pathname)) return "image";
   if (AUDIO.test(link.pathname)) return "audio-url";
   return "web";
+}
+
+export function linkHandoffUrl(action: AddAction, text: string): string {
+  const value = text.trim();
+  if (action !== "web" && action !== "image" && action !== "audio-url")
+    return value;
+  // Preserve explicit spelling and let existing intake validation handle
+  // unusual or unsupported inputs. Only supply the inferred HTTPS scheme.
+  if (
+    LINK_SCHEME.test(value) ||
+    !value ||
+    /\s/.test(value) ||
+    /^[\/\\]/.test(value)
+  )
+    return value;
+  const candidate = linkCandidate(value);
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.protocol !== "https:" ||
+      !parsed.hostname.includes(".") ||
+      parsed.username ||
+      parsed.password
+    )
+      return value;
+    return candidate;
+  } catch {
+    return value;
+  }
 }
 
 export function emptyOfflineDraft(): OfflineSourceDraft {
@@ -353,7 +385,7 @@ export function AddSourceDialog({
       busy || !!operation.current || (action === "file" && fileBusy),
       action,
       onLaunch,
-      url.trim(),
+      linkHandoffUrl(action, url),
     );
   }
   function close() {

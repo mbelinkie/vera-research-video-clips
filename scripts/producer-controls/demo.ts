@@ -1,3 +1,4 @@
+import { demoPeoplePanel } from "./people-providers.ts";
 /**
  * Example-data provider for the clickable walkthrough and tests. It touches
  * nothing on this Mac: actions change an in-memory snapshot the way the real
@@ -227,6 +228,7 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
 
 export class DemoProvider implements Provider {
   readonly mode = "demo" as const;
+  people = demoPeoplePanel();
   private current: Snapshot;
   private controls: ControlsState;
   scenarioId: ScenarioId;
@@ -263,6 +265,7 @@ export class DemoProvider implements Provider {
   }
 
   setScenario(id: ScenarioId) {
+    this.people = demoPeoplePanel();
     this.scenarioId = id;
     this.current = scenario(id);
     this.controls = this.freshControls(id);

@@ -476,6 +476,7 @@ export function ResearchProject({
             tab="library"
             active
             canWrite={canWrite}
+            canHide={canHide}
             refresh={refresh}
             onOpenSource={onOpenSource}
             localAudio={localAudio}

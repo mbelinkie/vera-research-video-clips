@@ -1079,6 +1079,152 @@ it("keeps one project reason and independent YouTube moments across replays", as
   expect((await read(detailsPath)).reason).toBeNull();
 }, 60_000);
 
+it("durably refuses old cookies and pre-removal login attempts after regrant", async () => {
+  const { catalog, login, inject } = await setup();
+  const prefix =
+    "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#";
+  const producerSubject = prefix + names[0];
+  const subject = prefix + names[1];
+  const producer = await catalog.registerVerifiedSubject(
+    producerSubject,
+    "Producer",
+    { email: null, observedAt: new Date() },
+  );
+  const project = await catalog.createProject(
+    { userId: producer.id, externalSubject: producerSubject },
+    { name: "Pilot" },
+  );
+  const inspect = () =>
+    catalog.pilotPeopleState(producerSubject, project.id, subject);
+  const change = async (action: "grant" | "remove") =>
+    catalog.changePilotPerson({
+      producerSubject,
+      subject,
+      projectId: project.id,
+      role: "researcher",
+      action,
+      expectedRevision: (await inspect()).revision,
+    });
+  await change("grant");
+  const bob = await login("bob");
+  const bob2 = await login("bob");
+  const alice = await login("alice");
+  const pending = await inject({ method: "GET", url: "/cloud-api/auth/login" });
+  const state = new URL(String(pending.headers.location)).searchParams.get(
+    "state",
+  );
+  const binding = pending.cookies.find((c) => c.name === LOGIN_COOKIE)!.value;
+  const status = (cookie: string) =>
+    inject({
+      method: "GET",
+      url: "/cloud-api/api/session",
+      headers: { cookie },
+    });
+  const projects = (cookie: string) =>
+    inject({
+      method: "GET",
+      url: "/cloud-api/api/projects",
+      headers: { cookie },
+    });
+  expect((await status(bob.cookie)).json().authenticated).toBe(true);
+  expect((await projects(bob.cookie)).statusCode).toBe(200);
+  await change("remove");
+  expect((await status(bob.cookie)).json()).toEqual({
+    authenticated: false,
+    registered: false,
+  });
+  expect((await projects(bob2.cookie)).statusCode).toBe(401);
+  expect((await status(alice.cookie)).json().authenticated).toBe(true);
+  await change("grant");
+  expect((await projects(bob2.cookie)).statusCode).toBe(401);
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: `/cloud-api/auth/callback?state=${state}&code=bob`,
+        headers: { cookie: `${LOGIN_COOKIE}=${binding}` },
+      })
+    ).statusCode,
+  ).toBe(400);
+  const fresh = await login("bob");
+  expect((await projects(fresh.cookie)).statusCode).toBe(200);
+  expect(
+    (
+      await inject({
+        method: "POST",
+        url: "/cloud-api/__operator/people",
+        headers: { cookie: alice.cookie, origin, "x-vera-csrf": alice.csrf },
+        payload: { action: "projects" },
+      })
+    ).statusCode,
+  ).toBe(404);
+});
+
+it("rejects an untouched stale cookie after catalog revoke and regrant", async () => {
+  const { catalog, login, inject } = await setup();
+  const prefix =
+    "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#";
+  const producerSubject = prefix + names[0];
+  const subject = prefix + names[1];
+  const producer = await catalog.registerVerifiedSubject(
+    producerSubject,
+    "Producer",
+    {
+      email: null,
+      observedAt: new Date(),
+    },
+  );
+  const project = await catalog.createProject(
+    { userId: producer.id, externalSubject: producerSubject },
+    { name: "Pilot" },
+  );
+  const initial = await catalog.pilotPeopleState(
+    producerSubject,
+    project.id,
+    subject,
+  );
+  const change = (action: "grant" | "remove", expectedRevision: string) =>
+    catalog.changePilotPerson({
+      producerSubject,
+      projectId: project.id,
+      subject,
+      action,
+      role: "viewer",
+      expectedRevision,
+    });
+  const granted = await change("grant", initial.revision);
+  const guest = await login("bob");
+  // Report an explicit assertion failure if the stale write succeeds, rather
+  // than a rejected-promise matcher diagnostic that varies by test runner.
+  const staleOutcome = await change("remove", initial.revision).then(
+    () => ({ statusCode: 200 }),
+    (error: unknown) => error,
+  );
+  expect(staleOutcome).toMatchObject({ statusCode: 409 });
+  const removed = await change("remove", granted.revision);
+  await change("grant", removed.revision);
+  // No request or explicit session-store invalidation occurred during the
+  // disabled interval. Only the durable generation protects this cookie.
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/projects",
+        headers: { cookie: guest.cookie },
+      })
+    ).statusCode,
+  ).toBe(401);
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/projects",
+        headers: { cookie: (await login("bob")).cookie },
+      })
+    ).statusCode,
+  ).toBe(200);
+}, 60_000);
+
 it("projects host-wide downtime only to registered sessions, and restricts mutations to the verified admin", async () => {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), "vera-notice-route-")),
