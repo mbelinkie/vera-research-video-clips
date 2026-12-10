@@ -611,4 +611,12 @@ test("the still detail is measured in the app's library-still state", () => {
     'section[aria-label="Library item detail"]',
   );
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  // The state book's full-window still detail opens the same app state.
+  for (const viewport of region.viewports) {
+    const state = inputs.regions.regions.find(
+      (entry) =>
+        entry.id === `state.research-r14.desktop.detail-still.${viewport}`,
+    );
+    assert.equal(state?.app?.state, "library-still", viewport);
+  }
 });

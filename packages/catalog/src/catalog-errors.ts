@@ -4,5 +4,14 @@ export class CatalogNotFoundError extends Error {
 }
 export class CatalogConflictError extends Error {
   readonly statusCode = 409;
-  readonly code = "conflict";
+  readonly code: string = "conflict";
+}
+export class CatalogStaleChangeError extends CatalogConflictError {
+  override readonly code = "stale_change";
+  constructor(
+    message: string,
+    readonly current: unknown,
+  ) {
+    super(message);
+  }
 }

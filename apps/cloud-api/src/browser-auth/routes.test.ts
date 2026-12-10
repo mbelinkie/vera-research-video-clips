@@ -91,7 +91,7 @@ async function setup(noticeHome?: string) {
   });
   apps.push(app);
   const inject = (options: {
-    method: "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
+    method: "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
     url: string;
     headers?: Record<string, string>;
     payload?: object;
@@ -677,6 +677,17 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
   const project = (
     await post("/api/projects", web, { name: "Documentary" })
   ).json<{ id: string }>();
+  const captionsOff = await inject({
+    method: "PATCH",
+    url: "/api/projects/" + project.id + "/settings/source-captions",
+    headers: web,
+    payload: {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "chrome-captions-off",
+    },
+  });
+  expect(captionsOff.statusCode, captionsOff.body).toBe(200);
   const key = randomBytes(32);
   const extOrigin = "chrome-extension://" + "a".repeat(32);
   const client = {
@@ -756,8 +767,13 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
       await inject({ method: "GET", url, headers: { cookie: alice.cookie } })
     ).json();
   const base = "/api/projects/" + project.id;
-  const { items } = await read(
+  const { items, ...queuedBatch } = await read(
     base + "/transcription-batches/" + queued.json().batchId,
+  );
+  // The Producer turned source captions off, so the Chrome-queued batch that
+  // names no policy must generate rather than prefer existing captions.
+  expect(JSON.stringify(queuedBatch)).toContain(
+    '"sourcePolicy":"force-generate"',
   );
   expect(items[0].videoComments).toMatchObject([
     { text: video.comment, timecodeMs: null, authorName: "Researcher" },
