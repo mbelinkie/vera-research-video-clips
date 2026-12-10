@@ -124,15 +124,59 @@ export function maskRectangles(image, rectangles) {
 }
 
 /**
+ * The top-left width x height of an image. Used only where an approved
+ * exception names both sides' exact sizes (exceptions.json `size`).
+ */
+export function cropImage(image, width, height) {
+  const cropped = {
+    width,
+    height,
+    data: new Uint8Array(width * height * 4),
+  };
+  for (let row = 0; row < height; row += 1)
+    cropped.data.set(
+      image.data.subarray(
+        row * image.width * 4,
+        (row * image.width + width) * 4,
+      ),
+      row * width * 4,
+    );
+  return cropped;
+}
+
+/** The approved size difference that matches both measured sizes exactly, if any. */
+export function acceptedSize(sizes, design, app) {
+  return sizes.find(
+    (size) =>
+      size.design.width === design.width &&
+      size.design.height === design.height &&
+      size.app.width === app.width &&
+      size.app.height === app.height,
+  );
+}
+
+/**
  * Level 1: structure and values. Each side is the ordered list of elements in
  * the region (tag, role, aria attributes, own text, box and computed styles).
  */
 export function compareStructure(
   design,
   app,
-  { ignoreProperties = [], limit = 40 } = {},
+  { ignoreProperties = [], ignore = [], limit = 40 } = {},
 ) {
-  const ignored = new Set(ignoreProperties);
+  const everywhere = new Set(ignoreProperties);
+  // An exception's `structure.ignore` names one element (its path), or that
+  // element and everything inside it (`subtree`), and only those properties.
+  const ignored = {
+    has: (property, path) =>
+      everywhere.has(property) ||
+      ignore.some(
+        (entry) =>
+          entry.properties.includes(property) &&
+          (path === entry.path ||
+            (entry.subtree && path?.startsWith(`${entry.path}>`))),
+      ),
+  };
   const differences = [];
   let count = 0;
   const note = (difference) => {
@@ -152,7 +196,7 @@ export function compareStructure(
     const left = design[index];
     const right = app[index];
     for (const key of ["tag", "role", "text"]) {
-      if (!ignored.has(key) && left[key] !== right[key]) {
+      if (!ignored.has(key, left.path) && left[key] !== right[key]) {
         note({
           index,
           path: left.path,
@@ -169,7 +213,7 @@ export function compareStructure(
       ]);
       for (const key of [...keys].sort()) {
         const property = `${group}.${key}`;
-        if (ignored.has(property)) continue;
+        if (ignored.has(property, left.path)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
         if (designValue !== appValue)
@@ -397,7 +441,7 @@ export async function verifyReferences(
 // ---------------------------------------------------------------------------
 // Region map and exception list
 
-const STEP_ACTIONS = new Set(["click", "hover", "press", "focus"]);
+const STEP_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
 /** App states the gate can open; scripts/visual-fidelity-capture.mjs opens each. */
 export const APP_STATES = new Set([
   "sources",
@@ -431,6 +475,12 @@ function validateStep(label, step) {
     );
   if (step.action === "press")
     invariant(typeof step.key === "string", `${label}: press needs a key`);
+  // A design's own <select>, such as TL1104's state picker (RS-DF-10).
+  if (step.action === "select")
+    invariant(
+      typeof step.value === "string" && step.value.length > 0,
+      `${label}: select needs the option value`,
+    );
   if (step.design !== undefined) validateTarget(`${label} design`, step.design);
   if (step.app !== undefined && step.app !== null)
     validateTarget(`${label} app`, step.app);
@@ -522,6 +572,12 @@ export function validateRegionMap(map, references) {
       );
       for (const step of design.setup ?? [])
         validateStep(`${label} design setup`, step);
+      // The frame that stands for the app's window on a page that shows
+      // several (the r14 review page). The gate moves it to a whole pixel.
+      invariant(
+        design.frame === undefined || typeof design.frame === "string",
+        `${label} ${viewport}: design frame must be a selector`,
+      );
     }
     if (region.app !== null) {
       invariant(
@@ -579,14 +635,12 @@ export function validateExceptions(list, map) {
     );
     ids.add(exception.id);
     invariant(
-      regions.has(exception.region),
-      `${label}: unknown region ${exception.region}`,
+      exception.applies === undefined ||
+        (Array.isArray(exception.applies) &&
+          exception.applies.length > 0 &&
+          exception.region === undefined),
+      `${label}: applies is a non-empty list, used instead of region`,
     );
-    if (exception.viewport !== undefined)
-      invariant(
-        Object.hasOwn(VIEWPORTS, exception.viewport),
-        `${label}: unknown viewport ${exception.viewport}`,
-      );
     invariant(
       typeof exception.difference === "string" &&
         exception.difference.length > 0,
@@ -604,29 +658,85 @@ export function validateExceptions(list, map) {
       APPROVAL_LINK.test(exception.approval?.link ?? ""),
       `${label}: the approval needs a link to the Producer's comment`,
     );
-    for (const rectangle of exception.pixels?.rectangles ?? []) {
-      invariant(
-        ["x", "y", "width", "height"].every(
-          (key) => Number.isSafeInteger(rectangle[key]) && rectangle[key] >= 0,
-        ),
-        `${label}: rectangles need whole-pixel x, y, width and height`,
-      );
-    }
-    for (const property of exception.structure?.ignoreProperties ?? []) {
-      invariant(
-        typeof property === "string",
-        `${label}: ignoreProperties must be strings`,
-      );
-    }
+    for (const part of exceptionParts(exception))
+      validateExceptionPart(label, part, regions);
   }
   return list;
 }
 
+/**
+ * Where an accepted difference applies: its own region (and viewport, masks)
+ * or, for one difference that spans several regions, each entry of `applies`.
+ */
+function exceptionParts(exception) {
+  return exception.applies ?? [exception];
+}
+
+function validateExceptionPart(exceptionLabel, part, regions) {
+  const label = `${exceptionLabel} (${part.region} ${part.viewport ?? "both sizes"})`;
+  invariant(
+    regions.has(part.region),
+    `${label}: unknown region ${part.region}`,
+  );
+  if (part.viewport !== undefined)
+    invariant(
+      Object.hasOwn(VIEWPORTS, part.viewport),
+      `${label}: unknown viewport ${part.viewport}`,
+    );
+  for (const rectangle of part.pixels?.rectangles ?? []) {
+    invariant(
+      ["x", "y", "width", "height"].every(
+        (key) => Number.isSafeInteger(rectangle[key]) && rectangle[key] >= 0,
+      ),
+      `${label}: rectangles need whole-pixel x, y, width and height`,
+    );
+  }
+  for (const property of part.structure?.ignoreProperties ?? []) {
+    invariant(
+      typeof property === "string",
+      `${label}: ignoreProperties must be strings`,
+    );
+  }
+  for (const entry of part.structure?.ignore ?? []) {
+    invariant(
+      typeof entry.path === "string" &&
+        entry.path.length > 0 &&
+        Array.isArray(entry.properties) &&
+        entry.properties.length > 0 &&
+        entry.properties.every((property) => typeof property === "string") &&
+        (entry.subtree === undefined || typeof entry.subtree === "boolean"),
+      `${label}: structure.ignore needs a path and its properties`,
+    );
+  }
+  if (part.size !== undefined) {
+    const whole = (box) =>
+      Number.isSafeInteger(box?.width) &&
+      box.width > 0 &&
+      Number.isSafeInteger(box?.height) &&
+      box.height > 0;
+    invariant(
+      part.viewport !== undefined &&
+        whole(part.size.design) &&
+        whole(part.size.app),
+      `${label}: size needs a viewport and both sides' exact whole-pixel sizes`,
+    );
+  }
+}
+
 export function exceptionsFor(list, regionId, viewport) {
-  const matching = list.exceptions.filter(
-    (exception) =>
-      exception.region === regionId &&
-      (!exception.viewport || exception.viewport === viewport),
+  const applying = list.exceptions.filter((exception) =>
+    exceptionParts(exception).some(
+      (part) =>
+        part.region === regionId &&
+        (!part.viewport || part.viewport === viewport),
+    ),
+  );
+  const matching = list.exceptions.flatMap((exception) =>
+    exceptionParts(exception).filter(
+      (part) =>
+        part.region === regionId &&
+        (!part.viewport || part.viewport === viewport),
+    ),
   );
   return {
     rectangles: matching.flatMap(
@@ -635,7 +745,11 @@ export function exceptionsFor(list, regionId, viewport) {
     ignoreProperties: matching.flatMap(
       (exception) => exception.structure?.ignoreProperties ?? [],
     ),
-    ids: matching.map((exception) => exception.id),
+    ignore: matching.flatMap((exception) => exception.structure?.ignore ?? []),
+    sizes: matching.flatMap((exception) =>
+      exception.size ? [exception.size] : [],
+    ),
+    ids: applying.map((exception) => exception.id),
   };
 }
 
@@ -713,6 +827,8 @@ export function regionAt(region, viewport) {
     selector: perViewport(region.design.selector, viewport),
     setup: perViewport(region.design.setup, viewport),
   };
+  if (region.design.frame !== undefined)
+    design.frame = perViewport(region.design.frame, viewport);
   return { ...region, design };
 }
 

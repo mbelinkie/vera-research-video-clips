@@ -3367,6 +3367,11 @@ h1 {
   display: none !important;
 }
 
+/* Only the Owner and Producers hide or unhide Library items. */
+.research-library-view--no-hide [data-f="unhide"] {
+  display: none !important;
+}
+
 /* Loading, load error and an empty view: the design has none for Sources. */
 .research-sources-message {
   padding: 11px 20px;
@@ -3436,6 +3441,26 @@ h1 {
   align-items: start;
   gap: 14px;
   margin-top: 12px;
+}
+
+.research-article-split--failed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.research-web-page-document {
+  background: white;
+  color: #2b2f36;
+  padding: 16px;
+  max-height: 60vh;
+  overflow: auto;
+  min-width: 0;
+  user-select: text;
+}
+
+.research-web-page-document [aria-label="Clean article text"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .research-detail img,
@@ -3904,7 +3929,9 @@ h1 {
   pointer-events: none;
 }
 
-.visually-hidden {
+.visually-hidden,
+.research-source-workspace:has(.research-web-page-document)
+  .research-web-page-heading {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -4156,4 +4183,58 @@ h1 {
   background: #c49b50;
   color: #17120a;
   font-weight: 700;
+}
+
+/* RS-DF-10 (#253): the VERA header (TL1104 r2) spans the window above the
+   page; its own lifted styles draw it. */
+.research-frame-header {
+  position: relative;
+  /* TL1104 r2's own tokens and root rules (lines 13–35) that the header reads. */
+  --gold: #c49b50;
+  --font-ui: Inter, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+  color: #e7e4dd;
+  /* The design's page font is its --font-ui (its harness sets it). */
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+.research-frame-header *,
+.research-frame-header *::before,
+.research-frame-header *::after {
+  box-sizing: border-box;
+}
+
+.research-frame-header :is(button, input, select, textarea) {
+  all: revert;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+}
+
+.research-frame-header :focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.research-frame-header a {
+  color: #c49b50;
+}
+
+/* The project name is an h1 for its page; the app's own h1 tracking is not
+   the design's. */
+.research-frame-header h1 {
+  letter-spacing: normal;
+}
+
+/* The header spans the window from its top edge: it undoes the shell's
+   padding (32px above, 8px at the sides beside Research content). */
+.shell > .research-frame-header {
+  margin: -32px -8px 16px;
+}
+
+@media (max-width: 840px) {
+  .shell > .research-frame-header {
+    margin-top: -18px;
+  }
 }

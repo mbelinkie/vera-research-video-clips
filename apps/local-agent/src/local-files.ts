@@ -276,7 +276,7 @@ function disconnectSignal(reply: FastifyReply) {
   return abort.signal;
 }
 
-async function requestLocalFileCloud<T>(
+export async function requestLocalFileCloud<T>(
   dependencies: Pick<LocalFileDependencies, "cloudOrigin">,
   requestCloud: typeof globalThis.fetch,
   authorization: string | undefined,

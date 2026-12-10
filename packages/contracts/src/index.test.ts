@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ApiErrorSchema,
+  ProjectSourceCaptionsSchema,
+  UpdateProjectSourceCaptionsRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
   ActivateManualTimedTranscriptCandidateRequestSchema,
   ArtifactVersionHistoryQuerySchema,
@@ -16,6 +19,7 @@ import {
   ArtifactRootSummarySchema,
   ConfigureLocalArtifactRootRequestSchema,
   CancelLoggedExportRequestSchema,
+  BatchOptionsSchema,
   BatchPreflightRequestSchema,
   CloudTranslationConsentSchema,
   CloudProviderDescriptorSchema,
@@ -46,6 +50,8 @@ import {
   ProjectBookmarkSchema,
   UpdateProjectBookmarkRequestSchema,
   ClipSelectionSchema,
+  ReviseClipRangeRequestSchema,
+  ClipRangeRevisionListSchema,
   ClipLanguageEvidenceV2Schema,
   CreateClipCommentRequestSchema,
   CreateClipCandidateRequestSchema,
@@ -541,6 +547,82 @@ describe("shared contracts", () => {
         revokedVersionIds: ["019fbb95-cd76-7920-93fa-e23ba755ee34"],
       }).revokedVersionIds,
     ).toEqual(["019fbb95-cd76-7920-93fa-e23ba755ee34"]);
+  });
+
+  it("requires range revision evidence only for selected or attached transcripts", () => {
+    const selection = {
+      selectionType: "transcript_range",
+      trackId: id,
+      transcriptVersion: 1,
+      firstSegmentId: id,
+      lastSegmentId: id,
+      transcriptStartMs: 1000,
+      transcriptEndMs: 2000,
+      exportStartMs: 1000,
+      exportEndMs: 2000,
+      text: "Recorded evidence",
+      timingPrecision: "cue",
+    };
+    const role = {
+      language: "en",
+      text: selection.text,
+      trackId: id,
+      trackVersion: 1,
+      timingPrecision: "cue",
+    };
+    const languageEvidence = {
+      schemaVersion: 2,
+      native: { ...role, role: "native" },
+      english: { ...role, role: "english" },
+    };
+    const player = {
+      selectionType: "player_time_range",
+      sourceStartMs: 1000,
+      sourceEndMs: 2000,
+      exportStartMs: 1000,
+      exportEndMs: 2000,
+      origin: "manual_player",
+      speechStatus: "transcript_unavailable",
+    };
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 1,
+        selection,
+        languageEvidence,
+      }).success,
+    ).toBe(true);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({ expectedVersion: 1, selection })
+        .success,
+    ).toBe(false);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 1,
+        selection: player,
+      }).success,
+    ).toBe(true);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 1,
+        selection: player,
+        languageEvidence,
+      }).success,
+    ).toBe(false);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 0,
+        selection: player,
+      }).success,
+    ).toBe(false);
+    expect(
+      ClipRangeRevisionListSchema.safeParse({
+        projectId: id,
+        clipId: id,
+        revisions: [],
+        currentClipVersion: 1,
+        fetchedAt: now,
+      }).success,
+    ).toBe(false);
   });
 
   it("keeps transcript and player selections distinct without fabricated transcript fields", () => {
@@ -1253,6 +1335,62 @@ describe("shared contracts", () => {
         keywordCounts: [],
       }).success,
     ).toBe(false);
+  });
+
+  it("validates source captions preference, evidence and shared stale error", () => {
+    const current = { preferred: false, version: 1 };
+    expect(ProjectSourceCaptionsSchema.parse(current)).toEqual(current);
+    const updatedBy = {
+      userId: "00000000-0000-4000-8000-000000000001",
+      handle: "producer",
+      displayName: "Producer",
+    };
+    const updatedAt = "2026-12-09T00:00:00.000Z";
+    expect(
+      ProjectSourceCaptionsSchema.parse({ ...current, updatedBy, updatedAt }),
+    ).toEqual({ ...current, updatedBy, updatedAt });
+    for (const bad of [
+      { ...current, updatedAt },
+      { ...current, updatedBy },
+      { ...current, version: 0 },
+      { ...current, preferred: "false" },
+    ]) {
+      expect(ProjectSourceCaptionsSchema.safeParse(bad).success).toBe(false);
+    }
+    const command = {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "one",
+    };
+    expect(UpdateProjectSourceCaptionsRequestSchema.parse(command)).toEqual(
+      command,
+    );
+    for (const bad of [
+      { ...command, expectedVersion: 0 },
+      { ...command, preferred: "false" },
+      { ...command, idempotencyKey: " " },
+      { ...command, actorId: "fake" },
+    ]) {
+      expect(
+        UpdateProjectSourceCaptionsRequestSchema.safeParse(bad).success,
+      ).toBe(false);
+    }
+    const error = {
+      error: {
+        code: "stale_change",
+        message: "Reload",
+        retryable: false,
+        current,
+      },
+    };
+    expect(ApiErrorSchema.parse(error)).toEqual(error);
+    expect(
+      ApiErrorSchema.parse({
+        error: { code: "conflict", message: "Conflict", retryable: false },
+      }),
+    ).toEqual({
+      error: { code: "conflict", message: "Conflict", retryable: false },
+    });
   });
 
   it("bounds project local-processing policy and workload commands", () => {
@@ -3601,19 +3739,44 @@ describe("shared contracts", () => {
     ).toBe("translation");
   });
 
-  it("defaults bounded batch requests to local shared-first processing", () => {
-    expect(
-      CreateTranscriptionBatchRequestSchema.parse({
-        name: "Launch research",
-        inputs: ["https://youtu.be/ReadyVideo1"],
-      }),
-    ).toMatchObject({
+  it("defaults bounded batch requests to local processing while leaving source policy to the project", () => {
+    const inputs = ["https://youtu.be/ReadyVideo1"];
+    const request = CreateTranscriptionBatchRequestSchema.parse({
+      name: "Launch research",
+      inputs,
+    });
+    expect(request).toMatchObject({
       targetLanguage: "en",
       transcriptionProfile: "default",
-      sourcePolicy: "prefer-existing",
       executionLocation: "local",
       priority: "normal",
     });
+    expect(request.sourcePolicy).toBeUndefined();
+    expect(
+      BatchPreflightRequestSchema.parse({ inputs }).sourcePolicy,
+    ).toBeUndefined();
+    expect(BatchOptionsSchema.parse({}).sourcePolicy).toBe("prefer-existing");
+    for (const sourcePolicy of [
+      "prefer-existing",
+      "force-generate",
+      "captions-then-generate",
+    ] as const) {
+      expect(
+        BatchPreflightRequestSchema.parse({ inputs, sourcePolicy })
+          .sourcePolicy,
+      ).toBe(sourcePolicy);
+      expect(
+        CreateTranscriptionBatchRequestSchema.parse({
+          name: "Explicit",
+          inputs,
+          sourcePolicy,
+        }).sourcePolicy,
+      ).toBe(sourcePolicy);
+    }
+    expect(
+      BatchPreflightRequestSchema.safeParse({ inputs, sourcePolicy: null })
+        .success,
+    ).toBe(false);
     expect(BatchPreflightRequestSchema.safeParse({ inputs: [] }).success).toBe(
       false,
     );

@@ -77,13 +77,146 @@ describe("overview answers the Producer's three questions", () => {
     offline: [/Cloudflare isn't connected/u, "check-again"],
     "research-stopped": [/Research stopped/u, "start-research"],
   };
+  it("warns when configured public probe has no recent pass despite local readiness", () => {
+    const s = scenario("access-on", now);
+    s.service.monitoring = {
+      configuration: "configured",
+      backupConfigured: true,
+      publicProof: false,
+      assertion: "observed",
+      reachAction: "resume",
+      accessReport: "accepted",
+    };
+    expect(s.service.reachableByFriends).toBe(true);
+    const o = overview(s, now);
+    const remote = o.areas.find((a) => a.id === "remote")!;
+    expect(o.tone).toBe("warn");
+    expect(o.headline).toMatch(/public reachability is unverified/i);
+    expect(remote.state).toBe("attention");
+    for (const copy of [o.detail, remote.text]) {
+      expect(copy).toMatch(/configured protected public check/i);
+      expect(copy).not.toMatch(/no external public probe is configured/i);
+      expect(copy).not.toMatch(/recent protected public probe passed/i);
+    }
+    expect(o.primary?.action).toBe("check-again");
+    expect(o.secondary).toContain("pause-access");
+    expect(remote.text).toContain("External reachability monitor configured");
+    s.service.monitoring.publicProof = true;
+    const recovered = overview(s, now);
+    expect(recovered.tone).toBe("live");
+    expect(recovered.headline).toMatch(/Protected public check passed/u);
+    expect(recovered.detail).toContain("not an individual tester's sign-in");
+    expect(recovered.primary?.action).toBe("pause-access");
+    const recoveredRemote = recovered.areas.find((a) => a.id === "remote")!;
+    expect(recoveredRemote.state).toBe("on");
+    expect(recoveredRemote.text).toContain(
+      "Recent protected public probe passed",
+    );
+    expect(recoveredRemote.text).toContain(
+      "friend-specific sign-in is not verified",
+    );
+  });
   it("does not require the optional external monitor for a connected tunnel", () => {
     const s = scenario("access-on", now);
-    s.service.monitoring = { ...s.service.monitoring!, publicProof: false };
+    s.service.monitoring = {
+      ...s.service.monitoring!,
+      configuration: "not-configured",
+      publicProof: false,
+    };
     const o = overview(s, now);
     expect(o.headline).toMatch(/Tunnel connected while this Mac/u);
     expect(o.headline).not.toMatch(/unverified/u);
     expect(o.primary?.action).toBe("pause-access");
+    expect(o.tone).toBe("live");
+    expect(o.detail).toContain("no external public probe is configured");
+    const remote = o.areas.find((a) => a.id === "remote")!;
+    expect(remote.state).toBe("on");
+    expect(remote.text).toContain("no external public probe is configured");
+    expect(remote.text).toContain("friend-specific sign-in is not verified");
+    expect(remote.text).not.toContain("not configured correctly");
+    expect(openAccessGate(s, now)).toEqual(
+      openAccessGate(scenario("access-on", now), now),
+    );
+    // Configuration wins even if a contradictory proof flag is supplied.
+    s.service.monitoring.publicProof = true;
+    expect(overview(s, now)).toEqual(o);
+  });
+  it.each([false, true])(
+    "warns on invalid monitor configuration (proof=%s)",
+    (publicProof) => {
+      const s = scenario("access-on", now);
+      s.service.monitoring = {
+        ...s.service.monitoring!,
+        configuration: "invalid",
+        publicProof,
+      };
+      const o = overview(s, now);
+      const remote = o.areas.find((a) => a.id === "remote")!;
+      expect(o.tone).toBe("warn");
+      expect(remote.state).toBe("attention");
+      for (const copy of [o.detail, remote.text]) {
+        expect(copy).toMatch(/monitor configuration is invalid/i);
+        expect(copy).not.toMatch(
+          /no external public probe is configured|recent protected public probe passed/i,
+        );
+      }
+      expect(o.primary?.action).toBe("check-again");
+      expect(o.secondary).toContain("pause-access");
+    },
+  );
+  it("warns rather than assuming proof or absence when monitoring status is missing", () => {
+    const s = scenario("access-on", now);
+    delete s.service.monitoring;
+    const o = overview(s, now);
+    const remote = o.areas.find((a) => a.id === "remote")!;
+    expect(o.tone).toBe("warn");
+    expect(remote.state).toBe("attention");
+    for (const copy of [o.detail, remote.text]) {
+      expect(copy).toContain("external monitoring status is unknown");
+      expect(copy).not.toMatch(
+        /no external public probe is configured|recent protected public probe passed/i,
+      );
+    }
+    expect(o.primary?.action).toBe("check-again");
+    expect(o.secondary).toContain("pause-access");
+  });
+  it.each(["closed", "unknown"] as const)(
+    "prioritizes saved %s consent over passing public proof",
+    (expectedRemote) => {
+      const s = scenario("access-on", now);
+      s.service.expectedRemote = expectedRemote;
+      const o = overview(s, now);
+      expect(o.tone).toBe("bad");
+      expect(o.headline).toContain("does not match saved consent");
+      expect(o.primary?.action).toBe("pause-access");
+      expect(o.areas.find((a) => a.id === "remote")?.state).toBe("attention");
+    },
+  );
+  it.each([
+    ["offline", "warn", /Cloudflare isn't connected/u, "check-again"],
+    ["research-stopped", "bad", /Research stopped/u, "start-research"],
+  ] as const)(
+    "keeps %s higher priority than a passing public probe",
+    (id, tone, headline, action) => {
+      const s = scenario(id, now);
+      s.service.monitoring = { ...s.service.monitoring!, publicProof: true };
+      const o = overview(s, now);
+      expect(o.tone).toBe(tone);
+      expect(o.headline).toMatch(headline);
+      expect(o.primary?.action).toBe(action);
+      expect(o.areas.find((a) => a.id === "remote")?.state).toBe("attention");
+    },
+  );
+  it("keeps unloaded expected-open tunnel warning ahead of public proof", () => {
+    const s = scenario("access-on", now);
+    s.service.remoteLoaded = false;
+    s.service.remoteConnected = false;
+    s.service.reachableByFriends = false;
+    const o = overview(s, now);
+    expect(o.tone).toBe("warn");
+    expect(o.headline).toContain("tunnel is not loaded");
+    expect(o.secondary).toContain("pause-access");
+    expect(o.areas.find((a) => a.id === "remote")?.state).toBe("attention");
   });
   for (const id of Object.keys(SCENARIOS) as ScenarioId[])
     it(`${id}: one headline and one next action`, () => {
@@ -731,6 +864,118 @@ describe("local-only server", () => {
           )
         ).status,
       ).toBe(202);
+    } finally {
+      await controls.close();
+    }
+  });
+
+  it("keeps People private and uses explicit refresh and confirmation in demo", async () => {
+    const controls = await startControls({
+      provider: new DemoProvider(),
+      port: 0,
+      token: "p".repeat(32),
+    });
+    try {
+      const port = controls.port;
+      const auth = { "x-controls-token": "p".repeat(32) };
+      const origin = "http://127.0.0.1:" + port;
+      const post = (
+        input: unknown,
+        headers: Record<string, string> = { origin },
+      ) =>
+        call(port, {
+          path: "/api/people",
+          method: "POST",
+          headers: { ...auth, "content-type": "application/json", ...headers },
+          body: JSON.stringify(input),
+        });
+      expect((await call(port, { path: "/api/people" })).status).toBe(403);
+      expect(
+        (await post({ action: "refresh", projectId: null }, {})).status,
+      ).toBe(403);
+      expect(
+        (
+          await post(
+            { action: "refresh", projectId: null },
+            { origin: "http://localhost:" + port },
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await post(
+            { action: "refresh", projectId: null },
+            { origin, "cf-custom": "proxy" },
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await post(
+            { action: "refresh", projectId: null },
+            { origin, "x-forwarded-custom": "proxy" },
+          )
+        ).status,
+      ).toBe(403);
+      const initial = JSON.parse(
+        (await post({ action: "refresh", projectId: null })).body,
+      );
+      const projectId = initial.projects[0].id;
+      const checked = JSON.parse(
+        (await post({ action: "refresh", projectId })).body,
+      );
+      const email = "partial@example.test";
+      const input = {
+        action: "invite",
+        deployment: checked.deployment,
+        projectId,
+        email,
+        role: "viewer",
+      };
+      expect((await post(input)).status).toBe(409);
+      await post({ action: "refresh", projectId });
+      const partial = await post({ ...input, confirmed: true });
+      expect(partial.status).toBe(409);
+      const record = JSON.parse(partial.body).records[0];
+      expect(record.status).toBe("pending");
+      expect(
+        (
+          await post({
+            ...input,
+            action: "retry",
+            confirmed: true,
+            operationId: record.target.operationId,
+          })
+        ).status,
+      ).toBe(200);
+      const privateState = JSON.parse(
+        (await call(port, { path: "/api/people", headers: auth })).body,
+      );
+      expect(
+        privateState.roster.rows.find(
+          (r: { email: string }) => r.email === email,
+        ).layers,
+      ).toEqual({
+        access: "present",
+        account: "present",
+        membership: "present",
+      });
+      expect(
+        (await call(port, { path: "/api/state", headers: auth })).body,
+      ).not.toContain(email);
+      expect(
+        (await call(port, { path: "/api/diagnostics", headers: auth })).body,
+      ).not.toContain(email);
+      expect(
+        (
+          await post({
+            ...input,
+            action: "undo",
+            confirmed: true,
+            operationId: record.target.operationId,
+          })
+        ).status,
+      ).toBe(200);
     } finally {
       await controls.close();
     }

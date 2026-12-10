@@ -10,7 +10,7 @@ formats, the same zero-tolerance comparison and the same evidence.
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `references.json`                  | Every accepted design: who accepted it, the link, its role, and the size and SHA-256 of every file.       |
 | `regions.json`                     | The region map: each region of the app, the one design that owns it, and how to find it on both sides.    |
-| `exceptions.json`                  | Differences the Producer has accepted. Every entry links to the Producer's comment. Empty today.          |
+| `exceptions.json`                  | Differences the Producer has accepted. Every entry links to the Producer's comment.                       |
 | `fonts/Inter.ttc`, `fonts/OFL.txt` | Inter 4.001 (the same file the Timeline gate bundles) and its licence. Nothing loads Google Fonts.        |
 | `runtime/react.js`, `react-dom.js` | The React builds the designs load from unpkg, locked by hash and served to the design instead of the CDN. |
 
@@ -106,14 +106,57 @@ Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
 state book gives it. `research.local-files.web` is VERA Web's File panel
 (r14 review, Web, `add-file`; in the app, Add a source on File in any window
 without the desktop bridge). It is the lifted `add-source-web-file` panel and
-stays `pending` for one reason, measured on 2026-12-10: the review page's
-sub-pixel offset above. The design's panel sits at y = 1308.640625 and the
-app's at 344.375 (1280×800), so the second text line and the Open in Desktop
-button land on different pixel rows (3,787 px at both sizes). Moved by that
-0.265625 px in a scratch run, the app matched with 0 px at both sizes.
+is `locked` at 0 px at both sizes. It names its review frame
+(`design.frame`: `#F1280`, `#F1024`), and the gate moves that frame to the
+nearest whole pixel before capturing. Without that, the review page's
+sub-pixel offset above put the second text line and the Open in Desktop
+button on other pixel rows (3,787 px, measured on 2026-12-10).
 `research.local-files.add` is the desktop panel (`local-file-add`) and has no
 app side: the gate's app is the browser, and the design's fixture picker list
-needs a pick-then-add Mac flow the app does not have yet.
+needs a pick-then-add Mac flow the app does not have yet. The ticket's other
+states (original missing, the relink prompt, relink refused for a different
+file, and the shared preview other members see) have no region: neither the
+state book nor any accepted design draws them (r14's map lists them only as
+the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the
+app's existing behaviour, covered by the stubbed e2e cases in
+`tests/e2e/research-catalog.spec.ts`.
+
+**The VERA header (RS-DF-10, #253).** `tl1104-shell-r2` (TL1104 VERA shell
+r2, the same bytes vera-script-to-timeline locks) governs header row 1, Research
+row 2 (Sources | Library), the account menu and the dark panels. Its
+`tl1104.*` states are the TL state book's own, reached with the design's
+harness and its `select` step. The header is lifted by `design/lift.json`
+(`vera-header`, with the three popovers as slots, and `vera-account-menu`).
+Its regions are all `pending`: `research.frame.row1`, `research.frame.row2`,
+`research.frame.row1.home`, `.role`, `.end` and `research.frame.account-menu`.
+They differ from the design in sample data (project name, counts), in the
+design's 1 px window border (the design's 1280 frame holds 1278 px of app, so
+the app's rows are 2 px wider), in the Authoring switch (gated in Research),
+and by the page's fractional offset (the design's frame sits at
+y = 283.78125). The PR lists each for the Producer.
+
+The gate promotes a region to its own layer and lets the compositor commit it
+before the first screenshot: screenshotting at the moment of promotion fixed
+the layer's raster phase at one of two values for a region at a fractional
+offset, so TL1104 at 1024×768 did not render the same three times.
+
+Source comments and hiding (RS-DF-20, #263) has two regions, both measured
+against r14 `app`, like the Sources row. The review page's frames draw the
+view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
+margin (Producer, 2026-12-07, #251), so in the review frames the app is
+always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
+in Show hidden, with "Show in Sources" (Owner and Producers only). It is
+`locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
+interview, so Shade is not the last row: the design frame (radius 10) rounds
+the corners of whatever comes last, and the app has no frame yet (RS-DF-10,
+#253). `research.sources.hide-status` is the note after Hide with Undo. It
+matches structurally but stays `pending`: it is always the frame's last
+element, so its two bottom corners differ, and the r14 top bar's fractional
+height puts its text half a pixel away from the app's. r14 draws no comment
+thread, mention or draft for a source (its comments belong to Library items,
+RS-DF-19) and no confirmation before Hide (the note and Undo are the
+confirmation), so those states have no region. They stay as the app's
+existing behaviour, covered by the RS-DF-20 e2e cases.
 
 There are also three overview regions, all `pending`:
 
@@ -186,7 +229,11 @@ A region (`regions.json`):
 }
 ```
 
-`selector: null` means the whole window. The design side's `selector` and
+`selector: null` means the whole window. `design.frame` (optional, a
+selector or one per viewport) names the design element that stands for the
+app's window on a page that shows several, such as `#F1280`; the gate moves
+it to the nearest whole pixel (a relative offset, never a transform) after
+setup, so it lands on the same pixel grid as a real window. The design side's `selector` and
 `setup` may instead be objects keyed by viewport, as in the state book, for a
 design that shows each width in its own frame; route steps take `viewport`. `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
@@ -216,6 +263,21 @@ An exception (`exceptions.json`):
 ```
 
 There are no tolerances. An exception's rectangles are the only masks.
+
+Three narrower forms (RS-DF-10, #253):
+
+- `structure.ignore`: `[{ "path": "div>h1:2", "subtree": true, "properties": ["text"] }]`
+  ignores those properties on one element (its structure path) or, with
+  `subtree`, on it and everything inside it. `ignoreProperties` ignores a
+  property on every element of the region.
+- `size`: `{ "design": { "width": 1250, "height": 42 }, "app": { "width": 1252, "height": 42 } }`,
+  with a `viewport`. Only when both sides measure exactly these sizes are the
+  top-left pixels of the larger side compared with the other; any other size
+  still fails.
+- `applies`: one accepted difference that spans several regions or sizes
+  lists each `{ region, viewport?, difference?, pixels?, structure?, size? }`
+  in place of a top-level `region`; `difference`, `reason` and `approval`
+  stay at the top.
 
 ## The three levels
 

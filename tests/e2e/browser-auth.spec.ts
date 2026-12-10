@@ -3,15 +3,25 @@ import {
   test,
   type BrowserContext,
   type Locator,
+  type Page,
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
   type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
-type FakeCode = "alice" | "bob" | "carol";
+import { peopleFixture } from "./people-fixture.ts";
+import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
+import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
+import { startControls } from "../../scripts/producer-controls/server.ts";
 
-async function signIn(context: BrowserContext, code: FakeCode) {
+type FakeCode = "alice" | "bob" | "carol" | keyof typeof peopleFixture.subjects;
+
+async function signIn(
+  context: BrowserContext,
+  code: FakeCode,
+  displayName: string = code,
+) {
   // A fake IdP with a nonresolving DNS name cannot be reliably intercepted
   // after an HTTP 303 navigation. The browser context's request client shares
   // cookies with its pages: retain the real login transaction, then complete
@@ -39,8 +49,24 @@ async function signIn(context: BrowserContext, code: FakeCode) {
     await profileName.fill(code);
     await page.getByRole("button", { name: "Create profile" }).click();
   }
-  await expect(page.getByText(`Signed in as ${code}.`)).toBeVisible();
+  await expect(signedInAs(page, displayName)).toBeVisible();
   return page;
+}
+
+// Before a project is open the page says "Signed in as …"; once one is, the
+// VERA header's account button names the member (RS-DF-10).
+function signedInAs(page: Page, name: string) {
+  return page
+    .getByText(`Signed in as ${name}.`)
+    .or(page.getByRole("button", { name: `Account: ${name}`, exact: true }));
+}
+
+async function signOut(page: Page) {
+  const account = page.locator("[data-acct-btn]");
+  if (await account.isVisible()) {
+    await account.click();
+    await page.getByRole("menuitem", { name: /^Sign out/ }).click();
+  } else await page.getByRole("button", { name: "Sign out" }).click();
 }
 
 test("HTTPS BFF supports two independent invited actors, CSRF and signout without browser tokens", async ({
@@ -95,9 +121,9 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
       data: { name: "forgery" },
     });
     expect(csrfRefused.status()).toBe(403);
-    await alice.getByRole("button", { name: "Sign out" }).click();
+    await signOut(alice);
     await expect(alice.getByRole("link", { name: "Sign in" })).toBeVisible();
-    await expect(bob.getByText("Signed in as bob.")).toBeVisible();
+    await expect(signedInAs(bob, "bob")).toBeVisible();
   } finally {
     await a.close();
     await b.close();
@@ -704,6 +730,195 @@ test("hosted translated publication logging uses native, English and preferred e
   }
 });
 
+test("RS280 browser People panel confirms partial retry, removal and reinvite", async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  const controls = await startControls({
+    provider: new DemoProvider(),
+    port: 0,
+  });
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${controls.port}/`);
+    await page.getByRole("tab", { name: "People" }).click();
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page
+      .getByLabel("Shared project")
+      .selectOption({ label: "Example project" });
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page
+      .getByLabel("Email", { exact: true })
+      .fill("partial@example.test");
+    await page.getByLabel("Role", { exact: true }).selectOption("viewer");
+    const confirm = async (label: string) => {
+      await page.getByRole("button", { name: label, exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText("partial@example.test");
+      await expect(dialog).toContainText("Example project");
+      await dialog.getByRole("button", { name: label, exact: true }).click();
+    };
+    await confirm("Invite");
+    const row = page
+      .getByRole("row")
+      .filter({ hasText: "partial@example.test" });
+    await expect(row).toContainText("Mismatch");
+    await expect(
+      page.getByText("invite · partial@example.test · viewer · pending"),
+    ).toBeVisible();
+    await confirm("Retry");
+    await expect(row).toContainText("Consistent");
+    await expect(row).toContainText("viewer");
+    await confirm("Remove");
+    await expect(row).toContainText("disabled");
+    await expect(row).toContainText("absent");
+    await confirm("Invite");
+    await expect(row).toContainText("Consistent");
+    await expect(row).toContainText("viewer");
+    await page.getByRole("tab", { name: "Activity" }).click();
+    await expect(
+      page.getByRole("tabpanel", { name: "Activity" }),
+    ).toBeVisible();
+    await expect(page.getByText("partial@example.test")).toHaveCount(0);
+  } finally {
+    await context.close();
+    await controls.close();
+  }
+});
+
+test("RS280 synthetic guest logs a clip and both old browser sessions stay refused after reinvite", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      browser.newContext({ ignoreHTTPSErrors: true }),
+    ),
+  );
+  const [producerContext, guestContext, secondGuest, otherContext, freshGuest] =
+    contexts;
+  try {
+    const producer = await signIn(producerContext!, "producer280");
+    await producer.getByLabel("Create a project").fill("RS280 disposable");
+    await producer
+      .getByRole("button", { name: "Create project", exact: true })
+      .click();
+    await expect(producer.getByText("Created project")).toBeVisible();
+    const projects = await json<Array<{ id: string; name: string }>>(
+      await api(producerContext!, "/cloud-api/api/projects"),
+    );
+    const projectId = projects.find(
+      (project) => project.name === "RS280 disposable",
+    )!.id;
+    const subject = `cognito:${peopleFixture.issuer}#${peopleFixture.subjects.guest280}`;
+    const operator = async (
+      action: "inspect" | "grant" | "remove",
+      revision?: string,
+    ) => {
+      return (await requestPeopleCatalog(
+        peopleFixture.operatorPort,
+        peopleFixture.operatorToken,
+        {
+          action,
+          projectId,
+          subject,
+          issuer: peopleFixture.issuer,
+          publicOrigin: peopleFixture.publicOrigin,
+          audience: peopleFixture.audience,
+          ...(revision === undefined
+            ? {}
+            : { expectedRevision: revision, role: "researcher" }),
+        },
+      )) as {
+        revision: string;
+        generation: number;
+        disabled: boolean;
+        version: number | null;
+      };
+    };
+    const initial = await operator("inspect");
+    const invited = await operator("grant", initial.revision);
+    expect(invited).toMatchObject({ disabled: false, version: 1 });
+    const guest = await signIn(guestContext!, "guest280", "Invited member");
+    const guest2 = await signIn(secondGuest!, "guest280", "Invited member");
+    await signIn(otherContext!, "other280");
+    const { videoId } = await json<{ videoId: string }>(
+      await api(
+        producerContext!,
+        `/__fixture/projects/${projectId}/transcript`,
+        "POST",
+      ),
+    );
+    await expect(guest.getByLabel("Target project")).toHaveValue(projectId);
+    await openPublishedTranscript(guest, videoId);
+    await selectTranscriptRange(guest);
+    await guest.getByRole("button", { name: "Queue / log only" }).click();
+    await expect(guest.getByText(/Logged to RS280 disposable/)).toBeVisible();
+    const clipsPath = `/cloud-api/api/projects/${projectId}/clips`;
+    const clip = await json<Array<{ id: string }>>(
+      await api(producerContext!, clipsPath),
+    );
+    expect(clip).toHaveLength(1);
+    const removed = await operator("remove", invited.revision);
+    expect(removed).toMatchObject({ disabled: true, version: null });
+    expect(removed.generation).toBeGreaterThan(invited.generation);
+    const requestStatus = (page: import("@playwright/test").Page) =>
+      page.evaluate((path) => fetch(path).then((r) => r.status), clipsPath);
+    expect(await requestStatus(guest)).toBe(401);
+    expect(await requestStatus(guest2)).toBe(401);
+    expect((await session(otherContext!)).authenticated).toBe(true);
+    const reinvited = await operator("grant", removed.revision);
+    expect(reinvited).toMatchObject({ disabled: false, version: 2 });
+    expect(reinvited.generation).toBeGreaterThan(removed.generation);
+    expect(await requestStatus(guest)).toBe(401);
+    expect(await requestStatus(guest2)).toBe(401);
+    const fresh = await signIn(freshGuest!, "guest280", "Invited member");
+    expect(await requestStatus(fresh)).toBe(200);
+    expect(
+      await json<Array<{ id: string }>>(await api(freshGuest!, clipsPath)),
+    ).toEqual(clip);
+    expect((await session(producerContext!)).authenticated).toBe(true);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+});
+
+// RS-DF-10 exception account-menu-downtime (#253, Producer 2026-12-10): the
+// header's account menu has no "Planned downtime notice…" item yet; an
+// admin's existing control stays below the header.
+test("an admin's planned downtime control stays below the VERA header", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Downtime below the header",
+      }),
+    );
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(project.id);
+    const header = page.locator("[data-product-nav]");
+    await expect(header).toBeVisible();
+    const options = page.getByRole("button", { name: "Account options" });
+    await expect(options).toBeVisible();
+    const headerBox = (await header.boundingBox())!;
+    const optionsBox = (await options.boundingBox())!;
+    expect(optionsBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+    await page.locator("[data-acct-btn]").click();
+    const menu = page.getByRole("menu", { name: "Account" });
+    await expect(menu.getByRole("menuitem")).toHaveCount(1);
+    await expect(
+      menu.getByRole("menuitem", { name: /^Sign out/ }),
+    ).toBeFocused();
+    await expect(menu.getByText(/Planned downtime notice/)).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 test("Capture Frame logs a scoped native-English clip and refreshes the rail", async ({
   browser,
 }) => {
@@ -744,7 +959,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await page.getByLabel("Target project").selectOption(projectId);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Sources" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
       .click();
     await page
       .getByRole("button", {
@@ -819,7 +1034,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await page.getByLabel("Target project").selectOption(projectId);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Sources" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
       .click();
     await page
       .getByRole("button", {

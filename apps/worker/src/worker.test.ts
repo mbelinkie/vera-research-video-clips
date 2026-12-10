@@ -172,6 +172,22 @@ describe("claiming transcription worker", () => {
     ).not.toContain("private-key");
   });
 
+  it("records policy refusal as a safe nonretryable failure", async () => {
+    const api = controlPlane();
+    const worker = new ClaimingTranscriptionWorker(api, async () => {
+      throw Object.assign(new Error("private fixture detail"), {
+        code: "paid_service_not_allowed",
+      });
+    });
+    await expect(worker.runOnce()).resolves.toBe("failed");
+    expect(api.fail).toHaveBeenCalledWith(job.id, {
+      attempt: 1,
+      code: "paid_service_not_allowed",
+      message: "This project does not allow this paid service for your role.",
+      retryable: false,
+    });
+  });
+
   it("records missing local recognizer as a safe terminal failure", async () => {
     const api = controlPlane();
     const worker = new ClaimingTranscriptionWorker(api, async () => {

@@ -480,31 +480,37 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
   // Durable batch status is user-readable: persist only approved messages.
   const code = error instanceof Error && "code" in error ? error.code : null;
   const known =
-    code === "recognizer_not_configured"
+    code === "paid_service_not_allowed"
       ? {
           code,
           message:
-            "No captions are available and local speech recognition is not configured.",
+            "This project does not allow this paid service for your role.",
         }
-      : code === "translation_not_configured"
+      : code === "recognizer_not_configured"
         ? {
             code,
             message:
-              "English translation is not configured for this source language.",
+              "No captions are available and local speech recognition is not configured.",
           }
-        : code === "alignment_shutdown_unconfirmed"
+        : code === "translation_not_configured"
           ? {
               code,
               message:
-                "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
+                "English translation is not configured for this source language.",
             }
-          : code === "previous_alignment_pending"
+          : code === "alignment_shutdown_unconfirmed"
             ? {
                 code,
                 message:
-                  "An earlier word alignment attempt must stop before retrying on this worker.",
+                  "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
               }
-            : null;
+            : code === "previous_alignment_pending"
+              ? {
+                  code,
+                  message:
+                    "An earlier word alignment attempt must stop before retrying on this worker.",
+                }
+              : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",

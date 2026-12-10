@@ -21,7 +21,9 @@ import { chromium } from "@playwright/test";
 import {
   REPOSITORY_ROOT,
   VIEWPORTS,
+  acceptedSize,
   blockingFailures,
+  cropImage,
   captureAppSide,
   compareRgba,
   compareStructure,
@@ -313,7 +315,50 @@ async function runStep(page, step, side, viewport) {
   if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
+  else if (step.action === "select") await locator.selectOption(step.value);
   return "done";
+}
+
+/**
+ * How far to move a design frame so its page box starts on a whole pixel: to
+ * the nearest one, never further. A real window starts at 0, 0; the r14 review
+ * page puts #F1280 at y = 938.265625, so borders and text rows inside it snap
+ * to other pixel rows than in the app (RS-DF-21, #264).
+ */
+export function frameShift(box) {
+  const shift = (value) => Math.round(value) - value;
+  return { x: shift(box.x) || 0, y: shift(box.y) || 0 };
+}
+
+/**
+ * Move the design frame to a whole pixel with a relative offset (layout only:
+ * no transform, so nothing inside gains a containing block or a new layer).
+ * Inline styles are not compared, and the frame's contents keep their layout.
+ */
+async function alignFrame(page, selector) {
+  const box = await page
+    .locator(selector)
+    .first()
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + window.scrollX, y: rect.y + window.scrollY };
+    });
+  const shift = frameShift(box);
+  if (shift.x === 0 && shift.y === 0) return;
+  await page
+    .locator(selector)
+    .first()
+    .evaluate((element, { x, y }) => {
+      const style = getComputedStyle(element);
+      if (style.position !== "static" && style.position !== "relative")
+        throw new Error(
+          `design frame must be static or relative, not ${style.position}`,
+        );
+      const offset = (value) => Number.parseFloat(value) || 0;
+      element.style.position = "relative";
+      element.style.left = `${offset(style.left) + x}px`;
+      element.style.top = `${offset(style.top) + y}px`;
+    }, shift);
 }
 
 /** One block's box, in page coordinates. */
@@ -394,6 +439,14 @@ export async function settle(page, selector) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
+  // Promote the region's layer(s) and let the compositor commit them before
+  // the first screenshot. Screenshotting in the same moment as the promotion
+  // fixed the layer's raster phase at one of two values when the region sits
+  // at a fractional page offset (RS-DF-10, #253: TL1104's frame at y =
+  // 283.78125 rendered two ways at 1024x768; promoted first, 6 of 6 alike).
+  if (selector)
+    for (const entry of [selector].flat()) await blockBox(page, entry);
+  await page.waitForTimeout(250);
   let previous = await screenshotRegion(page, selector);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
@@ -622,6 +675,7 @@ export async function openDesign(
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
+  if (region.design.frame) await alignFrame(page, region.design.frame);
   return { context, page, log };
 }
 
@@ -659,6 +713,21 @@ async function newAppContext(browser, app) {
   return context;
 }
 
+/**
+ * True when a request from the app could change the host's records: any
+ * non-read method to its cloud API other than sign-in. The gate replaces the
+ * host after such a capture, so every capture starts from the sample records.
+ */
+export function changesAppRecords(method, url, origin) {
+  if (["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) return false;
+  const target = new URL(url);
+  return (
+    target.host === new URL(origin).host &&
+    target.pathname.startsWith("/cloud-api/") &&
+    !target.pathname.startsWith("/cloud-api/auth/")
+  );
+}
+
 const APP_WAIT = { state: "visible", timeout: 30_000 };
 
 async function openSources(page, app, search = "") {
@@ -679,7 +748,7 @@ export const APP_STATE_OPENERS = {
     await openSources(page, app);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Library", exact: true })
+      .locator('[data-restab="library"]')
       .click();
     const library = page.getByRole("region", { name: "Research library" });
     await library.waitFor(APP_WAIT);
@@ -746,6 +815,12 @@ async function openApp(appContext, app, region, viewportName) {
         `region ${region.id}: unknown app state ${region.app.state}`,
       );
     await open(page, app);
+    // The opener's last click leaves the pointer wherever the clicked control
+    // was, which can be over a control of the region and paint its hover
+    // (RS-DF-10, #253: the header moved the page and the video head's button
+    // came under it). Park it in the window's corner, as the design's pointer
+    // rests outside its frame.
+    await page.mouse.move(0, 0);
     for (const step of region.app.setup ?? [])
       await runStep(page, step, "app", viewportName);
   } catch (error) {
@@ -808,19 +883,27 @@ export function evidenceImages(source, candidate) {
 function compareCaptures(
   left,
   right,
-  { rectangles = [], ignoreProperties = [] } = {},
+  { rectangles = [], ignoreProperties = [], ignore = [], sizes = [] } = {},
 ) {
-  const leftPng = rectangles.length
-    ? maskRectangles(left.base.png, rectangles)
-    : left.base.png;
-  const rightPng = rectangles.length
-    ? maskRectangles(right.base.png, rectangles)
-    : right.base.png;
+  // A size difference is compared only when an exception names both exact
+  // sizes; then the top-left of the larger side is compared with the other.
+  const size = acceptedSize(sizes, left.base.png, right.base.png);
+  const fit = (png) =>
+    size
+      ? cropImage(
+          png,
+          Math.min(size.design.width, size.app.width),
+          Math.min(size.design.height, size.app.height),
+        )
+      : png;
+  const leftPng = maskRectangles(fit(left.base.png), rectangles);
+  const rightPng = maskRectangles(fit(right.base.png), rectangles);
   const pixels = compareRgba(leftPng, rightPng);
   const structure =
     left.base.structure && right.base.structure
       ? compareStructure(left.base.structure, right.base.structure, {
           ignoreProperties,
+          ignore,
         })
       : {
           match: false,
@@ -872,6 +955,7 @@ function compareCaptures(
     pixels,
     structure,
     routes,
+    ...(size ? { sizeAccepted: size } : {}),
     images: evidenceImages(leftPng, rightPng),
   };
 }
@@ -1063,6 +1147,7 @@ export async function runGate({
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
   let appContext;
+  let appChanged = false;
   const results = [];
   try {
     const font = await fontCheck(browser);
@@ -1075,8 +1160,7 @@ export async function runGate({
       !skipApp &&
       selectedRegions.some((region) => region.app !== null)
     ) {
-      app = await startAppHost();
-      appContext = await newAppContext(browser, app);
+      await startApp();
     }
     const viewportNames = Object.keys(VIEWPORTS).filter(
       (name) => !onlyViewports || onlyViewports.includes(name),
@@ -1131,6 +1215,26 @@ export async function runGate({
     await browser.close();
     await app?.stop();
     await server.close();
+  }
+
+  async function startApp() {
+    app = await startAppHost();
+    appContext = await newAppContext(browser, app);
+    appChanged = false;
+    appContext.on("request", (request) => {
+      if (changesAppRecords(request.method(), request.url(), app.origin))
+        appChanged = true;
+    });
+  }
+
+  /** A capture changed the sample records (e.g. hid a source): replace the host. */
+  async function freshApp() {
+    if (!appChanged) return;
+    await appContext?.close();
+    await app?.stop();
+    appContext = undefined;
+    app = undefined;
+    await startApp();
   }
 
   /** Render the design DESIGN_RENDERS times, compare each repeat with the first, then measure the app. */
@@ -1243,6 +1347,7 @@ export async function runGate({
         let opened;
         let appCapture;
         try {
+          await freshApp();
           opened = await openApp(appContext, app, region, viewportName);
           appCapture = await captureSide(
             opened.page,
@@ -1280,6 +1385,9 @@ export async function runGate({
           routes: comparison.routes,
           stable: comparison.stable,
           exceptionsApplied: allowed.ids,
+          ...(comparison.sizeAccepted
+            ? { sizeAccepted: comparison.sizeAccepted }
+            : {}),
           log: { errors: opened.log.errors, failed: [...opened.log.failed] },
         };
       });
