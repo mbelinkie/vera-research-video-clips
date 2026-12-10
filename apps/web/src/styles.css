@@ -4221,3 +4221,57 @@ h1 {
   color: #17120a;
   font-weight: 700;
 }
+
+/* RS-DF-10 (#253): the VERA header (TL1104 r2) spans the window above the
+   page; its own lifted styles draw it. */
+.research-frame-header {
+  position: relative;
+  /* TL1104 r2's own tokens and root rules (lines 13–35) that the header reads. */
+  --gold: #c49b50;
+  --font-ui: Inter, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+  color: #e7e4dd;
+  /* The design's page font is its --font-ui (its harness sets it). */
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+.research-frame-header *,
+.research-frame-header *::before,
+.research-frame-header *::after {
+  box-sizing: border-box;
+}
+
+.research-frame-header :is(button, input, select, textarea) {
+  all: revert;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+}
+
+.research-frame-header :focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.research-frame-header a {
+  color: #c49b50;
+}
+
+/* The project name is an h1 for its page; the app's own h1 tracking is not
+   the design's. */
+.research-frame-header h1 {
+  letter-spacing: normal;
+}
+
+/* The header spans the window from its top edge: it undoes the shell's
+   padding (32px above, 8px at the sides beside Research content). */
+.shell > .research-frame-header {
+  margin: -32px -8px 16px;
+}
+
+@media (max-width: 840px) {
+  .shell > .research-frame-header {
+    margin-top: -18px;
+  }
+}

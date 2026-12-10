@@ -21,7 +21,9 @@ import { chromium } from "@playwright/test";
 import {
   REPOSITORY_ROOT,
   VIEWPORTS,
+  acceptedSize,
   blockingFailures,
+  cropImage,
   captureAppSide,
   compareRgba,
   compareStructure,
@@ -313,6 +315,7 @@ async function runStep(page, step, side, viewport) {
   if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
+  else if (step.action === "select") await locator.selectOption(step.value);
   return "done";
 }
 
@@ -436,6 +439,14 @@ export async function settle(page, selector) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
+  // Promote the region's layer(s) and let the compositor commit them before
+  // the first screenshot. Screenshotting in the same moment as the promotion
+  // fixed the layer's raster phase at one of two values when the region sits
+  // at a fractional page offset (RS-DF-10, #253: TL1104's frame at y =
+  // 283.78125 rendered two ways at 1024x768; promoted first, 6 of 6 alike).
+  if (selector)
+    for (const entry of [selector].flat()) await blockBox(page, entry);
+  await page.waitForTimeout(250);
   let previous = await screenshotRegion(page, selector);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
@@ -746,7 +757,7 @@ export const APP_STATE_OPENERS = {
     await openSources(page, app);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Library", exact: true })
+      .locator('[data-restab="library"]')
       .click();
     const library = page.getByRole("region", { name: "Research library" });
     await library.waitFor(APP_WAIT);
@@ -823,6 +834,12 @@ async function openApp(appContext, app, region, viewportName) {
         `region ${region.id}: unknown app state ${region.app.state}`,
       );
     await open(page, app);
+    // The opener's last click leaves the pointer wherever the clicked control
+    // was, which can be over a control of the region and paint its hover
+    // (RS-DF-10, #253: the header moved the page and the video head's button
+    // came under it). Park it in the window's corner, as the design's pointer
+    // rests outside its frame.
+    await page.mouse.move(0, 0);
     for (const step of region.app.setup ?? [])
       await runStep(page, step, "app", viewportName);
   } catch (error) {
@@ -885,19 +902,27 @@ export function evidenceImages(source, candidate) {
 function compareCaptures(
   left,
   right,
-  { rectangles = [], ignoreProperties = [] } = {},
+  { rectangles = [], ignoreProperties = [], ignore = [], sizes = [] } = {},
 ) {
-  const leftPng = rectangles.length
-    ? maskRectangles(left.base.png, rectangles)
-    : left.base.png;
-  const rightPng = rectangles.length
-    ? maskRectangles(right.base.png, rectangles)
-    : right.base.png;
+  // A size difference is compared only when an exception names both exact
+  // sizes; then the top-left of the larger side is compared with the other.
+  const size = acceptedSize(sizes, left.base.png, right.base.png);
+  const fit = (png) =>
+    size
+      ? cropImage(
+          png,
+          Math.min(size.design.width, size.app.width),
+          Math.min(size.design.height, size.app.height),
+        )
+      : png;
+  const leftPng = maskRectangles(fit(left.base.png), rectangles);
+  const rightPng = maskRectangles(fit(right.base.png), rectangles);
   const pixels = compareRgba(leftPng, rightPng);
   const structure =
     left.base.structure && right.base.structure
       ? compareStructure(left.base.structure, right.base.structure, {
           ignoreProperties,
+          ignore,
         })
       : {
           match: false,
@@ -949,6 +974,7 @@ function compareCaptures(
     pixels,
     structure,
     routes,
+    ...(size ? { sizeAccepted: size } : {}),
     images: evidenceImages(leftPng, rightPng),
   };
 }
@@ -1378,6 +1404,9 @@ export async function runGate({
           routes: comparison.routes,
           stable: comparison.stable,
           exceptionsApplied: allowed.ids,
+          ...(comparison.sizeAccepted
+            ? { sizeAccepted: comparison.sizeAccepted }
+            : {}),
           log: { errors: opened.log.errors, failed: [...opened.log.failed] },
         };
       });

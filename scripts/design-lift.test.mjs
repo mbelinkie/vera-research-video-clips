@@ -183,3 +183,18 @@ test("an expression ends at the comma or brace that closes it", () => {
     '"a" + (w ? "b" : "c")',
   );
 });
+
+test("an explicit close tag on a void element is ignored, as HTML does (RS-DF-10)", () => {
+  const html =
+    '<label data-x="1"><input type="checkbox" checked="{{ on }}"></input><span>Text</span></label>';
+  const root = tree(regionTokens(html, '<label data-x="1">'));
+  assert.equal(root.tag, "label");
+  assert.deepEqual(
+    root.children.map((child) => child.tag),
+    ["input", "span"],
+  );
+  assert.throws(
+    () => tree(regionTokens("<div><span></div></span>", "<div>")),
+    /closes/,
+  );
+});
