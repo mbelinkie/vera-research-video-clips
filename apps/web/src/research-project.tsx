@@ -39,6 +39,8 @@ import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
+import { TypeQuotePanel } from "./type-quote-panel.tsx";
+import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import {
@@ -132,6 +134,13 @@ export function ResearchProject({
     sourceId: string;
     quote?: Quote;
   }>();
+  // r14's Type a quote panel on an offline source (RS-DF-16).
+  const [typeQuote, setTypeQuote] = useState<{
+    request: ResearchRequest;
+    projectId: string;
+    sourceId: string;
+    receipt: string;
+  }>();
   const [recentQuote, setRecentQuote] = useState<Quote>();
   const [offlineReceipt, setOfflineReceipt] = useState<{
     item: Quote;
@@ -161,6 +170,15 @@ export function ResearchProject({
   useEffect(() => {
     setManualQuote(undefined);
   }, [projectId, request, sourceId, tab, canWrite]);
+  const typeQuoteOpen =
+    canWrite &&
+    tab === "sources" &&
+    typeQuote?.request === request &&
+    typeQuote.projectId === projectId &&
+    typeQuote.sourceId === sourceId;
+  useEffect(() => {
+    if (!typeQuoteOpen) setTypeQuote(undefined);
+  }, [typeQuoteOpen]);
   const retireOfflineReceipt = useCallback((item: Quote) => {
     setOfflineReceipt((current) =>
       current?.item === item ? undefined : current,
@@ -389,11 +407,19 @@ export function ResearchProject({
               close(false);
               launchAdd(action, url);
             }}
-            onSaved={(id, item) => {
+            onSaved={(id, item, another) => {
               bump();
               if (id) {
-                if (item?.projectId === projectId && item.sourceId === id)
-                  setOfflineReceipt({ item, request });
+                if (item?.projectId === projectId && item.sourceId === id) {
+                  if (another)
+                    setTypeQuote({
+                      request,
+                      projectId,
+                      sourceId: id,
+                      receipt: addAnotherReceipt(item),
+                    });
+                  else setOfflineReceipt({ item, request });
+                }
                 close(false);
                 onOpenSource(id);
               }
@@ -740,14 +766,52 @@ export function ResearchProject({
               receipt={activeOfflineReceipt}
               onReceiptRead={retireOfflineReceipt}
               onSourceChange={sourceChanged}
-              onManualQuote={(quote) =>
-                setManualQuote({
-                  sourceId: source.id,
-                  ...(quote ? { quote } : {}),
-                })
-              }
+              onManualQuote={(quote) => {
+                // A new quote uses r14's panel; editing keeps the versioned
+                // quote editor.
+                if (quote) setManualQuote({ sourceId: source.id, quote });
+                else {
+                  setManualQuote(undefined);
+                  setTypeQuote({
+                    request,
+                    projectId,
+                    sourceId: source.id,
+                    receipt: "",
+                  });
+                }
+              }}
             />
           )}
+          {source?.kind === "offline" &&
+            typeQuoteOpen &&
+            typeQuote.sourceId === source.id && (
+              <TypeQuotePanel
+                key={JSON.stringify([projectId, source.id, typeQuote.receipt])}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                currentUserId={userId}
+                receipt={typeQuote.receipt}
+                onSaved={(item, more) => {
+                  bump();
+                  if (more) return;
+                  setTypeQuote(undefined);
+                  if (
+                    item.projectId === projectId &&
+                    item.sourceId === source.id
+                  )
+                    setOfflineReceipt({ item, request });
+                }}
+                onClose={() => {
+                  setTypeQuote(undefined);
+                  queueMicrotask(() =>
+                    document
+                      .querySelector<HTMLElement>('[data-f="type-quote"]')
+                      ?.focus(),
+                  );
+                }}
+              />
+            )}
           {source &&
             source.kind !== "offline" &&
             source.kind !== "web_page" &&

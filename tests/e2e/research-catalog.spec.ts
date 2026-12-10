@@ -2494,7 +2494,7 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
-  test(`Typed Add keeps one source and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
+  test(`Typed Add Save and add another opens the source's Type a quote panel and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
@@ -2527,17 +2527,28 @@ for (const viewport of [
     await expect(save).toBeEnabled();
     await expect(more).toBeEnabled();
     await more.click();
-    await expect(quote).toBeFocused();
-    await expect(quote).toHaveValue("");
-    await expect(title).not.toBeEditable();
-    await expect(title).toHaveValue("Offline fixture title");
-    await quote.fill("Same exact quotation\nSecond line.");
-    await save.click();
+    // r14: Add closes, the new source opens, and its Type a quote panel
+    // opens with the receipt and focus in the quote field.
     await expect(dialog).toBeHidden();
     const workspace = page.getByRole("region", { name: "Source workspace" });
     await expect(
       workspace.getByRole("heading", { name: "Offline fixture title" }),
     ).toBeVisible();
+    const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+    await expect(panel.locator('[data-f="tq-receipt"]')).toHaveText(
+      "Source added with your quote, 12. Type the next quote.",
+    );
+    await expect(panel.getByRole("status")).toHaveCount(1);
+    const next = panel.locator('[data-f="tq-text"]');
+    await expect(next).toBeFocused();
+    await expect(next).toHaveValue("");
+    await expect(panel.getByText("Offline fixture title")).toBeVisible();
+    const panelSave = panel.getByRole("button", { name: "Save", exact: true });
+    await expect(panelSave).toBeDisabled();
+    await next.fill("Same exact quotation\nSecond line.");
+    await expect(panel.locator('[data-f="tq-receipt"]')).toHaveCount(0);
+    await panelSave.click();
+    await expect(panel).toBeHidden();
     await expect(workspace.getByText("Typed · no media")).toBeVisible();
     const row = workspace.locator(`[data-lq="${id(352)}"]`);
     await expect(row).toBeFocused();
@@ -2605,11 +2616,29 @@ for (const viewport of [
       .click();
     const workspace = page.getByRole("region", { name: "Source workspace" });
     await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
-    // The lifted status and row actions still use the existing versioned editor.
-    await workspace.getByRole("button", { name: "Type a quote" }).click();
-    const editor = workspace.getByRole("region", { name: "Typed quotes" });
-    await editor.getByLabel("Quote text *").fill("A newest exact quote");
-    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    // Type a quote opens r14's panel; Cancel closes it without a write and
+    // returns focus to the button.
+    const type = workspace.getByRole("button", { name: "Type a quote" });
+    await type.click();
+    const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+    const text = panel.locator('[data-f="tq-text"]');
+    await expect(text).toBeFocused();
+    await expect(panel.getByText("Fixture offline")).toBeVisible();
+    await text.fill("Discarded quote");
+    await panel.getByRole("button", { name: "Cancel" }).click();
+    await expect(panel).toBeHidden();
+    await expect(type).toBeFocused();
+    expect(sent).toHaveLength(0);
+    await type.click();
+    await expect(text).toHaveValue("");
+    // Pictures are not wired in the panel: designed look, tip on focus.
+    const picture = panel.getByRole("button", { name: "Attach picture…" });
+    await expect(picture).toHaveAttribute("aria-disabled", "true");
+    await picture.focus();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await text.fill("A newest exact quote");
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(panel).toBeHidden();
     expect(sent).toHaveLength(1);
     const newest = workspace.locator(`[data-lq="${id(351)}"]`);
     await expect(newest).toBeFocused();
@@ -2623,7 +2652,9 @@ for (const viewport of [
     await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
     await page.mouse.move(0, 0);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
+    // Editing a logged quote keeps the existing versioned editor.
     await newest.getByRole("button", { name: "Add quoted person" }).click();
+    const editor = workspace.getByRole("region", { name: "Typed quotes" });
     await editor.getByLabel("Speaker name").fill("Corrected witness");
     await editor.getByRole("button", { name: "Save changes" }).click();
     await expect(newest).toBeFocused();

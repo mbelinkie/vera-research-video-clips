@@ -744,6 +744,59 @@
         "Shown for Speech when ready. Otherwise “Transcript pending”.": "{{ transcriptLabel }}",
         "The audio role describes the sound. The speaker is attribution. Under the current gates, a range can be logged once the transcript is ready. Marking ranges before then is proposal P-B. The real waveform, speech timing and policy verification belong to #83’s implementation scope. This card is a design fixture only.": "{{ note }}"
       }
+    },
+    {
+      "id": "type-quote-panel",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ tqOpen }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedTypeQuotePanel",
+      "code": [
+        { "name": "GOLD", "start": "const GOLD = " },
+        { "name": "OFF", "start": "const OFF = " },
+        { "name": "LOC_PH", "start": "const LOC_PH = " },
+        {
+          "name": "tqTextBorder",
+          "start": "tqTextBorder: T && T.bad ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqTextHelp",
+          "start": "tqTextHelp: T && T.bad ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqTextHelpStyle",
+          "start": "tqTextHelpStyle: \"font:400 11.5px/1.4",
+          "expression": "T"
+        },
+        {
+          "name": "tqPicLabel",
+          "start": "tqPicLabel: T && T.pic ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqPicNote",
+          "start": "tqPicNote: T && T.pic ?",
+          "expression": "T",
+          "from": "T &&"
+        },
+        {
+          "name": "tqSaveStyle",
+          "start": "tqSaveStyle: ok ?",
+          "expression": "ok",
+          "from": "ok"
+        },
+        {
+          "name": "tqMoreStyle",
+          "start": "tqMoreStyle: ok ?",
+          "expression": "ok",
+          "from": "ok"
+        }
+      ]
     }
   ]
 }

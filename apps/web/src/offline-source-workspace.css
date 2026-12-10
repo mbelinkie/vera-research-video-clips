@@ -7,3 +7,12 @@
   color: #e7e4dd;
   font-family: Inter, system-ui, sans-serif;
 }
+
+/* r14's Type a quote panel is placed on the source view, as the design's
+   panel is on its source view (RS-DF-16). Its wrapper adds no box. */
+.research-source-workspace:has(> .type-quote-panel) {
+  position: relative;
+}
+.type-quote-panel {
+  display: contents;
+}
