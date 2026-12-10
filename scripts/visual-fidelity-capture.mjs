@@ -755,6 +755,12 @@ async function openApp(appContext, app, region, viewportName) {
         `region ${region.id}: unknown app state ${region.app.state}`,
       );
     await open(page, app);
+    // The opener's last click leaves the pointer wherever the clicked control
+    // was, which can be over a control of the region and paint its hover
+    // (RS-DF-10, #253: the header moved the page and the video head's button
+    // came under it). Park it in the window's corner, as the design's pointer
+    // rests outside its frame.
+    await page.mouse.move(0, 0);
     for (const step of region.app.setup ?? [])
       await runStep(page, step, "app", viewportName);
   } catch (error) {
