@@ -108,7 +108,7 @@ const cases = [
   ],
   [
     "one Page per source",
-    "packages/db-cloud/migrations/0071_library_pages.sql",
+    "packages/db-cloud/migrations/0072_library_pages.sql",
     "CREATE UNIQUE INDEX library_one_page_per_source",
     "CREATE INDEX library_one_page_per_source",
     catalog,
@@ -125,8 +125,8 @@ const cases = [
   [
     "transaction rollback",
     "packages/catalog/src/project-library.ts",
-    "if (db.withTransaction) return db.withTransaction(() => work(db));",
-    "if (db.withTransaction) return work(db);",
+    "return (db as PGlite).transaction(work);",
+    "return work(db);",
     catalog,
     tests.catalog,
   ],
@@ -175,8 +175,12 @@ try {
           test.fullName.includes(name) &&
           test.failureMessages.some(isAssertionFailure),
       );
-      if (code !== 1 || !killed)
+      if (code !== 1 || !killed) {
+        console.error(
+          JSON.stringify({ code, assertions: assertions(json) }, null, 2),
+        );
         throw Error("Mutation not rejected by an assertion: " + label);
+      }
       console.log("REJECTED: " + label);
     } finally {
       writeFileSync(file, original);

@@ -98,9 +98,23 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
   await expect(
     readPageRaster(db, store, project.id, other.id, capture),
   ).rejects.toThrow("not found");
-  await expect(
-    readPageRaster(db, store, project.id, source.id, { ...capture, height: 2 }),
-  ).rejects.toThrow("capture identity");
+  // Reject mismatched metadata before consulting the object store, independently
+  // of the subsequent PNG header check (which also refuses the wrong height).
+  const readObject = vi.spyOn(store, "getBounded");
+  try {
+    const result = await readPageRaster(db, store, project.id, source.id, {
+      ...capture,
+      height: 2,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(readObject).not.toHaveBeenCalled();
+    expect(result).toBeInstanceOf(Error);
+    expect(result).toHaveProperty("message", "Page capture identity changed.");
+  } finally {
+    readObject.mockRestore();
+  }
   await expect(
     readPageRaster(db, store, project.id, source.id, {
       ...capture,
