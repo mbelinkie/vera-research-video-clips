@@ -972,6 +972,7 @@ function LibraryDetail({
   const videoId =
     mediaId && /^[A-Za-z0-9_-]{11}$/u.test(mediaId) ? mediaId : undefined;
   const range = item.kind === "clip" ? item.content : undefined;
+  const endMs = range?.endMs;
   const lifted =
     !!range && !!source && !(source.kind === "local_video" && reference);
   const player = useRef<YouTubePlayerHandle>(null);
@@ -990,13 +991,15 @@ function LibraryDetail({
   const focusAfter = useRef("");
   const onTimeChange = useCallback(
     (ms: number) => {
-      if (!range || playing.current.state !== "playing") return;
-      if (ms < range.endMs) return setPlayback({ state: "playing", ms });
+      if (endMs === undefined || playing.current.state !== "playing") return;
+      if (ms < endMs) return setPlayback({ state: "playing", ms });
       player.current?.pause();
       focusAfter.current = '[data-f="pv-play"]';
       setPlayback({ state: "done" });
     },
-    [range, setPlayback],
+    // Catalog polling returns a fresh item object even for an unchanged range.
+    // Keep the callback stable so the hosted player is not rebuilt mid-play.
+    [endMs, setPlayback],
   );
   useEffect(() => {
     if (!focusAfter.current) return;

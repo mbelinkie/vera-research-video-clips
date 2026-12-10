@@ -577,6 +577,73 @@
         "· fixture picker": "{{ pickerLabel }}",
         "The original stays on this Mac and isn’t uploaded. Teammates see the record and anything you log, but they can’t play it.": "{{ sharingNote }}"
       }
+    },
+    {
+      "id": "web-page-article",
+      "design": "research-r14",
+      "file": "Capture Frame r13.dc.html",
+      "start": "<div style=\"display:grid;gap:16px;max-width:62ch\">",
+      "component": "LiftedWebPageArticle",
+      "fills": {
+        ">The block where the shade came back</h2>": ">{{ articleTitle }}</h2>",
+        ">Priya Natarajan · Heat Island Weekly · 12 Aug 2026</span>": ">{{ articleByline }}</span>",
+        "<p style=\"margin:0;font:400 16px/1.75 Georgia,'Times New Roman',serif;color:#2b2f36\">": "<p ref=\"{{ articleRef }}\" style=\"margin:0;font:400 16px/1.75 Georgia,'Times New Roman',serif;color:#2b2f36\">"
+      },
+      "code": [
+        {
+          "name": "MINE",
+          "start": "const MINE = "
+        },
+        {
+          "name": "bgFor",
+          "start": "const bgFor = "
+        },
+        {
+          "name": "wst",
+          "start": "const wst = (i) =>"
+        }
+      ],
+      "codeParameters": [
+        "W",
+        "inS",
+        "inF",
+        "fl",
+        "playW",
+        "s",
+        "mIdx",
+        "isKw",
+        "lgOf",
+        "hl"
+      ]
+    },
+    {
+      "id": "web-page-failed",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div style=\"min-height:0;overflow:auto;display:grid;align-content:start;justify-items:center;gap:16px;padding:32px 24px\">",
+      "component": "LiftedWebPageFailed",
+      "code": [
+        {
+          "name": "pill",
+          "start": "const pill = { warn:"
+        },
+        {
+          "name": "pillStyle",
+          "start": "pillStyle: \"padding:3px 10px;",
+          "expression": "pill"
+        },
+        {
+          "name": "whoStyle",
+          "start": "whoStyle: \"font:\"",
+          "expression": "it"
+        },
+        {
+          "name": "cardStyle",
+          "start": "style: \"display:grid;gap:6px;padding:12px 14px;border:1px solid \"",
+          "expression": "s, it"
+        }
+      ],
+      "codeParameters": ["P"]
     }
   ]
 }
