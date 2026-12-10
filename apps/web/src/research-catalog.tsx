@@ -750,7 +750,7 @@ export function ResearchCatalog({
             }
             sListRef={listRef}
             sourceRows={
-              error || countsRead.error ? (
+              error || (countsRead.error && !sourceRows) ? (
                 <div role="listitem" className="research-sources-message">
                   <p role="alert">
                     {error ?? countsRead.error}{" "}
@@ -762,7 +762,7 @@ export function ResearchCatalog({
                     </button>
                   </p>
                 </div>
-              ) : !sourceRows || !counts ? (
+              ) : !sourceRows ? (
                 <div role="listitem" className="research-sources-message">
                   <p role="status">Loading sources…</p>
                 </div>

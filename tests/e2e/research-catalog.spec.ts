@@ -2080,6 +2080,25 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   expect(itemQueries).toHaveLength(0);
 });
 
+test("Sources keeps its rows when only the totals request fails", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const title = catalog.getByRole("button", {
+    name: "A fixture article",
+    exact: true,
+  });
+  await expect(title).toBeVisible();
+  let failed = 0;
+  await page.route("**/source-counts", (route) => {
+    failed += 1;
+    return route.fulfill({ status: 503, json: {} });
+  });
+  await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThan(0);
+  await expect(title).toBeVisible();
+});
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {

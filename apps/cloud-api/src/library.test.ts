@@ -2115,7 +2115,11 @@ describe("project Library API", () => {
     });
     const base = `/api/projects/${project.id}`;
     const clipInput = clipFixture("library-fixture:legacy-clip");
+    expect(await read("GET", `${base}/item-count`)).toEqual({ total: 0 });
     await read("POST", `${base}/clips`, clipInput);
+    // The legacy clip is one logged item; the total matches the item list.
+    expect(await read("GET", `${base}/item-count`)).toEqual({ total: 1 });
+    expect(await read<unknown[]>("GET", `${base}/items`)).toHaveLength(1);
     const sourcesBefore = await read<VersionedRecord[]>(
       "GET",
       `${base}/sources`,
