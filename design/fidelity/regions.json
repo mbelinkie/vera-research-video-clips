@@ -1370,6 +1370,10 @@
           "1280x800": "#F1280 section[aria-label^=\"Detail for\"]",
           "1024x768": "#F1024 section[aria-label^=\"Detail for\"]"
         },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000

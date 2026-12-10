@@ -870,6 +870,18 @@ test("the web page source regions are measured in the app (RS-DF-15, #258)", () 
   }
 });
 
+test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF-17, #260)", () => {
+  // Without it, #F1280's y = 938.265625 moves the source card's bottom
+  // border and the Logged by line one pixel row (#380).
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.stills.detail",
+  );
+  assert.equal(regionAt(region, "1280x800").design.frame, "#F1280");
+  assert.equal(regionAt(region, "1024x768").design.frame, "#F1024");
+  // Not locked: the ⋯ and ✕ glyphs still differ (app font-synthesis: none).
+  assert.equal(region.status, "pending");
+});
+
 test("a region may name the design frame that stands for the app's window, per viewport", () => {
   const { references, regions } = inputs;
   const web = regions.regions.find(
