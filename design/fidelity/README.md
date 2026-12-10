@@ -158,6 +158,21 @@ RS-DF-19) and no confirmation before Hide (the note and Undo are the
 confirmation), so those states have no region. They stay as the app's
 existing behaviour, covered by the RS-DF-20 e2e cases.
 
+Typed quotes and offline sources (RS-DF-16, #259, slice 1) has three regions,
+all `pending`, each reached on both sides with the design's own steps (Add,
+Typed, `A` in the title, `Q` in the quote) and the review frame snapped to
+whole pixels. `research.add.typed.filled` is the filled Typed Add; it
+matches structurally and differs only where `research.add.typed` does: the
+r14 top bar over the dialog's top 65 px and the four corners.
+`research.source.offline.status` and `research.source.offline.quotes` are
+the offline source after Save, with the new quote focused. The status
+differs by 15 px on the pill's top corners: inside the snapped frame the r14
+top bar still puts the design at y = 1101.9375, the app at a whole pixel. The
+quotes differ only in the meta line and label: the design's short item code
+(`Q-0012`, not in the catalog yet) and its sample date (20 Nov; the host's
+clock says 4 Dec), and `aria-disabled` on the unwired View in Library. Each is
+listed for the Producer in the RS-DF-16 PR; none is in `exceptions.json`.
+
 There are also three overview regions, all `pending`:
 
 | Region                            | Design                               | App                         |
