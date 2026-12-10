@@ -23,6 +23,7 @@ import {
 } from "@research-video/contracts";
 import {
   LocalTranscriptIndex,
+  clearVerifiedTranscriptCache,
   openLocalDatabase,
   runLocalMigrations,
 } from "@research-video/db-local";
@@ -1019,6 +1020,50 @@ describe("shared transcript workspace resolution", () => {
         "n".repeat(43),
       ),
     ).rejects.toBeInstanceOf(OfflineTranscriptUnavailableError);
+    clearVerifiedTranscriptCache(database);
+    expect(
+      new LocalTranscriptIndex(database).get(
+        fixture.bundle.transcriptVersionId,
+        "english",
+      ),
+    ).toMatchObject({ track: { id: fixture.english.track.id } });
+    await expect(
+      service.resolveWorkspace(
+        fixture.projectId,
+        fixture.catalogVideoId,
+        "en",
+        capability,
+      ),
+    ).rejects.toBeInstanceOf(OfflineTranscriptUnavailableError);
+    // This is a disposable cache; the actual child-only traversal is tested in local-agent.
+    rmSync(join(directory, "cache"), { recursive: true });
+    mkdirSync(join(directory, "cache"));
+    outage = false;
+    await expect(
+      service.resolveWorkspace(
+        fixture.projectId,
+        fixture.catalogVideoId,
+        "en",
+        capability,
+      ),
+    ).resolves.toMatchObject({ source: "shared-store" });
+    await expect(
+      service.resolveWorkspace(
+        fixture.projectId,
+        fixture.catalogVideoId,
+        "en",
+        capability,
+      ),
+    ).resolves.toMatchObject({ source: "verified-local-cache" });
+    outage = true;
+    await expect(
+      service.resolveWorkspace(
+        fixture.projectId,
+        fixture.catalogVideoId,
+        "en",
+        capability,
+      ),
+    ).resolves.toMatchObject({ catalogState: "offline_cached" });
     database.close();
     rmSync(directory, { recursive: true, force: true });
   });

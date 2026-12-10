@@ -564,6 +564,21 @@
       ]
     },
     {
+      "id": "local-file-add",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<sc-if value=\"{{ addIsFileDesk }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedLocalFileAdd",
+      "slots": {
+        "picker": "<sc-for list=\"{{ addFiles }}\" as=\"f\""
+      },
+      "fills": {
+        "role=\"radiogroup\" aria-label=\"Choose a file on this Mac (fixture)\"": "role=\"group\" aria-label=\"Choose a file on this Mac\"",
+        "· fixture picker": "{{ pickerLabel }}",
+        "The original stays on this Mac and isn’t uploaded. Teammates see the record and anything you log, but they can’t play it.": "{{ sharingNote }}"
+      }
+    },
+    {
       "id": "web-page-article",
       "design": "research-r14",
       "file": "Capture Frame r13.dc.html",

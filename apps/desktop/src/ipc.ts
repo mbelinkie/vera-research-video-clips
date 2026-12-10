@@ -84,6 +84,7 @@ export function isPrivateDesktopSetupPath(path: string): boolean {
     pathname === "/api/desktop-setup/recommended/check" ||
     pathname === "/api/desktop-setup/recommended/apply" ||
     pathname === "/api/desktop-setup/model-download/activate" ||
+    pathname === "/api/desktop-setup/working-files/clear" ||
     pathname === "/api/desktop-setup/runtime-config"
   );
 }

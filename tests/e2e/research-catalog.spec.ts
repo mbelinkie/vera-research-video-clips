@@ -793,120 +793,199 @@ test("plays a shared local video preview and logs a cue-backed clip in Library",
   ).toBeVisible();
 });
 
-test("registers and relinks a local original through the desktop picker bridge", async ({
-  page,
-}) => {
-  const { sources } = await research(page, { localVideo: true });
-  const source = sources.find(({ id }) => id === localVideoId)!;
-  const asset = await readFile(
-    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
-  );
-  const original = `/api/projects/${projectId}/local-files/${localVideoId}/original`;
-  await page.route(`**${original}`, (route) =>
-    route.fulfill({ contentType: "video/mp4", body: asset }),
-  );
-  await page.route(
-    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
-    (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
-  );
-  await page.route(
-    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
-    (route) => route.fulfill({ json: { transcript: null } }),
-  );
-  await page.evaluate(
-    ({ source, userId }) => {
-      const picks: { projectId: string; sourceId?: string }[] = [];
-      let linked = false;
-      Object.assign(window, {
-        localFileTestPicks: picks,
-        researchVideoDesktop: {
-          async chooseLocalFile(input: (typeof picks)[number]) {
-            picks.push(input);
-            if (input.sourceId) {
-              if (picks.length === 2)
-                throw new Error(
-                  "This file does not match the registered original.",
-                );
-              linked = true;
-            }
-            return source;
-          },
-          async request(input: {
-            target: "cloud" | "local";
-            path: string;
-            method: string;
-          }) {
-            if (
-              input.target === "local" &&
-              input.path.endsWith("/availability")
-            )
-              return {
-                status: 200,
-                body: JSON.stringify({
-                  status: linked ? "available" : "relink_required",
-                }),
-                contentType: "application/json",
-              };
-            if (input.target !== "cloud") return { status: 404, body: "{}" };
-            const response = await fetch("/cloud-api" + input.path, {
-              method: input.method,
-              headers: { authorization: `Bearer ${userId}|fixture:research` },
-            });
-            const contentType =
-              response.headers.get("content-type") ?? "application/json";
-            if (contentType === "video/mp4")
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`registers and relinks a local original through the desktop picker bridge at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sources } = await research(page, { localVideo: true });
+    const source = sources.find(({ id }) => id === localVideoId)!;
+    const asset = await readFile(
+      new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+    );
+    const original = `/api/projects/${projectId}/local-files/${localVideoId}/original`;
+    await page.route(`**${original}`, (route) =>
+      route.fulfill({ contentType: "video/mp4", body: asset }),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+      (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
+      (route) => route.fulfill({ json: { transcript: null } }),
+    );
+    await page.evaluate(
+      ({ source, userId }) => {
+        const picks: { projectId: string; sourceId?: string }[] = [];
+        let linked = false;
+        let registrations = 0;
+        let relinks = 0;
+        Object.assign(window, {
+          localFileTestPicks: picks,
+          researchVideoDesktop: {
+            async chooseLocalFile(input: (typeof picks)[number]) {
+              picks.push(input);
+              if (input.sourceId) {
+                if (++relinks === 1)
+                  throw new Error(
+                    "This file does not match the registered original.",
+                  );
+                if (relinks === 2) return { ...source, id: userId };
+                linked = true;
+              } else {
+                registrations++;
+                if (registrations === 1)
+                  return await new Promise<null>((resolve) => {
+                    Object.assign(window, {
+                      cancelLocalFileTestPick: () => resolve(null),
+                    });
+                  });
+                if (registrations === 2)
+                  return { ...source, projectId: userId };
+              }
+              return source;
+            },
+            async request(input: {
+              target: "cloud" | "local";
+              path: string;
+              method: string;
+            }) {
+              if (
+                input.target === "local" &&
+                input.path.endsWith("/availability")
+              )
+                return {
+                  status: 200,
+                  body: JSON.stringify({
+                    status: linked ? "available" : "relink_required",
+                  }),
+                  contentType: "application/json",
+                };
+              if (input.target !== "cloud") return { status: 404, body: "{}" };
+              const response = await fetch("/cloud-api" + input.path, {
+                method: input.method,
+                headers: { authorization: `Bearer ${userId}|fixture:research` },
+              });
+              const contentType =
+                response.headers.get("content-type") ?? "application/json";
+              if (contentType === "video/mp4")
+                return {
+                  status: response.status,
+                  contentType,
+                  body: "",
+                  bytes: new Uint8Array(await response.arrayBuffer()),
+                };
               return {
                 status: response.status,
                 contentType,
-                body: "",
-                bytes: new Uint8Array(await response.arrayBuffer()),
+                body: await response.text(),
               };
-            return {
-              status: response.status,
-              contentType,
-              body: await response.text(),
-            };
+            },
           },
-        },
+        });
+      },
+      { source, userId },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    const picks = () =>
+      page.evaluate(() => Reflect.get(window, "localFileTestPicks"));
+    const openFile = async () => {
+      await add.click();
+      await dialog.getByRole("tab", { name: "File", exact: true }).click();
+      const panel = dialog.getByRole("group", {
+        name: "Choose a file on this Mac",
+        exact: true,
       });
-    },
-    { source, userId },
-  );
-  await page
-    .getByRole("region", { name: "Research sources" })
-    .getByRole("button", { name: "+ Add source" })
-    .click();
-  await page
-    .getByRole("dialog", { name: "Add a source" })
-    .getByRole("tab", { name: "File", exact: true })
-    .click();
-  await page.getByRole("button", { name: "File from this Mac" }).click();
-  await expect(page.getByText("Relink required on this Mac")).toBeVisible();
-  await expect(
-    page.getByLabel("Shared video preview", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Relink", exact: true }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "does not match" }),
-  ).toBeVisible();
-  await expect(page.getByText("Relink required on this Mac")).toBeVisible();
-  await page.getByRole("button", { name: "Relink", exact: true }).click();
-  await expect(page.getByText("Original available on this Mac")).toBeVisible();
-  const player = page.getByLabel("Original video", { exact: true });
-  await expect(player).toHaveAttribute("src", original);
-  await expect
-    .poll(() =>
-      player.evaluate((element: HTMLVideoElement) => element.duration),
-    )
-    .toBe(4);
-  expect(
-    await page.evaluate(() => Reflect.get(window, "localFileTestPicks")),
-  ).toEqual([
-    { projectId },
-    { projectId, sourceId: localVideoId },
-    { projectId, sourceId: localVideoId },
-  ]);
-});
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText("available shared previews");
+      await expect(panel.getByRole("radio")).toHaveCount(0);
+      await expect(
+        panel.getByRole("button", { name: "File from this Mac" }),
+      ).toBeInViewport();
+      return panel;
+    };
+    const panel = await openFile();
+    await test.info().attach("desktop-file-add", {
+      body: await dialog.screenshot(),
+      contentType: "image/png",
+    });
+    expect(await picks()).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(await picks()).toEqual([]);
+    await expect(add).toBeFocused();
+    await openFile();
+    await panel.getByRole("button", { name: "File from this Mac" }).click();
+    await expect(
+      page.getByText(
+        "Choose a file in the Mac picker. Research will prepare its shared preview.",
+      ),
+    ).toBeVisible();
+    expect(await picks()).toEqual([{ projectId }]);
+    await expect(
+      page.getByRole("button", { name: "Choose file again" }),
+    ).toHaveCount(0);
+    await page.evaluate(() => Reflect.get(window, "cancelLocalFileTestPick")());
+    await expect(add).toBeFocused();
+    await expect(page).not.toHaveURL(/sourceId=/);
+    expect(await picks()).toEqual([{ projectId }]);
+    await openFile();
+    // The footer uses the same guarded native picker path.
+    await dialog.getByRole("button", { name: "Add file", exact: true }).click();
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: "Source does not belong to the selected project or workspace",
+      }),
+    ).toBeVisible();
+    await expect(page).not.toHaveURL(/sourceId=/);
+    await page.getByRole("button", { name: "Choose file again" }).click();
+    await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+    await expect(
+      page.getByLabel("Shared video preview", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Relink", exact: true }).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "does not match" }),
+    ).toBeVisible();
+    await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+    await page.getByRole("button", { name: "Relink", exact: true }).click();
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: "Source does not belong to the selected project or workspace",
+      }),
+    ).toBeVisible();
+    await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+    await expect(
+      page.getByLabel("Shared video preview", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Relink", exact: true }).click();
+    await expect(
+      page.getByText("Original available on this Mac"),
+    ).toBeVisible();
+    const player = page.getByLabel("Original video", { exact: true });
+    await expect(player).toHaveAttribute("src", original);
+    await expect
+      .poll(() =>
+        player.evaluate((element: HTMLVideoElement) => element.duration),
+      )
+      .toBe(4);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "localFileTestPicks")),
+    ).toEqual([
+      { projectId },
+      { projectId },
+      { projectId },
+      { projectId, sourceId: localVideoId },
+      { projectId, sourceId: localVideoId },
+      { projectId, sourceId: localVideoId },
+    ]);
+  });
+}
 
 test("shows a missing local original beside a saved clip in Library and relinks it", async ({
   page,
