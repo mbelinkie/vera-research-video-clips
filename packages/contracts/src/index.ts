@@ -5379,6 +5379,69 @@ export const PaidServiceEntrySchema = z
       entry.provider === null || entry.provider.service === entry.service,
     { path: ["provider"], message: "Provider must match the paid service." },
   );
+export const UpdatePaidServicePolicySchema = z
+  .object({
+    policy: PaidServicePolicySchema,
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+const PaidMicrosSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const RemainingPaidMicrosSchema = z
+  .number()
+  .int()
+  .min(Number.MIN_SAFE_INTEGER)
+  .max(Number.MAX_SAFE_INTEGER);
+export const UpdatePaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+export const MonthlyPaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    currency: z.literal("USD"),
+    version: PaidServiceVersionSchema,
+    canEdit: z.boolean(),
+  })
+  .strict();
+const PaidServiceAmountsSchema = z
+  .object({
+    spentMicros: PaidMicrosSchema,
+    heldMicros: PaidMicrosSchema,
+  })
+  .strict();
+export const PaidServiceSpendingSchema = PaidServiceAmountsSchema.extend({
+  limitMicros: PaidMicrosSchema.nullable(),
+  remainingMicros: RemainingPaidMicrosSchema.nullable(),
+  warning: z.boolean(),
+  byService: z
+    .object({
+      transcription: PaidServiceAmountsSchema,
+      translation: PaidServiceAmountsSchema,
+      narration: PaidServiceAmountsSchema,
+    })
+    .strict()
+    .optional(),
+}).strict();
+export const PaidServiceEstimateSchema = z
+  .object({
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.boolean(),
+    // Aggregate warning is Producer-only.
+    warning: z.boolean().optional(),
+  })
+  .strict();
+export const PaidServiceBudgetDenialDetailsSchema = z
+  .object({
+    freeRoute: z.literal("local"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.literal(false),
+    remainingMicros: RemainingPaidMicrosSchema.optional(),
+  })
+  .strict();
+
 export const ProjectPaidServicesSchema = z
   .object({
     services: z
@@ -5388,12 +5451,8 @@ export const ProjectPaidServicesSchema = z
         (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
       ),
     canEdit: z.boolean(),
-  })
-  .strict();
-export const UpdatePaidServicePolicySchema = z
-  .object({
-    policy: PaidServicePolicySchema,
-    expectedVersion: PaidServiceVersionSchema,
+    monthlyLimit: MonthlyPaidServiceLimitSchema.optional(),
+    spending: PaidServiceSpendingSchema.optional(),
   })
   .strict();
 export const AccountPaidServiceProjectSchema = z
@@ -6329,6 +6388,9 @@ export const BatchPreflightResponseSchema = z.object({
   options: BatchOptionsSchema,
   items: z.array(BatchPreflightItemSchema),
   summary: BatchPreflightSummarySchema,
+  paidEstimate: PaidServiceEstimateSchema.nullable().optional(),
+  limitMicros: PaidMicrosSchema.nullable().optional(),
+  spending: PaidServiceSpendingSchema.optional(),
 });
 
 export const SourceSearchRequestSchema = z
@@ -10031,6 +10093,17 @@ export type PaidServiceEntry = z.infer<typeof PaidServiceEntrySchema>;
 export type ProjectPaidServices = z.infer<typeof ProjectPaidServicesSchema>;
 export type UpdatePaidServicePolicy = z.infer<
   typeof UpdatePaidServicePolicySchema
+>;
+export type UpdatePaidServiceLimit = z.infer<
+  typeof UpdatePaidServiceLimitSchema
+>;
+export type MonthlyPaidServiceLimit = z.infer<
+  typeof MonthlyPaidServiceLimitSchema
+>;
+export type PaidServiceSpending = z.infer<typeof PaidServiceSpendingSchema>;
+export type PaidServiceEstimate = z.infer<typeof PaidServiceEstimateSchema>;
+export type PaidServiceBudgetDenialDetails = z.infer<
+  typeof PaidServiceBudgetDenialDetailsSchema
 >;
 export type AccountPaidServiceProject = z.infer<
   typeof AccountPaidServiceProjectSchema
