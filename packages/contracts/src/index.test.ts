@@ -1037,6 +1037,14 @@ describe("shared contracts", () => {
     const catalog = {
       projectId: id,
       keywordSetVersion: 2,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+      phraseConflicts: [],
       keywords: [
         {
           id: keywordId,
@@ -1047,6 +1055,8 @@ describe("shared contracts", () => {
           createdBy: actor,
           createdAt: now,
           updatedAt: now,
+          matchCount: 0,
+          sourceCount: 0,
           aliases: [
             {
               id: aliasId,
@@ -1081,6 +1091,27 @@ describe("shared contracts", () => {
       ],
     };
     expect(ProjectKeywordCatalogSchema.parse(catalog)).toEqual(catalog);
+    expect(
+      ProjectKeywordCatalogSchema.safeParse({
+        ...catalog,
+        keywords: [{ ...catalog.keywords[0], matchCount: -1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectKeywordCatalogSchema.safeParse({
+        ...catalog,
+        counts: { ...catalog.counts, pendingSourceCount: 0.5 },
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectKeywordCatalogSchema.safeParse({
+        ...catalog,
+        phraseConflicts: [
+          { normalizedPhrase: "climate change", keywordIds: [keywordId] },
+        ],
+      }).success,
+    ).toBe(false);
+
     expect(
       ProjectKeywordCatalogSchema.parse({
         ...catalog,

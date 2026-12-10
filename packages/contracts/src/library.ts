@@ -638,6 +638,7 @@ const ListQueryFields = {
 
 export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
+  keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),
   sort: z.literal("recent").optional(),
   /** Leave hidden sources out, or list only them. Omitted: list both. */

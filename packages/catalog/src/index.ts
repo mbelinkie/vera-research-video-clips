@@ -7694,11 +7694,16 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
   ): Promise<ProjectKeywordCatalog> {
-    await this.authorize(actor, projectId, "read");
-    return ProjectKeywordCatalogSchema.parse({
-      ...(await this.loadProjectKeywordCatalog(projectId)),
-      currentUserId: actor.userId,
-    });
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return ProjectKeywordCatalogSchema.parse({
+          ...(await this.loadProjectKeywordCatalog(projectId)),
+          currentUserId: actor.userId,
+        });
+      },
+      { repeatableRead: true },
+    );
   }
 
   async getProjectKeywordScanSummary(
@@ -16764,6 +16769,51 @@ export class SharedProjectCatalog {
        LIMIT 200`,
       [projectId],
     );
+    const totals = await this.database.query<DbRow>(
+      `SELECT counts.entry->>'keywordId' AS keyword_id,
+              sum((counts.entry->>'occurrenceCount')::bigint) AS match_count,
+              count(DISTINCT latest.video_id) FILTER (
+                WHERE (counts.entry->>'occurrenceCount')::bigint > 0
+              ) AS source_count
+       FROM project_keyword_latest_scans latest
+       CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
+       WHERE latest.project_id = $1
+       GROUP BY counts.entry->>'keywordId'`,
+      [projectId],
+    );
+    const totalsByKeyword = new Map(
+      totals.rows.map((row) => [String(row.keyword_id), row]),
+    );
+    const freshness = await this.database.query<DbRow>(
+      `SELECT
+         count(*) FILTER (WHERE exact.state IN ('queued','scanning')) AS pending,
+         count(*) FILTER (WHERE exact.state = 'failed') AS failed,
+         count(*) FILTER (WHERE exact.id IS NULL OR
+           (latest.scan_id IS NOT NULL AND latest.keyword_counts IS NULL)) AS not_current,
+         count(*) FILTER (WHERE latest.keyword_counts IS NOT NULL) AS counted
+       FROM project_videos pv
+       JOIN projects p ON p.id = pv.project_id
+       LEFT JOIN project_keyword_scans exact
+         ON exact.project_id = pv.project_id AND exact.video_id = pv.video_id
+        AND exact.transcript_version_id = pv.active_transcript_version_id
+        AND exact.keyword_set_version = p.keyword_set_version
+        AND exact.scanner_schema_version = $2
+       LEFT JOIN project_keyword_latest_scans latest
+         ON latest.project_id = pv.project_id AND latest.video_id = pv.video_id
+       WHERE pv.project_id = $1 AND pv.active_transcript_version_id IS NOT NULL`,
+      [projectId, ProjectKeywordScannerSchemaVersion],
+    );
+    const counts = freshness.rows[0]!;
+    const conflicts = await this.database.query<DbRow>(
+      `SELECT normalized_phrase,
+              array_agg(DISTINCT keyword_id ORDER BY keyword_id) AS keyword_ids
+       FROM project_keyword_aliases
+       WHERE project_id = $1
+       GROUP BY normalized_phrase
+       HAVING count(DISTINCT keyword_id) > 1
+       ORDER BY normalized_phrase`,
+      [projectId],
+    );
     const actor = (userId: unknown, handle: unknown, displayName: unknown) => ({
       userId: String(userId),
       handle: handle === null ? "former_member" : String(handle),
@@ -16795,6 +16845,17 @@ export class SharedProjectCatalog {
     return ProjectKeywordCatalogSchema.parse({
       projectId,
       keywordSetVersion: Number(project.rows[0].keyword_set_version),
+      counts: {
+        updating: Number(counts.pending) > 0,
+        pendingSourceCount: Number(counts.pending),
+        failedSourceCount: Number(counts.failed),
+        notCurrentSourceCount: Number(counts.not_current),
+        countedSourceCount: Number(counts.counted),
+      },
+      phraseConflicts: conflicts.rows.map((row) => ({
+        normalizedPhrase: String(row.normalized_phrase),
+        keywordIds: row.keyword_ids,
+      })),
       keywords: keywords.rows.map((row) => ({
         id: String(row.id),
         projectId: String(row.project_id),
@@ -16816,6 +16877,12 @@ export class SharedProjectCatalog {
         ),
         createdAt: iso(row.created_at),
         updatedAt: iso(row.updated_at),
+        matchCount: Number(
+          totalsByKeyword.get(String(row.id))?.match_count ?? 0,
+        ),
+        sourceCount: Number(
+          totalsByKeyword.get(String(row.id))?.source_count ?? 0,
+        ),
         aliases: mappedAliases.filter(
           (entry) => entry.keywordId === String(row.id),
         ),
@@ -16892,7 +16959,23 @@ export class SharedProjectCatalog {
         "This project-keyword command key was already used for another request.",
       );
     }
-    return jsonRecord(replay.rows[0].response_json);
+    const response = jsonRecord(replay.rows[0].response_json);
+    // Pre-count receipts are immutable historical responses. They have no
+    // recorded aggregates; project stable zero values rather than live counts.
+    if (
+      response.keyword &&
+      typeof response.keyword === "object" &&
+      !Array.isArray(response.keyword)
+    ) {
+      const keyword = response.keyword as Record<string, unknown>;
+      if (!("matchCount" in keyword) && !("sourceCount" in keyword)) {
+        return {
+          ...response,
+          keyword: { ...keyword, matchCount: 0, sourceCount: 0 },
+        };
+      }
+    }
+    return response;
   }
 
   private async recordProjectKeywordCommand(

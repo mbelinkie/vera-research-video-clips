@@ -696,6 +696,14 @@ describe("cloud API", () => {
     const catalogResponse = {
       projectId,
       keywordSetVersion: 1,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+      phraseConflicts: [],
       keywords: [],
       suggestions: [],
     };

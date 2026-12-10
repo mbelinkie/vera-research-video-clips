@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(76);
+    expect(applied).toHaveLength(77);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -235,6 +235,7 @@ describe("cloud migrations", () => {
           "0073_pilot_subject_admission",
           "0074_clip_range_revisions",
           "0076_project_paid_service_spend",
+          "0077_project_keyword_settings",
         ]);
         expect(
           (
@@ -272,7 +273,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(76);
+        expect(results.flat()).toHaveLength(77);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -370,6 +371,7 @@ describe("cloud migrations", () => {
       "0073_pilot_subject_admission",
       "0074_clip_range_revisions",
       "0076_project_paid_service_spend",
+      "0077_project_keyword_settings",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1565,6 +1567,123 @@ describe("cloud migrations", () => {
     },
     60_000,
   );
+
+  it("adds latest scan projection and preserves legacy phrase owners on upgrade", async () => {
+    const directory = mkdtempSync(
+      join(tmpdir(), "research-video-pglite-0077-keywords-"),
+    );
+    temporaryDirectories.add(directory);
+    const migrations = join(directory, "migrations");
+    mkdirSync(migrations);
+    for (const filename of readdirSync(cloudMigrationDirectory)) {
+      if (filename < "0077")
+        copyFileSync(
+          join(cloudMigrationDirectory, filename),
+          join(migrations, filename),
+        );
+    }
+    const database = new PGlite();
+    databases.add(database);
+    await runCloudMigrations(database, migrations);
+    const owner = randomUUID();
+    const project = randomUUID();
+    const otherProject = randomUUID();
+    const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()];
+    await database.query(
+      `INSERT INTO users (id, external_subject, handle, normalized_handle, display_name, preferred_language, created_at, updated_at)
+       VALUES ($1, 'fixture:phrase-owner', 'phrase_owner', 'phrase_owner', 'Phrase Owner', 'en', now(), now())`,
+      [owner],
+    );
+    for (const id of [project, otherProject]) {
+      await database.query(
+        `INSERT INTO projects (id, name, created_by, kind, visibility, created_at, updated_at)
+         VALUES ($1, 'Phrase owner migration', $2, 'shared', 'invitation_only', now(), now())`,
+        [id, owner],
+      );
+    }
+    for (const [id, projectId, label] of [
+      [first, project, "first"],
+      [second, project, "second"],
+      [third, otherProject, "third"],
+    ] as const) {
+      await database.query(
+        `INSERT INTO project_keywords (id, project_id, label, normalized_label, created_by, updated_by)
+         VALUES ($1, $2, $3, $3, $4, $4)`,
+        [id, projectId, label, owner],
+      );
+    }
+    const insertAlias = (
+      projectId: string,
+      keywordId: string,
+      language: string,
+      phrase: string,
+      id = randomUUID(),
+    ) =>
+      database.query(
+        `INSERT INTO project_keyword_aliases (id, project_id, keyword_id, language, phrase, normalized_phrase, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $5, $6, $6)`,
+        [id, projectId, keywordId, language, phrase, owner],
+      );
+    const legacyAlias = randomUUID();
+    await insertAlias(project, first, "en", "shared");
+    await insertAlias(project, second, "fr", "shared", legacyAlias);
+    await insertAlias(project, first, "en", "exclusive");
+    expect(
+      (
+        await database.query(
+          "SELECT * FROM project_keyword_aliases WHERE language = 'mul'",
+        )
+      ).rows,
+    ).toEqual([]);
+    const before = (
+      await database.query("SELECT * FROM project_keyword_aliases ORDER BY id")
+    ).rows;
+    const filename = "0077_project_keyword_settings.sql";
+    copyFileSync(
+      join(cloudMigrationDirectory, filename),
+      join(migrations, filename),
+    );
+    expect(await runCloudMigrations(database, migrations)).toEqual([
+      "0077_project_keyword_settings",
+    ]);
+    expect(
+      (
+        await database.query(
+          "SELECT * FROM project_keyword_aliases ORDER BY id",
+        )
+      ).rows,
+    ).toEqual(before);
+    expect(
+      (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
+    ).toEqual([]);
+    await database.query(
+      "UPDATE project_keyword_aliases SET enabled = false, normalized_phrase = normalized_phrase WHERE id = $1",
+      [legacyAlias],
+    );
+    await database.query(
+      "UPDATE project_keyword_aliases SET enabled = true, normalized_phrase = normalized_phrase WHERE id = $1",
+      [legacyAlias],
+    );
+    await database.query(
+      "UPDATE project_keywords SET enabled = false WHERE id = $1",
+      [first],
+    );
+    await expect(
+      insertAlias(project, second, "de", "exclusive"),
+    ).rejects.toMatchObject({ code: "23505" });
+    await expect(
+      insertAlias(project, first, "es", "exclusive"),
+    ).resolves.toBeDefined();
+    await expect(
+      insertAlias(otherProject, third, "en", "exclusive"),
+    ).resolves.toBeDefined();
+    await expect(
+      database.query(
+        "UPDATE project_keyword_aliases SET phrase = 'exclusive', normalized_phrase = 'exclusive' WHERE id = $1",
+        [legacyAlias],
+      ),
+    ).rejects.toMatchObject({ code: "23505" });
+  });
 
   it("migrates source captions defaults and preserves existing automatic policy buckets", async () => {
     const directory = mkdtempSync(

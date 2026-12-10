@@ -1627,6 +1627,21 @@ export const ProjectKeywordAliasSchema = z
   })
   .strict();
 
+const ProjectKeywordCountSchema = z.number().int().nonnegative();
+
+export const ProjectKeywordCountsSchema = z.strictObject({
+  updating: z.boolean(),
+  pendingSourceCount: ProjectKeywordCountSchema,
+  failedSourceCount: ProjectKeywordCountSchema,
+  notCurrentSourceCount: ProjectKeywordCountSchema,
+  countedSourceCount: ProjectKeywordCountSchema,
+});
+
+export const ProjectKeywordPhraseConflictSchema = z.strictObject({
+  normalizedPhrase: ProjectKeywordPhraseSchema,
+  keywordIds: z.array(IdSchema).min(2).max(200),
+});
+
 export const ProjectKeywordSchema = z
   .object({
     id: IdSchema,
@@ -1639,6 +1654,8 @@ export const ProjectKeywordSchema = z
     updatedBy: ProjectVideoReviewActorSchema.optional(),
     createdAt: UtcTimestampSchema,
     updatedAt: UtcTimestampSchema,
+    matchCount: ProjectKeywordCountSchema,
+    sourceCount: ProjectKeywordCountSchema,
     aliases: z.array(ProjectKeywordAliasSchema).min(1).max(100),
   })
   .strict();
@@ -1719,6 +1736,8 @@ export const ProjectKeywordCatalogSchema = z
     projectId: IdSchema,
     currentUserId: IdSchema.optional(),
     keywordSetVersion: z.number().int().positive(),
+    counts: ProjectKeywordCountsSchema,
+    phraseConflicts: z.array(ProjectKeywordPhraseConflictSchema),
     keywords: z.array(ProjectKeywordSchema).max(200),
     suggestions: z.array(ProjectKeywordSuggestionSchema).max(200),
   })

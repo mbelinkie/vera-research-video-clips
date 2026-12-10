@@ -105,6 +105,16 @@ export async function listLibrarySources(
        AND ($8::text IS NULL
          OR ($8 = 'exclude' AND record.hidden_at IS NULL)
          OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
+       AND ($9::uuid IS NULL OR EXISTS (
+         SELECT 1
+         FROM project_keyword_latest_scans latest
+         CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
+         JOIN project_keywords k ON k.project_id = latest.project_id AND k.id = $9
+         WHERE latest.project_id = s.project_id
+           AND latest.video_id = record.legacy_video_id
+           AND counts.entry->>'keywordId' = $9::uuid::text
+           AND (counts.entry->>'occurrenceCount')::bigint > 0
+       ))
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`,
     [
@@ -116,6 +126,7 @@ export async function listLibrarySources(
       query.offset,
       query.sort === "recent",
       query.hidden ?? null,
+      query.keywordId ?? null,
     ],
   );
   return rows.map(mapSource);

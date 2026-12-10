@@ -2496,6 +2496,14 @@ describe("project local processing policy", () => {
       projectId: project.id,
       currentUserId: researcher.userId,
       keywordSetVersion: 1,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+      phraseConflicts: [],
       keywords: [],
       suggestions: [],
     });
@@ -3530,6 +3538,234 @@ describe("project local processing policy", () => {
         )
       ).rows[0],
     ).toEqual({ aliases: 100, state: "pending", version: 1 });
+  });
+
+  it("projects keyword counts from only the latest completed scan per source", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("latest-scan-owner");
+    await catalog.registerUser(owner, "Latest Scan Owner", "latest_scan_owner");
+    const project = await catalog.createProject(owner, {
+      name: "Latest scan counts",
+    });
+    const suggestion = await catalog.suggestProjectKeyword(owner, project.id, {
+      proposedLabel: "Climate",
+      language: "en",
+      phrase: "climate",
+      idempotencyKey: "latest-scan-suggest",
+    });
+    if (suggestion.resolution === "already_approved")
+      throw new Error("Expected suggestion");
+    const approved = await catalog.reviewProjectKeywordSuggestion(
+      owner,
+      project.id,
+      suggestion.suggestion.id,
+      {
+        action: "approve",
+        expectedSuggestionVersion: 1,
+        expectedKeywordSetVersion: 1,
+        idempotencyKey: "latest-scan-approve",
+      },
+    );
+    const keywordId = approved.keyword!.id;
+    const sources: string[] = [];
+    const transcripts: string[] = [];
+    for (const [i, latestCount] of [2, 1, 0, null].entries()) {
+      const youtubeVideoId = "LatestScan" + i;
+      const video = await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId,
+          canonicalUrl: "https://www.youtube.com/watch?v=" + youtubeVideoId,
+          title: "Latest scan fixture " + i,
+          durationMs: 60_000,
+          sourceLanguage: "en",
+        },
+        { automaticLocalProcessing: false },
+      );
+      sources.push(video.id);
+      const transcript = randomUUID();
+      transcripts.push(transcript);
+      await database.query(
+        `INSERT INTO transcript_versions
+        (id, project_id, video_id, lineage_id, version, schema_version, source_language,
+         target_language, timing_precision, manifest_object_key, manifest_object_version_id,
+         manifest_sha256, finalized_at)
+        VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/latest.json','fixture-version',$5,now())`,
+        [transcript, project.id, video.id, randomUUID(), "c".repeat(64)],
+      );
+      await database.query(
+        `UPDATE project_videos SET active_transcript_version_id=$1
+        WHERE project_id=$2 AND video_id=$3`,
+        [transcript, project.id, video.id],
+      );
+      for (const [version, count] of [
+        [1, 9],
+        [2, latestCount],
+      ] as const) {
+        await database.query(
+          `INSERT INTO project_keyword_scans
+          (id, project_id, video_id, transcript_version_id, keyword_set_version,
+           scanner_schema_version, state, attempt, approved_keyword_count, artifact_object_key,
+           artifact_object_version_id, artifact_sha256, artifact_size_bytes, artifact_schema_version,
+           occurrence_count, matched_keyword_count, duration_ms, terminal_actor_id, completed_at, keyword_counts)
+          VALUES ($1,$2,$3,$4,$5,1,'completed',1,1,'fixtures/latest-scan.json','fixture-version',
+            $6,1,1,$7,$8,60000,$9,$10,$11)`,
+          [
+            i === 0
+              ? version === 1
+                ? "00000000-0000-4000-8000-000000000001"
+                : "00000000-0000-4000-8000-000000000002"
+              : randomUUID(),
+            project.id,
+            video.id,
+            transcript,
+            version,
+            "a".repeat(64),
+            count ?? 0,
+            count ? 1 : 0,
+            owner.userId,
+            version === 1 && i !== 0
+              ? "2026-01-01T00:00:00Z"
+              : "2026-01-02T00:00:00Z",
+            count === null
+              ? null
+              : JSON.stringify(
+                  count ? [{ keywordId, occurrenceCount: count }] : [],
+                ),
+          ],
+        );
+      }
+    }
+    const result = await catalog.listProjectKeywords(owner, project.id);
+    expect(result.keywords).toMatchObject([
+      { id: keywordId, matchCount: 3, sourceCount: 2 },
+    ]);
+    expect(result).toMatchObject({
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 1,
+        countedSourceCount: 3,
+      },
+      phraseConflicts: [],
+    });
+    const filter = { keywordId, limit: 50, offset: 0 };
+    const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
+    expect(
+      ids(await catalog.library.listSources(owner, project.id, filter)),
+    ).toEqual(sources.slice(0, 2).sort());
+    expect(
+      await catalog.library.listSources(owner, project.id, {
+        ...filter,
+        keywordId: randomUUID(),
+      }),
+    ).toEqual([]);
+    expect(
+      ids(
+        await catalog.library.listSources(owner, project.id, {
+          ...filter,
+          limit: 1,
+          offset: 1,
+        }),
+      ),
+    ).toEqual(sources.slice(0, 2).sort().slice(1));
+    expect(
+      await catalog.library.listSources(owner, project.id, {
+        ...filter,
+        kind: "pdf",
+      }),
+    ).toEqual([]);
+    await database.query(
+      "UPDATE library_sources SET hidden_at=now(), hidden_by=$1 WHERE project_id=$2 AND id=$3",
+      [owner.userId, project.id, sources[0]],
+    );
+    expect(
+      ids(
+        await catalog.library.listSources(owner, project.id, {
+          ...filter,
+          hidden: "exclude",
+        }),
+      ),
+    ).toEqual([sources[1]]);
+    expect(
+      ids(
+        await catalog.library.listSources(owner, project.id, {
+          ...filter,
+          hidden: "only",
+        }),
+      ),
+    ).toEqual([sources[0]]);
+    const other = await catalog.createProject(owner, {
+      name: "Other scan tenant",
+    });
+    await catalog.addVideo(
+      owner,
+      other.id,
+      {
+        youtubeVideoId: "LatestScan0",
+        canonicalUrl: "https://www.youtube.com/watch?v=LatestScan0",
+        title: "Latest scan fixture 0",
+        durationMs: 60_000,
+        sourceLanguage: "en",
+      },
+      { automaticLocalProcessing: false },
+    );
+    expect(await catalog.library.listSources(owner, other.id, filter)).toEqual(
+      [],
+    );
+    await database.query(
+      "UPDATE projects SET keyword_set_version=3 WHERE id=$1",
+      [project.id],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_scans (id, project_id, video_id, transcript_version_id,
+        keyword_set_version, scanner_schema_version, approved_keyword_count)
+        VALUES ($1,$2,$3,$4,3,1,1)`,
+      [randomUUID(), project.id, sources[0], transcripts[0]],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_scans (id, project_id, video_id, transcript_version_id,
+        keyword_set_version, scanner_schema_version, approved_keyword_count, state,
+        attempt, error_code, error_message, terminal_actor_id, completed_at)
+        VALUES ($1,$2,$3,$4,3,1,1,'failed',1,'fixture','Fixture failure',$5,now())`,
+      [randomUUID(), project.id, sources[1], transcripts[1], owner.userId],
+    );
+    const pending = await catalog.listProjectKeywords(owner, project.id);
+    expect(pending.keywords).toMatchObject([
+      { id: keywordId, matchCount: 3, sourceCount: 2 },
+    ]);
+    expect(pending.counts).toEqual({
+      updating: true,
+      pendingSourceCount: 1,
+      failedSourceCount: 1,
+      notCurrentSourceCount: 2,
+      countedSourceCount: 3,
+    });
+    expect(
+      ids(await catalog.library.listSources(owner, project.id, filter)),
+    ).toEqual(sources.slice(0, 2).sort());
+    // Simulate an immutable receipt from before the count fields existed.
+    await database.query(
+      `UPDATE project_keyword_commands SET response_json =
+        response_json #- '{keyword,matchCount}' #- '{keyword,sourceCount}'
+        WHERE project_id=$1 AND idempotency_key='latest-scan-approve'`,
+      [project.id],
+    );
+    await expect(
+      catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        suggestion.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 1,
+          idempotencyKey: "latest-scan-approve",
+        },
+      ),
+    ).resolves.toEqual(approved);
   });
 
   it("runs an authorized lease-safe keyword scan lifecycle with exact finalize replay", async () => {
