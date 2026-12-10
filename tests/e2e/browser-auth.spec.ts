@@ -790,11 +790,18 @@ function accepted<T>(reply: Reply, status: number): T {
   expect(reply.status, JSON.stringify(reply.body)).toBe(status);
   return reply.body as T;
 }
-async function sharedProject(browser: Browser, count = 2) {
+// The API allows each account 10 member invitations per 10 minutes, and one run
+// of these tests needs more, so later tests have bob own the project.
+async function sharedProject(
+  browser: Browser,
+  count = 2,
+  owner: "alice" | "bob" = "alice",
+) {
   const actors: Actor[] = [];
   try {
     // Open the independent login contexts sequentially; only the logging writes race.
-    for (const name of (["alice", "bob", "carol"] as const).slice(0, count)) {
+    const names = (["alice", "bob", "carol"] as const).slice(0, count);
+    for (const name of [owner, ...names.filter((n) => n !== owner)]) {
       const context = await browser.newContext({
         baseURL: "https://127.0.0.1:43177",
         ignoreHTTPSErrors: true,
@@ -1601,7 +1608,7 @@ test.describe("Research #274 native PostgreSQL", () => {
   test("paired extension Why CAS and independent same-time Moments", async ({
     browser,
   }) => {
-    const p = await sharedProject(browser);
+    const p = await sharedProject(browser, 2, "bob");
     const clients = await Promise.all(
       p.actors.map(() =>
         playwrightRequest.newContext({
@@ -1736,7 +1743,7 @@ test.describe("Research #274 native PostgreSQL", () => {
     browser,
   }, info) => {
     test.setTimeout(780_000);
-    const p = await sharedProject(browser, 3);
+    const p = await sharedProject(browser, 3, "bob");
     const seed = 274;
     const events: LedgerEvent[] = [];
     let started = 0;
