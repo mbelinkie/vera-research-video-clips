@@ -998,7 +998,10 @@
       "kind": "region",
       "status": "pending",
       "authority": "research-r14",
-      "reference": { "design": "research-r14", "entry": "app" },
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
       "viewports": ["1280x800", "1024x768"],
       "design": {
         "selector": [
@@ -1008,7 +1011,9 @@
         "setup": [
           {
             "action": "click",
-            "design": { "selector": "button[data-f=\"tab-library\"]" }
+            "design": {
+              "selector": "button[data-f=\"tab-library\"]"
+            }
           }
         ]
       },
@@ -1025,8 +1030,12 @@
           "steps": [
             {
               "action": "focus",
-              "design": { "selector": "[data-f=\"search\"]" },
-              "app": { "selector": "[data-f=\"search\"]" }
+              "design": {
+                "selector": "[data-f=\"search\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"search\"]"
+              }
             }
           ]
         },
@@ -1036,8 +1045,12 @@
             {
               "action": "press",
               "key": "s",
-              "design": { "selector": "[data-f=\"kind\"]" },
-              "app": { "selector": "[data-f=\"kind\"]" }
+              "design": {
+                "selector": "[data-f=\"kind\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"kind\"]"
+              }
             }
           ]
         }
@@ -1548,6 +1561,70 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.frame.row1",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-topline1]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "research-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "research-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null,
+      "routes": []
     }
   ]
 }
