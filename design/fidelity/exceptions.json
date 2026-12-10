@@ -355,6 +355,329 @@
           "difference": "The design's admin menu has a “Planned downtime notice…” item; the app's menu does not, so the menu is compared with the design's non-admin menu (state research-viewer)."
         }
       ]
+    },
+    {
+      "id": "rs-df-17-still-item-code",
+      "difference": "The still has no short item code: the design says “S-0003”, the app says “Still” (header, the detail label and the actions button label). Everything to its right in the header moves 9 px left.",
+      "reason": "The catalog has no short item codes yet (the same gap as the Library row, #262).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1280x800",
+          "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
+          "pixels": {
+            "rectangles": [{ "x": 30, "y": 15, "width": 94, "height": 18 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["aria.aria-label"] },
+              {
+                "path": "section>div:0>h2:0",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>h2:0>span:0", "properties": ["text"] },
+              {
+                "path": "section>div:0>span:1",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>span:2",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>div:3",
+                "properties": ["box.x", "box.width"]
+              },
+              {
+                "path": "section>div:0>div:4>button:0",
+                "properties": ["aria.aria-label"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
+          "pixels": {
+            "rectangles": [{ "x": 146, "y": 10, "width": 99, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["aria.aria-label"] },
+              {
+                "path": "section>div:0>h2:1",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>h2:1>span:0", "properties": ["text"] },
+              {
+                "path": "section>div:0>span:2",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>span:3",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>div:4",
+                "properties": ["box.x", "box.width"]
+              },
+              {
+                "path": "section>div:0>div:5>button:0",
+                "properties": ["aria.aria-label"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-still-list-position",
+      "difference": "The list position says “14 of 17” in the design and “8 of 9” in the app.",
+      "reason": "The design has r14's 17 items; the gate's sample project has 9 until the Library tickets seed the rest.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1280x800",
+          "difference": "The position text and its width.",
+          "pixels": {
+            "rectangles": [{ "x": 115, "y": 15, "width": 53, "height": 18 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:0>span:2",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>span:2>span:0", "properties": ["text"] }
+            ]
+          }
+        },
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The position text and its width.",
+          "pixels": {
+            "rectangles": [{ "x": 245, "y": 10, "width": 55, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:0>span:3",
+                "properties": ["box.width"],
+                "subtree": true
+              },
+              { "path": "section>div:0>span:3>span:0", "properties": ["text"] }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-image-source-uploader",
+      "difference": "The image source line says “Uploaded by you · 2400 × 1600” in the design and “2400 × 1600” in the app.",
+      "reason": "The source read model (LibrarySourceSchema) has no field for who added a source; adding one is a contract change outside this region.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "difference": "The source card's line under the title.",
+          "pixels": {
+            "rectangles": [{ "x": 33, "y": 435, "width": 186, "height": 13 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:1>div:2>span:1>span:0",
+                "properties": ["text", "box.width"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-prototype-open-source",
+      "difference": "r14 disables Open source and adds a note that the prototype only opens two sources; the app keeps the live gold Open source button with no note, which moves Copy 2.6 px.",
+      "reason": "A prototype limit: the app really opens the image source.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "difference": "The Open source button's colours, weight and padding, Copy moved 2.6 px right, and the design's note under the buttons.",
+          "pixels": {
+            "rectangles": [
+              { "x": 20, "y": 506, "width": 280, "height": 30 },
+              { "x": 20, "y": 553, "width": 443, "height": 11 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:1>div:4>button:0",
+                "properties": [
+                  "box.width",
+                  "box.x",
+                  "style.background-color",
+                  "style.border-top-color",
+                  "style.border-right-color",
+                  "style.border-bottom-color",
+                  "style.border-left-color",
+                  "style.color",
+                  "style.cursor",
+                  "style.font-weight",
+                  "style.outline-color",
+                  "style.padding-left",
+                  "style.padding-right"
+                ],
+                "subtree": true
+              },
+              {
+                "path": "section>div:1>div:4>button:1",
+                "properties": ["box.x"],
+                "subtree": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-still-comments",
+      "difference": "The design's “COMMENTS (0)” block and reply field are missing from the app, so the detail is shorter.",
+      "reason": "Library comments are another slice; the detail's comments slot renders nothing yet.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1280x800",
+          "difference": "The detail is 520×564 in the app and 520×624 in the design; compared over the app's 564 px.",
+          "size": {
+            "design": { "width": 520, "height": 624 },
+            "app": { "width": 520, "height": 564 }
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["box.height"] },
+              { "path": "section>div:1", "properties": ["box.height"] }
+            ]
+          }
+        },
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The detail is 1008×564 in the app and 1024×594 in the design; compared over the app's 1008×564 (the width is rs-df-17-compact-page-scrollbar).",
+          "size": {
+            "design": { "width": 1024, "height": 594 },
+            "app": { "width": 1008, "height": 564 }
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["box.height"] },
+              { "path": "section>div:1", "properties": ["box.height"] }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-compact-page-scrollbar",
+      "difference": "At 1024×768 the app's detail is 1008 px wide, not 1024, so the header's right-hand controls sit 16 px further left.",
+      "reason": "The interim page under Research scrolls and its scrollbar takes 16 px; this closes with the r14 frame (RS-DF-10, #253).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The section and header are 16 px narrower; ⋯, Previous / Next and Close move 16 px left.",
+          "pixels": {
+            "rectangles": [{ "x": 802, "y": 10, "width": 202, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              { "path": "section", "properties": ["box.width"] },
+              { "path": "section>div:0", "properties": ["box.width"] },
+              {
+                "path": "section>div:0>div:5",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>button:6",
+                "properties": ["box.x"],
+                "subtree": true
+              },
+              {
+                "path": "section>div:0>button:7",
+                "properties": ["box.x"],
+                "subtree": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-17-compact-open-focus",
+      "difference": "At 1024×768 the app shows a focus ring on the heading.",
+      "reason": "Opening the full-width detail moves focus to its heading (RS-DF-19); the design reaches this state from the review page's jump button, so its focus stays outside the frame.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/260#issuecomment-7573109578"
+      },
+      "applies": [
+        {
+          "region": "research.stills.detail",
+          "viewport": "1024x768",
+          "difference": "The heading's focus outline and its 3 px corner radius.",
+          "pixels": {
+            "rectangles": [{ "x": 146, "y": 10, "width": 57, "height": 28 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "section>div:0>h2:1",
+                "properties": [
+                  "style.border-top-left-radius",
+                  "style.border-top-right-radius",
+                  "style.border-bottom-left-radius",
+                  "style.border-bottom-right-radius",
+                  "style.outline-color",
+                  "style.outline-style",
+                  "style.outline-width"
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

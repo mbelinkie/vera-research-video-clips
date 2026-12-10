@@ -1251,7 +1251,14 @@ function LibraryDetail({
   const Detail =
     item.kind === "still" ? LiftedStillDetail : LiftedLibraryDetail;
   return (
-    <div ref={section} className="research-library-detail">
+    <div
+      ref={section}
+      className={
+        item.kind === "still"
+          ? "research-library-detail research-still-detail"
+          : "research-library-detail"
+      }
+    >
       <Detail
         {...values}
         itemMenu={
