@@ -109,5 +109,8 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     expect(v.ini).toBe("AR");
     expect(v.acctAria).toBe("Account: Alex Rivera, @alex");
     expect(v.acctTitle).toBe("Alex Rivera · @alex");
+    const bare = veraHeaderValues(input({ account: { name: "Alex Rivera" } }));
+    expect(bare.acctAria).toBe("Account: Alex Rivera");
+    expect(bare.acctTitle).toBe("Alex Rivera");
   });
 });

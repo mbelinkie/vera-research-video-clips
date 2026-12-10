@@ -34,7 +34,8 @@ export type VeraHeaderUi = {
 export type VeraHeaderInput = {
   projectName: string;
   role: ProjectRole;
-  account: { name: string; handle: string };
+  /** The signed-in member; `handle` when the session names one. */
+  account: { name: string; handle?: string | undefined };
   wide: boolean;
   tab: ResearchTabKey;
   /** Counts the app has loaded; a missing count shows blank. */
@@ -82,7 +83,9 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   // In Research only a Viewer is read only (design line 610, isAuth false).
   const ro = role.key === "V";
   const syncF = input.sync === "failed";
-  const handle = `@${input.account.handle}`;
+  const who = input.account.handle
+    ? [input.account.name, `@${input.account.handle}`]
+    : [input.account.name];
   type AnchorClick = NonNullable<ComponentProps<"a">["onClick"]>;
   return {
     hdrHome: false,
@@ -158,8 +161,8 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
     vsToggle: undefined,
     acctExp: ui.open === "acct" ? "true" : "false",
     acctToggle: () => setUi({ open: ui.open === "acct" ? null : "acct" }),
-    acctAria: "Account: " + input.account.name + ", " + handle,
-    acctTitle: input.account.name + " · " + handle,
+    acctAria: "Account: " + who.join(", "),
+    acctTitle: who.join(" · "),
     ini: initials(input.account.name),
     who: input.account.name,
     resTabs: (
