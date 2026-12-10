@@ -3,6 +3,7 @@ import {
   test,
   type BrowserContext,
   type Locator,
+  type Page,
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
@@ -48,8 +49,24 @@ async function signIn(
     await profileName.fill(code);
     await page.getByRole("button", { name: "Create profile" }).click();
   }
-  await expect(page.getByText(`Signed in as ${displayName}.`)).toBeVisible();
+  await expect(signedInAs(page, displayName)).toBeVisible();
   return page;
+}
+
+// Before a project is open the page says "Signed in as …"; once one is, the
+// VERA header's account button names the member (RS-DF-10).
+function signedInAs(page: Page, name: string) {
+  return page
+    .getByText(`Signed in as ${name}.`)
+    .or(page.getByRole("button", { name: `Account: ${name}`, exact: true }));
+}
+
+async function signOut(page: Page) {
+  const account = page.locator("[data-acct-btn]");
+  if (await account.isVisible()) {
+    await account.click();
+    await page.getByRole("menuitem", { name: /^Sign out/ }).click();
+  } else await page.getByRole("button", { name: "Sign out" }).click();
 }
 
 test("HTTPS BFF supports two independent invited actors, CSRF and signout without browser tokens", async ({
@@ -104,9 +121,9 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
       data: { name: "forgery" },
     });
     expect(csrfRefused.status()).toBe(403);
-    await alice.getByRole("button", { name: "Sign out" }).click();
+    await signOut(alice);
     await expect(alice.getByRole("link", { name: "Sign in" })).toBeVisible();
-    await expect(bob.getByText("Signed in as bob.")).toBeVisible();
+    await expect(signedInAs(bob, "bob")).toBeVisible();
   } finally {
     await a.close();
     await b.close();
@@ -867,6 +884,41 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
   }
 });
 
+// RS-DF-10 exception account-menu-downtime (#253, Producer 2026-12-10): the
+// header's account menu has no "Planned downtime notice…" item yet; an
+// admin's existing control stays below the header.
+test("an admin's planned downtime control stays below the VERA header", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Downtime below the header",
+      }),
+    );
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(project.id);
+    const header = page.locator("[data-product-nav]");
+    await expect(header).toBeVisible();
+    const options = page.getByRole("button", { name: "Account options" });
+    await expect(options).toBeVisible();
+    const headerBox = (await header.boundingBox())!;
+    const optionsBox = (await options.boundingBox())!;
+    expect(optionsBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+    await page.locator("[data-acct-btn]").click();
+    const menu = page.getByRole("menu", { name: "Account" });
+    await expect(menu.getByRole("menuitem")).toHaveCount(1);
+    await expect(
+      menu.getByRole("menuitem", { name: /^Sign out/ }),
+    ).toBeFocused();
+    await expect(menu.getByText(/Planned downtime notice/)).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 test("Capture Frame logs a scoped native-English clip and refreshes the rail", async ({
   browser,
 }) => {
@@ -907,7 +959,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await page.getByLabel("Target project").selectOption(projectId);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Sources" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
       .click();
     await page
       .getByRole("button", {
@@ -982,7 +1034,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await page.getByLabel("Target project").selectOption(projectId);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Sources" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
       .click();
     await page
       .getByRole("button", {

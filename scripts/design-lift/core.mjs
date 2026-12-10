@@ -96,6 +96,9 @@ export function regionTokens(html, start) {
       tokens.push({ type: "open", tag: open, attrs, isVoid, at: from });
       if (!isVoid) depth += 1;
     } else if (close) {
+      // HTML ignores an explicit close tag on a void element (`</input>`,
+      // which TL1104 r2 writes); so does the lift.
+      if (VOID.has(close)) continue;
       tokens.push({ type: "close", tag: close });
       depth -= 1;
     }

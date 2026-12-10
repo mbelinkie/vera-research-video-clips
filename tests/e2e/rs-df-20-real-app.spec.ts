@@ -98,7 +98,9 @@ for (const viewport of [
         name: "Research",
         exact: true,
       });
-      await nav.getByRole("button", { name: "Library", exact: true }).click();
+      await nav
+        .locator('[data-restab="library"], button:text-is("Library")')
+        .click();
       await expect(
         page
           .getByRole("region", { name: "Research library" })
@@ -106,7 +108,9 @@ for (const viewport of [
             name: /A street tree is the cheapest air conditioner/,
           }),
       ).toBeVisible();
-      await nav.getByRole("button", { name: "Sources", exact: true }).click();
+      await nav
+        .locator('[data-restab="sources"], button:text-is("Sources")')
+        .click();
       await catalog.getByRole("button", { name: "Show hidden (1)" }).click();
       await expect(title).toBeVisible();
       await catalog
