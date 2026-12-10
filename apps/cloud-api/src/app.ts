@@ -24,6 +24,7 @@ import {
 } from "@research-video/catalog";
 import {
   deterministicProviderOperationId,
+  MonthlyLimitReachedError,
   type LanguageServiceControlPlane,
 } from "@research-video/catalog/language-services";
 import {
@@ -381,6 +382,9 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
+        ...(error instanceof MonthlyLimitReachedError
+          ? { details: error.details }
+          : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
         ...(error instanceof CatalogStaleChangeError
           ? { current: error.current }
@@ -3030,11 +3034,16 @@ export function createCloudApi(
       body.attempt,
       body.consent.provider,
     );
+    const estimatedQuantity = source.segments.reduce(
+      (total, segment) => total + segment.text.length,
+      0,
+    );
     const operation = {
       operationId,
       jobId,
       projectId,
       grantId,
+      estimatedQuantity,
       providerId: body.consent.provider,
       service: "translation" as const,
       attempt: body.attempt,
@@ -3084,10 +3093,7 @@ export function createCloudApi(
         attempt: body.attempt,
         state: "succeeded",
         cleanup: "completed",
-        quantity: source.segments.reduce(
-          (total, segment) => total + segment.text.length,
-          0,
-        ),
+        quantity: estimatedQuantity,
       });
     } catch (error) {
       await languageServices.finishProviderOperation({

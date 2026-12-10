@@ -2380,6 +2380,311 @@
       "routes": []
     },
     {
+      "id": "research.source.offline.status",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 div:has(> [data-f=\"other-pill\"])",
+          "1024x768": "#F1024 div:has(> [data-f=\"other-pill\"])"
+        },
+        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "div:has(> [data-f=\"other-pill\"])",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": { "selector": "[data-f=\"addt-title\"]" }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": { "selector": "[data-f=\"addt-text\"]" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addgo\"]" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.source.offline.quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"other-logged\"]",
+          "1024x768": "#F1024 [data-f=\"other-logged\"]"
+        },
+        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "[data-f=\"other-logged\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": { "selector": "[data-f=\"addt-title\"]" }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": { "selector": "[data-f=\"addt-text\"]" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addgo\"]" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.add.typed.filled",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
+          "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": {
+              "selector": "[data-f=\"addt-title\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": {
+              "selector": "[data-f=\"addt-text\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "research.source.audio.selection",
       "kind": "region",
       "status": "pending",

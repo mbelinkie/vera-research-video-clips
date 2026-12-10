@@ -37,6 +37,7 @@ import {
 } from "./research-catalog.tsx";
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
+import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
@@ -132,6 +133,10 @@ export function ResearchProject({
     quote?: Quote;
   }>();
   const [recentQuote, setRecentQuote] = useState<Quote>();
+  const [offlineReceipt, setOfflineReceipt] = useState<{
+    item: Quote;
+    request: ResearchRequest;
+  }>();
   const [updatedSource, setUpdatedSource] = useState<LibrarySource>();
   const [sourceRetry, setSourceRetry] = useState(0);
   const focusSource = useRef("");
@@ -143,6 +148,24 @@ export function ResearchProject({
     document.querySelector<HTMLElement>('[data-f="addsrc"]')?.focus();
   const bump = useCallback(() => setRefresh((value) => value + 1), []);
   const projectId = project.id;
+  const activeOfflineReceipt =
+    tab === "sources" &&
+    offlineReceipt?.request === request &&
+    offlineReceipt.item.projectId === projectId &&
+    offlineReceipt.item.sourceId === sourceId
+      ? offlineReceipt.item
+      : undefined;
+  useEffect(() => {
+    if (!activeOfflineReceipt) setOfflineReceipt(undefined);
+  }, [activeOfflineReceipt, projectId, request, sourceId, tab]);
+  useEffect(() => {
+    setManualQuote(undefined);
+  }, [projectId, request, sourceId, tab, canWrite]);
+  const retireOfflineReceipt = useCallback((item: Quote) => {
+    setOfflineReceipt((current) =>
+      current?.item === item ? undefined : current,
+    );
+  }, []);
   const loadTabCounts = useCallback(
     (signal: AbortSignal) => researchTabCounts(request, projectId, signal),
     [projectId, request],
@@ -174,6 +197,7 @@ export function ResearchProject({
   const loadedSource = sourceState.data;
   const source =
     loadedSource &&
+    updatedSource?.projectId === loadedSource.projectId &&
     updatedSource?.id === loadedSource.id &&
     updatedSource.version >= loadedSource.version
       ? updatedSource
@@ -365,9 +389,11 @@ export function ResearchProject({
               close(false);
               launchAdd(action, url);
             }}
-            onSaved={(id) => {
+            onSaved={(id, item) => {
               bump();
               if (id) {
+                if (item?.projectId === projectId && item.sourceId === id)
+                  setOfflineReceipt({ item, request });
                 close(false);
                 onOpenSource(id);
               }
@@ -574,7 +600,10 @@ export function ResearchProject({
                 });
               }}
               recentQuote={
-                recentQuote?.sourceId === source.id ? recentQuote : undefined
+                recentQuote?.projectId === projectId &&
+                recentQuote.sourceId === source.id
+                  ? recentQuote
+                  : undefined
               }
               comments={
                 <SourceDiscussion
@@ -695,7 +724,32 @@ export function ResearchProject({
                 onLogged={bump}
               />
             )}
+          {source?.kind === "offline" && (
+            <OfflineSourceWorkspace
+              key={JSON.stringify([
+                projectId,
+                source.id,
+                authorization,
+                csrfToken,
+              ])}
+              request={request}
+              source={source}
+              refresh={refresh}
+              canWrite={canWrite}
+              currentUserId={userId}
+              receipt={activeOfflineReceipt}
+              onReceiptRead={retireOfflineReceipt}
+              onSourceChange={sourceChanged}
+              onManualQuote={(quote) =>
+                setManualQuote({
+                  sourceId: source.id,
+                  ...(quote ? { quote } : {}),
+                })
+              }
+            />
+          )}
           {source &&
+            source.kind !== "offline" &&
             source.kind !== "web_page" &&
             source.kind !== "youtube" && (
               <div className="research-detail">
@@ -706,15 +760,7 @@ export function ResearchProject({
                   canWrite={canWrite}
                   onSourceChange={sourceChanged}
                 />
-                {canWrite && source.kind === "offline" && (
-                  <button
-                    type="button"
-                    onClick={() => setManualQuote({ sourceId: source.id })}
-                  >
-                    New quote
-                  </button>
-                )}
-                {source.kind !== "offline" && source.kind !== "audio" && (
+                {source.kind !== "audio" && (
                   <p>Open Library to see logged items from this source.</p>
                 )}
               </div>
@@ -740,7 +786,14 @@ export function ResearchProject({
               onSaved={(item, continueAdding) => {
                 bump();
                 if (!continueAdding) {
-                  setRecentQuote(item);
+                  if (
+                    item.projectId === projectId &&
+                    item.sourceId === source.id
+                  ) {
+                    if (source.kind === "offline")
+                      setOfflineReceipt({ item, request });
+                    else setRecentQuote(item);
+                  }
                   setManualQuote(undefined);
                 }
               }}

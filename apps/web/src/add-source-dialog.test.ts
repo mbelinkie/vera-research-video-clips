@@ -339,11 +339,16 @@ describe("Add source controller", () => {
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json(source))
       .mockResolvedValueOnce(Response.json(item))
-      .mockResolvedValueOnce(Response.json(item));
+      .mockImplementation(async (path) =>
+        Response.json(path.endsWith("/sources") ? source : item),
+      );
     const input = options(request);
     await expect(saveAddTyped(input)).resolves.toMatchObject({
       id: itemId,
       sourceId,
+      projectId,
+      version: 1,
+      content: { text: item.content.text },
     });
     expect(input.onSource).toHaveBeenCalledExactlyOnceWith(sourceId);
     expect(request.mock.calls.map(([path]) => path)).toEqual([
@@ -376,7 +381,9 @@ describe("Add source controller", () => {
   });
 
   it("refuses writes without permission or after cancellation; validates both bodies before any POST", async () => {
-    const request = vi.fn<ResearchRequest>();
+    const request = vi.fn<ResearchRequest>(async (path) =>
+      Response.json(path.endsWith("/sources") ? source : item),
+    );
     const input = options(request);
     await saveAddTyped({ ...input, canWrite: false });
     const abort = new AbortController();
@@ -407,6 +414,20 @@ describe("Add source controller", () => {
       saveAddTyped({ ...options(cancelled), signal: abort.signal }),
     ).resolves.toBeUndefined();
     expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not return a late quote receipt after cancellation", async () => {
+    const abort = new AbortController();
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(source))
+      .mockImplementationOnce(async () => {
+        abort.abort();
+        return Response.json(item);
+      });
+    await expect(
+      saveAddTyped({ ...options(request), signal: abort.signal }),
+    ).resolves.toBeUndefined();
   });
 
   it("rejects mismatched quote responses and preserves the verified source on quote failure", async () => {
