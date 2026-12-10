@@ -769,8 +769,10 @@ export function ResearchProject({
               onManualQuote={(quote) => {
                 // A new quote uses r14's panel; editing keeps the versioned
                 // quote editor.
-                if (quote) setManualQuote({ sourceId: source.id, quote });
-                else {
+                if (quote) {
+                  setTypeQuote(undefined);
+                  setManualQuote({ sourceId: source.id, quote });
+                } else {
                   setManualQuote(undefined);
                   setTypeQuote({
                     request,
