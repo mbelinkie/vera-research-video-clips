@@ -1357,7 +1357,7 @@ function App() {
           </div>
         )}
 
-        {(frameHeader ? projects.length > 1 : projects.length > 0) && (
+        {projects.length > 0 && (
           <label className="project-picker" htmlFor="batch-project">
             <span>Target project</span>
             <select

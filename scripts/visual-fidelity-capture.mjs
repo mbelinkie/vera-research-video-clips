@@ -680,7 +680,7 @@ export const APP_STATE_OPENERS = {
     await openSources(page, app);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Library", exact: true })
+      .locator('[data-restab="library"]')
       .click();
     const library = page.getByRole("region", { name: "Research library" });
     await library.waitFor(APP_WAIT);

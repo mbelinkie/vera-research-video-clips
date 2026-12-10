@@ -9,6 +9,10 @@ import {
   type ProjectMemberSummary,
 } from "@research-video/contracts";
 
+// Library in Research row 2: the VERA header's tab (RS-DF-10) once a signed-in
+// member has a project open, or the interim tab button otherwise.
+const LIBRARY_TAB = '[data-restab="library"], button:text-is("Library")';
+
 const id = (number: number) =>
   `019fbd01-1c70-72ea-8dbc-${number.toString().padStart(12, "0")}`;
 const projectId = id(1);
@@ -653,7 +657,7 @@ for (const surface of ["Library", "workspace"] as const) {
         if (surface === "Library") {
           await page
             .getByRole("navigation", { name: "Research", exact: true })
-            .getByRole("button", { name: "Library" })
+            .locator(LIBRARY_TAB)
             .click();
           await page
             .getByRole("option")
@@ -831,7 +835,7 @@ test("plays a shared local video preview and logs a cue-backed clip in Library",
   ]);
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   await expect(
     page
@@ -1106,7 +1110,7 @@ test("shows a missing local original beside a saved clip in Library and relinks 
   );
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   await page
     .getByRole("option")
@@ -1204,7 +1208,7 @@ test("a failed original request rechecks availability, offers Relink and keeps t
   );
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   await page
     .getByRole("option")
@@ -1305,7 +1309,7 @@ test("retries the original once when the recheck confirms it is available at the
   );
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   await page
     .getByRole("option")
@@ -1414,7 +1418,7 @@ test("keeps the shared preview playing after two failed original loads at the sa
   );
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   await page
     .getByRole("option")
@@ -1507,7 +1511,7 @@ test("shows a missing local image original in saved still detail and relinks it"
   );
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   await page
     .getByRole("option")
@@ -1992,7 +1996,7 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await expect(title).toBeFocused();
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   const library = page.getByRole("region", { name: "Research library" });
   await expect(library.getByText("A clip excerpt")).toBeVisible();
@@ -2388,7 +2392,7 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   );
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   const rows = page
     .getByRole("listbox", { name: "Library items, 3 shown" })
@@ -2442,7 +2446,7 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   });
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library" })
+    .locator(LIBRARY_TAB)
     .click();
   const library = page.getByRole("region", { name: "Research library" });
   const show = library.getByRole("group", { name: "Show" });
@@ -3050,7 +3054,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
 
     await page
       .getByRole("navigation", { name: "Research", exact: true })
-      .getByRole("button", { name: "Library" })
+      .locator(LIBRARY_TAB)
       .click();
     const rows = page
       .getByRole("listbox", { name: "Library items, 4 shown" })
@@ -3183,7 +3187,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     );
     await page
       .getByRole("navigation", { name: "Research", exact: true })
-      .getByRole("button", { name: "Library" })
+      .locator(LIBRARY_TAB)
       .click();
     const list = page.getByRole("listbox", { name: /^Library items/ });
     const clip = list.getByRole("option").filter({ hasText: "A clip excerpt" });
@@ -3560,7 +3564,7 @@ test.describe("RS-DF-17 still Library and source operations", () => {
       );
       await page
         .getByRole("navigation", { name: "Research", exact: true })
-        .getByRole("button", { name: "Library" })
+        .locator(LIBRARY_TAB)
         .click();
       const library = page.getByRole("region", { name: "Research library" });
       await library
@@ -3619,7 +3623,7 @@ test.describe("RS-DF-17 still Library and source operations", () => {
     );
     await page
       .getByRole("navigation", { name: "Research", exact: true })
-      .getByRole("button", { name: "Library" })
+      .locator(LIBRARY_TAB)
       .click();
     await page
       .getByRole("option")

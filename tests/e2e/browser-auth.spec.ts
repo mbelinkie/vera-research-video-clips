@@ -744,7 +744,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await page.getByLabel("Target project").selectOption(projectId);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Sources" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
       .click();
     await page
       .getByRole("button", {
@@ -819,7 +819,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await page.getByLabel("Target project").selectOption(projectId);
     await page
       .getByRole("navigation", { name: "Research" })
-      .getByRole("button", { name: "Sources" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
       .click();
     await page
       .getByRole("button", {
