@@ -5366,6 +5366,63 @@ export const UpdatePaidServicePolicySchema = z
     expectedVersion: PaidServiceVersionSchema,
   })
   .strict();
+const PaidMicrosSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const RemainingPaidMicrosSchema = z
+  .number()
+  .int()
+  .min(Number.MIN_SAFE_INTEGER)
+  .max(Number.MAX_SAFE_INTEGER);
+export const UpdatePaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+export const MonthlyPaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    currency: z.literal("USD"),
+    version: PaidServiceVersionSchema,
+    canEdit: z.boolean(),
+  })
+  .strict();
+const PaidServiceAmountsSchema = z
+  .object({
+    spentMicros: PaidMicrosSchema,
+    heldMicros: PaidMicrosSchema,
+  })
+  .strict();
+export const PaidServiceSpendingSchema = PaidServiceAmountsSchema.extend({
+  limitMicros: PaidMicrosSchema.nullable(),
+  remainingMicros: RemainingPaidMicrosSchema.nullable(),
+  warning: z.boolean(),
+  byService: z
+    .object({
+      transcription: PaidServiceAmountsSchema,
+      translation: PaidServiceAmountsSchema,
+      narration: PaidServiceAmountsSchema,
+    })
+    .strict()
+    .optional(),
+}).strict();
+export const PaidServiceEstimateSchema = z
+  .object({
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.boolean(),
+    // Aggregate warning is Producer-only.
+    warning: z.boolean().optional(),
+  })
+  .strict();
+export const PaidServiceBudgetDenialDetailsSchema = z
+  .object({
+    freeRoute: z.literal("local"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.literal(false),
+    remainingMicros: RemainingPaidMicrosSchema.optional(),
+  })
+  .strict();
+
 export const AccountPaidServiceProjectSchema = z
   .object({
     projectId: IdSchema,
@@ -9998,6 +10055,17 @@ export type PaidServiceEntry = z.infer<typeof PaidServiceEntrySchema>;
 export type ProjectPaidServices = z.infer<typeof ProjectPaidServicesSchema>;
 export type UpdatePaidServicePolicy = z.infer<
   typeof UpdatePaidServicePolicySchema
+>;
+export type UpdatePaidServiceLimit = z.infer<
+  typeof UpdatePaidServiceLimitSchema
+>;
+export type MonthlyPaidServiceLimit = z.infer<
+  typeof MonthlyPaidServiceLimitSchema
+>;
+export type PaidServiceSpending = z.infer<typeof PaidServiceSpendingSchema>;
+export type PaidServiceEstimate = z.infer<typeof PaidServiceEstimateSchema>;
+export type PaidServiceBudgetDenialDetails = z.infer<
+  typeof PaidServiceBudgetDenialDetailsSchema
 >;
 export type AccountPaidServiceProject = z.infer<
   typeof AccountPaidServiceProjectSchema

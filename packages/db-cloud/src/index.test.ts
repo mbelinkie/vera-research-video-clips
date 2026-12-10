@@ -230,6 +230,7 @@ describe("cloud migrations", () => {
           "0068_library_video_link_clock",
           "0069_library_source_added_by",
           "0070_project_paid_service_policies",
+          "0071_project_paid_service_limits",
         ]);
         expect(
           (
@@ -360,6 +361,7 @@ describe("cloud migrations", () => {
       "0068_library_video_link_clock",
       "0069_library_source_added_by",
       "0070_project_paid_service_policies",
+      "0071_project_paid_service_limits",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1485,6 +1487,65 @@ describe("cloud migrations", () => {
             )
           ).rows,
         ).toEqual([]);
+        // Apply the budget migration to an existing historical operation and usage.
+        const usage = randomUUID();
+        await database.query(
+          `INSERT INTO cloud_provider_usage (id, provider_id, service, account_id, operation_id, pricing_snapshot, quantity, estimated_cost_micros, recorded_at) VALUES ($1, 'fixture-transcription', 'transcription', $2, $3, '{"currency":"USD"}', 1, 42, now())`,
+          [usage, owner, operation],
+        );
+        const beforeUsage = (
+          await database.query(
+            "SELECT * FROM cloud_provider_usage WHERE id=$1",
+            [usage],
+          )
+        ).rows;
+        const budgetMigration = "0071_project_paid_service_limits.sql";
+        copyFileSync(
+          join(cloudMigrationDirectory, budgetMigration),
+          join(migrations, budgetMigration),
+        );
+        expect(await runCloudMigrations(database, migrations)).toEqual([
+          "0071_project_paid_service_limits",
+        ]);
+        expect(
+          (
+            await database.query(
+              "SELECT * FROM cloud_provider_usage WHERE id=$1",
+              [usage],
+            )
+          ).rows,
+        ).toEqual(beforeUsage);
+        expect(
+          (
+            await database.query(
+              "SELECT project_id, hold_micros FROM cloud_provider_operations WHERE id=$1",
+              [operation],
+            )
+          ).rows,
+        ).toEqual([{ project_id: null, hold_micros: null }]);
+        expect(
+          (await database.query("SELECT * FROM project_paid_service_limits"))
+            .rows,
+        ).toEqual([]);
+        const saveLimit = (
+          limit: number | null,
+          currency: string,
+          version: number,
+        ) =>
+          database.query(
+            "INSERT INTO project_paid_service_limits (project_id, limit_micros, currency, version, updated_by) VALUES ($1,$2,$3,$4,$5)",
+            [first, limit, currency, version, owner],
+          );
+        await expect(saveLimit(-1, "USD", 1)).rejects.toThrow();
+        await expect(saveLimit(1, "EUR", 1)).rejects.toThrow();
+        await expect(saveLimit(1, "USD", 0)).rejects.toThrow();
+        await saveLimit(null, "USD", 1);
+        await expect(
+          database.query(
+            "UPDATE cloud_provider_operations SET hold_micros=-1 WHERE id=$1",
+            [operation],
+          ),
+        ).rejects.toThrow();
         expect(await runCloudMigrations(database, migrations)).toEqual([]);
       } finally {
         if (administrator) {
