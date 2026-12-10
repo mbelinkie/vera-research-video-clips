@@ -17,6 +17,7 @@ import {
   CatalogConflictError,
   CatalogStaleChangeError,
   PaidServiceNotAllowedError,
+  MonthlyLimitReachedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
   TranscriptIntegrityError,
@@ -29,6 +30,7 @@ import {
 import {
   PaidServiceSchema,
   UpdatePaidServicePolicySchema,
+  UpdatePaidServiceLimitSchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   UpdateProjectMemberRequestSchema,
@@ -380,6 +382,9 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
+        ...(error instanceof MonthlyLimitReachedError
+          ? { details: error.details }
+          : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
         ...(error instanceof CatalogStaleChangeError
           ? { current: error.current }
@@ -1269,6 +1274,16 @@ export function createCloudApi(
     const actor = await authenticate(request);
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.getProjectPaidServices(actor, projectId);
+  });
+
+  app.put("/api/projects/:projectId/paid-service-limit", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectPaidServiceLimit(
+      actor,
+      projectId,
+      UpdatePaidServiceLimitSchema.parse(request.body),
+    );
   });
 
   app.put(
@@ -2782,6 +2797,7 @@ export function createCloudApi(
           body.inputs,
           options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
+          true,
         );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
@@ -3019,11 +3035,16 @@ export function createCloudApi(
       body.attempt,
       body.consent.provider,
     );
+    const estimatedQuantity = source.segments.reduce(
+      (total, segment) => total + segment.text.length,
+      0,
+    );
     const operation = {
       operationId,
       jobId,
       projectId,
       grantId,
+      estimatedQuantity,
       providerId: body.consent.provider,
       service: "translation" as const,
       attempt: body.attempt,
@@ -3073,10 +3094,7 @@ export function createCloudApi(
         attempt: body.attempt,
         state: "succeeded",
         cleanup: "completed",
-        quantity: source.segments.reduce(
-          (total, segment) => total + segment.text.length,
-          0,
-        ),
+        quantity: estimatedQuantity,
       });
     } catch (error) {
       await languageServices.finishProviderOperation({
@@ -3488,6 +3506,7 @@ export async function preflightTranscriptionBatch(
   inputs: readonly string[],
   options: BatchOptions,
   verifyActiveTranscriptArtifacts = false,
+  refuseOverBudget = false,
 ): Promise<BatchPreflightResponse> {
   const normalized = inputs.map((input, inputIndex) => {
     try {
@@ -3632,7 +3651,15 @@ export async function preflightTranscriptionBatch(
       });
     }
   }
+  const budget = await catalog.estimateProjectPaidBatch(
+    actor,
+    projectId,
+    items,
+    options,
+    refuseOverBudget,
+  );
   return BatchPreflightResponseSchema.parse({
+    ...budget,
     projectId,
     options,
     items,

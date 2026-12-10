@@ -144,7 +144,15 @@ describe("claimed transcription translation route", () => {
       },
     );
     expect(beginProviderOperation).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId, grantId, service: "translation" }),
+      expect.objectContaining({
+        projectId,
+        grantId,
+        service: "translation",
+        estimatedQuantity: 9,
+      }),
+    );
+    expect(finishProviderOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ quantity: 9 }),
     );
     expect(translate).toHaveBeenCalledOnce();
     expect(response.json()).toMatchObject({

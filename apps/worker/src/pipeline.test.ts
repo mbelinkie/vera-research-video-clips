@@ -30,6 +30,7 @@ import {
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
+import { WorkerBudgetDeniedError } from "./budget-denial.ts";
 import {
   createTranscriptPipelineExecutor,
   LocalTranslationUnavailableError,
@@ -926,9 +927,16 @@ describe("transcript pipeline", () => {
     expect(publication.finalize).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])(
-    "cloud translation failure: policy denial=%s (only execution failure may fall back)",
-    async (denied) => {
+  it.each([
+    ["execution", true],
+    ["paid_service_not_allowed", true],
+    ["monthly_limit_reached", true],
+    ["monthly_limit_reached", false],
+    ["paid_estimate_unavailable", true],
+    ["paid_estimate_unavailable", false],
+  ] as const)(
+    "cloud translation failure: %s, local available=%s",
+    async (code, localAvailable) => {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
       temporaryDirectories.add(scratchRoot);
       const publication = publicationFixture();
@@ -942,7 +950,9 @@ describe("transcript pipeline", () => {
         },
       };
       const cloudTranslate = vi.fn(async () => {
-        if (denied) throw new PaidServiceDeniedError();
+        if (code === "paid_service_not_allowed")
+          throw new PaidServiceDeniedError();
+        if (code !== "execution") throw new WorkerBudgetDeniedError(code);
         throw new ProviderExecutionError("fixture cloud failure");
       });
       const localTranslate = vi.fn(async (request) => ({
@@ -986,13 +996,15 @@ describe("transcript pipeline", () => {
         media: { acquireAuthorizedSource: vi.fn() },
         speechToText: { transcribe: vi.fn() },
         claimedTranslation: { translate: cloudTranslate },
-        translation: { translate: localTranslate },
+        ...(localAvailable
+          ? { translation: { translate: localTranslate } }
+          : {}),
       });
 
-      if (denied) {
+      if (code === "paid_service_not_allowed" || !localAvailable) {
         await expect(
           executor(claimed, executionContext()),
-        ).rejects.toMatchObject({ code: "paid_service_not_allowed" });
+        ).rejects.toMatchObject({ code, retryable: false });
         expect(cloudTranslate).toHaveBeenCalledOnce();
         expect(localTranslate).not.toHaveBeenCalled();
         expect(publication.finalize).not.toHaveBeenCalled();
@@ -1289,9 +1301,19 @@ describe("transcript pipeline", () => {
     expect(await readdir(scratchRoot)).toEqual([]);
   });
 
-  it.each([false, true])(
-    "cloud transcription start after capability lookup: policy denial=%s",
-    async (denied) => {
+  it.each([
+    ["execution", "local", true, false],
+    ["execution", "none", true, false],
+    ["paid_service_not_allowed", "local", true, false],
+    ["monthly_limit_reached", "local", true, false],
+    ["monthly_limit_reached", "none", true, false],
+    ["monthly_limit_reached", "local", false, false],
+    ["paid_estimate_unavailable", "local", true, false],
+    ["paid_estimate_unavailable", "none", true, false],
+    ["monthly_limit_reached", "local", true, true],
+  ] as const)(
+    "cloud transcription start: %s, fallback=%s, local=%s, canceled=%s",
+    async (code, fallback, localAvailable, canceled) => {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
       temporaryDirectories.add(scratchRoot);
       const publication = publicationFixture();
@@ -1304,12 +1326,23 @@ describe("transcript pipeline", () => {
           segments: [{ startMs: 0, endMs: 1_000, text: "Local fallback." }],
         }),
       );
+      const controller = new AbortController();
+      const finishCloudSpeechToText = vi.fn(async () => {});
       const cloudTranscribe = vi.fn(async () => {
         throw new ProviderExecutionError("fixture cloud failure");
       });
       const resolveCloudSpeechToText = vi.fn(
         (providerId: string, context: { start: boolean }) => {
-          if (denied && context.start) throw new PaidServiceDeniedError();
+          if (context.start) {
+            if (canceled) controller.abort(new Error("fixture canceled"));
+            if (code === "paid_service_not_allowed")
+              throw new PaidServiceDeniedError();
+            if (code !== "execution")
+              throw Object.assign(new Error("budget refusal"), {
+                code,
+                retryable: false,
+              });
+          }
           return providerId === "provider-beta"
             ? {
                 checkLanguageSupport: () => ({
@@ -1333,7 +1366,7 @@ describe("transcript pipeline", () => {
           schemaVersion: 1,
           execution: "cloud",
           providerId: "provider-beta",
-          fallback: "local",
+          fallback,
         },
         transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
       };
@@ -1354,30 +1387,64 @@ describe("transcript pipeline", () => {
             };
           },
         },
-        speechToText: {
-          checkLanguageSupport: () => ({
-            state: "supported",
-            provider: "whisper-local",
-            operation: "speech_to_text",
-            sourceLanguage: "en",
-            version: "fixture-local-v1",
-          }),
-          transcribe: localTranscribe,
-        },
+        ...(localAvailable
+          ? {
+              speechToText: {
+                checkLanguageSupport: () => ({
+                  state: "supported",
+                  provider: "whisper-local",
+                  operation: "speech_to_text",
+                  sourceLanguage: "en",
+                  version: "fixture-local-v1",
+                }),
+                transcribe: localTranscribe,
+              },
+            }
+          : {}),
         resolveCloudSpeechToText,
+        finishCloudSpeechToText,
       });
 
-      if (denied) {
-        await expect(
-          executor(claimed, executionContext()),
-        ).rejects.toMatchObject({ code: "paid_service_not_allowed" });
-        expect(cloudTranscribe).not.toHaveBeenCalled();
-        expect(localTranscribe).not.toHaveBeenCalled();
+      const result = executor(
+        claimed,
+        executionContext({ signal: controller.signal }),
+      );
+      if (canceled) {
+        await expect(result).rejects.toThrow("fixture canceled");
+      } else if (
+        code === "paid_service_not_allowed" ||
+        fallback === "none" ||
+        !localAvailable
+      ) {
+        if (code === "execution")
+          await expect(result).rejects.toBeInstanceOf(ProviderExecutionError);
+        else
+          await expect(result).rejects.toMatchObject({
+            code,
+            retryable: false,
+          });
       } else {
-        await executor(claimed, executionContext());
-        expect(cloudTranscribe).toHaveBeenCalledOnce();
-        expect(localTranscribe).toHaveBeenCalledOnce();
+        await result;
       }
+      expect(cloudTranscribe).toHaveBeenCalledTimes(
+        code === "execution" ? 1 : 0,
+      );
+      expect(localTranscribe).toHaveBeenCalledTimes(
+        !canceled &&
+          code !== "paid_service_not_allowed" &&
+          fallback === "local" &&
+          localAvailable
+          ? 1
+          : 0,
+      );
+      expect(finishCloudSpeechToText).toHaveBeenCalledTimes(
+        code === "execution" ? 1 : 0,
+      );
+      if (code === "execution")
+        expect(finishCloudSpeechToText).toHaveBeenCalledWith(
+          expect.objectContaining({ state: "failed" }),
+        );
+      expect(resolveCloudSpeechToText).toHaveBeenCalledTimes(2);
       expect(resolveCloudSpeechToText).toHaveBeenNthCalledWith(
         1,
         "provider-beta",

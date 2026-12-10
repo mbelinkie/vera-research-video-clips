@@ -21,6 +21,7 @@ import {
   type PaidServiceEntry,
   type ProjectPaidServices,
   type UpdatePaidServicePolicy,
+  type UpdatePaidServiceLimit,
   ProjectMemberSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
@@ -446,6 +447,8 @@ import {
 } from "./catalog-errors.ts";
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
+import { updateMonthlyLimit } from "./paid-service-limit.ts";
+export { MonthlyLimitReachedError } from "./paid-service-limit.ts";
 import { PaidServiceStore } from "./paid-service-store.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
@@ -2932,6 +2935,7 @@ export class SharedProjectCatalog {
         return new PaidServiceStore(this.database).readProject(
           projectId,
           project.currentUserRole,
+          this.now(),
         );
       },
       { repeatableRead: true },
@@ -2962,6 +2966,44 @@ export class SharedProjectCatalog {
           });
         }
         return AccountPaidServicesSchema.parse(result);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  async updateProjectPaidServiceLimit(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: UpdatePaidServiceLimit,
+  ) {
+    await this.requireRegistered(actor);
+    return updateMonthlyLimit(
+      this.database,
+      projectId,
+      actor.userId,
+      input,
+      this.now().toISOString(),
+    );
+  }
+
+  async estimateProjectPaidBatch(
+    actor: AuthenticatedActor,
+    projectId: string,
+    items: readonly BatchPreflightItem[],
+    options: BatchOptions,
+    refuse = false,
+  ) {
+    return this.transaction(
+      async () => {
+        const project = await this.getProjectSummary(actor, projectId);
+        return new PaidServiceStore(this.database).estimateBatch(
+          projectId,
+          project.currentUserRole,
+          items,
+          options,
+          this.now(),
+          refuse,
+        );
       },
       { repeatableRead: true },
     );

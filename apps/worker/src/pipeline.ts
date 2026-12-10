@@ -46,6 +46,10 @@ import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/ali
 import { transcriptToSrt } from "@research-video/transcript";
 
 import {
+  isBudgetDenialCode,
+  WorkerBudgetDeniedError,
+} from "./budget-denial.ts";
+import {
   ActionableLanguageGateError,
   type TranscriptionExecutionContext,
   type TranscriptionJobExecutor,
@@ -593,49 +597,70 @@ async function resolveSourceTranscript(
     context.signal,
   );
   await context.setStage("transcribing");
-  const selectedSpeechToText = await speechToTextForPolicy(
-    options,
-    claimed,
-    payload,
-    true,
-  );
+  const policy = payload.transcriptionExecutionPolicy;
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
     inputPath: media.scratchPath,
     ...(confirmedLanguage ? { language: confirmedLanguage } : {}),
     signal: context.signal,
   };
+  let selectedSpeechToText: SpeechToTextProvider;
+  let startedCloud = false;
+  try {
+    context.signal.throwIfAborted();
+    selectedSpeechToText = await speechToTextForPolicy(
+      options,
+      claimed,
+      payload,
+      true,
+    );
+    startedCloud = policy?.execution === "cloud";
+  } catch (error) {
+    context.signal.throwIfAborted();
+    const code =
+      error instanceof Error && "code" in error ? error.code : undefined;
+    if (!isBudgetDenialCode(code) || policy?.execution !== "cloud") throw error;
+    // Admission refused before provider start: no remote invocation, finish,
+    // or paid accounting, even when the local transcript succeeds.
+    if (
+      policy.fallback !== "local" ||
+      !options.speechToText ||
+      speechCapabilityFor(options.speechToText, confirmedLanguage).state !==
+        "supported"
+    )
+      throw new WorkerBudgetDeniedError(code);
+    selectedSpeechToText = options.speechToText;
+  }
   let transcript: NormalizedTranscript;
   try {
+    if (!startedCloud) context.signal.throwIfAborted();
     transcript = await selectedSpeechToText.transcribe(transcriptionInput);
-    if (payload.transcriptionExecutionPolicy?.execution === "cloud") {
-      await options.finishCloudSpeechToText?.({
-        operationId: claimed.job.id,
-        attempt: claimed.lease.attempt,
-        state: "succeeded",
-        quantity:
-          Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
-          1_000,
-      });
-    }
   } catch (error) {
-    if (
-      !(error instanceof ProviderExecutionError) ||
-      payload.transcriptionExecutionPolicy?.execution !== "cloud" ||
-      payload.transcriptionExecutionPolicy.fallback !== "local"
-    ) {
+    if (!startedCloud || !(error instanceof ProviderExecutionError))
       throw error;
-    }
     await options.finishCloudSpeechToText?.({
       operationId: claimed.job.id,
       attempt: claimed.lease.attempt,
       state: "failed",
       sanitizedFailureCode: error.code,
     });
+    startedCloud = false;
+    context.signal.throwIfAborted();
+    if (policy?.fallback !== "local") throw error;
     // A cloud failure restarts transcription for the whole locally acquired
     // source; partial provider output is never merged into the canonical track.
     if (!options.speechToText) throw new LocalRecognizerUnavailableError();
     transcript = await options.speechToText.transcribe(transcriptionInput);
+  }
+  if (startedCloud) {
+    await options.finishCloudSpeechToText?.({
+      operationId: claimed.job.id,
+      attempt: claimed.lease.attempt,
+      state: "succeeded",
+      quantity:
+        Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
+        1_000,
+    });
   }
   const translationCapability = translationCapabilityFor(
     options,
