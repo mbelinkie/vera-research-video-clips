@@ -150,8 +150,28 @@ async function connectSavedStill(
           version: 1,
         },
       });
+    if (path === `/api/projects/${projectId}/source-counts`)
+      return route.fulfill({
+        json: { visible: options.pagePictures ? sources.length : 0, hidden: 0 },
+      });
     if (path === `/api/projects/${projectId}/sources`)
-      return route.fulfill({ json: options.pagePictures ? sources : [] });
+      return route.fulfill({
+        json: options.pagePictures
+          ? sources.map((source) =>
+              new URL(request.url()).searchParams.get("includeLoggedCounts") ===
+              "true"
+                ? {
+                    ...source,
+                    loggedCounts:
+                      source.id ===
+                      (options.byReference ? referenceSourceId : sourceId)
+                        ? [{ kind: "still", count: 1 }]
+                        : [],
+                  }
+                : source,
+            )
+          : [],
+      });
     if (
       path === `/api/projects/${projectId}/stills/from-page-picture` &&
       request.method() === "POST" &&

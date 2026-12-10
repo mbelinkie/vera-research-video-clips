@@ -27,6 +27,9 @@
           "expression": "x"
         }
       ],
+      "fills": {
+        "<span style=\"white-space:nowrap\">Added {{ r.date }}</span><span style=\"color:#8b929e\">·</span>": "<sc-if value=\"{{ r.hasDate }}\"><span style=\"white-space:nowrap\">Added {{ r.date }}</span><span style=\"color:#8b929e\">·</span></sc-if>"
+      },
       "codeParameters": ["sWide"]
     },
     {

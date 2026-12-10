@@ -65,7 +65,9 @@ import {
   getResearchSource,
   listAllItems,
   listItems,
-  listSources,
+  listCountedSources,
+  readSourceCounts,
+  type CountedSource,
   projectPath,
   setSourceHidden,
   readResearch,
@@ -256,35 +258,22 @@ export function ResearchCatalog({
     return () => window.clearTimeout(timeout);
   }, [query]);
 
-  // How many sources are in Sources and how many are hidden (up to 100 each).
+  // Whole-project totals are independent of filters and page size.
   const loadCounts = useCallback(
-    async (signal: AbortSignal) => {
-      const count = async (hidden: "only" | "exclude") =>
-        (
-          await listSources(
-            request,
-            projectId,
-            new URLSearchParams({ sort: "recent", hidden, limit: "100" }),
-            signal,
-          )
-        ).length;
-      const [visible, hidden] = await Promise.all([
-        count("exclude"),
-        count("only"),
-      ]);
-      return { visible, hidden };
-    },
+    (signal: AbortSignal) => readSourceCounts(request, projectId, signal),
     [projectId, request],
   );
-  const counts = useResearchRead(
+  const countsRead = useResearchRead(
     loadCounts,
     active && sources,
     refresh + retry,
     true,
-  ).data ?? { visible: 0, hidden: 0 };
-  const hiddenCount = counts.hidden;
+  );
+  const counts = countsRead.data;
+  const hiddenCount = counts?.hidden ?? 0;
   // Show hidden lists hidden sources only while there are some (the design's showH).
-  const listingHidden = sources && showHidden && hiddenCount > 0;
+  const listingHidden =
+    sources && showHidden && (counts === undefined || hiddenCount > 0);
   const sk = sources ? filters.kind || "any" : "";
 
   const params = new URLSearchParams({
@@ -301,9 +290,9 @@ export function ResearchCatalog({
   const filterKey = params.toString();
 
   const load = useCallback(
-    (signal: AbortSignal): Promise<LibrarySource[] | LibraryItem[]> =>
+    (signal: AbortSignal): Promise<CountedSource[] | LibraryItem[]> =>
       sources
-        ? listSources(
+        ? listCountedSources(
             request,
             projectId,
             new URLSearchParams(filterKey),
@@ -337,18 +326,6 @@ export function ResearchCatalog({
   const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
   const memberList = useResearchRead(loadMembers, active, refresh).data;
   const members = memberList ?? [];
-  // What each source has logged ("1 quote"), and how many sources are hidden.
-  const loadLogged = useCallback(
-    (signal: AbortSignal) => listAllItems(request, projectId, signal),
-    [projectId, request],
-  );
-  const logged = useResearchRead(
-    loadLogged,
-    active && sources,
-    refresh + retry,
-    true,
-  ).data;
-
   // The Library count line (r14 shownLabel): every item, and the items the
   // filters match. A first page shorter than a page is its own count.
   const itemFilter: Record<string, string> = {};
@@ -460,17 +437,10 @@ export function ResearchCatalog({
   };
 
   const sourceRows = sources
-    ? (data as LibrarySource[] | undefined)?.filter((source) =>
+    ? (data as CountedSource[] | undefined)?.filter((source) =>
         matchesKind(source, sk),
       )
     : undefined;
-  const loggedBySource = new Map<string, LibraryItem[]>();
-  for (const item of logged ?? [])
-    loggedBySource.set(item.sourceId, [
-      ...(loggedBySource.get(item.sourceId) ?? []),
-      item,
-    ]);
-
   // After Hide, Undo takes focus; after Show in Sources, Show hidden does
   // while sources stay hidden, otherwise "+ Add source" (as the design does).
   useEffect(() => {
@@ -605,7 +575,7 @@ export function ResearchCatalog({
             {...liftedSourcesListValues({
               sk,
               shown: sourceRows?.length ?? 0,
-              visible: counts.visible,
+              visible: counts?.visible ?? 0,
               hidden: hiddenCount,
               filtered: sk !== "any" || !!filters.query || !!filters.topic,
               showHidden: listingHidden,
@@ -625,12 +595,20 @@ export function ResearchCatalog({
                 if (undoSource) void toggleHidden(undoSource, true);
               },
             })}
+            {...(!counts
+              ? {
+                  sShownLabel: countsRead.error
+                    ? "Source counts unavailable"
+                    : "Loading source counts…",
+                  hasHidden: false,
+                }
+              : {})}
             sListRef={listRef}
             sourceRows={
-              error ? (
+              error || countsRead.error ? (
                 <div role="listitem" className="research-sources-message">
                   <p role="alert">
-                    {error}{" "}
+                    {error ?? countsRead.error}{" "}
                     <button
                       type="button"
                       onClick={() => setRetry((value) => value + 1)}
@@ -639,7 +617,7 @@ export function ResearchCatalog({
                     </button>
                   </p>
                 </div>
-              ) : !sourceRows ? (
+              ) : !sourceRows || !counts ? (
                 <div role="listitem" className="research-sources-message">
                   <p role="status">Loading sources…</p>
                 </div>
@@ -652,7 +630,7 @@ export function ResearchCatalog({
                   const row = sourceRowData(
                     source,
                     sourceTitle(source),
-                    loggedBySource.get(source.id) ?? [],
+                    source.loggedCounts,
                     sourceCreatorName(source, userId, memberList),
                   );
                   const options = {
