@@ -67,6 +67,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     };
   }, [ui.open]);
 
+  // Opening the account menu focuses its first item, as the design's toggle
+  // does.
+  useEffect(() => {
+    if (ui.open !== "acct") return;
+    root.current
+      ?.querySelector<HTMLElement>('[data-pop="acct"] [role="menuitem"]')
+      ?.focus();
+  }, [ui.open]);
+
   // "Not available yet" shows only while a control that is not wired yet is
   // hovered or focused.
   const pointTo = (event: SyntheticEvent) => {

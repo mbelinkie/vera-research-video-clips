@@ -884,6 +884,41 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
   }
 });
 
+// RS-DF-10 exception account-menu-downtime (#253, Producer 2026-12-10): the
+// header's account menu has no "Planned downtime notice…" item yet; an
+// admin's existing control stays below the header.
+test("an admin's planned downtime control stays below the VERA header", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Downtime below the header",
+      }),
+    );
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(project.id);
+    const header = page.locator("[data-product-nav]");
+    await expect(header).toBeVisible();
+    const options = page.getByRole("button", { name: "Account options" });
+    await expect(options).toBeVisible();
+    const headerBox = (await header.boundingBox())!;
+    const optionsBox = (await options.boundingBox())!;
+    expect(optionsBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+    await page.locator("[data-acct-btn]").click();
+    const menu = page.getByRole("menu", { name: "Account" });
+    await expect(menu.getByRole("menuitem")).toHaveCount(1);
+    await expect(
+      menu.getByRole("menuitem", { name: /^Sign out/ }),
+    ).toBeFocused();
+    await expect(menu.getByText(/Planned downtime notice/)).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 test("Capture Frame logs a scoped native-English clip and refreshes the rail", async ({
   browser,
 }) => {

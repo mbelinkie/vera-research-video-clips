@@ -10,7 +10,7 @@ formats, the same zero-tolerance comparison and the same evidence.
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `references.json`                  | Every accepted design: who accepted it, the link, its role, and the size and SHA-256 of every file.       |
 | `regions.json`                     | The region map: each region of the app, the one design that owns it, and how to find it on both sides.    |
-| `exceptions.json`                  | Differences the Producer has accepted. Every entry links to the Producer's comment. Empty today.          |
+| `exceptions.json`                  | Differences the Producer has accepted. Every entry links to the Producer's comment.                       |
 | `fonts/Inter.ttc`, `fonts/OFL.txt` | Inter 4.001 (the same file the Timeline gate bundles) and its licence. Nothing loads Google Fonts.        |
 | `runtime/react.js`, `react-dom.js` | The React builds the designs load from unpkg, locked by hash and served to the design instead of the CDN. |
 
@@ -245,6 +245,21 @@ An exception (`exceptions.json`):
 ```
 
 There are no tolerances. An exception's rectangles are the only masks.
+
+Three narrower forms (RS-DF-10, #253):
+
+- `structure.ignore`: `[{ "path": "div>h1:2", "subtree": true, "properties": ["text"] }]`
+  ignores those properties on one element (its structure path) or, with
+  `subtree`, on it and everything inside it. `ignoreProperties` ignores a
+  property on every element of the region.
+- `size`: `{ "design": { "width": 1250, "height": 42 }, "app": { "width": 1252, "height": 42 } }`,
+  with a `viewport`. Only when both sides measure exactly these sizes are the
+  top-left pixels of the larger side compared with the other; any other size
+  still fails.
+- `applies`: one accepted difference that spans several regions or sizes
+  lists each `{ region, viewport?, difference?, pixels?, structure?, size? }`
+  in place of a top-level `region`; `difference`, `reason` and `approval`
+  stay at the top.
 
 ## The three levels
 

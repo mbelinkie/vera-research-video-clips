@@ -21,7 +21,9 @@ import { chromium } from "@playwright/test";
 import {
   REPOSITORY_ROOT,
   VIEWPORTS,
+  acceptedSize,
   blockingFailures,
+  cropImage,
   captureAppSide,
   compareRgba,
   compareStructure,
@@ -881,19 +883,27 @@ export function evidenceImages(source, candidate) {
 function compareCaptures(
   left,
   right,
-  { rectangles = [], ignoreProperties = [] } = {},
+  { rectangles = [], ignoreProperties = [], ignore = [], sizes = [] } = {},
 ) {
-  const leftPng = rectangles.length
-    ? maskRectangles(left.base.png, rectangles)
-    : left.base.png;
-  const rightPng = rectangles.length
-    ? maskRectangles(right.base.png, rectangles)
-    : right.base.png;
+  // A size difference is compared only when an exception names both exact
+  // sizes; then the top-left of the larger side is compared with the other.
+  const size = acceptedSize(sizes, left.base.png, right.base.png);
+  const fit = (png) =>
+    size
+      ? cropImage(
+          png,
+          Math.min(size.design.width, size.app.width),
+          Math.min(size.design.height, size.app.height),
+        )
+      : png;
+  const leftPng = maskRectangles(fit(left.base.png), rectangles);
+  const rightPng = maskRectangles(fit(right.base.png), rectangles);
   const pixels = compareRgba(leftPng, rightPng);
   const structure =
     left.base.structure && right.base.structure
       ? compareStructure(left.base.structure, right.base.structure, {
           ignoreProperties,
+          ignore,
         })
       : {
           match: false,
@@ -945,6 +955,7 @@ function compareCaptures(
     pixels,
     structure,
     routes,
+    ...(size ? { sizeAccepted: size } : {}),
     images: evidenceImages(leftPng, rightPng),
   };
 }
@@ -1374,6 +1385,9 @@ export async function runGate({
           routes: comparison.routes,
           stable: comparison.stable,
           exceptionsApplied: allowed.ids,
+          ...(comparison.sizeAccepted
+            ? { sizeAccepted: comparison.sizeAccepted }
+            : {}),
           log: { errors: opened.log.errors, failed: [...opened.log.failed] },
         };
       });
