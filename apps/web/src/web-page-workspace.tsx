@@ -1,10 +1,12 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import { z } from "zod";
 import {
@@ -12,7 +14,6 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
   UpdateSourceRequestSchema,
-  webPageExtractionMessages,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -35,6 +36,59 @@ import {
   useResearchRead,
 } from "./research-catalog.tsx";
 import { findExactQuoteSpan, readArticleSelection } from "./quote-spans.ts";
+import { LiftedWebPageArticle } from "./lifted/web-page-article.generated.tsx";
+import { webPageArticleValues } from "./lifted/web-page-article-values.ts";
+import { LiftedWebPageFailed } from "./lifted/web-page-failed.generated.tsx";
+import {
+  webPageFailedValues,
+  type FailedValuesData,
+} from "./lifted/web-page-failed-values.ts";
+
+const unavailableFailedControls =
+  '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4';
+
+function FailedArticle({
+  root,
+  ...data
+}: FailedValuesData & { root: React.RefObject<HTMLDivElement | null> }) {
+  const [tip, setTip] = useState<{ left: number; top: number }>();
+  // The generated prototype does not expose disabled/tooltip props. Preserve
+  // the lifted controls, but communicate that their absent actions are inert.
+  const selector = data.canWrite
+    ? unavailableFailedControls
+    : unavailableFailedControls + ', [data-f="lq-edit"]';
+  useLayoutEffect(() => {
+    for (const button of root.current?.querySelectorAll("button") ?? []) {
+      if (button.matches(selector))
+        button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
+    }
+  });
+  function pointTo(event: SyntheticEvent) {
+    const control = (event.target as Element).closest(selector);
+    const frame = root.current?.getBoundingClientRect();
+    if (!control || !frame) return setTip(undefined);
+    const box = control.getBoundingClientRect();
+    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+  }
+  return (
+    <div
+      ref={root}
+      style={{ position: "relative" }}
+      onPointerOver={pointTo}
+      onPointerLeave={() => setTip(undefined)}
+      onFocus={pointTo}
+      onBlur={() => setTip(undefined)}
+    >
+      <LiftedWebPageFailed {...webPageFailedValues(data)} />
+      {tip && (
+        <span role="tooltip" className="not-available-tip" style={tip}>
+          Not available yet
+        </span>
+      )}
+    </div>
+  );
+}
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 type Capture = z.infer<typeof CaptureReceiptSchema>;
@@ -49,6 +103,7 @@ export function WebPageWorkspace({
   onManualQuote,
   recentQuote,
   comments,
+  userId,
 }: {
   source: LibrarySource;
   request: ResearchRequest;
@@ -59,6 +114,7 @@ export function WebPageWorkspace({
   onManualQuote(quote?: Quote): void;
   recentQuote?: Quote | undefined;
   comments?: ReactNode;
+  userId?: string | undefined;
 }) {
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
@@ -70,19 +126,31 @@ export function WebPageWorkspace({
     selection: NonNullable<ReturnType<typeof readArticleSelection>>;
     key: string;
   }>();
+  const [speaker, setSpeaker] = useState("");
+  const [speakerTitle, setSpeakerTitle] = useState("");
   const [topics, setTopics] = useState("");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
-  const article = useRef<HTMLDivElement>(null);
+  const article = useRef<HTMLParagraphElement>(null);
+  // The generated reading paragraph is the sole canonical selection surface.
+  const articleRef = useCallback((node: HTMLParagraphElement | null) => {
+    article.current = node;
+    if (node) {
+      node.setAttribute("aria-label", "Clean article text");
+      node.tabIndex = 0;
+    }
+  }, []);
   const marked = useRef<HTMLElement>(null);
   const savedFocus = useRef<HTMLButtonElement>(null);
+  const failedRoot = useRef<HTMLDivElement>(null);
   const write = useResearchMutation();
   const extraction =
     "extraction" in source.details ? source.details.extraction : undefined;
   const text = extraction?.status === "ready" ? extraction.text : "";
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
+  const failedView = view === "text" && !text;
 
   const loadQuotes = useCallback(
     async (signal: AbortSignal) => {
@@ -98,7 +166,8 @@ export function WebPageWorkspace({
     [projectId, quotePage, request, sourceId],
   );
   const quotes = useResearchRead(loadQuotes, true, refresh + retry, true);
-  const pictureItemId = selectedQuote?.id;
+  const [topPicture, setTopPicture] = useState(false);
+  const pictureItemId = topPicture ? undefined : selectedQuote?.id;
   const loadPicture = useCallback(
     async (signal: AbortSignal) => {
       let passage: Capture | undefined;
@@ -157,19 +226,29 @@ export function WebPageWorkspace({
   }, [span?.start, span?.end, selectedQuote?.id, view]);
 
   useEffect(() => {
-    if (recentQuote) {
+    if (
+      recentQuote &&
+      recentQuote.projectId === projectId &&
+      recentQuote.sourceId === sourceId
+    ) {
       setSelectedQuote(recentQuote);
+      setTopPicture(false);
       setQuotePage(0);
       setFocusQuoteId(recentQuote.id);
     }
-  }, [recentQuote]);
+  }, [recentQuote, projectId, sourceId]);
 
   useEffect(() => {
-    if (savedFocus.current && focusQuoteId) {
-      savedFocus.current.focus();
+    if (!focusQuoteId) return;
+    const failedCard = Array.from(
+      failedRoot.current?.querySelectorAll<HTMLElement>("[data-lq]") ?? [],
+    ).find((card) => card.dataset.lq === focusQuoteId);
+    const target = savedFocus.current ?? failedCard;
+    if (target) {
+      target.focus();
       setFocusQuoteId(undefined);
     }
-  }, [focusQuoteId, quotes.data]);
+  }, [focusQuoteId, quotes.data, view]);
 
   useEffect(() => {
     function onSelectionChange() {
@@ -198,7 +277,11 @@ export function WebPageWorkspace({
     const body = CreateItemRequestSchema.safeParse({
       kind: "quote",
       sourceId,
-      content: pending.selection,
+      content: {
+        ...pending.selection,
+        ...(speaker.trim() ? { speaker: speaker.trim() } : {}),
+        ...(speakerTitle.trim() ? { speakerTitle: speakerTitle.trim() } : {}),
+      },
       notes,
       topics: topics
         .split(",")
@@ -223,13 +306,18 @@ export function WebPageWorkspace({
         projectId,
         sourceId,
       );
-      if (controller.signal.aborted || item.kind !== "quote") return;
+      if (controller.signal.aborted) return;
+      if (item.kind !== "quote")
+        throw new Error("The saved item is not a quote.");
       setSelectedQuote(item);
+      setTopPicture(false);
       setFocusQuoteId(item.id);
       setQuotePage(0);
       setPending(undefined);
       setTopics("");
       setNotes("");
+      setSpeaker("");
+      setSpeakerTitle("");
       window.getSelection()?.removeAllRanges();
       onLogged();
     } catch (caught) {
@@ -240,6 +328,41 @@ export function WebPageWorkspace({
       if (!controller.signal.aborted) setBusy(false);
     }
   }
+
+  const quoteStatus = (
+    <>
+      {quotes.error && (
+        <p role="alert">
+          {quotes.error}{" "}
+          <button type="button" onClick={() => setRetry((n) => n + 1)}>
+            Try again
+          </button>
+        </p>
+      )}
+      {!quotes.data && !quotes.error && <p role="status">Loading quotes…</p>}
+      {quotes.data?.length === 0 && <p>No saved quotes.</p>}
+    </>
+  );
+  const quotePagination = !!(
+    quotePage || quotes.data?.length === researchPageSize
+  ) && (
+    <div className="research-pagination">
+      <button
+        type="button"
+        disabled={!quotePage}
+        onClick={() => setQuotePage((n) => n - 1)}
+      >
+        Previous quotes
+      </button>
+      <button
+        type="button"
+        disabled={quotes.data?.length !== researchPageSize || quotePage >= 3333}
+        onClick={() => setQuotePage((n) => n + 1)}
+      >
+        More quotes
+      </button>
+    </div>
+  );
 
   return (
     <div className="research-article">
@@ -269,28 +392,28 @@ export function WebPageWorkspace({
         </nav>
         {comments && <div hidden={view === "details"}>{comments}</div>}
       </div>
-      <div className="research-article-split">
+      <div
+        className={
+          failedView
+            ? "research-article-split research-article-split--failed"
+            : "research-article-split"
+        }
+      >
         <div className="research-detail">
           {view === "text" &&
             (text ? (
               <>
-                <div
-                  ref={article}
-                  className="research-article-text"
-                  aria-label="Clean article text"
-                  tabIndex={0}
-                >
-                  {span ? (
-                    <>
-                      {text.slice(0, span.start)}
-                      <mark ref={marked}>
-                        {text.slice(span.start, span.end)}
-                      </mark>
-                      {text.slice(span.end)}
-                    </>
-                  ) : (
-                    text
-                  )}
+                <div className="research-web-page-document">
+                  <LiftedWebPageArticle
+                    {...webPageArticleValues({
+                      source,
+                      quotes: quotes.data ?? [],
+                      selectedQuote,
+                      userId,
+                      articleRef,
+                      activeMarkRef: marked,
+                    })}
+                  />
                 </div>
                 {selectedQuote && !span && (
                   <p className="muted">
@@ -303,6 +426,24 @@ export function WebPageWorkspace({
                     onSubmit={(event) => void logQuote(event)}
                   >
                     <blockquote>{pending.selection.text}</blockquote>
+                    <label>
+                      Speaker{" "}
+                      <input
+                        value={speaker}
+                        disabled={busy}
+                        onChange={(event) => setSpeaker(event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Speaker title{" "}
+                      <input
+                        value={speakerTitle}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setSpeakerTitle(event.target.value)
+                        }
+                      />
+                    </label>
                     <label>
                       Topics{" "}
                       <input
@@ -331,6 +472,8 @@ export function WebPageWorkspace({
                         setPending(undefined);
                         setTopics("");
                         setNotes("");
+                        setSpeaker("");
+                        setSpeakerTitle("");
                         setError(undefined);
                       }}
                     >
@@ -341,14 +484,40 @@ export function WebPageWorkspace({
                 )}
               </>
             ) : (
-              <p>
-                {extraction?.status === "failed"
-                  ? webPageExtractionMessages[extraction.reason]
-                  : "Clean article text is unavailable for this source."}
-              </p>
+              <>
+                <FailedArticle
+                  root={failedRoot}
+                  source={source}
+                  quotes={quotes.data ?? []}
+                  canWrite={canWrite}
+                  userId={userId}
+                  onTypeQuote={() => onManualQuote()}
+                  onEditQuote={onManualQuote}
+                />
+                {quoteStatus}
+                {quotePagination}
+              </>
             ))}
           {view === "picture" && (
             <>
+              {selectedQuote && (
+                <nav aria-label="Picture views">
+                  <button
+                    type="button"
+                    aria-pressed={!topPicture}
+                    onClick={() => setTopPicture(false)}
+                  >
+                    Quote picture
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={topPicture}
+                    onClick={() => setTopPicture(true)}
+                  >
+                    Top picture
+                  </button>
+                </nav>
+              )}
               {picture.error && (
                 <p role="alert">
                   {picture.error}{" "}
@@ -410,80 +579,53 @@ export function WebPageWorkspace({
             />
           )}
         </div>
-        <aside
-          className="research-detail research-quotes"
-          aria-label="Saved quotes"
-        >
-          <div className="section-heading">
-            <h3>Saved quotes</h3>
-            {canWrite && (
-              <button type="button" onClick={() => onManualQuote()}>
-                New quote
-              </button>
-            )}
-          </div>
-          {quotes.error && (
-            <p role="alert">
-              {quotes.error}{" "}
-              <button type="button" onClick={() => setRetry((n) => n + 1)}>
-                Try again
-              </button>
-            </p>
-          )}
-          {!quotes.data && !quotes.error && (
-            <p role="status">Loading quotes…</p>
-          )}
-          {quotes.data?.length === 0 && <p>No saved quotes.</p>}
-          <ul className="research-rows">
-            {quotes.data?.map((quote) => (
-              <li key={quote.id}>
-                <button
-                  type="button"
-                  ref={quote.id === focusQuoteId ? savedFocus : undefined}
-                  aria-pressed={selectedQuote?.id === quote.id}
-                  onClick={() => {
-                    setSelectedQuote(quote);
-                    if (view === "details") setView("text");
-                  }}
-                >
-                  {quote.content.text}
-                  {(quote.content.speaker || quote.content.speakerTitle) && (
-                    <small>
-                      {[quote.content.speaker, quote.content.speakerTitle]
-                        .filter(Boolean)
-                        .join(", ")}
-                    </small>
-                  )}
+        {!failedView && (
+          <aside
+            className="research-detail research-quotes"
+            aria-label="Saved quotes"
+          >
+            <div className="section-heading">
+              <h3>Saved quotes</h3>
+              {canWrite && (
+                <button type="button" onClick={() => onManualQuote()}>
+                  New quote
                 </button>
-                {canWrite && selectedQuote?.id === quote.id && (
-                  <button type="button" onClick={() => onManualQuote(quote)}>
-                    Edit selected quote
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-          {!!(quotePage || quotes.data?.length === researchPageSize) && (
-            <div className="research-pagination">
-              <button
-                type="button"
-                disabled={!quotePage}
-                onClick={() => setQuotePage((n) => n - 1)}
-              >
-                Previous quotes
-              </button>
-              <button
-                type="button"
-                disabled={
-                  quotes.data?.length !== researchPageSize || quotePage >= 3333
-                }
-                onClick={() => setQuotePage((n) => n + 1)}
-              >
-                More quotes
-              </button>
+              )}
             </div>
-          )}
-        </aside>
+            {quoteStatus}
+            <ul className="research-rows">
+              {quotes.data?.map((quote) => (
+                <li key={quote.id}>
+                  <button
+                    type="button"
+                    ref={quote.id === focusQuoteId ? savedFocus : undefined}
+                    aria-pressed={selectedQuote?.id === quote.id}
+                    onClick={() => {
+                      setSelectedQuote(quote);
+                      setTopPicture(false);
+                      if (view === "details") setView("text");
+                    }}
+                  >
+                    {quote.content.text}
+                    {(quote.content.speaker || quote.content.speakerTitle) && (
+                      <small>
+                        {[quote.content.speaker, quote.content.speakerTitle]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </small>
+                    )}
+                  </button>
+                  {canWrite && selectedQuote?.id === quote.id && (
+                    <button type="button" onClick={() => onManualQuote(quote)}>
+                      Edit selected quote
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {quotePagination}
+          </aside>
+        )}
       </div>
     </div>
   );

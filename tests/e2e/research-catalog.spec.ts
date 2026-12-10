@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  webPageExtractionMessages,
   type LibraryItem,
   type LibrarySource,
   type ProjectMemberSummary,
@@ -60,6 +61,7 @@ async function research(
   page: Page,
   options: {
     reader?: boolean;
+    failedArticle?: boolean;
     markReadFailures?: number;
     quoteSaveFailures?: number;
     speech?: boolean | "absent";
@@ -89,7 +91,11 @@ async function research(
       title: { value: "A fixture article", state: "automatic" },
       url: confirmed("https://example.org/article"),
     },
-    details: { extraction: { status: "ready", text: articleText } },
+    details: {
+      extraction: options.failedArticle
+        ? { status: "failed", reason: "blocked" }
+        : { status: "ready", text: articleText },
+    },
   });
   const video = LibrarySourceSchema.parse({
     projectId,
@@ -1956,6 +1962,40 @@ test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   await expect(dialog).toBeHidden();
 });
 
+async function selectArticlePassage(
+  text: import("@playwright/test").Locator,
+  quote: string,
+) {
+  await expect(text).toHaveJSProperty("textContent", articleText);
+  await text.evaluate((element, quote) => {
+    const canonical = element.textContent!;
+    const start = canonical.indexOf(quote);
+    if (start < 0) throw new Error("Passage is absent from the article");
+    const end = start + quote.length;
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let offset = 0;
+    let started = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = node.textContent!.length;
+      if (!started && start < offset + length) {
+        range.setStart(node, start - offset);
+        started = true;
+      }
+      if (started && end <= offset + length) {
+        range.setEnd(node, end - offset);
+        break;
+      }
+      offset += length;
+    }
+    if (range.toString() !== quote)
+      throw new Error("Native range is not exact");
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, quote);
+}
+
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
   page,
 }) => {
@@ -1969,16 +2009,7 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   const text = page.getByLabel("Clean article text");
   await expect(text).toContainText("Literal <strong>markup</strong>");
   const selected = "line.\nLiteral <strong>markup</strong>";
-  await text.evaluate((element, quote) => {
-    const node = element.firstChild!;
-    const start = node.textContent!.indexOf(quote);
-    const selection = window.getSelection()!;
-    const range = document.createRange();
-    range.setStart(node, start);
-    range.setEnd(node, start + quote.length);
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }, selected);
+  await selectArticlePassage(text, selected);
   await page.getByRole("button", { name: "Log quote", exact: true }).click();
   expect(sent).toEqual([
     expect.objectContaining({
@@ -1998,7 +2029,14 @@ test("logs the exact article selection, confirms citation fields, and opens the 
       .getByRole("complementary", { name: "Saved quotes" })
       .getByRole("button", { name: /Literal/ }),
   ).toBeFocused();
-  await expect(text.locator("mark")).toHaveText(selected);
+  await expect
+    .poll(() =>
+      text
+        .locator('mark[data-active-quote="true"]')
+        .allTextContents()
+        .then((parts) => parts.join("")),
+    )
+    .toBe(selected);
   await page.getByRole("button", { name: "Details & citation" }).click();
   await expect(page.getByText("Found automatically")).toBeVisible();
   await page.getByRole("button", { name: "Confirm title" }).click();
@@ -2042,16 +2080,7 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   const text = page.getByLabel("Clean article text");
   await expect(text).toContainText("Literal <strong>markup</strong>");
   async function selectPassage(quote: string) {
-    await text.evaluate((element, quote) => {
-      const node = element.firstChild!;
-      const start = node.textContent!.indexOf(quote);
-      const selection = window.getSelection()!;
-      const range = document.createRange();
-      range.setStart(node, start);
-      range.setEnd(node, start + quote.length);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }, quote);
+    await selectArticlePassage(text, quote);
     await expect(page.locator(".research-quote-form blockquote")).toHaveText(
       quote,
     );
@@ -2059,6 +2088,13 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   const topics = page.getByLabel("Topics", { exact: true });
   const note = page.getByRole("textbox", { name: "Note", exact: true });
   await selectPassage("Literal <strong>markup</strong>");
+  const speaker = page.getByRole("textbox", { name: "Speaker", exact: true });
+  const speakerTitle = page.getByRole("textbox", {
+    name: "Speaker title",
+    exact: true,
+  });
+  await speaker.fill("Cancelled speaker");
+  await speakerTitle.fill("Cancelled title");
   await topics.fill("Cancelled topic");
   await note.fill("Cancelled note");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -2069,6 +2105,10 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await selectPassage(passage);
   await expect(topics).toHaveValue("");
   await expect(note).toHaveValue("");
+  await expect(speaker).toHaveValue("");
+  await expect(speakerTitle).toHaveValue("");
+  await speaker.fill("  Actual speaker  ");
+  await speakerTitle.fill("Actual title");
   await topics.fill("Intended topic, Second topic");
   await note.fill("Intended note");
   const log = page.getByRole("button", { name: "Log quote", exact: true });
@@ -2078,6 +2118,8 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   ).toBeVisible();
   await expect(topics).toHaveValue("Intended topic, Second topic");
   await expect(note).toHaveValue("Intended note");
+  await expect(speaker).toHaveValue("  Actual speaker  ");
+  await expect(speakerTitle).toHaveValue("Actual title");
   await expect(page.locator(".research-quote-form blockquote")).toHaveText(
     passage,
   );
@@ -2085,7 +2127,11 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
     expect.objectContaining({
       kind: "quote",
       sourceId: articleId,
-      content: expect.objectContaining({ text: passage }),
+      content: expect.objectContaining({
+        text: passage,
+        speaker: "Actual speaker",
+        speakerTitle: "Actual title",
+      }),
       topics: ["Intended topic", "Second topic"],
       notes: "Intended note",
       idempotencyKey: expect.any(String),
@@ -2100,6 +2146,165 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   expect(sent).toEqual([sent[0], sent[0]]);
   await expect(topics).toHaveCount(0);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test.describe(`web page source draft ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport });
+
+    test("ready article keeps exact text, selection and saved quote", async ({
+      page,
+    }) => {
+      const { sent } = await research(page);
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      const text = page.getByLabel("Clean article text");
+      await expect(text).toBeVisible();
+      const selected = "line.\nLiteral <strong>markup</strong>";
+      await selectArticlePassage(text, selected);
+      await page
+        .getByRole("button", { name: "Log quote", exact: true })
+        .click();
+      await expect(
+        page
+          .getByRole("complementary", { name: "Saved quotes" })
+          .getByRole("button", { name: /Literal/ }),
+      ).toBeFocused();
+      expect(sent).toEqual([
+        expect.objectContaining({
+          sourceId: articleId,
+          kind: "quote",
+          content: {
+            text: selected,
+            surroundingWords: {
+              before: "First  ",
+              after: " followed by a quote.\nEnd.",
+            },
+          },
+        }),
+      ]);
+      await expect
+        .poll(() =>
+          text
+            .locator('mark[data-active-quote="true"]')
+            .allTextContents()
+            .then((parts) => parts.join("")),
+        )
+        .toBe(selected);
+      await expect(text).toHaveJSProperty("textContent", articleText);
+    });
+
+    test("failed article keeps manual quote bound and no unsupported action writes", async ({
+      page,
+    }) => {
+      const { sent, sources } = await research(page, { failedArticle: true });
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+          writes.push(new URL(request.url()).pathname);
+      });
+      const title = page.getByRole("button", {
+        name: "A fixture article",
+        exact: true,
+      });
+      await title.click();
+      await expect(
+        page.getByText(webPageExtractionMessages.blocked),
+      ).toBeVisible();
+      await expect(page.getByLabel("Clean article text")).toHaveCount(0);
+      const retry = page.getByRole("button", { name: "Try reading it again" });
+      await expect(retry).toHaveAttribute("aria-disabled", "true");
+      await retry.focus();
+      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await retry.press("Enter");
+      const original = page.getByRole("button", { name: "Open original" });
+      await expect(original).toHaveAttribute("aria-disabled", "true");
+      await original.focus();
+      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await original.press("Enter");
+      expect(writes).toEqual([]);
+
+      await page.getByRole("button", { name: "Type a quote instead" }).click();
+      const editor = page.getByRole("region", { name: "Typed quotes" });
+      await expect(editor.getByLabel("Quote source")).toContainText(
+        "A fixture article",
+      );
+      await expect(
+        editor.getByRole("button", { name: "Change source" }),
+      ).toHaveCount(0);
+      const manual = "A manual quote from the blocked article.";
+      await editor.getByLabel("Quote text").fill(manual);
+      await editor.getByLabel("Speaker name").fill("Witness");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(editor).toHaveCount(0);
+      await expect(
+        page.getByRole("navigation", { name: "Article views" }),
+      ).toHaveCount(1);
+      const logged = page.getByRole("region", { name: "Logged on this page" });
+      const card = logged.locator("[data-lq]");
+      await expect(card).toContainText(manual);
+      await expect(card).toContainText("Witness");
+      await expect(card).toBeFocused();
+      expect(sent).toEqual([
+        expect.objectContaining({
+          sourceId: articleId,
+          kind: "quote",
+          content: expect.objectContaining({
+            text: manual,
+            speaker: "Witness",
+          }),
+        }),
+      ]);
+      expect(writes).toEqual([`/cloud-api/api/projects/${projectId}/items`]);
+      expect(sources.filter((source) => source.id === articleId)).toHaveLength(
+        1,
+      );
+      await expect(page.getByLabel("Clean article text")).toHaveCount(0);
+
+      await page.getByRole("button", { name: "Details & citation" }).click();
+      await expect(
+        page.getByRole("button", { name: "Save citation" }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Text", exact: true }).click();
+      await page.getByRole("button", { name: /^Comments ·/ }).click();
+      const discussion = page.getByRole("dialog", { name: "Source comments" });
+      await expect(discussion.getByText("Already read")).toBeVisible();
+      await discussion.getByRole("button", { name: "Close comments" }).click();
+      await page.getByRole("button", { name: "Back to Sources" }).click();
+      await expect(title).toBeFocused();
+      await title.click();
+      await expect(logged.getByText(manual)).toBeVisible();
+      await expect(page.getByLabel("Clean article text")).toHaveCount(0);
+    });
+
+    test("viewer cannot open a manual quote editor", async ({ page }) => {
+      const { sent } = await research(page, {
+        reader: true,
+        failedArticle: true,
+      });
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await expect(
+        page.getByText(webPageExtractionMessages.blocked),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Type a quote instead" }),
+      ).toHaveCount(0);
+      await page.getByRole("button", { name: "Page picture" }).click();
+      await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
+        0,
+      );
+      await expect(
+        page.getByRole("region", { name: "Typed quotes" }),
+      ).toHaveCount(0);
+      expect(sent).toEqual([]);
+    });
+  });
+}
 
 test("shows read counts in the source workspace and retains the article reply draft", async ({
   page,
@@ -3310,6 +3515,19 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(detail.locator('[data-f="pv-bar"]')).toContainText(
       "0:01.0 · Out 0:02.0",
     );
+    // A real catalog refresh replaces the item object without changing its
+    // saved range. Playback must keep using the same live player.
+    const clip = items[0];
+    if (clip?.kind !== "clip") throw new Error("Expected clip fixture");
+    items[0] = LibraryItemSchema.parse({
+      ...clip,
+      content: { ...clip.content, text: "A clip excerpt refreshed" },
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(
+      rows.filter({ hasText: "A clip excerpt refreshed" }),
+    ).toBeVisible();
+    await expect(pause).toBeFocused();
     await setPlayerTime(2.1);
     const play = detail.getByRole("button", { name: /^Play this clip/ });
     await expect(play).toBeFocused();
