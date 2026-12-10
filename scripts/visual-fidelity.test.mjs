@@ -221,6 +221,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.transport",
       "research.source.video.capture-tools",
       "research.local-files.web",
+      "research.sources.hidden-row",
     ],
   );
   for (const region of regions.regions)
