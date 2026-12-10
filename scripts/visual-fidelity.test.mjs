@@ -235,6 +235,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.frame.row1.role",
       "research.frame.row1.end",
       "research.frame.account-menu",
+      "research.sources.hide-status.content",
     ],
   );
   for (const region of regions.regions)
@@ -661,6 +662,21 @@ test("the state book expands every design state into one region per viewport", a
   );
   assert.equal(frame.design.selector, "#F1024 > :last-child");
   assert.equal(frame.design.setup.length, 2);
+  assert.equal(frame.design.frame, undefined);
+
+  const invalidAlignment = clone(book);
+  invalidAlignment.states[0].alignFrame = "yes";
+  assert.throws(
+    () => stateBookRegions(invalidAlignment, references),
+    /alignFrame must be a boolean/,
+  );
+  const missingFrame = clone(book);
+  missingFrame.states[0].alignFrame = true;
+  missingFrame.states[0].frame = null;
+  assert.throws(
+    () => stateBookRegions(missingFrame, references),
+    /alignFrame requires a frame selector/,
+  );
 
   const duplicate = clone(book);
   duplicate.states.push(clone(duplicate.states[0]));
@@ -1030,6 +1046,58 @@ test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
   assert.equal(region.app?.state, "add");
 });
 
+test("the hide note's text and Undo are locked; its bottom corners are not accepted (RS-DF-20, #263)", () => {
+  const { regions, exceptions } = inputs;
+  const byId = (id) => regions.regions.find((region) => region.id === id);
+  // The whole note keeps the frame's bottom corners (RS-DF-10): pending, and
+  // no accepted difference touches it (Producer, 2026-12-10: not accepted).
+  assert.equal(byId("research.sources.hide-status").status, "pending");
+  const content = byId("research.sources.hide-status.content");
+  assert.equal(content.status, "locked");
+  assert.deepEqual(content.viewports, ["1280x800", "1024x768"]);
+  const blocks = [
+    '[role="status"]:has(> [data-f="undohide"]) > span',
+    '[role="status"] > [data-f="undohide"]',
+  ];
+  assert.deepEqual(content.design.selector, blocks);
+  assert.deepEqual(content.app.selector, blocks);
+  const touching = exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some((part) =>
+      part.region.startsWith("research.sources.hide-status"),
+    ),
+  );
+  assert.deepEqual(
+    touching.map((exception) => exception.id),
+    ["hide-status-subpixel-text"],
+  );
+  const [text] = touching;
+  assert.equal(
+    text.approval.link,
+    "https://github.com/mbelinkie/vera-research-video-clips/issues/263#issuecomment-7591544660",
+  );
+  // The text rows only, at both sizes; positions and styles still compare.
+  assert.deepEqual(
+    text.applies.map((part) => [
+      part.region,
+      part.viewport,
+      part.pixels.rectangles,
+      part.structure,
+    ]),
+    ["1280x800", "1024x768"].map((viewport) => [
+      "research.sources.hide-status.content",
+      viewport,
+      [{ x: 1, y: 6, width: 473, height: 14 }],
+      undefined,
+    ]),
+  );
+  for (const viewport of ["1280x800", "1024x768"]) {
+    assert.deepEqual(
+      exceptionsFor(exceptions, "research.sources.hide-status", viewport).ids,
+      [],
+    );
+  }
+});
+
 test("a capture that changes the sample records is followed by a fresh app host", async () => {
   // RS-DF-20 (#361) hides a source in its setup; on a shared host that left the
   // source hidden for every later region, so the locked source row went missing.
@@ -1123,9 +1191,14 @@ test("RS-DF-10: the state book holds every TL1104 state the ticket names", async
     assert.equal(state.setup["1024x768"][0].target.name, "1024 × 768");
   }
   const regions = stateBookRegions(book, inputs.references);
-  assert.ok(
-    regions.some((r) => r.id === "state.tl1104.research-producer.1024x768"),
-  );
+  for (const id of ids) {
+    for (const viewport of ["1280x800", "1024x768"]) {
+      const region = regions.find((r) => r.id === `state.${id}.${viewport}`);
+      assert.ok(region);
+      assert.equal(region.design.selector, "[data-frame]");
+      assert.equal(region.design.frame, "[data-frame]");
+    }
+  }
 });
 
 test("a select step needs the option value", () => {
@@ -1162,4 +1235,27 @@ test("a select step needs the option value", () => {
       ),
     /select needs the option value/,
   );
+});
+
+test("the source-audio opener waits for the interview's audio card", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  await APP_STATE_OPENERS["source-audio"](page, {
+    origin: "http://127.0.0.1:1",
+  });
+  assert.equal(
+    page.waited.at(-1),
+    'role=region {"name":"Audio workspace"} >> #card-audio',
+  );
+});
+
+test("the audio card is measured in the app's source-audio state", () => {
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.source.audio.selection",
+  );
+  assert.ok(region);
+  assert.equal(region.design.selector, "#card-audio");
+  assert.equal(region.app?.state, "source-audio");
+  assert.equal(region.app.selector, "#card-audio");
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
 });

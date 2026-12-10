@@ -1266,6 +1266,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1326,6 +1327,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1386,6 +1388,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1446,6 +1449,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1506,6 +1510,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1566,6 +1571,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1626,6 +1632,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1686,6 +1693,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1758,6 +1766,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1830,6 +1839,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {
@@ -1902,6 +1912,7 @@
         "height": 1000
       },
       "frame": "[data-frame]",
+      "alignFrame": true,
       "setup": {
         "1280x800": [
           {

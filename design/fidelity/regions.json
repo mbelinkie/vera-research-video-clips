@@ -2683,6 +2683,85 @@
           }
         ]
       }
+    },
+    {
+      "id": "research.source.audio.selection",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "#card-audio",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": []
+      },
+      "app": {
+        "state": "source-audio",
+        "selector": "#card-audio",
+        "setup": []
+      },
+      "routes": []
+    },
+    {
+      "id": "research.sources.hide-status.content",
+      "kind": "region",
+      "status": "locked",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": [
+          "[role=\"status\"]:has(> [data-f=\"undohide\"]) > span",
+          "[role=\"status\"] > [data-f=\"undohide\"]"
+        ],
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "sources",
+        "selector": [
+          "[role=\"status\"]:has(> [data-f=\"undohide\"]) > span",
+          "[role=\"status\"] > [data-f=\"undohide\"]"
+        ],
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+            }
+          }
+        ]
+      }
     }
   ]
 }

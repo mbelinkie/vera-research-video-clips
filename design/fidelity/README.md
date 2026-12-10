@@ -151,8 +151,13 @@ interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last, and the app has no frame yet (RS-DF-10,
 #253). `research.sources.hide-status` is the note after Hide with Undo. It
 matches structurally but stays `pending`: it is always the frame's last
-element, so its two bottom corners differ, and the r14 top bar's fractional
-height puts its text half a pixel away from the app's. r14 draws no comment
+element, so its two bottom corners differ (57 px at each size, rows 38–46,
+re-measured after the app frame, #372). The Producer did not accept them
+(2026-12-10). `research.sources.hide-status.content` is the same note's text
+and Undo, which leave the corners out. It is `locked` with one named
+difference, `hide-status-subpixel-text`: the r14 top bar's fractional height
+puts the text half a pixel away from the app's, masked over the text rows
+only (x 1–473, y 6–19 of the 539×26 box). r14 draws no comment
 thread, mention or draft for a source (its comments belong to Library items,
 RS-DF-19) and no confirmation before Hide (the note and Undo are the
 confirmation), so those states have no region. They stay as the app's
@@ -250,7 +255,9 @@ app's window on a page that shows several, such as `#F1280`; the gate moves
 it to the nearest whole pixel (a relative offset, never a transform) after
 setup, so it lands on the same pixel grid as a real window. The design side's `selector` and
 `setup` may instead be objects keyed by viewport, as in the state book, for a
-design that shows each width in its own frame; route steps take `viewport`. `app: null` means the screen is not in
+design that shows each width in its own frame; route steps take `viewport`.
+State-book entries with `alignFrame: true` also align their captured frame
+to the whole-pixel grid (as the named TL1104 regions do). `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
 named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
 `source-video` (the design's video source, "Cooling cities") and `add` (the Add menu, open).
