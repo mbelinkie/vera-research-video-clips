@@ -419,7 +419,7 @@ describe("project Library API", () => {
       ).rows,
     });
     const before = await snapshot();
-    // The item API needs the hide table (0070), so items are read through it
+    // The item API needs the hide table (0071), so items are read through it
     // only after migrating; the snapshot above proves the rows are unchanged.
     await runCloudMigrations(database);
     const itemsAfter = await owner.read<

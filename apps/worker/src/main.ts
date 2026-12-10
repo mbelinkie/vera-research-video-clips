@@ -21,11 +21,12 @@ import { createSpeechToTextProvider } from "@research-video/providers/speech-whi
 import { createEd25519CatalogVerifier } from "@research-video/providers/cloud-local-model-catalog";
 import { LocalArgosModelManager } from "@research-video/providers/local-argos-model-manager";
 import { SqliteLocalArgosModelStore } from "@research-video/providers/local-argos-model-store-sqlite";
+import { checkAwsTranslationLanguagePair } from "@research-video/providers/translation-aws";
 import { CloudManagedArgosTranslationProvider } from "@research-video/providers/translation-argos-cloud-managed";
-import { createTranslationProvider } from "@research-video/providers/translation-aws";
 
 import {
   HttpTranscriptPublicationClient,
+  PaidServiceDeniedError,
   createTranscriptPipelineExecutor,
 } from "./pipeline.ts";
 import {
@@ -121,18 +122,6 @@ if (!config.workerAuthorization) {
     mode: config.captionProvider,
     ytDlpPath: config.ytDlpPath,
   });
-  const translation = createTranslationProvider({
-    // Other configured provider IDs (e.g. managed local models) are served by
-    // the cloud-managed local translation provider above, not AWS Translate.
-    mode:
-      config.translationProvider === "aws-translate"
-        ? "aws-translate"
-        : "disabled",
-    region: config.awsRegion,
-    ...(config.awsTranslateTerminology
-      ? { terminologyName: config.awsTranslateTerminology }
-      : {}),
-  });
   const cloudOperationDatabase =
     config.cloudDatabaseMode === "postgres" && config.transcriptBucket
       ? createPostgresCloudDatabase({
@@ -194,14 +183,28 @@ if (!config.workerAuthorization) {
       ...(speechToText ? { speechToText } : {}),
       ...(alignment ? { alignment } : {}),
       resolveCloudSpeechToText: async (providerId, context) => {
-        if (!cloudOperationDatabase || !context.grantId) return undefined;
+        if (
+          !cloudOperationDatabase ||
+          !languageServiceOperations ||
+          !context.grantId
+        )
+          throw new PaidServiceDeniedError();
+        const operation = {
+          operationId: context.operationId,
+          jobId: context.operationId,
+          projectId: context.projectId,
+          providerId,
+          service: "transcription" as const,
+          grantId: context.grantId,
+          attempt: context.attempt,
+          policySnapshot: context.policy,
+          inputMode: "direct_upload" as const,
+        };
         const state = await cloudOperationDatabase.query<{
-          state: string;
           region?: string;
           protected_credential_reference?: string;
-          operation_state?: string;
         }>(
-          `SELECT provider.state, configuration.region,
+          `SELECT configuration.region,
                   configuration.protected_credential_reference
            FROM language_service_providers provider
            LEFT JOIN language_service_provider_server_configurations configuration
@@ -209,32 +212,20 @@ if (!config.workerAuthorization) {
            JOIN cloud_provider_launch_grants launch_grant
              ON launch_grant.provider_id = provider.id
             AND launch_grant.service = provider.service
-           JOIN cloud_provider_access_requests access
-             ON access.id = launch_grant.access_request_id
-           LEFT JOIN cloud_provider_operations operation
-             ON operation.id = $3 AND operation.provider_id = provider.id
-            AND operation.service = provider.service
+           JOIN jobs job ON job.id = $3 AND job.project_id = $4 AND job.kind = 'transcription'
+           JOIN transcription_batches batch
+             ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
+            AND batch.transcription_grant_id = launch_grant.id AND batch.created_by = launch_grant.account_id
            WHERE provider.id = $1 AND provider.service = 'transcription'
              AND launch_grant.id = $2
-             AND (
-               (provider.state = 'enabled' AND launch_grant.revoked_at IS NULL
-                AND launch_grant.expires_at > now() AND access.state = 'approved')
-               OR operation.state IN ('staging', 'submitted', 'running')
-             )`,
-          [providerId, context.grantId, context.operationId],
+             `,
+          [providerId, context.grantId, context.operationId, context.projectId],
         );
-        if (!state.rows[0]) return undefined;
-        await languageServiceOperations!.beginProviderOperation({
-          operationId: context.operationId,
-          providerId,
-          service: "transcription",
-          grantId: context.grantId,
-          attempt: context.attempt,
-          policySnapshot: context.policy,
-          inputMode: "direct_upload",
-        });
+        if (!state.rows[0]) throw new PaidServiceDeniedError();
+        await languageServiceOperations.checkProviderOperation(operation);
+        let adapter;
         try {
-          return transcriptionProviders.resolveTranscription(providerId, {
+          adapter = transcriptionProviders.resolveTranscription(providerId, {
             region: state.rows[0]?.region ?? config.awsRegion,
             ...(state.rows[0]?.protected_credential_reference
               ? {
@@ -246,21 +237,24 @@ if (!config.workerAuthorization) {
         } catch {
           return undefined;
         }
+        if (adapter && context.start)
+          await languageServiceOperations.beginProviderOperation(operation);
+        return adapter;
       },
       finishCloudSpeechToText: async (outcome) =>
         languageServiceOperations!.finishProviderOperation({
           ...outcome,
           cleanup: "completed",
         }),
+      cloudTranslationCapability: (providerId, source, target) =>
+        providerId === "amazon-translate"
+          ? checkAwsTranslationLanguagePair(source, target)
+          : undefined,
       claimedTranslation: new HttpClaimedTranslationClient({
         baseUrl,
         authorization: config.workerAuthorization,
       }),
-      ...(localTranslation
-        ? { translation: localTranslation }
-        : translation
-          ? { translation }
-          : {}),
+      ...(localTranslation ? { translation: localTranslation } : {}),
       publication,
       scratchRoot,
     });

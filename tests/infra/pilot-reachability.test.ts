@@ -234,6 +234,30 @@ describe("owned AC-only assertion", () => {
   });
 });
 describe("independent monitor protocol", () => {
+  it("keeps configured monitoring distinct from missing, negative and stale public proof", async () => {
+    const root = await home();
+    const now = new Date("2026-12-09T12:00:00Z");
+    const expectProof = async (positive: boolean, at = now) =>
+      expect(await readMonitorStatus(root, settings, at)).toMatchObject({
+        configuration: "configured",
+        publicProof: positive,
+      });
+    await expectProof(false);
+    await recordReachability(root, {
+      at: now.toISOString(),
+      positive: false,
+      assertion: true,
+    });
+    await expectProof(false);
+    await recordReachability(root, {
+      at: now.toISOString(),
+      positive: true,
+      assertion: true,
+    });
+    await expectProof(true);
+    await expectProof(false, new Date(now.getTime() + 121_000));
+  });
+
   it("validates config and does not conflate the two checks", () => {
     expect(settings.invalid).toBe(false);
     expect(
