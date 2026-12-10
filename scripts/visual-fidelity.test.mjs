@@ -220,6 +220,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
+      "research.local-files.web",
     ],
   );
   for (const region of regions.regions)
@@ -619,4 +620,43 @@ test("the still detail is measured in the app's library-still state", () => {
     );
     assert.equal(state?.app?.state, "library-still", viewport);
   }
+});
+
+test("a region may name the design frame that stands for the app's window, per viewport", () => {
+  const { references, regions } = inputs;
+  const web = regions.regions.find(
+    (region) => region.id === "research.local-files.web",
+  );
+  assert.equal(regionAt(web, "1280x800").design.frame, "#F1280");
+  assert.equal(regionAt(web, "1024x768").design.frame, "#F1024");
+
+  const bad = clone(regions);
+  bad.regions.find((region) => region.id === web.id).design.frame = {
+    "1280x800": 3,
+    "1024x768": "#F1024",
+  };
+  assert.throws(
+    () => validateRegionMap(bad, references),
+    /design frame must be a selector/,
+  );
+});
+
+test("the design frame is moved to the nearest whole pixel, never further", async () => {
+  const { frameShift } = await import("./visual-fidelity-capture.mjs");
+  // The r14 review page puts #F1280 at y = 938.265625 (RS-DF-21, #264).
+  assert.deepEqual(frameShift({ x: 160, y: 938.265625 }), {
+    x: 0,
+    y: -0.265625,
+  });
+  assert.deepEqual(frameShift({ x: 10.75, y: 1760.5 }), { x: 0.25, y: 0.5 });
+  assert.deepEqual(frameShift({ x: 0, y: 0 }), { x: 0, y: 0 });
+});
+
+test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.local-files.web",
+  );
+  assert.equal(region.status, "locked");
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  assert.equal(region.app?.state, "add");
 });
