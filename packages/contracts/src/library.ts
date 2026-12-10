@@ -612,6 +612,11 @@ export const UpdateItemRequestSchema = z.union([
   }),
 ]);
 
+/** Hide an item from the default Library view for the whole team, or show it. */
+export const SetItemHiddenRequestSchema = z.strictObject({
+  hidden: z.boolean(),
+});
+
 export const DeleteQuoteRequestSchema = z.strictObject({
   expectedVersion: VersionSchema,
 });
@@ -626,6 +631,8 @@ const ItemReadFields = {
   version: VersionSchema,
   createdAt: TimestampSchema,
   updatedAt: TimestampSchema,
+  /** Hidden from the default Library view for the whole team. Optional so payloads from older servers still parse. */
+  hidden: z.boolean().optional(),
 };
 
 export const LibraryItemSchema = z.discriminatedUnion("kind", [
@@ -666,6 +673,8 @@ export const ItemListQuerySchema = z.strictObject({
   kind: ItemKindSchema.optional(),
   logger: IdSchema.optional(),
   sourceId: IdSchema.optional(),
+  /** Leave hidden items out, or list only them. Omitted: list both. */
+  hidden: z.enum(["exclude", "only"]).optional(),
 });
 
 export type SourceIdentityV1 = z.infer<typeof SourceIdentityV1Schema>;
@@ -676,6 +685,7 @@ export type UpdateSourceRequest = z.infer<typeof UpdateSourceRequestSchema>;
 export type LibrarySource = z.infer<typeof LibrarySourceSchema>;
 export type CreateItemRequest = z.infer<typeof CreateItemRequestSchema>;
 export type UpdateItemRequest = z.infer<typeof UpdateItemRequestSchema>;
+export type SetItemHiddenRequest = z.infer<typeof SetItemHiddenRequestSchema>;
 export type LibraryItem = z.infer<typeof LibraryItemSchema>;
 export type SourceListQuery = z.infer<typeof SourceListQuerySchema>;
 export type ItemListQuery = z.infer<typeof ItemListQuerySchema>;

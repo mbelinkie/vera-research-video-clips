@@ -1750,6 +1750,39 @@ export class ProjectLibrary {
     });
   }
 
+  /**
+   * Hide an item from the default Library view for the whole team, or show it
+   * again. Like hiding a source, it is the project's Owner's or a Producer's
+   * call (stored as "administrator"). Setting the state it already has is a
+   * no-op, so a retried request is safe.
+   */
+  async setItemHidden(
+    actor: Actor,
+    projectId: string,
+    id: string,
+    hidden: boolean,
+  ) {
+    return this.write(actor, projectId, async (tx, role) => {
+      if (role !== "owner" && role !== "administrator")
+        throw new AuthorizationError(
+          "Only the project's Owner or a Producer can hide or show an item.",
+        );
+      await readLibraryItemRow(tx, projectId, id);
+      if (hidden)
+        await tx.query(
+          `INSERT INTO library_item_hides(project_id,item_id,hidden_at,hidden_by)
+           VALUES($1,$2,$3,$4) ON CONFLICT (project_id,item_id) DO NOTHING`,
+          [projectId, id, this.now().toISOString(), actor.userId],
+        );
+      else
+        await tx.query(
+          "DELETE FROM library_item_hides WHERE project_id=$1 AND item_id=$2",
+          [projectId, id],
+        );
+      return (await readLibraryItemRow(tx, projectId, id)).item;
+    });
+  }
+
   async deleteQuote(
     actor: Actor,
     projectId: string,
@@ -1769,6 +1802,10 @@ export class ProjectLibrary {
         throw new CatalogConflictError(
           "Reload the updated quote before deleting it.",
         );
+      await tx.query(
+        "DELETE FROM library_item_hides WHERE project_id=$1 AND item_id=$2",
+        [projectId, id],
+      );
     });
   }
 }

@@ -10,6 +10,7 @@ import {
 } from "@research-video/contracts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
 import { cloudFetch } from "./browser-api.ts";
+import { verifyHiddenReceipt } from "./source-action-guards.ts";
 
 export type ResearchAuth = Parameters<typeof cloudFetch>[2];
 export type ResearchRequest = (
@@ -36,7 +37,7 @@ export function researchCloudFetch(
 }
 
 export function jsonWrite(
-  method: "POST" | "PATCH",
+  method: "POST" | "PATCH" | "PUT",
   body: unknown,
 ): RequestInit {
   return {
@@ -196,14 +197,36 @@ export async function setSourceHidden(
   request: ResearchRequest,
   source: { id: string; projectId: string; version: number },
   hidden: boolean,
+  signal: AbortSignal,
 ) {
   const saved = await readResearch(
     request,
     `${projectPath(source.projectId)}/sources/${source.id}`,
     LibrarySourceSchema,
-    jsonWrite("PATCH", { expectedVersion: source.version, hidden }),
+    {
+      ...jsonWrite("PATCH", { expectedVersion: source.version, hidden }),
+      signal,
+    },
   );
-  return verifySource(saved, source.projectId, source.id);
+  return verifyHiddenReceipt(
+    verifySource(saved, source.projectId, source.id),
+    hidden,
+  );
+}
+
+/** Hide an item from the default Library view for the whole project, or show it. */
+export async function setItemHidden(
+  request: ResearchRequest,
+  item: { id: string; projectId: string },
+  hidden: boolean,
+) {
+  const saved = await readResearch(
+    request,
+    `${projectPath(item.projectId)}/items/${item.id}/hidden`,
+    LibraryItemSchema,
+    jsonWrite("PUT", { hidden }),
+  );
+  return verifyItem(saved, item.projectId);
 }
 
 export async function getResearchSource(

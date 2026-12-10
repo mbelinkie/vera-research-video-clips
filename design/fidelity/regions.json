@@ -1482,7 +1482,7 @@
     {
       "id": "research.local-files.web",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -1494,6 +1494,7 @@
           "1280x800": "#F1280 [data-f=\"add-file-web\"]",
           "1024x768": "#F1024 [data-f=\"add-file-web\"]"
         },
+        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
         "window": {
           "width": 1600,
           "height": 1000
@@ -1628,6 +1629,395 @@
         }
       },
       "app": null
+    },
+    {
+      "id": "research.sources.hide-status",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 div:has(> [role=\"status\"] > [data-f=\"undohide\"])",
+          "1024x768": "#F1024 div:has(> [role=\"status\"] > [data-f=\"undohide\"])"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1280 [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1024 [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "sources",
+        "selector": "div:has(> [role=\"status\"] > [data-f=\"undohide\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.sources.hidden-row",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [role=\"listitem\"]:has([title=\"Shade: A Civic History\"]):has([data-f=\"hide\"][aria-label=\"Show in Sources: Shade: A Civic History\"])",
+          "1024x768": "#F1024 [role=\"listitem\"]:has([title=\"Shade: A Civic History\"]):has([data-f=\"hide\"][aria-label=\"Show in Sources: Shade: A Civic History\"])"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1280 [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"showhidden\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1024 [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"showhidden\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "sources",
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"]):has([data-f=\"hide\"][aria-label=\"Show in Sources: Shade: A Civic History\"])",
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"showhidden\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.library.hide",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": [
+          "div:has(> [role=\"group\"][aria-label=\"Show\"])",
+          "div:has(> [data-f=\"shown\"])"
+        ],
+        "setup": [
+          {
+            "action": "click",
+            "design": {
+              "selector": "button[data-f=\"tab-library\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "library",
+        "selector": [
+          "div:has(> [role=\"group\"][aria-label=\"Show\"])",
+          "div:has(> [data-f=\"shown\"])"
+        ]
+      },
+      "routes": [
+        {
+          "name": "Hide Q-0011, then Undo",
+          "steps": [
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-row=\"Q-0011\"]"
+              },
+              "app": {
+                "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"item-menu\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"item-menu\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"mi-hide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mi-hide\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"lib-undo\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"lib-undo\"]"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Hide Q-0011, Show hidden, then Unhide",
+          "steps": [
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-row=\"Q-0011\"]"
+              },
+              "app": {
+                "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"item-menu\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"item-menu\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"mi-hide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mi-hide\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"lib-showhidden\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"lib-showhidden\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-row=\"Q-0011\"]"
+              },
+              "app": {
+                "selector": "[role=\"option\"]"
+              }
+            },
+            {
+              "action": "click",
+              "design": {
+                "selector": "[data-f=\"unhide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"unhide\"]"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "research.library.item-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"item-menu-list\"]",
+        "setup": [
+          {
+            "action": "click",
+            "design": {
+              "selector": "button[data-f=\"tab-library\"]"
+            }
+          },
+          {
+            "action": "click",
+            "design": {
+              "selector": "[data-row=\"Q-0011\"]"
+            }
+          },
+          {
+            "action": "click",
+            "design": {
+              "selector": "[data-f=\"item-menu\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "library",
+        "selector": "[data-f=\"item-menu-list\"]",
+        "setup": [
+          {
+            "action": "click",
+            "app": {
+              "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+            }
+          },
+          {
+            "action": "click",
+            "app": {
+              "selector": "[data-f=\"item-menu\"]"
+            }
+          }
+        ]
+      },
+      "routes": [
+        {
+          "name": "ArrowDown to Delete…",
+          "steps": [
+            {
+              "action": "press",
+              "key": "ArrowDown",
+              "design": {
+                "selector": "[data-f=\"mi-hide\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"mi-hide\"]"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

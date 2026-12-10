@@ -1528,6 +1528,36 @@ export const ProjectLocalProcessingPolicySchema = z
     }
   });
 
+export const ProjectSourceCaptionsSchema = z
+  .object({
+    preferred: z.boolean(),
+    version: z.number().int().positive(),
+    updatedBy: ProjectVideoReviewActorSchema.optional(),
+    updatedAt: UtcTimestampSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if ((value.updatedBy === undefined) !== (value.updatedAt === undefined)) {
+      context.addIssue({
+        code: "custom",
+        message: "Source captions actor and time must appear together.",
+      });
+    }
+  });
+
+export const UpdateProjectSourceCaptionsRequestSchema = z
+  .object({
+    preferred: z.boolean(),
+    expectedVersion: z.number().int().positive(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+
+export type ProjectSourceCaptions = z.infer<typeof ProjectSourceCaptionsSchema>;
+export type UpdateProjectSourceCaptionsRequest = z.infer<
+  typeof UpdateProjectSourceCaptionsRequestSchema
+>;
+
 export const ProjectLocalProcessingWorkloadSchema = z
   .object({
     queuedJobs: z.number().int().nonnegative(),
@@ -6257,6 +6287,8 @@ export const BatchOptionsSchema = z.object({
 });
 
 export const BatchPreflightRequestSchema = BatchOptionsSchema.extend({
+  // Only requests may omit policy; the server resolves it from the project.
+  sourcePolicy: BatchSourcePolicySchema.optional(),
   inputs: BatchInputListSchema,
 });
 
@@ -9174,6 +9206,7 @@ export const ApiErrorSchema = z.object({
       retryable: z.boolean(),
       details: z.record(z.string(), z.unknown()).optional(),
       decision: PaidServiceDenialSchema.optional(),
+      current: z.unknown().optional(),
     })
     .refine(
       (error) =>
