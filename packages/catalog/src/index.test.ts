@@ -14781,6 +14781,27 @@ describe("clip range revision transcript evidence", () => {
         editor,
       ),
     ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    // A self-consistent but foreign native track (preferred linked to it) is
+    // refused because it is not the bundle's native track.
+    const foreignNative = randomUUID();
+    const evidence = input.languageEvidence;
+    await expect(
+      f.revise(
+        {
+          ...input,
+          languageEvidence: {
+            ...evidence,
+            native: { ...evidence.native, trackId: foreignNative },
+            english: { ...evidence.english, sourceTrackId: foreignNative },
+            preferred: {
+              ...evidence.preferred!,
+              sourceTrackId: foreignNative,
+            },
+          },
+        },
+        editor,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
     expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
     const saved = await f.revise(input, editor);
     expect(saved.languageEvidence).toEqual(input.languageEvidence);
