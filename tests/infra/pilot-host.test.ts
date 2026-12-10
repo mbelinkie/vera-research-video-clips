@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import {
   chmod,
   mkdir,
@@ -58,6 +60,7 @@ import {
   parseBackupName,
 } from "../../scripts/pilot-host/retention.ts";
 import { renderTunnelConfig } from "../../scripts/pilot-host/tunnel.ts";
+import { recordReachability } from "../../scripts/pilot-host/monitor.ts";
 import {
   pendingReleasePath,
   pilotUpdateJournalPath,
@@ -748,6 +751,152 @@ describe("backup retry", () => {
 });
 
 describe("status report", () => {
+  it("reports configured public proof independently of healthy local readiness", async () => {
+    const root = await newRoot();
+    const now = new Date("2026-12-09T12:00:00Z");
+    const publicOrigin = "https://research.example.test";
+    const publicPort = 43211;
+    await mkdir(join(root, "objects"));
+    await writeAccessIntent(root, { version: 1, api: true, tunnel: true });
+    // One isolated loopback listener supplies diagnostics, tunnel readiness
+    // and the collector's TCP-only database observation. No public requests.
+    const server = createServer((req, res) => {
+      if (req.url === "/__operator/diagnostics") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            process: { startedAt: now.toISOString(), counts: {} },
+            publicOrigin,
+            publicPort,
+            maintenance: null,
+          }),
+        );
+      } else if (req.url === "/ready") {
+        res.end("ready");
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No loopback port");
+      const port = String(address.port);
+      const env = {
+        PILOT_HOME: root,
+        PILOT_PG_URL: `postgresql://a:b@127.0.0.1:${port}/vera`,
+        PILOT_OBJECT_ROOT: join(root, "objects"),
+        PILOT_BACKUP_DESTINATION: "/Volumes/VERA-test-backups",
+        PILOT_BACKUP_KEY_FILE: join(root, "backup.key"),
+        OPERATOR_PORT: port,
+        PILOT_TUNNEL_METRICS_PORT: port,
+        CLOUD_API_PORT: String(publicPort),
+        BROWSER_PUBLIC_ORIGIN: publicOrigin,
+      };
+      const configured = {
+        ...env,
+        PILOT_MONITOR_REACHABILITY_ID: "11111111-1111-4111-8111-111111111111",
+        PILOT_MONITOR_ACCESS_CLIENT_ID: "synthetic-client",
+        PILOT_MONITOR_ACCESS_CLIENT_SECRET: "synthetic-secret",
+        PILOT_MONITOR_MANAGEMENT_KEY: "synthetic-key",
+      };
+      const collect = (settings: Record<string, string>, ready = true) =>
+        collectStatus(
+          hostSettings(settings),
+          now,
+          async (job) => ({
+            loaded: job === "api" || job === "tunnel",
+            running: job === "api" || (job === "tunnel" && ready),
+          }),
+          async () => undefined,
+        );
+      const line = (status: Awaited<ReturnType<typeof collectStatus>>) =>
+        formatStatus(status)
+          .split("\n")
+          .find((l) => l.startsWith("Friends can reach it right now:"))!;
+      await recordReachability(root, {
+        at: now.toISOString(),
+        positive: false,
+        assertion: true,
+      });
+      const failed = await collect(configured);
+      expect(failed.reachableByFriends).toBe(true);
+      expect(failed.monitor).toMatchObject({
+        configuration: "configured",
+        publicProof: false,
+      });
+      expect(formatStatus(failed)).toContain(
+        "Warning: Tunnel connected but protected public reachability is unverified.",
+      );
+      expect(line(failed)).toContain("UNVERIFIED");
+      expect(line(failed)).toContain("configured protected public check");
+      expect(line(failed)).not.toContain("no external public probe configured");
+      expect(line(failed)).not.toContain(
+        "recent protected public probe passed",
+      );
+
+      await recordReachability(root, {
+        at: now.toISOString(),
+        positive: true,
+        assertion: true,
+      });
+      const passed = await collect(configured);
+      expect(passed.reachableByFriends).toBe(true);
+      expect(passed.monitor).toMatchObject({
+        configuration: "configured",
+        publicProof: true,
+      });
+      expect(line(passed)).toContain(
+        "recent protected public probe passed (not a friend sign-in)",
+      );
+      expect(passed.warnings).not.toContain(
+        "Tunnel connected but protected public reachability is unverified.",
+      );
+
+      const absent = await collect(env);
+      expect(absent.reachableByFriends).toBe(true);
+      expect(absent.monitor).toMatchObject({
+        configuration: "not-configured",
+        publicProof: false,
+      });
+      expect(line(absent)).toContain("no external public probe configured");
+
+      const invalid = await collect({
+        ...env,
+        PILOT_MONITOR_REACHABILITY_ID: "invalid",
+      });
+      expect(invalid.reachableByFriends).toBe(true);
+      expect(invalid.monitor).toMatchObject({
+        configuration: "invalid",
+        publicProof: false,
+      });
+      expect(line(invalid)).toContain("UNVERIFIED");
+      expect(line(invalid)).toContain("configuration is invalid");
+      expect(line(invalid)).not.toContain(
+        "no external public probe configured",
+      );
+      expect(line(invalid)).not.toContain(
+        "recent protected public probe passed",
+      );
+
+      const offline = await collect(configured, false);
+      expect(offline.reachableByFriends).toBe(false);
+      expect(offline.monitor.publicProof).toBe(false);
+      expect(line(offline)).toContain("NO positive proof");
+      // Even a contradictory presentation snapshot must prioritize local readiness.
+      expect(line({ ...passed, reachableByFriends: false })).toContain(
+        "NO positive proof",
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+
   it("reports unavailability and stale or failed backups honestly", async () => {
     const root = await newRoot();
     await mkdir(join(root, "objects"));

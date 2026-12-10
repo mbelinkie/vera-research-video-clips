@@ -8,6 +8,7 @@ import {
 } from "@research-video/contracts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
 import { cloudFetch } from "./browser-api.ts";
+import { verifyHiddenReceipt } from "./source-action-guards.ts";
 
 export type ResearchAuth = Parameters<typeof cloudFetch>[2];
 export type ResearchRequest = (
@@ -184,14 +185,21 @@ export async function setSourceHidden(
   request: ResearchRequest,
   source: { id: string; projectId: string; version: number },
   hidden: boolean,
+  signal: AbortSignal,
 ) {
   const saved = await readResearch(
     request,
     `${projectPath(source.projectId)}/sources/${source.id}`,
     LibrarySourceSchema,
-    jsonWrite("PATCH", { expectedVersion: source.version, hidden }),
+    {
+      ...jsonWrite("PATCH", { expectedVersion: source.version, hidden }),
+      signal,
+    },
   );
-  return verifySource(saved, source.projectId, source.id);
+  return verifyHiddenReceipt(
+    verifySource(saved, source.projectId, source.id),
+    hidden,
+  );
 }
 
 export async function getResearchSource(

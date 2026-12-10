@@ -3438,6 +3438,26 @@ h1 {
   margin-top: 12px;
 }
 
+.research-article-split--failed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.research-web-page-document {
+  background: white;
+  color: #2b2f36;
+  padding: 16px;
+  max-height: 60vh;
+  overflow: auto;
+  min-width: 0;
+  user-select: text;
+}
+
+.research-web-page-document [aria-label="Clean article text"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .research-detail img,
 .research-item img {
   max-width: 100%;
@@ -3904,7 +3924,9 @@ h1 {
   pointer-events: none;
 }
 
-.visually-hidden {
+.visually-hidden,
+.research-source-workspace:has(.research-web-page-document)
+  .research-web-page-heading {
   position: absolute;
   width: 1px;
   height: 1px;

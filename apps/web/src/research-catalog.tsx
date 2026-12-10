@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -53,7 +54,10 @@ import {
   notAvailableControls,
   type LibraryFilters,
 } from "./lifted/library-view-values.ts";
-import { LiftedSourcesList } from "./lifted/sources-list.generated.tsx";
+import { LiftedSourcesListWithHideStatus } from "./lifted/sources-list-hide-status.generated.tsx";
+import { LiftedSourceHideStatus } from "./lifted/source-hide-status.generated.tsx";
+import { liftedSourceHideStatusValues } from "./lifted/source-hide-status-values.ts";
+import { canChangeHidden } from "./source-action-guards.ts";
 import {
   hideNote,
   kindQuery,
@@ -231,6 +235,17 @@ export function ResearchCatalog({
   const [undoSource, setUndoSource] = useState<LibrarySource>();
   const [addOpen, setAddOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState("");
+  const visibilityWrite = useRef<AbortController | null>(null);
+  // A permission, request or view change invalidates any pending acknowledgement.
+  useLayoutEffect(() => {
+    setNote("");
+    setUndoSource(undefined);
+    setFocusTarget("");
+    return () => {
+      visibilityWrite.current?.abort();
+      visibilityWrite.current = null;
+    };
+  }, [projectId, request, userId, canHide, active, visible, sources]);
   useEffect(() => {
     if (!active || !visible) setAddOpen(false);
   }, [active, visible, projectId, request]);
@@ -482,9 +497,25 @@ export function ResearchCatalog({
   }, [focusTarget, note, data]);
 
   async function toggleHidden(source: LibrarySource, undo = false) {
+    if (
+      !canChangeHidden(
+        { projectId, canHide, active: active && sources, visible },
+        source,
+        !!visibilityWrite.current,
+      )
+    )
+      return;
+    const controller = new AbortController();
+    visibilityWrite.current = controller;
     const hide = !source.hidden;
     try {
-      const saved = await setSourceHidden(request, source, hide);
+      const saved = await setSourceHidden(
+        request,
+        source,
+        hide,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       const title = sourceTitle(source);
       setNote(undo ? "" : hideNote(title, hide));
       setUndoSource(hide ? saved : undefined);
@@ -500,7 +531,8 @@ export function ResearchCatalog({
       );
       setRetry((value) => value + 1);
     } catch (caught) {
-      setUndoSource(undefined);
+      if (controller.signal.aborted) return;
+      if (!undo) setUndoSource(undefined);
       setRetry((value) => value + 1);
       setNote(
         researchError(
@@ -508,6 +540,9 @@ export function ResearchCatalog({
           hide ? "Could not hide the source." : "Could not show the source.",
         ),
       );
+    } finally {
+      if (visibilityWrite.current === controller)
+        visibilityWrite.current = null;
     }
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
@@ -602,7 +637,7 @@ export function ResearchCatalog({
           ref={viewRef}
           className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
         >
-          <LiftedSourcesList
+          <LiftedSourcesListWithHideStatus
             {...liftedSourcesListValues({
               sk,
               shown: sourceRows?.length ?? 0,
@@ -611,7 +646,7 @@ export function ResearchCatalog({
               filtered: sk !== "any" || !!filters.query || !!filters.topic,
               showHidden: listingHidden,
               note,
-              canUndo: !!undoSource,
+              canUndo: canHide && !!undoSource,
               wide,
               onKind: (value) => update("kind", value === "any" ? "" : value),
               onToggleHidden: () => {
@@ -626,6 +661,17 @@ export function ResearchCatalog({
                 if (undoSource) void toggleHidden(undoSource, true);
               },
             })}
+            hideStatus={
+              <LiftedSourceHideStatus
+                {...liftedSourceHideStatusValues({
+                  note,
+                  canUndo: canHide && !!undoSource,
+                  onUndo: () => {
+                    if (undoSource) void toggleHidden(undoSource, true);
+                  },
+                })}
+              />
+            }
             sListRef={listRef}
             sourceRows={
               error ? (
@@ -973,6 +1019,7 @@ function LibraryDetail({
   const videoId =
     mediaId && /^[A-Za-z0-9_-]{11}$/u.test(mediaId) ? mediaId : undefined;
   const range = item.kind === "clip" ? item.content : undefined;
+  const endMs = range?.endMs;
   const lifted =
     !!range && !!source && !(source.kind === "local_video" && reference);
   const player = useRef<YouTubePlayerHandle>(null);
@@ -991,13 +1038,15 @@ function LibraryDetail({
   const focusAfter = useRef("");
   const onTimeChange = useCallback(
     (ms: number) => {
-      if (!range || playing.current.state !== "playing") return;
-      if (ms < range.endMs) return setPlayback({ state: "playing", ms });
+      if (endMs === undefined || playing.current.state !== "playing") return;
+      if (ms < endMs) return setPlayback({ state: "playing", ms });
       player.current?.pause();
       focusAfter.current = '[data-f="pv-play"]';
       setPlayback({ state: "done" });
     },
-    [range, setPlayback],
+    // Catalog polling returns a fresh item object even for an unchanged range.
+    // Keep the callback stable so the hosted player is not rebuilt mid-play.
+    [endMs, setPlayback],
   );
   useEffect(() => {
     if (!focusAfter.current) return;
