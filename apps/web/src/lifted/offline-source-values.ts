@@ -106,9 +106,10 @@ export function offlineSourceQuoteValues(
         return {
           id: item.id,
           text,
+          // The catalog has no short item codes (the design's "Q-0012") yet,
+          // so the code is left out rather than showing the record's UUID.
           meta: [
             item.content.location,
-            item.id,
             options.authorName?.(item.createdBy),
             dateLabel.format(new Date(item.createdAt)),
           ]

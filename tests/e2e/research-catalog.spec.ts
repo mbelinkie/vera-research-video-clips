@@ -2402,6 +2402,15 @@ for (const viewport of [
     const newest = workspace.locator(`[data-lq="${id(351)}"]`);
     await expect(newest).toBeFocused();
     await expect(newest.getByText("A newest exact quote")).toBeVisible();
+    // View in Library is not wired yet: it looks as designed and says so only
+    // while hovered or focused.
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    const library = newest.getByRole("button", { name: "View in Library" });
+    await expect(library).toHaveAttribute("aria-disabled", "true");
+    await library.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await newest.getByRole("button", { name: "Add quoted person" }).click();
     await editor.getByLabel("Speaker name").fill("Corrected witness");
     await editor.getByRole("button", { name: "Save changes" }).click();

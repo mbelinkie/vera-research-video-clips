@@ -159,7 +159,7 @@ describe("offline source lifts", () => {
     const row = props.other.logged[0]!;
     expect(row.text).toBe(item.content.text);
     expect(row.whoText).toBe("— Witness, Editor");
-    expect(row.meta).toBe(`p. 12 · ${item.id} · Catalog member · 19 Nov`);
+    expect(row.meta).toBe("p. 12 · Catalog member · 19 Nov");
     expect(row.id).toBe(item.id);
     expect(row.style).toContain("#806a3f");
     expect(row.edit).toBeDefined();
@@ -180,7 +180,7 @@ describe("offline source lifts", () => {
     });
     const row = props.other.logged[0]!;
     expect(row.whoText).toBe("No quoted person");
-    expect(row.meta).toBe(`${itemId} · 19 Nov`);
+    expect(row.meta).toBe("19 Nov");
     expect(row.edit).toBeUndefined();
     expect(row.lib).toBeUndefined();
     expect(row.style).toContain("#262b33");

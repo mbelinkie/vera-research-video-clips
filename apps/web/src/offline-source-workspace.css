@@ -1,19 +1,9 @@
-.offline-source-workspace [data-offline-unavailable] {
+/* The r14 app frame's background, text colour and font, which the lifted
+   offline source body shows through and inherits (as the Sources and Library
+   views do). The tooltip is positioned from this box. */
+.research-detail.offline-source-workspace {
   position: relative;
-}
-.offline-source-workspace [data-offline-unavailable]:is(:hover, :focus)::after {
-  content: "Not available yet";
-  position: absolute;
-  z-index: 2;
-  top: 100%;
-  left: 0;
-  background: #1c2028;
+  background: #0f1116;
   color: #e7e4dd;
-  border: 1px solid #2f3540;
-  border-radius: 5px;
-  padding: 5px 8px;
-  white-space: nowrap;
-  font:
-    12px/1.4 Inter,
-    sans-serif;
+  font-family: Inter, system-ui, sans-serif;
 }

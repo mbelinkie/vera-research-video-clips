@@ -1,10 +1,17 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from "react";
 import type { LibrarySource } from "@research-video/contracts";
 import { listAllItems, type ResearchRequest } from "./research-library-data.ts";
 import { useResearchRead } from "./research-catalog.tsx";
 import { CitationEditor } from "./web-page-workspace.tsx";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
+import { LiftedOfflineSourceBody } from "./lifted/offline-source-body.generated.tsx";
 import { LiftedOfflineSourceQuotes } from "./lifted/offline-source-quotes.generated.tsx";
 import {
   offlineSourceStatusValues,
@@ -67,6 +74,7 @@ export function OfflineSourceWorkspace({
 }) {
   const { id, projectId } = source;
   const [retry, setRetry] = useState(0);
+  const [tip, setTip] = useState<{ left: number; top: number }>();
   const load = useCallback(
     (signal: AbortSignal) =>
       loadOfflineQuotes(request, { id, projectId }, signal),
@@ -85,6 +93,9 @@ export function OfflineSourceWorkspace({
     canWrite,
     ...(currentUserId ? { currentUserId } : {}),
     ...(receipt ? { receipt } : {}),
+    // The design names the signed-in member "You"; other members' names need
+    // the project roster, which this view does not load.
+    authorName: (userId) => (userId === currentUserId ? "You" : undefined),
     onEdit: (item) => {
       if (canWrite) onManualQuote(item);
     },
@@ -134,26 +145,64 @@ export function OfflineSourceWorkspace({
       onReceiptRead(receipt);
   }, [source, receipt, read.data, canWrite, onReceiptRead]);
 
+  // "Not available yet" shows only while a control that is not wired yet is
+  // hovered or focused; the control itself keeps the design's styles.
+  const pointTo = (event: SyntheticEvent) => {
+    const control = (event.target as Element).closest?.(
+      "[data-offline-unavailable]",
+    );
+    const frame = root.current?.getBoundingClientRect();
+    if (!control || !frame) return setTip(undefined);
+    const box = control.getBoundingClientRect();
+    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+  };
+
   return (
-    <div className="research-detail offline-source-workspace" ref={root}>
+    <div
+      className="research-detail offline-source-workspace"
+      ref={root}
+      onPointerOver={pointTo}
+      onPointerLeave={() => setTip(undefined)}
+      onFocus={pointTo}
+      onBlur={() => setTip(undefined)}
+    >
       <CitationEditor
         request={request}
         source={source}
         canWrite={canWrite}
         onSourceChange={onSourceChange}
       />
-      {status && <LiftedSourceStatus {...status} />}
-      {read.error && (
-        <p role="alert">
-          {read.error}{" "}
-          <button type="button" onClick={() => setRetry((value) => value + 1)}>
-            Try again
-          </button>
-        </p>
+      <LiftedOfflineSourceBody
+        status={status && <LiftedSourceStatus {...status} />}
+        moments={null}
+        logged={
+          <>
+            {read.error && (
+              <p role="alert">
+                {read.error}{" "}
+                <button
+                  type="button"
+                  onClick={() => setRetry((value) => value + 1)}
+                >
+                  Try again
+                </button>
+              </p>
+            )}
+            {!read.loaded && !read.error && (
+              <p role="status">Loading quotes…</p>
+            )}
+            {read.loaded && !values.other.hasLogged && (
+              <p>No quotes logged yet.</p>
+            )}
+            <LiftedOfflineSourceQuotes {...values} />
+          </>
+        }
+      />
+      {tip && (
+        <span role="tooltip" className="not-available-tip" style={tip}>
+          Not available yet
+        </span>
       )}
-      {!read.loaded && !read.error && <p role="status">Loading quotes…</p>}
-      {read.loaded && !values.other.hasLogged && <p>No quotes logged yet.</p>}
-      <LiftedOfflineSourceQuotes {...values} />
     </div>
   );
 }
