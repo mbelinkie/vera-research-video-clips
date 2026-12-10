@@ -686,6 +686,160 @@ describe("cloud API", () => {
       error: { code: "invalid_request" },
     });
   });
+  it("enforces Producer keyword create and rescan HTTP contracts and current conflicts", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:keyword-create-" + label,
+      };
+      await catalog.registerUser(actor, label);
+      return {
+        actor,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+      };
+    };
+    const owner = await user("owner");
+    const admin = await user("admin");
+    const researcher = await user("researcher");
+    const editor = await user("editor");
+    const viewer = await user("viewer");
+    const outsider = await user("outsider");
+    const project = await catalog.createProject(owner.actor, {
+      name: "Keyword route fixture",
+    });
+    for (const [member, role] of [
+      [admin, "administrator"],
+      [researcher, "researcher"],
+      [editor, "editor"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(
+        owner.actor,
+        project.id,
+        member.actor.userId,
+        role,
+      );
+    }
+    const url = `/api/projects/${project.id}/keywords`;
+    const post = (payload: object, headers = owner.headers, suffix = "") =>
+      app.inject({ method: "POST", url: url + suffix, payload, headers });
+    const command = { label: "Climate", idempotencyKey: "quick" };
+    expect(
+      (await app.inject({ method: "POST", url, payload: command })).statusCode,
+    ).toBe(401);
+    for (const member of [researcher, editor, viewer, outsider]) {
+      expect((await post(command, member.headers)).statusCode).toBe(403);
+      expect(
+        (await post({ idempotencyKey: "rescan" }, member.headers, "/rescan"))
+          .statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (await post({ ...command, expectedKeywordSetVersion: 1 })).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await post(
+          { idempotencyKey: "rescan", extra: true },
+          owner.headers,
+          "/rescan",
+        )
+      ).statusCode,
+    ).toBe(400);
+    const created = await post(command);
+    expect(created.statusCode).toBe(201);
+    const body = created.json();
+    expect(body).toMatchObject({
+      projectId: project.id,
+      keywordSetVersion: 2,
+      keyword: {
+        label: "Climate",
+        matchCount: 0,
+        sourceCount: 0,
+        aliases: [{ language: "mul", phrase: "Climate" }],
+      },
+    });
+    const replay = await post(command);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(body);
+    const duplicate = await post({
+      label: " CLIMATE ",
+      idempotencyKey: "duplicate",
+    });
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json().error).toMatchObject({
+      code: "keyword_exists",
+      current: body.keyword,
+    });
+    const conflict = await post(
+      {
+        label: "Another label",
+        aliases: [{ language: "fr", phrase: "climate" }],
+        idempotencyKey: "conflict",
+      },
+      admin.headers,
+    );
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error).toMatchObject({
+      code: "phrase_owned",
+      current: {
+        phrase: "Climate",
+        keywordId: body.keyword.id,
+        label: "Climate",
+      },
+    });
+    const changed = await post({ ...command, label: "Other" });
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().error.code).toBe("idempotency_conflict");
+    const scan = await post(
+      { idempotencyKey: "rescan" },
+      admin.headers,
+      "/rescan",
+    );
+    expect(scan.statusCode).toBe(200);
+    expect(scan.json()).toEqual({
+      projectId: project.id,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+    });
+    const listed = await app.inject({
+      method: "GET",
+      url,
+      headers: viewer.headers,
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toMatchObject({
+      keywordSetVersion: 2,
+      keywords: [body.keyword],
+    });
+    await database.query(
+      `INSERT INTO project_keywords (id, project_id, label, normalized_label, created_by, updated_by)
+       SELECT gen_random_uuid(), $1, 'Fixture ' || n, 'fixture ' || n, $2, $2
+       FROM generate_series(1,199) n`,
+      [project.id, owner.actor.userId],
+    );
+    const limit = await post({ label: "Keyword 201", idempotencyKey: "limit" });
+    expect(limit.statusCode).toBe(409);
+    expect(limit.json().error.code).toBe("keyword_limit");
+  });
+
   it("routes strict project keyword catalog, suggestion, and review commands", async () => {
     const actor = {
       userId: randomUUID(),

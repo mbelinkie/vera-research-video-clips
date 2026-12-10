@@ -151,6 +151,10 @@ import {
   ProjectVideoWorklistQuerySchema,
   ProjectLocalProcessingStatusSchema,
   ProjectKeywordCatalogSchema,
+  CreateProjectKeywordRequestSchema,
+  CreateProjectKeywordResponseSchema,
+  RescanProjectKeywordsRequestSchema,
+  RescanProjectKeywordsResponseSchema,
   SuggestProjectKeywordRequestSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
@@ -1010,6 +1014,73 @@ describe("shared contracts", () => {
         disclosureVersion: 1,
       }),
     ).toMatchObject({ schemaVersion: 2, sourceIdentity: tiktok });
+  });
+
+  it("validates strict Producer keyword create and rescan contracts", () => {
+    const quick = { label: " Climate ", idempotencyKey: " key " };
+    expect(CreateProjectKeywordRequestSchema.parse(quick)).toEqual({
+      label: "Climate",
+      idempotencyKey: "key",
+    });
+    expect(
+      CreateProjectKeywordRequestSchema.parse({
+        ...quick,
+        aliases: [{ language: "EN_us", phrase: " blue water " }],
+      }).aliases,
+    ).toEqual([{ language: "en-US", phrase: "blue water" }]);
+    for (const input of [
+      { ...quick, label: "" },
+      { ...quick, label: "ﬃ".repeat(41) },
+      { ...quick, expectedKeywordSetVersion: 1 },
+      { ...quick, aliases: [{ language: "mul", phrase: "ﬃ".repeat(54) }] },
+      { ...quick, aliases: [{ language: "!", phrase: "water" }] },
+      {
+        ...quick,
+        aliases: [{ language: "en", phrase: "water", enabled: true }],
+      },
+      {
+        ...quick,
+        aliases: Array(21).fill({ language: "en", phrase: "water" }),
+      },
+    ])
+      expect(CreateProjectKeywordRequestSchema.safeParse(input).success).toBe(
+        false,
+      );
+    expect(
+      RescanProjectKeywordsRequestSchema.parse({ idempotencyKey: " rescan " }),
+    ).toEqual({ idempotencyKey: "rescan" });
+    expect(
+      RescanProjectKeywordsRequestSchema.safeParse({
+        idempotencyKey: "rescan",
+        limit: 500,
+      }).success,
+    ).toBe(false);
+    expect(
+      RescanProjectKeywordsRequestSchema.safeParse({ idempotencyKey: "" })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateProjectKeywordResponseSchema.safeParse({
+        projectId: id,
+        keywordSetVersion: 2,
+      }).success,
+    ).toBe(false);
+    const counts = {
+      updating: true,
+      pendingSourceCount: 501,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    };
+    expect(
+      RescanProjectKeywordsResponseSchema.parse({ projectId: id, counts }),
+    ).toEqual({ projectId: id, counts });
+    expect(
+      RescanProjectKeywordsResponseSchema.safeParse({
+        projectId: id,
+        counts: { ...counts, pendingSourceCount: -1 },
+      }).success,
+    ).toBe(false);
   });
 
   it("normalizes and bounds project keyword governance", () => {

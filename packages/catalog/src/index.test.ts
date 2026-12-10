@@ -3540,6 +3540,428 @@ describe("project local processing policy", () => {
     ).toEqual({ aliases: 100, state: "pending", version: 1 });
   });
 
+  it("creates Producer keywords with normalized aliases, scoped replay and atomic conflicts", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("quick-add-owner");
+    const administrator = authorityActor("quick-add-admin");
+    const researcher = authorityActor("quick-add-researcher");
+    const editor = authorityActor("quick-add-editor");
+    const viewer = authorityActor("quick-add-viewer");
+    const outsider = authorityActor("quick-add-outsider");
+    for (const [actor, label] of [
+      [owner, "Owner"],
+      [administrator, "Admin"],
+      [researcher, "Researcher"],
+      [editor, "Editor"],
+      [viewer, "Viewer"],
+      [outsider, "Outsider"],
+    ] as const) {
+      await catalog.registerUser(
+        actor,
+        label,
+        "quick_add_" + label.toLowerCase(),
+      );
+    }
+    const project = await catalog.createProject(owner, { name: "Quick add" });
+    const other = await catalog.createProject(owner, {
+      name: "Quick add other",
+    });
+    for (const [actor, role] of [
+      [administrator, "administrator"],
+      [researcher, "researcher"],
+      [editor, "editor"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(owner, project.id, actor.userId, role);
+    }
+    const quick = { label: " Climate ", idempotencyKey: "same-key" };
+    const video = await catalog.addVideo(
+      owner,
+      project.id,
+      {
+        youtubeVideoId: "QuickAdd001",
+        canonicalUrl: "https://www.youtube.com/watch?v=QuickAdd001",
+        title: "Synthetic keyword source",
+      },
+      { automaticLocalProcessing: false },
+    );
+    const transcriptId = randomUUID();
+    await database.query(
+      `INSERT INTO transcript_versions
+        (id, project_id, video_id, lineage_id, version, schema_version, source_language,
+         target_language, timing_precision, manifest_object_key, manifest_object_version_id,
+         manifest_sha256, finalized_at)
+       VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/quick-add.json','fixture-version',$5,now())`,
+      [transcriptId, project.id, video.id, randomUUID(), "c".repeat(64)],
+    );
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [transcriptId, project.id, video.id],
+    );
+    const created = await catalog.createProjectKeyword(
+      owner,
+      project.id,
+      quick,
+    );
+    expect(created).toMatchObject({
+      projectId: project.id,
+      keywordSetVersion: 2,
+      keyword: {
+        label: "Climate",
+        enabled: true,
+        version: 1,
+        matchCount: 0,
+        sourceCount: 0,
+        aliases: [
+          {
+            language: "mul",
+            phrase: "Climate",
+            normalizedPhrase: "climate",
+            enabled: true,
+            version: 1,
+          },
+        ],
+      },
+    });
+    expect(created.keyword.createdBy.userId).toBe(owner.userId);
+    expect(
+      (
+        await database.query(
+          "SELECT keyword_set_version, state, approved_keyword_count FROM project_keyword_scans WHERE project_id=$1 AND video_id=$2 AND transcript_version_id=$3",
+          [project.id, video.id, transcriptId],
+        )
+      ).rows,
+    ).toEqual([
+      { keyword_set_version: 2, state: "queued", approved_keyword_count: 1 },
+    ]);
+    for (const actor of [researcher, editor, viewer, outsider]) {
+      await expect(
+        catalog.createProjectKeyword(actor, project.id, quick),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.rescanProjectKeywords(actor, project.id, {
+          idempotencyKey: "rescan",
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+    const detailed = await catalog.createProjectKeyword(
+      administrator,
+      project.id,
+      {
+        label: "Ocean",
+        description: " Sea research ",
+        aliases: [
+          { language: "EN_us", phrase: "Blue  water" },
+          { language: "en-US", phrase: "ＢＬＵＥ water" },
+          { language: "fr", phrase: "Blue water" },
+          { language: "MUL", phrase: "ＯＣＥＡＮ" },
+        ],
+        idempotencyKey: quick.idempotencyKey,
+      },
+    );
+    expect(detailed.keywordSetVersion).toBe(3);
+    expect(detailed.keyword.description).toBe("Sea research");
+    expect(
+      detailed.keyword.aliases.map(({ language, normalizedPhrase }) => ({
+        language,
+        normalizedPhrase,
+      })),
+    ).toEqual([
+      { language: "en-US", normalizedPhrase: "blue water" },
+      { language: "fr", normalizedPhrase: "blue water" },
+      { language: "mul", normalizedPhrase: "ocean" },
+    ]);
+    expect(detailed.keyword.createdBy.userId).toBe(administrator.userId);
+    const independent = await catalog.createProjectKeyword(
+      owner,
+      other.id,
+      quick,
+    );
+    expect(independent.keyword.id).not.toBe(created.keyword.id);
+    expect(
+      await catalog.createProjectKeyword(owner, project.id, quick),
+    ).toEqual(created);
+    await expect(
+      catalog.createProjectKeyword(owner, project.id, {
+        ...quick,
+        label: "Different",
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(
+      catalog.rescanProjectKeywords(owner, project.id, {
+        idempotencyKey: quick.idempotencyKey,
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(
+      catalog.createProjectKeyword(owner, project.id, {
+        label: "ＣＬＩＭＡＴＥ",
+        idempotencyKey: "duplicate-label",
+      }),
+    ).rejects.toMatchObject({
+      code: "keyword_exists",
+      current: created.keyword,
+    });
+    // Disabled keywords and aliases still reserve their normalized phrases.
+    await database.query(
+      "UPDATE project_keywords SET enabled=false WHERE id=$1",
+      [detailed.keyword.id],
+    );
+    await database.query(
+      "UPDATE project_keyword_aliases SET enabled=false WHERE keyword_id=$1",
+      [detailed.keyword.id],
+    );
+    const snapshot = async () =>
+      (
+        await database.query(
+          `SELECT keyword_set_version,
+         (SELECT count(*)::integer FROM project_keywords WHERE project_id=$1) AS keywords,
+         (SELECT count(*)::integer FROM project_keyword_aliases WHERE project_id=$1) AS aliases,
+         (SELECT count(*)::integer FROM project_keyword_commands WHERE project_id=$1) AS receipts,
+         (SELECT count(*)::integer FROM project_keyword_scans WHERE project_id=$1) AS scans,
+         (SELECT count(*)::integer FROM project_keyword_suggestions WHERE project_id=$1) AS suggestions
+       FROM projects WHERE id=$1`,
+          [project.id],
+        )
+      ).rows;
+    const before = await snapshot();
+    const conflicting = {
+      label: "Unrelated",
+      aliases: [{ language: "de", phrase: " BLUE water " }],
+      idempotencyKey: "owned",
+    };
+    await expect(
+      catalog.createProjectKeyword(owner, project.id, conflicting),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: detailed.keyword.id, label: "Ocean" },
+    });
+    expect(await snapshot()).toEqual(before);
+    // A refusal never consumes the command key.
+    const corrected = await catalog.createProjectKeyword(owner, project.id, {
+      ...conflicting,
+      aliases: [],
+    });
+    expect(corrected.keywordSetVersion).toBe(4);
+    // Synthetic rows reach the boundary without issuing 196 full catalog commands.
+    await database.query(
+      `INSERT INTO project_keywords (id, project_id, label, normalized_label, created_by, updated_by)
+       SELECT gen_random_uuid(), $1, 'Fixture ' || n, 'fixture ' || n, $2, $2
+       FROM generate_series(1,196) n`,
+      [project.id, owner.userId],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_aliases (id, project_id, keyword_id, language, phrase, normalized_phrase, created_by, updated_by)
+       SELECT gen_random_uuid(), project_id, id, 'mul', label, normalized_label, $2, $2
+       FROM project_keywords WHERE project_id=$1 AND normalized_label LIKE 'fixture %'`,
+      [project.id, owner.userId],
+    );
+    const twoHundred = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Keyword 200",
+      idempotencyKey: "at-limit",
+    });
+    expect(twoHundred.keywordSetVersion).toBe(5);
+    const atLimit = await snapshot();
+    expect(atLimit).toMatchObject([{ keywords: 200 }]);
+    await expect(
+      catalog.createProjectKeyword(owner, project.id, {
+        label: "Keyword 201",
+        idempotencyKey: "limit",
+      }),
+    ).rejects.toMatchObject({ code: "keyword_limit", statusCode: 409 });
+    expect(await snapshot()).toEqual(atLimit);
+    expect(
+      await catalog.createProjectKeyword(owner, project.id, quick),
+    ).toEqual(created);
+  });
+
+  it("rescans every missing exact keyword scan beyond 500 without touching other jobs", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("rescan-all-owner");
+    await catalog.registerUser(owner, "Rescan Owner", "rescan_all_owner");
+    const project = await catalog.createProject(owner, { name: "Rescan all" });
+    const other = await catalog.createProject(owner, { name: "Rescan other" });
+    await catalog.createProjectKeyword(owner, project.id, {
+      label: "Climate",
+      idempotencyKey: "create",
+    });
+    await database.query(
+      `INSERT INTO videos (id,youtube_video_id,source_provider,provider_media_id)
+       SELECT gen_random_uuid(), 'Rescan' || lpad(n::text,5,'0'), 'youtube', 'Rescan' || lpad(n::text,5,'0')
+       FROM generate_series(1,502) n`,
+    );
+    await database.query(
+      "INSERT INTO project_videos (project_id,video_id) SELECT $1,id FROM videos",
+      [project.id],
+    );
+    await database.query(
+      "INSERT INTO project_videos (project_id,video_id) SELECT $1,id FROM videos ORDER BY id LIMIT 1",
+      [other.id],
+    );
+    await database.query(
+      `INSERT INTO transcript_versions (id,project_id,video_id,lineage_id,version,schema_version,source_language,
+        target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,finalized_at)
+       SELECT gen_random_uuid(), pv.project_id, pv.video_id, gen_random_uuid(),1,1,'en','en','word',
+        'fixtures/rescan.json','fixture-version',$1,now()
+       FROM project_videos pv JOIN videos v ON v.id=pv.video_id
+       WHERE pv.project_id=$2 OR v.youtube_video_id <> 'Rescan00502'`,
+      ["c".repeat(64), other.id],
+    );
+    await database.query(
+      `UPDATE project_videos pv SET active_transcript_version_id=t.id FROM transcript_versions t
+       WHERE t.project_id=pv.project_id AND t.video_id=pv.video_id`,
+    );
+    // A previous set's job must not prevent an exact-current enqueue.
+    await database.query(
+      `INSERT INTO project_keyword_scans (id,project_id,video_id,transcript_version_id,keyword_set_version,scanner_schema_version,approved_keyword_count)
+       SELECT gen_random_uuid(),project_id,video_id,active_transcript_version_id,1,1,0
+       FROM project_videos WHERE project_id=$1 AND active_transcript_version_id IS NOT NULL
+       ORDER BY video_id LIMIT 1`,
+      [project.id],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_scans
+        (id,project_id,video_id,transcript_version_id,keyword_set_version,scanner_schema_version,approved_keyword_count)
+       SELECT gen_random_uuid(),project_id,video_id,active_transcript_version_id,2,2,1
+       FROM project_videos WHERE project_id=$1 AND active_transcript_version_id IS NOT NULL
+       ORDER BY video_id LIMIT 1`,
+      [project.id],
+    );
+    const before = await catalog.listProjectKeywords(owner, project.id);
+    expect(before.counts.notCurrentSourceCount).toBe(501);
+    const command = { idempotencyKey: "rescan" };
+    const response = await catalog.rescanProjectKeywords(
+      owner,
+      project.id,
+      command,
+    );
+    expect(response).toEqual({
+      projectId: project.id,
+      counts: {
+        updating: true,
+        pendingSourceCount: 501,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+    });
+    const scans = async () =>
+      (
+        await database.query<{
+          id: string;
+          project_id: string;
+          video_id: string;
+          transcript_version_id: string;
+          keyword_set_version: number;
+          scanner_schema_version: number;
+          state: string;
+          approved_keyword_count: number;
+        }>(
+          "SELECT id,project_id,video_id,transcript_version_id,keyword_set_version,scanner_schema_version,state,approved_keyword_count FROM project_keyword_scans ORDER BY id",
+        )
+      ).rows;
+    const first = await scans();
+    expect(first).toHaveLength(503);
+    expect(
+      first.filter(
+        (row) =>
+          row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+      ),
+    ).toHaveLength(501);
+    expect(
+      first
+        .filter(
+          (row) =>
+            row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+        )
+        .every(
+          (row) =>
+            row.project_id === project.id &&
+            row.approved_keyword_count === 1 &&
+            row.scanner_schema_version === 1,
+        ),
+    ).toBe(true);
+    expect(
+      await catalog.rescanProjectKeywords(owner, project.id, command),
+    ).toEqual(response);
+    expect(
+      await catalog.rescanProjectKeywords(owner, project.id, {
+        idempotencyKey: "new-rescan",
+      }),
+    ).toEqual(response);
+    expect(await scans()).toEqual(first);
+    expect(
+      (await catalog.listProjectKeywords(owner, project.id)).keywordSetVersion,
+    ).toBe(2);
+    expect(
+      (
+        await database.query(
+          "SELECT command_kind,count(*)::integer AS count FROM project_keyword_commands WHERE project_id=$1 GROUP BY command_kind ORDER BY command_kind",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([
+      { command_kind: "keyword_create", count: 1 },
+      { command_kind: "keyword_rescan", count: 2 },
+    ]);
+    const failedJob = first.find(
+      (row) =>
+        row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+    )!;
+    await database.query(
+      `UPDATE project_keyword_scans SET state='failed', attempt=1, error_code='fixture', error_message='Synthetic failure',
+        terminal_actor_id=$1, completed_at=now() WHERE id=$2`,
+      [owner.userId, failedJob.id],
+    );
+    const afterFailure = await scans();
+    const rescanAfterFailure = await catalog.rescanProjectKeywords(
+      owner,
+      project.id,
+      { idempotencyKey: "failed-no-retry" },
+    );
+    expect(rescanAfterFailure.counts).toMatchObject({
+      pendingSourceCount: 500,
+      failedSourceCount: 1,
+    });
+    expect(await scans()).toEqual(afterFailure);
+    // A new current transcript requires a different job; replay still returns the old receipt.
+    const videoId = String(
+      first.find(
+        (row) =>
+          row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+      )!.video_id,
+    );
+    const replacement = randomUUID();
+    await database.query(
+      `INSERT INTO transcript_versions (id,project_id,video_id,lineage_id,version,schema_version,source_language,
+        target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,finalized_at)
+       VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/rescan-replacement.json','fixture-version',$5,now())`,
+      [replacement, project.id, videoId, randomUUID(), "d".repeat(64)],
+    );
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [replacement, project.id, videoId],
+    );
+    expect(
+      (await catalog.listProjectKeywords(owner, project.id)).counts
+        .notCurrentSourceCount,
+    ).toBe(1);
+    expect(
+      await catalog.rescanProjectKeywords(owner, project.id, command),
+    ).toEqual(response);
+    expect(await scans()).toEqual(afterFailure);
+    await catalog.rescanProjectKeywords(owner, project.id, {
+      idempotencyKey: "replacement",
+    });
+    expect(await scans()).toHaveLength(504);
+    expect(
+      (await scans()).find((row) => row.transcript_version_id === replacement),
+    ).toMatchObject({
+      project_id: project.id,
+      video_id: videoId,
+      keyword_set_version: 2,
+    });
+  });
+
   it("projects keyword counts from only the latest completed scan per source", async () => {
     const { database, catalog } = await authorityCatalog();
     const owner = authorityActor("latest-scan-owner");

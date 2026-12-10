@@ -1743,6 +1743,61 @@ export const ProjectKeywordCatalogSchema = z
   })
   .strict();
 
+// Preserve display text while validating the normalized database value.
+function validKeywordPhrase(value: string, maxLength: number): boolean {
+  try {
+    return normalizeProjectKeywordPhrase(value).length <= maxLength;
+  } catch {
+    return false;
+  }
+}
+
+export const CreateProjectKeywordRequestSchema = z.strictObject({
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine(
+      (value) => validKeywordPhrase(value, 120),
+      "Keyword label must contain 1–120 normalized characters.",
+    ),
+  description: z.string().trim().max(1_000).optional(),
+  aliases: z
+    .array(
+      z.strictObject({
+        language: LanguageTagSchema,
+        phrase: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .refine(
+            (value) => validKeywordPhrase(value, 160),
+            "Keyword phrase must contain 1–160 normalized characters.",
+          ),
+      }),
+    )
+    .max(20)
+    .optional(),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+
+export const CreateProjectKeywordResponseSchema = z.strictObject({
+  projectId: IdSchema,
+  keywordSetVersion: z.number().int().positive(),
+  keyword: ProjectKeywordSchema,
+});
+
+export const RescanProjectKeywordsRequestSchema = z.strictObject({
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+
+export const RescanProjectKeywordsResponseSchema = z.strictObject({
+  projectId: IdSchema,
+  counts: ProjectKeywordCountsSchema,
+});
+
 export const SuggestProjectKeywordRequestSchema = z
   .object({
     keywordId: IdSchema.optional(),
@@ -9968,6 +10023,18 @@ export type ProjectKeywordSuggestion = z.infer<
   typeof ProjectKeywordSuggestionSchema
 >;
 export type ProjectKeywordCatalog = z.infer<typeof ProjectKeywordCatalogSchema>;
+export type CreateProjectKeywordRequest = z.infer<
+  typeof CreateProjectKeywordRequestSchema
+>;
+export type CreateProjectKeywordResponse = z.infer<
+  typeof CreateProjectKeywordResponseSchema
+>;
+export type RescanProjectKeywordsRequest = z.infer<
+  typeof RescanProjectKeywordsRequestSchema
+>;
+export type RescanProjectKeywordsResponse = z.infer<
+  typeof RescanProjectKeywordsResponseSchema
+>;
 export type SuggestProjectKeywordRequest = z.infer<
   typeof SuggestProjectKeywordRequestSchema
 >;

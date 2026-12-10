@@ -141,6 +141,10 @@ import {
   ProjectSourceCaptionsSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   ProjectKeywordCatalogSchema,
+  CreateProjectKeywordRequestSchema,
+  CreateProjectKeywordResponseSchema,
+  RescanProjectKeywordsRequestSchema,
+  RescanProjectKeywordsResponseSchema,
   SuggestProjectKeywordRequestSchema,
   SuggestProjectKeywordResponseSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
@@ -328,6 +332,10 @@ import {
   type UpdateProjectSourceCaptionsRequest,
   type ProjectKeyword,
   type ProjectKeywordCatalog,
+  type CreateProjectKeywordRequest,
+  type CreateProjectKeywordResponse,
+  type RescanProjectKeywordsRequest,
+  type RescanProjectKeywordsResponse,
   type ProjectKeywordSuggestion,
   type SuggestProjectKeywordRequest,
   type SuggestProjectKeywordResponse,
@@ -447,6 +455,9 @@ import {
   CatalogNotFoundError,
   CatalogConflictError,
   CatalogStaleChangeError,
+  CatalogPhraseOwnedError,
+  CatalogKeywordExistsError,
+  CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
@@ -458,6 +469,9 @@ export {
   CatalogNotFoundError,
   CatalogConflictError,
   CatalogStaleChangeError,
+  CatalogPhraseOwnedError,
+  CatalogKeywordExistsError,
+  CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
 
 export * from "./extension-assets.ts";
@@ -8500,6 +8514,244 @@ export class SharedProjectCatalog {
           }
         : {}),
       ...(prior ? { priorResult: completedResult(prior) } : {}),
+    });
+  }
+
+  // This lookup deliberately includes disabled keywords and aliases. A legacy
+  // multi-owner phrase is reported deterministically, not reassigned.
+  private async findProjectKeywordPhraseOwner(
+    projectId: string,
+    normalizedPhrase: string,
+    exceptKeywordId?: string,
+  ): Promise<CatalogPhraseOwnedError["current"] | undefined> {
+    const result = await this.database.query<DbRow>(
+      `SELECT a.phrase, k.id AS keyword_id, k.label
+       FROM project_keyword_aliases a
+       JOIN project_keywords k ON k.project_id = a.project_id AND k.id = a.keyword_id
+       WHERE a.project_id = $1 AND a.normalized_phrase = $2
+         AND ($3::uuid IS NULL OR a.keyword_id <> $3)
+       ORDER BY k.id, a.id LIMIT 1`,
+      [projectId, normalizedPhrase, exceptKeywordId ?? null],
+    );
+    const owner = result.rows[0];
+    return owner
+      ? {
+          phrase: String(owner.phrase),
+          keywordId: String(owner.keyword_id),
+          label: String(owner.label),
+        }
+      : undefined;
+  }
+
+  async createProjectKeyword(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: CreateProjectKeywordRequest,
+  ): Promise<CreateProjectKeywordResponse> {
+    await this.requireRegistered(actor);
+    const command = CreateProjectKeywordRequestSchema.parse(input);
+    const requestSha256 = createHash("sha256")
+      .update(canonicalJson({ commandKind: "keyword_create", ...command }))
+      .digest("hex");
+    const normalizedLabel = normalizeProjectKeywordPhrase(command.label);
+    const aliases = new Map<
+      string,
+      { language: string; phrase: string; normalizedPhrase: string }
+    >();
+    for (const alias of [
+      { language: "mul", phrase: command.label },
+      ...(command.aliases ?? []),
+    ]) {
+      const normalizedPhrase = normalizeProjectKeywordPhrase(alias.phrase);
+      const key = JSON.stringify([alias.language, normalizedPhrase]);
+      if (!aliases.has(key)) aliases.set(key, { ...alias, normalizedPhrase });
+    }
+    const now = this.now().toISOString();
+    try {
+      return await this.transaction(async () => {
+        const membership = await this.database.query<{ role: ProjectRole }>(
+          `SELECT role FROM project_members
+           WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
+          [projectId, actor.userId],
+        );
+        requirePermission(membership.rows[0]?.role, "manage_project");
+        const project = await this.database.query<DbRow>(
+          "SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE",
+          [projectId],
+        );
+        if (!project.rows[0])
+          throw new CatalogNotFoundError("Project not found.");
+        const replay = await this.loadProjectKeywordCommandReplay(
+          projectId,
+          actor.userId,
+          command.idempotencyKey,
+          requestSha256,
+        );
+        if (replay) return CreateProjectKeywordResponseSchema.parse(replay);
+
+        const count = await this.database.query<{ count: number }>(
+          "SELECT count(*)::integer AS count FROM project_keywords WHERE project_id = $1",
+          [projectId],
+        );
+        if (Number(count.rows[0]?.count) >= 200)
+          throw new CatalogKeywordLimitError();
+        const duplicate = await this.database.query<DbRow>(
+          "SELECT id FROM project_keywords WHERE project_id = $1 AND normalized_label = $2",
+          [projectId, normalizedLabel],
+        );
+        if (duplicate.rows[0]) {
+          const catalog = await this.loadProjectKeywordCatalog(projectId);
+          throw new CatalogKeywordExistsError(
+            catalog.keywords.find(
+              (keyword) => keyword.id === String(duplicate.rows[0]!.id),
+            )!,
+          );
+        }
+
+        for (const alias of aliases.values()) {
+          const owner = await this.findProjectKeywordPhraseOwner(
+            projectId,
+            alias.normalizedPhrase,
+          );
+          if (owner) throw new CatalogPhraseOwnedError(owner);
+        }
+        const keywordId = randomUUID();
+        await this.database.query(
+          `INSERT INTO project_keywords
+             (id, project_id, label, normalized_label, description,
+              enabled, version, created_by, updated_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, true, 1, $6, $6, $7, $7)`,
+          [
+            keywordId,
+            projectId,
+            command.label,
+            normalizedLabel,
+            command.description ?? null,
+            actor.userId,
+            now,
+          ],
+        );
+        for (const alias of aliases.values()) {
+          await this.database.query(
+            `INSERT INTO project_keyword_aliases
+               (id, project_id, keyword_id, language, phrase, normalized_phrase,
+                enabled, version, created_by, updated_by, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, true, 1, $7, $7, $8, $8)`,
+            [
+              randomUUID(),
+              projectId,
+              keywordId,
+              alias.language,
+              alias.phrase,
+              alias.normalizedPhrase,
+              actor.userId,
+              now,
+            ],
+          );
+        }
+        const keywordSetVersion =
+          Number(project.rows[0].keyword_set_version) + 1;
+        await this.database.query(
+          "UPDATE projects SET keyword_set_version = $1, updated_at = $2 WHERE id = $3",
+          [keywordSetVersion, now, projectId],
+        );
+        await this.enqueueCurrentProjectKeywordScans(projectId, now);
+        const catalog = await this.loadProjectKeywordCatalog(projectId);
+        const response = CreateProjectKeywordResponseSchema.parse({
+          projectId,
+          keywordSetVersion,
+          keyword: catalog.keywords.find((keyword) => keyword.id === keywordId),
+        });
+        await this.recordProjectKeywordCommand(
+          projectId,
+          actor.userId,
+          "keyword_create",
+          command.idempotencyKey,
+          requestSha256,
+          response,
+          now,
+        );
+        return response;
+      });
+    } catch (error) {
+      // PostgreSQL aborts the transaction after a constraint error; only look
+      // up the owner after rollback, and never classify unrelated uniqueness errors.
+      if (isProjectKeywordPhraseOwnerViolation(error)) {
+        for (const alias of aliases.values()) {
+          const owner = await this.findProjectKeywordPhraseOwner(
+            projectId,
+            alias.normalizedPhrase,
+          );
+          if (owner) throw new CatalogPhraseOwnedError(owner);
+        }
+      }
+      throw error;
+    }
+  }
+
+  async rescanProjectKeywords(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: RescanProjectKeywordsRequest,
+  ): Promise<RescanProjectKeywordsResponse> {
+    await this.requireRegistered(actor);
+    const command = RescanProjectKeywordsRequestSchema.parse(input);
+    const requestSha256 = createHash("sha256")
+      .update(canonicalJson({ commandKind: "keyword_rescan", ...command }))
+      .digest("hex");
+    const now = this.now().toISOString();
+    return this.transaction(async () => {
+      const membership = await this.database.query<{ role: ProjectRole }>(
+        `SELECT role FROM project_members
+         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
+        [projectId, actor.userId],
+      );
+      requirePermission(membership.rows[0]?.role, "manage_project");
+      const project = await this.database.query(
+        "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
+        [projectId],
+      );
+      if (!project.rows[0])
+        throw new CatalogNotFoundError("Project not found.");
+      const replay = await this.loadProjectKeywordCommandReplay(
+        projectId,
+        actor.userId,
+        command.idempotencyKey,
+        requestSha256,
+      );
+      if (replay) return RescanProjectKeywordsResponseSchema.parse(replay);
+
+      // Unlike ordinary keyword mutations, explicit rescan covers the entire
+      // project. Existing exact jobs, including failed/completed jobs, stay intact.
+      await this.database.query(
+        `INSERT INTO project_keyword_scans
+           (id, project_id, video_id, transcript_version_id, keyword_set_version,
+            scanner_schema_version, state, attempt, approved_keyword_count, created_at, updated_at)
+         SELECT gen_random_uuid(), pv.project_id, pv.video_id, pv.active_transcript_version_id,
+                p.keyword_set_version, $2, 'queued', 0,
+                (SELECT count(*)::integer FROM project_keywords k WHERE k.project_id = p.id AND k.enabled),
+                $3::timestamptz, $3::timestamptz
+         FROM project_videos pv JOIN projects p ON p.id = pv.project_id
+         WHERE pv.project_id = $1 AND pv.active_transcript_version_id IS NOT NULL
+         ON CONFLICT (project_id, video_id, transcript_version_id, keyword_set_version,
+                      scanner_schema_version) DO NOTHING`,
+        [projectId, ProjectKeywordScannerSchemaVersion, now],
+      );
+      const { counts } = await this.loadProjectKeywordCatalog(projectId);
+      const response = RescanProjectKeywordsResponseSchema.parse({
+        projectId,
+        counts,
+      });
+      await this.recordProjectKeywordCommand(
+        projectId,
+        actor.userId,
+        "keyword_rescan",
+        command.idempotencyKey,
+        requestSha256,
+        response,
+        now,
+      );
+      return response;
     });
   }
 
@@ -16982,7 +17234,13 @@ export class SharedProjectCatalog {
     projectId: string,
     actorId: string,
     commandKind:
-      "suggest" | "review" | "withdraw" | "keyword_update" | "alias_update",
+      | "suggest"
+      | "review"
+      | "withdraw"
+      | "keyword_update"
+      | "alias_update"
+      | "keyword_create"
+      | "keyword_rescan",
     idempotencyKey: string,
     requestSha256: string,
     response: unknown,
@@ -19803,6 +20061,16 @@ function parseBookmarkCursor(value: string): {
   } catch {
     throw new CatalogInvalidRequestError("Bookmark cursor is invalid.");
   }
+}
+
+function isProjectKeywordPhraseOwnerViolation(error: unknown): boolean {
+  return (
+    isUniqueViolation(error) &&
+    typeof error === "object" &&
+    error !== null &&
+    "constraint" in error &&
+    error.constraint === "project_keyword_aliases_single_owner"
+  );
 }
 
 function isUniqueViolation(error: unknown): boolean {

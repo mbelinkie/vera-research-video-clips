@@ -16,6 +16,8 @@ import {
 import {
   CatalogConflictError,
   CatalogStaleChangeError,
+  CatalogKeywordExistsError,
+  CatalogPhraseOwnedError,
   PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
@@ -87,6 +89,8 @@ import {
   UpdateProjectLocalProcessingRequestSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   SuggestProjectKeywordRequestSchema,
+  CreateProjectKeywordRequestSchema,
+  RescanProjectKeywordsRequestSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
@@ -382,7 +386,9 @@ export function createCloudApi(
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
         ...(candidate.issues ? { issues: candidate.issues } : {}),
-        ...(error instanceof CatalogStaleChangeError
+        ...(error instanceof CatalogStaleChangeError ||
+        error instanceof CatalogKeywordExistsError ||
+        error instanceof CatalogPhraseOwnedError
           ? { current: error.current }
           : {}),
         ...(error instanceof PaidServiceNotAllowedError
@@ -1741,6 +1747,25 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/keywords", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.listProjectKeywords(await authenticate(request), projectId);
+  });
+
+  app.post("/api/projects/:projectId/keywords", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const result = await catalog.createProjectKeyword(
+      await authenticate(request),
+      projectId,
+      CreateProjectKeywordRequestSchema.parse(request.body),
+    );
+    return reply.status(201).send(result);
+  });
+
+  app.post("/api/projects/:projectId/keywords/rescan", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.rescanProjectKeywords(
+      await authenticate(request),
+      projectId,
+      RescanProjectKeywordsRequestSchema.parse(request.body),
+    );
   });
 
   app.post("/api/projects/:projectId/keyword-suggestions", async (request) => {
