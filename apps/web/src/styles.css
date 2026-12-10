@@ -4167,7 +4167,8 @@ h1 {
   --font-ui: Inter, sans-serif;
   --font-mono: ui-monospace, Menlo, monospace;
   color: #e7e4dd;
-  font-family: Inter, system-ui, sans-serif;
+  /* The design's page font is its --font-ui (its harness sets it). */
+  font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
 }
 
