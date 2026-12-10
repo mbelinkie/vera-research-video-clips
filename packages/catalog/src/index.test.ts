@@ -3707,7 +3707,7 @@ describe("project local processing policy", () => {
   });
 
   it("creates Producer keywords with normalized aliases, scoped replay and atomic conflicts", async () => {
-    const { database, catalog } = await authorityCatalog();
+    const { database, catalog, store } = await authorityCatalog();
     const owner = authorityActor("quick-add-owner");
     const administrator = authorityActor("quick-add-admin");
     const researcher = authorityActor("quick-add-researcher");
@@ -3810,7 +3810,7 @@ describe("project local processing policy", () => {
         }),
       ).rejects.toMatchObject({ statusCode: 403 });
     }
-    const detailed = await catalog.createProjectKeyword(
+    const detailedPromise = catalog.createProjectKeyword(
       administrator,
       project.id,
       {
@@ -3825,6 +3825,11 @@ describe("project local processing policy", () => {
         idempotencyKey: quick.idempotencyKey,
       },
     );
+    await expect(detailedPromise).resolves.toMatchObject({
+      projectId: project.id,
+      keywordSetVersion: 3,
+    });
+    const detailed = await detailedPromise;
     expect(detailed.keywordSetVersion).toBe(3);
     expect(detailed.keyword.description).toBe("Sea research");
     expect(
@@ -3895,12 +3900,29 @@ describe("project local processing policy", () => {
       aliases: [{ language: "de", phrase: " BLUE water " }],
       idempotencyKey: "owned",
     };
+    const inner = asCloudDatabase(database);
+    const writes: string[] = [];
+    const observedDatabase: CloudDatabase = {
+      ...inner,
+      query<Row extends Record<string, unknown>>(
+        sql: string,
+        values?: readonly unknown[],
+      ) {
+        if (/INSERT INTO project_keyword(?:s|_aliases)/i.test(sql))
+          writes.push(sql);
+        return inner.query<Row>(sql, values);
+      },
+    };
+    const observed = new SharedProjectCatalog(observedDatabase, store);
     await expect(
-      catalog.createProjectKeyword(owner, project.id, conflicting),
+      observed.createProjectKeyword(owner, project.id, conflicting),
     ).rejects.toMatchObject({
       code: "phrase_owned",
       current: { keywordId: detailed.keyword.id, label: "Ocean" },
     });
+    // The catalog must refuse before attempting a write, independently of the
+    // database's defensive constraint and its post-rollback error mapping.
+    expect(writes).toEqual([]);
     expect(await snapshot()).toEqual(before);
     // A refusal never consumes the command key.
     const corrected = await catalog.createProjectKeyword(owner, project.id, {
@@ -4218,9 +4240,7 @@ describe("project local processing policy", () => {
               : "2026-01-02T00:00:00Z",
             count === null
               ? null
-              : JSON.stringify(
-                  count ? [{ keywordId, occurrenceCount: count }] : [],
-                ),
+              : JSON.stringify([{ keywordId, occurrenceCount: count }]),
           ],
         );
       }
