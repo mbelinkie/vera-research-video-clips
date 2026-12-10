@@ -987,6 +987,84 @@ test("a link to someone else's project shows Not a member, and New project opens
   }
 });
 
+test("the owner opens Project settings on Members from the gear; others see it is not available yet (RS-DF-10)", async ({
+  browser,
+}) => {
+  const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const owner = await signIn(ownerContext, "alice");
+    const member = await signIn(memberContext, "bob");
+    const project = await json<{ id: string }>(
+      await api(ownerContext, "/cloud-api/api/projects", "POST", {
+        name: "Settings on Members",
+      }),
+    );
+    expect(
+      (
+        await api(
+          ownerContext,
+          `/cloud-api/api/projects/${project.id}/members/by-email`,
+          "POST",
+          { email: "bob@example.test", role: "editor" },
+        )
+      ).ok(),
+    ).toBeTruthy();
+
+    await owner.reload();
+    await owner.getByLabel("Target project").selectOption(project.id);
+    const gear = owner.locator("[data-gear]");
+    await gear.click();
+    const panel = owner.getByRole("dialog", {
+      name: "Project settings · Settings on Members",
+    });
+    await expect(panel).toBeVisible();
+    await expect(gear).toHaveAttribute("aria-expanded", "true");
+    // Members first, from the server.
+    await expect(panel.locator('[data-set-nav="members"]')).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    await expect(panel.locator("[data-mem-summary]")).toHaveText(
+      "2 members · 1 can write the script",
+    );
+    await expect(panel.locator("[data-mem-name]")).toHaveText([
+      "alice (you)",
+      "bob",
+    ]);
+    await expect(panel.getByText("alice@example.test")).toBeVisible();
+    await expect(panel.getByText("You: Producer · Owner")).toBeVisible();
+    // Opening focused Close, the panel's first control.
+    await expect(panel.locator("[data-set-close]")).toBeFocused();
+    // Invite is drawn but not wired: it says so only on focus.
+    const tip = owner.getByRole("tooltip", { name: "Not available yet" });
+    await expect(tip).toHaveCount(0);
+    await panel.locator("[data-invite-email]").focus();
+    await expect(tip).toBeVisible();
+    // Another section, then Escape back to the gear.
+    await panel.locator('[data-set-nav="delivery"]').click();
+    await expect(panel.getByText("Not part of this shell.")).toBeVisible();
+    await owner.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(gear).toBeFocused();
+    await expect(gear).toHaveAttribute("aria-expanded", "false");
+
+    // A Researcher's gear is not wired yet: no panel, the note on focus.
+    await member.reload();
+    await member.getByLabel("Target project").selectOption(project.id);
+    const memberGear = member.locator("[data-gear]");
+    await memberGear.click();
+    await expect(member.getByRole("dialog")).toHaveCount(0);
+    await memberGear.focus();
+    await expect(
+      member.getByRole("tooltip", { name: "Not available yet" }),
+    ).toBeVisible();
+  } finally {
+    await ownerContext.close();
+    await memberContext.close();
+  }
+});
+
 test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
   browser,
 }) => {

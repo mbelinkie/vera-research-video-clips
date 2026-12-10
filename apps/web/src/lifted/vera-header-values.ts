@@ -24,7 +24,7 @@ export type ResearchTabKey = "sources" | "library";
 
 export type VeraHeaderUi = {
   /** Which header popover is open. */
-  open: "acct" | null;
+  open: "acct" | "settings" | null;
   /** The Authoring switch's "Not available yet" tooltip. */
   naTip: boolean;
   /** The gear's "Project settings" tooltip. */
@@ -52,6 +52,8 @@ export type VeraHeaderInput = {
    * member of the project they opened.
    */
   home?: { onNew(): void } | undefined;
+  /** The gear opens Project settings (only once the app can fill it). */
+  settings?: boolean | undefined;
 };
 
 export type VeraHeaderValues = Omit<
@@ -162,8 +164,15 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
         setUi({ gearTip: false });
       }
     },
-    gearExp: "false",
-    gearToggle: undefined,
+    gearExp: ui.open === "settings" ? "true" : "false",
+    gearToggle: input.settings
+      ? () =>
+          setUi({
+            open: ui.open === "settings" ? null : "settings",
+            naTip: false,
+            gearTip: false,
+          })
+      : undefined,
     vsExp: "false",
     vsToggle: undefined,
     acctExp: ui.open === "acct" ? "true" : "false",

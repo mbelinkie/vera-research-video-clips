@@ -1202,14 +1202,28 @@ function App() {
 
   // RS-DF-10 (#253): the VERA header from TL1104 r2 replaces the interim top
   // bar, Sign out line and tabs once a signed-in member has a project open.
+  const frameRole =
+    (activeProject &&
+      "currentUserRole" in activeProject &&
+      ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
+    "owner";
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
         projectName={activeProject.name}
-        role={
-          ("currentUserRole" in activeProject &&
-            ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
-          "owner"
+        role={frameRole}
+        // Project settings opens on Members, which the server lets only the
+        // Owner read; for everyone else the gear is not wired yet.
+        settings={
+          frameRole === "owner"
+            ? {
+                projectId: activeProject.id,
+                projectName: activeProject.name,
+                selfUserId: session.user.id,
+                openToJoin: activeProject.visibility === "open_to_join",
+                auth: { authorization, csrfToken, onUnavailable: loseSession },
+              }
+            : undefined
         }
         account={{
           name: session.user.displayName,

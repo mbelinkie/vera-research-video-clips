@@ -2905,7 +2905,10 @@
           ]
         }
       },
-      "app": null,
+      "app": {
+        "state": "project-settings",
+        "selector": "[data-pop=\"settings\"]"
+      },
       "routes": []
     },
     {

@@ -15,10 +15,19 @@ import {
   type ResearchTabKey,
   type VeraHeaderUi,
 } from "./lifted/vera-header-values.ts";
+import {
+  ResearchProjectSettings,
+  type ProjectSettingsSource,
+} from "./research-project-settings.tsx";
 import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
-const NOT_WIRED = "[data-vera-home], [data-gear], [data-vs-btn]";
+const NOT_WIRED = "[data-vera-home], [data-vs-btn]";
+/** Project settings' controls that are not wired yet (Members). */
+const SETTINGS_NOT_WIRED =
+  "[data-invite-email], [data-invite-role], [data-invite-go], [data-mem-role], [data-mem-menu-btn], [data-own-pick], [data-own-go], [data-otj-box]";
+/** Each popover's button, where focus returns when it closes. */
+const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
 export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
@@ -36,6 +45,12 @@ export type ResearchFrameHeaderProps = Readonly<{
    * the design shows it to someone who is not a member of the project.
    */
   home?: { onNew(): void } | undefined;
+  /**
+   * Project settings for the gear. Without it the gear is not wired yet. The
+   * server lets only the Owner read the member list, so the app passes it
+   * only to the Owner.
+   */
+  settings?: ProjectSettingsSource | undefined;
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
@@ -50,19 +65,20 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
-  // The account menu closes on Escape (focus returns to its button) and on a
+  // An open popover closes on Escape (focus returns to its button) and on a
   // press outside it.
+  const open = ui.open;
   useEffect(() => {
-    if (ui.open === null) return;
+    if (open === null) return;
     const outside = (event: PointerEvent) => {
-      const wrap = root.current?.querySelector('[data-popwrap="acct"]');
+      const wrap = root.current?.querySelector(`[data-popwrap="${open}"]`);
       if (wrap && !wrap.contains(event.target as Node))
         setUiState((current) => ({ ...current, open: null }));
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       setUiState((current) => ({ ...current, open: null }));
-      root.current?.querySelector<HTMLElement>("[data-acct-btn]")?.focus();
+      root.current?.querySelector<HTMLElement>(POPOVER_BUTTON[open])?.focus();
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
@@ -70,7 +86,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);
     };
-  }, [ui.open]);
+  }, [open]);
+
+  const closeSettings = () => {
+    setUiState((current) => ({ ...current, open: null }));
+    root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
+  };
 
   // Opening the account menu focuses its first item, as the design's toggle
   // does.
@@ -84,7 +105,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // "Not available yet" shows only while a control that is not wired yet is
   // hovered or focused.
   const pointTo = (event: SyntheticEvent) => {
-    const control = (event.target as Element).closest?.(NOT_WIRED);
+    const control = (event.target as Element).closest?.(
+      props.settings
+        ? `${NOT_WIRED}, ${SETTINGS_NOT_WIRED}`
+        : `${NOT_WIRED}, [data-gear]`,
+    );
     const frame = root.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
@@ -96,6 +121,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     wide: !compact,
     ui,
     onUi: setUi,
+    settings: Boolean(props.settings),
   });
   return (
     <div
@@ -108,10 +134,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     >
       <LiftedVeraHeader
         {...values}
-        // Project settings is not wired yet: its control shows "Not available
+        // Without settings the gear is not wired yet: it shows "Not available
         // yet" on hover and focus instead of the design's own tooltip.
-        gearTip={false}
-        settingsPanel={null}
+        gearTip={props.settings ? values.gearTip : false}
+        settingsPanel={
+          props.settings && ui.open === "settings" ? (
+            <ResearchProjectSettings
+              {...props.settings}
+              onClose={closeSettings}
+            />
+          ) : null
+        }
         viewSettingsPanel={null}
         accountMenu={
           ui.open === "acct" ? (
@@ -139,7 +172,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         <span
           role="tooltip"
           className="not-available-tip"
-          style={{ left: tip.left, top: tip.top }}
+          // Above the header's popovers (z-index 85–95), for their controls.
+          style={{ left: tip.left, top: tip.top, zIndex: 100 }}
         >
           Not available yet
         </span>

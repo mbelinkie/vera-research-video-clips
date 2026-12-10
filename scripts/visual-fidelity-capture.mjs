@@ -814,6 +814,16 @@ export const APP_STATE_OPENERS = {
   "not-member": async (page, app) => {
     await openNotMember(page, app);
   },
+  // TL1104 r2 Project settings (dark), open on Members from the gear, with
+  // the sample project's members loaded.
+  "project-settings": async (page, app) => {
+    await openSources(page, app);
+    await page.locator("[data-gear]").click();
+    await page
+      .locator('[data-pop="settings"] [data-mem-row]')
+      .first()
+      .waitFor(APP_WAIT);
+  },
   // TL1104 r2 New project (dark), opened from that page's header.
   "new-project": async (page, app) => {
     await openNotMember(page, app);

@@ -1896,7 +1896,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "project-settings",
       "region": ["RS-DF-10"]
     },
     {
