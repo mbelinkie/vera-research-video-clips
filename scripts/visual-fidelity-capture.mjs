@@ -767,6 +767,18 @@ export const APP_STATE_OPENERS = {
       .locator('[data-f="srctitle"][title^="Cooling cities"]')
       .waitFor(APP_WAIT);
   },
+  // The design's audio source, the Ortiz interview (r14 #card-audio, RS-DF-18,
+  // #261), open in Sources with its waveform and the selection card shown.
+  "source-audio": async (page, app) => {
+    await openSources(page, app);
+    await page
+      .getByRole("button", { name: /^Interview, Dr\. Lena Ortiz/ })
+      .click();
+    await page
+      .getByRole("region", { name: "Audio workspace" })
+      .locator("#card-audio")
+      .waitFor(APP_WAIT);
+  },
   // The design's still S-0003 open in Library (r14 jump detail-still): the
   // Thermal map still, its kept copy decoded (the app sets the picture only
   // once it has decoded, so the img is the last thing to appear).

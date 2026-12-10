@@ -725,6 +725,22 @@
         "moments": "<sc-if value=\"{{ other.hasMoments }}\"",
         "logged": "<sc-if value=\"{{ other.hasLogged }}\""
       }
+    },
+    {
+      "id": "audio-selection-card",
+      "design": "research-r14",
+      "file": "VERA Research r14 - Final review.dc.html",
+      "start": "<div id=\"card-audio\"",
+      "component": "LiftedAudioSelectionCard",
+      "fills": {
+        "Audio · design fixture retained for #83": "{{ heading }}",
+        "12:40.0 – 13:07.0": "{{ rangeLabel }}",
+        "Uneven heat · required": "{{ nameLabel }}",
+        "Optional · Sound effect, Ambience, Music or Speech": "{{ roleLabel }}",
+        "Optional, and only when the role is Speech · Lena Ortiz, Interviewee": "{{ speakerLabel }}",
+        "Shown for Speech when ready. Otherwise “Transcript pending”.": "{{ transcriptLabel }}",
+        "The audio role describes the sound. The speaker is attribution. Under the current gates, a range can be logged once the transcript is ready. Marking ranges before then is proposal P-B. The real waveform, speech timing and policy verification belong to #83’s implementation scope. This card is a design fixture only.": "{{ note }}"
+      }
     }
   ]
 }

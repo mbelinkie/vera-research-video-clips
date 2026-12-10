@@ -4244,3 +4244,10 @@ h1 {
     margin-top: -18px;
   }
 }
+
+/* The r14 review page around #card-audio (RS-DF-18, #261): its font, and
+   one column of its two-column card grid (max-width 1520px, gap 16px). */
+.audio-card-context {
+  font-family: Inter, system-ui, sans-serif;
+  max-width: calc((1520px - 16px) / 2);
+}
