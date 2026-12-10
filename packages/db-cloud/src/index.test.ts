@@ -233,6 +233,7 @@ describe("cloud migrations", () => {
           "0071_project_source_captions",
           "0072_library_item_hidden",
           "0073_pilot_subject_admission",
+          "0074_clip_range_revisions",
           "0075_concurrent_editor_attribution",
         ]);
         expect(
@@ -367,6 +368,7 @@ describe("cloud migrations", () => {
       "0071_project_source_captions",
       "0072_library_item_hidden",
       "0073_pilot_subject_admission",
+      "0074_clip_range_revisions",
       "0075_concurrent_editor_attribution",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);

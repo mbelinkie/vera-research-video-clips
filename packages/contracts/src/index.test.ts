@@ -50,6 +50,8 @@ import {
   ProjectBookmarkSchema,
   UpdateProjectBookmarkRequestSchema,
   ClipSelectionSchema,
+  ReviseClipRangeRequestSchema,
+  ClipRangeRevisionListSchema,
   ClipLanguageEvidenceV2Schema,
   CreateClipCommentRequestSchema,
   CreateClipCandidateRequestSchema,
@@ -545,6 +547,82 @@ describe("shared contracts", () => {
         revokedVersionIds: ["019fbb95-cd76-7920-93fa-e23ba755ee34"],
       }).revokedVersionIds,
     ).toEqual(["019fbb95-cd76-7920-93fa-e23ba755ee34"]);
+  });
+
+  it("requires range revision evidence only for selected or attached transcripts", () => {
+    const selection = {
+      selectionType: "transcript_range",
+      trackId: id,
+      transcriptVersion: 1,
+      firstSegmentId: id,
+      lastSegmentId: id,
+      transcriptStartMs: 1000,
+      transcriptEndMs: 2000,
+      exportStartMs: 1000,
+      exportEndMs: 2000,
+      text: "Recorded evidence",
+      timingPrecision: "cue",
+    };
+    const role = {
+      language: "en",
+      text: selection.text,
+      trackId: id,
+      trackVersion: 1,
+      timingPrecision: "cue",
+    };
+    const languageEvidence = {
+      schemaVersion: 2,
+      native: { ...role, role: "native" },
+      english: { ...role, role: "english" },
+    };
+    const player = {
+      selectionType: "player_time_range",
+      sourceStartMs: 1000,
+      sourceEndMs: 2000,
+      exportStartMs: 1000,
+      exportEndMs: 2000,
+      origin: "manual_player",
+      speechStatus: "transcript_unavailable",
+    };
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 1,
+        selection,
+        languageEvidence,
+      }).success,
+    ).toBe(true);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({ expectedVersion: 1, selection })
+        .success,
+    ).toBe(false);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 1,
+        selection: player,
+      }).success,
+    ).toBe(true);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 1,
+        selection: player,
+        languageEvidence,
+      }).success,
+    ).toBe(false);
+    expect(
+      ReviseClipRangeRequestSchema.safeParse({
+        expectedVersion: 0,
+        selection: player,
+      }).success,
+    ).toBe(false);
+    expect(
+      ClipRangeRevisionListSchema.safeParse({
+        projectId: id,
+        clipId: id,
+        revisions: [],
+        currentClipVersion: 1,
+        fetchedAt: now,
+      }).success,
+    ).toBe(false);
   });
 
   it("keeps transcript and player selections distinct without fabricated transcript fields", () => {

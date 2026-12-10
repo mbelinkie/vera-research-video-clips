@@ -59,6 +59,7 @@ import {
   createCloudApi,
 } from "../../cloud-api/src/app.ts";
 import { createLocalAgent } from "./app.ts";
+import { backfillLocalVideoDimensions } from "./local-video-dimensions-backfill.ts";
 import { openOriginal, pickedLocation } from "./local-file-original.ts";
 import * as originals from "./local-file-original.ts";
 import {
@@ -154,13 +155,13 @@ describe("files registered by reference", () => {
 
   const fetchCloud: typeof globalThis.fetch = async (input, init) => {
     const req = new Request(input, init);
-    const { pathname } = new URL(req.url);
+    const { pathname, search } = new URL(req.url);
     const body = await req.text();
     cloudCalls.push({ method: req.method, path: pathname });
     if (req.method === "POST") writes.push({ path: pathname, body });
     const response = await cloud.inject({
       method: req.method as "HEAD" | "GET" | "POST",
-      url: pathname,
+      url: pathname + search,
       headers: Object.fromEntries(req.headers),
       ...(body && { payload: body }),
     });
@@ -511,6 +512,248 @@ describe("files registered by reference", () => {
       },
     ]);
   }, 45_000);
+
+  it("repairs only verified historical video geometry and leaves derivatives and related rows intact", async () => {
+    const made = await cloud.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: auth(owner),
+      payload: { name: "Dimension backfill fixture" },
+    });
+    expect(made.statusCode, made.body).toBe(201);
+    const projectId = made.json<{ id: string }>().id;
+    const base = `/api/projects/${projectId}`;
+    const registerHere = async (path: string) => {
+      const response = await agent.inject({
+        method: "POST",
+        url: base + "/local-files/native-selection",
+        headers: desktopHeaders(),
+        payload: { path },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return LibrarySourceSchema.parse(response.json());
+    };
+    const fixture = async (name: string, color: string, rotate = false) => {
+      const path = join(root, name + ".mp4");
+      const input = rotate ? join(scratch, name + "-unrotated.mp4") : path;
+      await execFileAsync(tools.ffmpeg, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        `color=${color}:size=720x480:rate=10`,
+        "-vf",
+        "setsar=32/27",
+        "-t",
+        "1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        input,
+      ]);
+      if (rotate)
+        await execFileAsync(tools.ffmpeg, [
+          "-v",
+          "error",
+          "-display_rotation",
+          "90",
+          "-i",
+          input,
+          "-c",
+          "copy",
+          path,
+        ]);
+      return { path, source: await registerHere(path) };
+    };
+    const stale = await fixture("Stale SAR", "red");
+    const correct = await fixture("Correct SAR", "blue");
+    const rotated = await fixture("Rotated SAR", "yellow", true);
+    const missing = await fixture("Missing SAR", "green");
+    const replaced = await fixture("Replaced SAR", "purple");
+    for (const { source } of [stale, missing, replaced, rotated]) {
+      await database.query(
+        "UPDATE library_sources SET details=details || $3::jsonb WHERE project_id=$1 AND id=$2",
+        [
+          projectId,
+          source.id,
+          JSON.stringify(
+            source.id === rotated.source.id
+              ? { width: 480, height: 720 }
+              : { width: 720, height: 480 },
+          ),
+        ],
+      );
+    }
+    await database.query(
+      "UPDATE library_sources SET hidden_at=now(),hidden_by=$3 WHERE project_id=$1 AND id=$2",
+      [projectId, stale.source.id, owner],
+    );
+    await rm(missing.path);
+    const bad = await readFile(replaced.path);
+    bad[bad.length - 1] = bad[bad.length - 1]! ^ 1;
+    await writeFile(replaced.path, bad);
+    const clip = await cloud.inject({
+      method: "POST",
+      url: base + "/items",
+      headers: auth(owner),
+      payload: {
+        kind: "clip",
+        sourceId: stale.source.id,
+        content: { startMs: 0, endMs: 500 },
+        topics: ["Fixture"],
+        notes: "Keep this",
+      },
+    });
+    expect(clip.statusCode, clip.body).toBe(201);
+    const originalBytes = await readFile(stale.path);
+    await database.query(
+      "INSERT INTO library_local_video_transcripts (project_id,source_id,transcript) VALUES ($1,$2,$3)",
+      [
+        projectId,
+        stale.source.id,
+        JSON.stringify({
+          original: {
+            sha256: digest(originalBytes),
+            byteSize: originalBytes.length,
+          },
+          timingPrecision: "cue",
+          language: "en",
+          model: "fixture",
+          segments: [{ startMs: 0, endMs: 500, text: "Keep this cue" }],
+        }),
+      ],
+    );
+    const locators = () =>
+      local
+        .prepare(
+          "SELECT * FROM local_file_locations WHERE project_id=? ORDER BY source_id,user_id",
+        )
+        .all(projectId);
+    const others = async () =>
+      (
+        await database.query(
+          "SELECT * FROM library_sources WHERE project_id<>$1 ORDER BY project_id,id",
+          [projectId],
+        )
+      ).rows;
+    const raw = async () =>
+      (
+        await database.query<Record<string, unknown>>(
+          "SELECT * FROM library_sources WHERE project_id=$1 ORDER BY id",
+          [projectId],
+        )
+      ).rows;
+    const related = async () =>
+      Promise.all([
+        database.query(
+          "SELECT * FROM library_items WHERE project_id=$1 ORDER BY id",
+          [projectId],
+        ),
+        database.query(
+          "SELECT * FROM library_local_file_assets WHERE project_id=$1 ORDER BY source_id,role",
+          [projectId],
+        ),
+        database.query(
+          "SELECT * FROM library_local_video_transcripts WHERE project_id=$1 ORDER BY source_id",
+          [projectId],
+        ),
+      ]).then((results) => results.map((result) => result.rows));
+    const bytes = async () =>
+      Promise.all(
+        (await store.list("")).map(async (key) => {
+          const object = (await store.get(key))!;
+          return {
+            key,
+            versionId: object.versionId,
+            sha256: digest(object.bytes),
+          };
+        }),
+      );
+    const before = await raw();
+    const beforeRelated = await related();
+    const beforeBytes = await bytes();
+    const beforeLocators = locators();
+    const beforeOthers = await others();
+    const beforeWrites = writes.length;
+    const run = (apply: boolean) =>
+      backfillLocalVideoDimensions(
+        {
+          projectId,
+          authorization: auth(owner).authorization,
+          apply,
+          signal: new AbortController().signal,
+        },
+        {
+          cloudOrigin: "https://fixture.invalid",
+          locations: new LocalFileLocations(local),
+          tools,
+          fetch: fetchCloud,
+        },
+      );
+    const statuses = (results: Awaited<ReturnType<typeof run>>) =>
+      Object.fromEntries(
+        results.map(({ sourceId, status }) => [sourceId, status]),
+      );
+    const expected = {
+      [stale.source.id]: "would_update",
+      [rotated.source.id]: "would_update",
+      [correct.source.id]: "unchanged",
+      [missing.source.id]: "relink_required",
+      [replaced.source.id]: "relink_required",
+    };
+    expect(statuses(await run(false))).toEqual(expected);
+    expect(await raw()).toEqual(before);
+    expect(writes).toHaveLength(beforeWrites);
+    expect(statuses(await run(true))).toEqual({
+      ...expected,
+      [stale.source.id]: "updated",
+      [rotated.source.id]: "updated",
+    });
+    const after = await raw();
+    expect(after).toEqual(
+      before.map((row) => {
+        if (row.id !== stale.source.id && row.id !== rotated.source.id)
+          return row;
+        return {
+          ...row,
+          version: Number(row.version) + 1,
+          details: {
+            ...(row.details as object),
+            ...(row.id === stale.source.id
+              ? { width: 853, height: 480 }
+              : { width: 480, height: 853 }),
+          },
+        };
+      }),
+    );
+    expect(
+      writes
+        .slice(beforeWrites)
+        .map((write) => write.path)
+        .sort(),
+    ).toEqual(
+      [stale, rotated]
+        .map(
+          ({ source }) =>
+            base + "/local-files/" + source.id + "/display-dimensions",
+        )
+        .sort(),
+    );
+    expect(statuses(await run(true))).toEqual({
+      ...expected,
+      [stale.source.id]: "unchanged",
+      [rotated.source.id]: "unchanged",
+    });
+    expect(await raw()).toEqual(after);
+    expect(writes).toHaveLength(beforeWrites + 2);
+    expect(await related()).toEqual(beforeRelated);
+    expect(await bytes()).toEqual(beforeBytes);
+    expect(locators()).toEqual(beforeLocators);
+    expect(await others()).toEqual(beforeOthers);
+    expect(await readFile(stale.path)).toEqual(originalBytes);
+  }, 90_000);
 
   it("keeps in/out, Topics and transcript identity through a move and rejects a different original", async () => {
     const path = join(root, "Log this video.mp4");

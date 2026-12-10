@@ -422,7 +422,13 @@ describe("project Library API", () => {
       ).rows,
       clips: (
         await database.query(
-          "SELECT (to_jsonb(c)-'editorial_actor_id'-'editorial_version')::text AS row FROM clip_candidates c ORDER BY id",
+          // Migration 0074 adds the range-revision columns and 0075 the editorial
+          // columns; every pre-existing column must be untouched (the new ones
+          // are checked below).
+          `SELECT (to_jsonb(c) - 'range_revision' - 'range_revision_first_version'
+                   - 'range_revised_by' - 'range_revised_at'
+                   - 'editorial_actor_id' - 'editorial_version')::text AS row
+           FROM clip_candidates c ORDER BY id`,
         )
       ).rows,
       captures: (
@@ -487,6 +493,15 @@ describe("project Library API", () => {
       ).toEqual([{ youtube_reason_version: 1 }]);
     };
     await assertHistoricalAttribution();
+    expect(
+      (
+        await database.query(
+          `SELECT count(*)::int AS n FROM clip_candidates
+           WHERE range_revision <> 1 OR range_revision_first_version <> 1
+              OR range_revised_by IS NOT NULL OR range_revised_at IS NOT NULL`,
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
     expect(
       (
         await database.query(
