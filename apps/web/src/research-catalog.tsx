@@ -565,6 +565,7 @@ export function ResearchCatalog({
     } catch (caught) {
       if (controller.signal.aborted) return;
       if (!undo) setUndoSource(undefined);
+      setRetry((value) => value + 1);
       setNote(
         researchError(
           caught,
@@ -586,8 +587,9 @@ export function ResearchCatalog({
   }
   async function hideItem(item: LibraryItem, hide: boolean) {
     const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
+    let saved: LibraryItem;
     try {
-      await setItemHidden(request, item, hide);
+      saved = await setItemHidden(request, item, hide);
     } catch (caught) {
       return hideFailed(caught, hide);
     }
@@ -596,7 +598,7 @@ export function ResearchCatalog({
         ? `${kindName} hidden from Library and Authoring pickers.`
         : `${kindName} is back in Library.`,
     );
-    setUndoItem(hide ? item : undefined);
+    setUndoItem(hide ? saved : undefined);
     const closes = hide !== libHidden;
     if (closes) {
       selectedId.current = "";
@@ -616,7 +618,7 @@ export function ResearchCatalog({
     const item = undoItem;
     if (!item) return;
     try {
-      await setItemHidden(request, item, false);
+      await setItemHidden(request, item, false, item.hiddenAt ?? undefined);
     } catch (caught) {
       return hideFailed(caught, false);
     }

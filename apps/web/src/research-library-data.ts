@@ -75,6 +75,30 @@ export async function readResearch<T>(
   return schema.parse(payload);
 }
 
+/** Preserve the bare source contract while exposing the transaction's disposition. */
+export async function createResearchSource(
+  request: ResearchRequest,
+  path: string,
+  init: RequestInit,
+  target?: "cloud" | "local",
+) {
+  let status = 0;
+  const source = await readResearch(
+    async (...args) => {
+      const response = await request(...args);
+      status = response.status;
+      return response;
+    },
+    path,
+    LibrarySourceSchema,
+    init,
+    target,
+  );
+  if (status !== 200 && status !== 201)
+    throw new Error("Unexpected source save status.");
+  return { source, reused: status === 200 };
+}
+
 export const researchPageSize = 30;
 
 export function projectPath(projectId: string) {
@@ -183,12 +207,13 @@ export async function setItemHidden(
   request: ResearchRequest,
   item: { id: string; projectId: string },
   hidden: boolean,
+  undoHiddenAt?: string,
 ) {
   const saved = await readResearch(
     request,
     `${projectPath(item.projectId)}/items/${item.id}/hidden`,
     LibraryItemSchema,
-    jsonWrite("PUT", { hidden }),
+    jsonWrite("PUT", { hidden, ...(undoHiddenAt ? { undoHiddenAt } : {}) }),
   );
   return verifyItem(saved, item.projectId);
 }

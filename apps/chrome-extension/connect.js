@@ -33,6 +33,18 @@ export async function gateway(origin, path, body, key) {
     signal: AbortSignal.timeout(90_000),
   });
   if (!response.ok) {
+    // Preserve actionable, authorized Why conflicts from the catalog.
+    if (response.status === 409) {
+      const payload = await response.json().catch(() => null);
+      const message = payload?.error?.message;
+      if (
+        payload?.error?.code === "conflict" &&
+        typeof message === "string" &&
+        (message.startsWith("Why changed by ") ||
+          message === "Reload the saved Why before editing it.")
+      )
+        throw new Error(message);
+    }
     const messages = {
       401: "Connect the extension to VERA in Settings.",
       403: "You do not have permission for this action.",

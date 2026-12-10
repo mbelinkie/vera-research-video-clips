@@ -58,6 +58,8 @@ execFileSync(
 );
 // For the native integration walkthrough, opt into an empty disposable database.
 const pgUrl = process.env.VERA48_TEST_PG_URL;
+if (process.env.VERA274_NATIVE === "1" && !pgUrl)
+  throw new Error("Research #274 requires disposable native PostgreSQL.");
 if (pgUrl) {
   const url = new URL(pgUrl);
   if (
@@ -165,6 +167,10 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
+  // Synthetic metadata only; all capture persistence uses the real catalog.
+  videoMetadataProvider: {
+    resolve: async (videoId) => ({ videoId, title: "Synthetic video" }),
+  },
   plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },
 });

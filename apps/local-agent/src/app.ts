@@ -868,12 +868,12 @@ export function createLocalAgent(
             400,
             "Provide a page address or the browser's page details and HTML.",
           );
-        const source = await importWebPage(
+        const result = await importWebPage(
           projectId,
           authorization,
           input.data,
         );
-        return reply.code(200).send(source);
+        return reply.code(result.status).send(result.source);
       },
     );
   }

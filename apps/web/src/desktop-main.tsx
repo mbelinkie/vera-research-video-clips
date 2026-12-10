@@ -3119,9 +3119,24 @@ function App() {
                     onNewProjectDescriptionChange={setNewProjectDescription}
                     onNewProjectKindChange={setNewProjectKind}
                     onCreateProject={() => void createProjectFromSelection()}
-                    onClipNotesChange={setClipNotes}
-                    onClipFirstCommentChange={setClipFirstComment}
-                    onClipTagsChange={setClipTags}
+                    onClipNotesChange={(value) => {
+                      if (!clipActionBusy) {
+                        setClipNotes(value);
+                        setSelectionCommandId(crypto.randomUUID());
+                      }
+                    }}
+                    onClipFirstCommentChange={(value) => {
+                      if (!clipActionBusy) {
+                        setClipFirstComment(value);
+                        setSelectionCommandId(crypto.randomUUID());
+                      }
+                    }}
+                    onClipTagsChange={(value) => {
+                      if (!clipActionBusy) {
+                        setClipTags(value);
+                        setSelectionCommandId(crypto.randomUUID());
+                      }
+                    }}
                     transcriptLanguage={transcript?.track.language}
                     onAttachOverlappingTranscript={attachOverlappingTranscript}
                     onExportBoundChange={changeExportBound}

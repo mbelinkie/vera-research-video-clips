@@ -751,9 +751,18 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   ).toBeDisabled();
   expect(patches).toHaveLength(1);
   await workspace.getByRole("button", { name: /Reload latest quote/ }).click();
+  await expect(
+    workspace.getByText("Saved quote (your draft is unchanged)"),
+  ).toBeVisible();
   await expect(workspace.getByLabel("Quote text")).toHaveValue(
-    "  Exact extension capture.  ",
+    "My unsaved correction",
   );
+  await expect(
+    workspace.getByRole("button", { name: "Save changes" }),
+  ).toBeDisabled();
+  await workspace
+    .getByRole("button", { name: "Keep my draft and edit reviewed version" })
+    .click();
   await workspace.getByLabel("Quote text").fill("Correction after reload");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(workspace.getByText("Quote changes saved.")).toBeVisible();

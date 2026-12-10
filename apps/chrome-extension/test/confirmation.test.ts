@@ -17,6 +17,7 @@ type FakeElement = {
   onsubmit?: (event: { preventDefault(): void }) => Promise<void>;
   onchange?: () => void;
   oninput?: () => void;
+  onclick?: () => void | Promise<void>;
 };
 
 function element(): FakeElement {
@@ -38,6 +39,7 @@ async function runConfirmation(
   options: {
     draft?: Record<string, unknown>;
     sourceReason?: string | null;
+    reviewedReason?: string;
     delayReason?: Promise<void>;
     captureResponses?: Array<unknown | Error>;
   } = {},
@@ -56,18 +58,24 @@ async function runConfirmation(
     return elements.get(id)!;
   };
   let captureIndex = 0;
+  let lookupIndex = 0;
   const gateway = vi.fn(
     async (_origin: string, path: string, body: unknown) => {
       if (path === "projects") return [{ id: "project", name: "Editorial" }];
       if (path.endsWith("/youtube-source")) {
         await options.delayReason;
+        const reviewed =
+          lookupIndex++ > 0 && options.reviewedReason !== undefined;
         return {
           sourceId: "source-id",
+          reasonVersion: reviewed ? 2 : options.sourceReason === null ? 0 : 1,
           reason:
             options.sourceReason === null
               ? null
               : {
-                  text: options.sourceReason ?? "Compare this video.",
+                  text: reviewed
+                    ? options.reviewedReason
+                    : (options.sourceReason ?? "Compare this video."),
                   updatedBy: "member-id",
                   updatedByName: "Researcher",
                   updatedAt: "2026-11-20T00:00:00.000Z",
@@ -135,7 +143,7 @@ it("prefills and explicitly clears a general YouTube reason", async () => {
     kind: "youtube",
     requestId: fixture.requestId,
     url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-    youtubeDetails: { kind: "general", reason: "" },
+    youtubeDetails: { kind: "general", reason: "", expectedReasonVersion: 1 },
   });
 });
 
@@ -272,7 +280,7 @@ it.each(["rejects", "resolves"] as const)(
   },
 );
 
-it("still reports a reason lookup failure before saving and allows an explicit reason edit", async () => {
+it("reports a reason lookup failure and refuses an edit without a revision", async () => {
   let failLookup!: (error: Error) => void;
   const delayReason = new Promise<void>((_resolve, reject) => {
     failLookup = reject;
@@ -284,13 +292,10 @@ it("still reports a reason lookup failure before saving and allows an explicit r
   fixture.byId("reason").value = "Explicit reason";
   fixture.byId("reason").oninput!();
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
-  expect(fixture.captures[0]).toMatchObject({
-    youtubeDetails: { kind: "general", reason: "Explicit reason" },
-  });
-  expect(fixture.byId("status").textContent).toContain(
-    "Video saved in Editorial",
-  );
-  expect(fixture.byId("retry").hidden).toBe(true);
+  expect(fixture.captures).toHaveLength(0);
+  expect(fixture.byId("reason").value).toBe("Explicit reason");
+  expect(fixture.byId("status").textContent).toContain("not loaded yet");
+  expect(fixture.byId("retry").hidden).toBe(false);
 });
 
 it("restores separate reason and moment drafts across mode switches", async () => {
@@ -330,4 +335,68 @@ it("keeps the request ID for an unchanged retry and refreshes it after intent ch
   expect((fixture.captures[2] as { requestId: string }).requestId).toBe(
     "fresh-request-id",
   );
+});
+
+it("retains a refused Why draft and requires explicit review before retry", async () => {
+  const fixture = await runConfirmation({
+    captureResponses: [
+      new Error("Why changed by Bob; reload to see it before saving."),
+    ],
+    reviewedReason: "Bob’s saved Why",
+  });
+  fixture.byId("reason").value = "My draft";
+  fixture.byId("reason").oninput!();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.byId("reason").value).toBe("My draft");
+  expect(fixture.byId("status").textContent).toContain("Bob");
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures).toHaveLength(1);
+  expect(fixture.byId("submit").disabled).toBe(true);
+  await fixture.byId("why-reload").onclick!();
+  expect(fixture.byId("why-saved").textContent).toContain("Bob’s saved Why");
+  expect(fixture.byId("reason").value).toBe("My draft");
+  expect(fixture.byId("submit").disabled).toBe(true);
+  await fixture.byId("why-accept").onclick!();
+  expect(fixture.byId("submit").disabled).toBe(false);
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[1]).toMatchObject({
+    youtubeDetails: { reason: "My draft", expectedReasonVersion: 2 },
+  });
+  expect((fixture.captures[1] as { requestId: string }).requestId).not.toBe(
+    fixture.requestId,
+  );
+  expect(fixture.captures[0]).toMatchObject({
+    youtubeDetails: {
+      kind: "general",
+      reason: "My draft",
+      expectedReasonVersion: 1,
+    },
+  });
+});
+
+it("the actual extension gateway forwards the authorized Why conflict", async () => {
+  const script = await readFile(
+    new URL("../connect.js", import.meta.url),
+    "utf8",
+  );
+  const gateway = runInNewContext(
+    script.replaceAll("export ", "") + "\ngateway;",
+    {
+      URL,
+      AbortSignal,
+      fetch: async () => ({
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: {
+            code: "conflict",
+            message: "Why changed by Bob; reload to see it before saving.",
+          },
+        }),
+      }),
+    },
+  );
+  await expect(
+    gateway("https://vera.example", "projects/p/captures", {}, "key"),
+  ).rejects.toThrow("Why changed by Bob");
 });

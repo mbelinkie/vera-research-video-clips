@@ -1,3 +1,5 @@
+import type { SqlDatabase } from "@research-video/db-cloud";
+
 export class CatalogNotFoundError extends Error {
   readonly statusCode = 404;
   readonly code = "not_found";
@@ -14,4 +16,24 @@ export class CatalogStaleChangeError extends CatalogConflictError {
   ) {
     super(message);
   }
+}
+
+/** Called only inside an authorized write transaction after a failed CAS. */
+export async function editorialConflict(
+  tx: Pick<SqlDatabase, "query">,
+  table: "library_sources" | "library_items" | "clip_candidates",
+  projectId: string,
+  id: string,
+  fallback: string,
+): Promise<CatalogConflictError> {
+  const { rows } = await tx.query<{ display_name: string | null }>(
+    `SELECT u.display_name FROM ${table} e
+     LEFT JOIN users u ON u.id=e.editorial_actor_id AND e.editorial_version=e.version
+     WHERE e.project_id=$1 AND e.id=$2`,
+    [projectId, id],
+  );
+  const name = rows[0]?.display_name;
+  return new CatalogConflictError(
+    name ? `${fallback} Changed by ${name}; reload to see it.` : fallback,
+  );
 }
