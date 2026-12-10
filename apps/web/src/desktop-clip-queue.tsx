@@ -30,6 +30,11 @@ import {
   type LocalClipLibraryPage,
 } from "@research-video/contracts";
 import { apiFetch } from "./api-client.ts";
+import {
+  ExportPreflightMessageLine,
+  relinkPreflightMessage,
+  type ExportPreflightMessage,
+} from "./export-preflight-message.tsx";
 
 type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 
@@ -84,7 +89,9 @@ export function ClipQueue({
   const [commentEditDraft, setCommentEditDraft] = useState("");
   const [commentEditAnchorDraft, setCommentEditAnchorDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("Loading project Clip Library…");
+  const [message, setMessage] = useState<ExportPreflightMessage>(
+    "Loading project Clip Library…",
+  );
   const [settingsSelection, setSettingsSelection] =
     useState<ExportSettingsSelection>({
       base: "context_default",
@@ -277,6 +284,9 @@ export function ClipQueue({
 
   useEffect(() => {
     requestGeneration.current += 1;
+    setMessage((current) =>
+      typeof current === "string" ? current : "Loading project Clip Library…",
+    );
     setEntries([]);
     setPage(undefined);
     setLocalAvailability([]);
@@ -559,7 +569,14 @@ export function ClipQueue({
         authorization,
       );
       const payload: unknown = await response.json().catch(() => undefined);
-      if (!response.ok) throw apiError(payload, "Unable to preflight export.");
+      if (!response.ok) {
+        const relink = relinkPreflightMessage(response.status, payload);
+        if (relink) {
+          if (generation === requestGeneration.current) setMessage(relink);
+          return;
+        }
+        throw apiError(payload, "Unable to preflight export.");
+      }
       const prepared = ExportStoragePreflightSchema.parse(payload);
       if (generation !== requestGeneration.current) return;
       setPreflight(prepared);
@@ -1398,10 +1415,10 @@ export function ClipQueue({
           </div>
         ) : null}
       </section>
-      <p className="form-message" role="status">
-        {message ||
-          `${visibleEntries.length} cached result${visibleEntries.length === 1 ? "" : "s"}; ${selected.size} selected.`}
-      </p>
+      <ExportPreflightMessageLine
+        message={message}
+        fallback={`${visibleEntries.length} cached result${visibleEntries.length === 1 ? "" : "s"}; ${selected.size} selected.`}
+      />
       {notificationClip &&
       !visibleEntries.some((entry) => entry.clip.id === notificationClip.id) ? (
         <section

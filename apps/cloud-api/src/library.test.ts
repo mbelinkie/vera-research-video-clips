@@ -8,6 +8,11 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
+import {
+  CreateSourceRequestSchema,
+  LibrarySourceSchema,
+  UpdateSourceRequestSchema,
+} from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
@@ -160,6 +165,9 @@ describe("project Library API", () => {
   it("orders historical sources by surviving project evidence, not the migration timestamp", async () => {
     const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0053_");
+    // The current clip writer needs the transport column. Discard it before
+    // migrating so the fixture has exactly the historical schema and evidence.
+    await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
     const owner = await register("recent-history-fixture");
     const project = await owner.read("POST", "/api/projects", {
       name: "Chronology fixture",
@@ -189,6 +197,7 @@ describe("project Library API", () => {
       "DELETE FROM project_videos WHERE project_id=$1 AND video_id=$2",
       [project.id, unlinked],
     );
+    await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
     await migrateBefore(database, "0063_");
     const id = (n: number) =>
       `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -380,7 +389,7 @@ describe("project Library API", () => {
         await database.query(
           // Columns later migrations add: recent_sort_at (0065) and the hide
           // pair (0067), which starts empty.
-          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by')::text AS row FROM library_sources s ORDER BY project_id,id",
+          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by'-'added_by')::text AS row FROM library_sources s ORDER BY project_id,id",
         )
       ).rows,
       items: (
@@ -601,6 +610,268 @@ describe("project Library API", () => {
     ).toEqual(ranks);
   }, 120_000);
 
+  it("keeps historical creators unknown even with a create receipt or a later video link", async () => {
+    const { database, register } = createFixture(new PGlite());
+    await migrateBefore(database, "0069_");
+    const owner = await register("historical-creator");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Historical creators",
+    });
+    const base = `/api/projects/${project.id}`;
+    const historical = randomUUID();
+    const article = randomUUID();
+    const linked = randomUUID();
+    const date = "2015-04-03T02:01:00.000Z";
+    await database.query("SELECT library_youtube_id($1,$2,$3)", [
+      historical,
+      sourceIdentity.providerMediaId,
+      sourceIdentity.canonicalUrl,
+    ]);
+    await database.query(
+      `INSERT INTO library_sources(project_id,id,kind,source_identity,create_actor_id,create_idempotency_key,create_fingerprint,created_at,recent_sort_at)
+       VALUES($1,$2,'youtube',$3,$4,'historical-receipt','old-fingerprint',$5,$5)`,
+      [project.id, historical, JSON.stringify(sourceIdentity), owner.id, date],
+    );
+    const articleUrl = "https://example.org/old-creator";
+    await database.query(
+      "INSERT INTO library_sources(project_id,id,kind,bibliography) VALUES($1,$2,'web_page',$3)",
+      [project.id, article, JSON.stringify({ url: confirmed(articleUrl) })],
+    );
+    await database.query("SELECT library_youtube_id($1,$2,$3)", [
+      linked,
+      "oldVideo001",
+      "https://www.youtube.com/watch?v=oldVideo001",
+    ]);
+    await database.query(
+      "INSERT INTO project_videos(project_id,video_id,created_at) VALUES($1,$2,$3)",
+      [project.id, linked, date],
+    );
+    await runCloudMigrations(database);
+    expect(await runCloudMigrations(database)).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT added_by FROM library_sources WHERE project_id=$1",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ added_by: null }, { added_by: null }, { added_by: null }]);
+    expect(
+      (
+        await database.query(
+          "SELECT added_by FROM project_videos WHERE project_id=$1",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ added_by: null }]);
+    const get = (id: string) => owner.read("GET", `${base}/sources/${id}`);
+    expect(await get(historical)).toMatchObject({
+      addedBy: null,
+      addedAt: date,
+    });
+    expect(await get(linked)).toMatchObject({ addedBy: null, addedAt: date });
+    const articleInput = {
+      kind: "web_page",
+      bibliography: { url: confirmed(articleUrl) },
+      idempotencyKey: "new-reuse",
+    };
+    for (let i = 0; i < 2; i++)
+      expect(
+        await owner.read("POST", `${base}/sources`, articleInput),
+      ).toMatchObject({ id: article, addedBy: null });
+    await owner.read("POST", `${base}/videos`, {
+      youtubeVideoId: sourceIdentity.providerMediaId,
+      canonicalUrl: sourceIdentity.canonicalUrl,
+      title: "New link",
+    });
+    expect(await get(historical)).toMatchObject({
+      addedBy: null,
+      addedAt: date,
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT added_by,create_actor_id,legacy_video_id FROM library_sources WHERE project_id=$1 AND id=$2",
+          [project.id, historical],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        added_by: null,
+        create_actor_id: owner.id,
+        legacy_video_id: historical,
+      },
+    ]);
+    const list = await owner.read<{ id: string; addedBy: string | null }[]>(
+      "GET",
+      `${base}/sources`,
+    );
+    expect(list.map((row) => row.addedBy)).toEqual([null, null, null]);
+  }, 120_000);
+
+  it("records the first authenticated creator, not a reuse actor or another project's creator", async () => {
+    const { database, register } = await createMigratedFixture();
+    const owner = await register("source-creator");
+    const researcher = await register("source-reuser");
+    const outsider = await register("source-outsider");
+    const viewer = await register("source-viewer");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Creator fixture",
+    });
+    const other = await researcher.read("POST", "/api/projects", {
+      name: "Other creator fixture",
+    });
+    const base = `/api/projects/${project.id}`;
+    const otherBase = `/api/projects/${other.id}`;
+    expect(
+      (
+        await owner.request("POST", `${base}/members`, {
+          userId: researcher.id,
+          role: "researcher",
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(
+      (
+        await owner.request("POST", `${base}/members`, {
+          userId: viewer.id,
+          role: "viewer",
+        })
+      ).statusCode,
+    ).toBe(204);
+    const direct = await owner.read("POST", `${base}/sources`, {
+      kind: "youtube",
+      sourceIdentity,
+    });
+    expect(direct).toMatchObject({ addedBy: owner.id });
+    expect(
+      (
+        await database.query(
+          "SELECT added_by,create_actor_id FROM library_sources WHERE project_id=$1 AND id=$2",
+          [project.id, direct.id],
+        )
+      ).rows,
+    ).toEqual([{ added_by: owner.id, create_actor_id: null }]);
+    const videoInput = {
+      youtubeVideoId: sourceIdentity.providerMediaId,
+      canonicalUrl: sourceIdentity.canonicalUrl,
+      title: "Shared video",
+    };
+    await researcher.read("POST", `${base}/videos`, videoInput);
+    await researcher.read("POST", `${otherBase}/videos`, videoInput);
+    expect(
+      await researcher.read("GET", `${base}/sources/${direct.id}`),
+    ).toMatchObject({ addedBy: owner.id });
+    expect(
+      await researcher.read("GET", `${otherBase}/sources/${direct.id}`),
+    ).toMatchObject({ addedBy: researcher.id });
+    expect(
+      (
+        await database.query(
+          "SELECT added_by FROM project_videos WHERE project_id=$1 AND video_id=$2",
+          [other.id, direct.id],
+        )
+      ).rows,
+    ).toEqual([{ added_by: researcher.id }]);
+    const articleInput = {
+      kind: "web_page",
+      bibliography: { url: confirmed("https://example.org/creator") },
+      idempotencyKey: "creator-retry",
+    };
+    const article = await owner.read("POST", `${base}/sources`, articleInput);
+    expect(article).toMatchObject({ addedBy: owner.id });
+    expect(
+      await owner.read("POST", `${base}/sources`, articleInput),
+    ).toMatchObject({ id: article.id, addedBy: owner.id });
+    const reuseInput = { ...articleInput, idempotencyKey: "reuse-retry" };
+    for (let i = 0; i < 2; i++)
+      expect(
+        await researcher.read("POST", `${base}/sources`, reuseInput),
+      ).toMatchObject({ id: article.id, addedBy: owner.id });
+    expect(
+      await researcher.read("PATCH", `${base}/sources/${article.id}`, {
+        expectedVersion: article.version,
+        bibliography: { title: confirmed("Edited") },
+      }),
+    ).toMatchObject({ addedBy: owner.id });
+    expect(await researcher.read("GET", `${base}/sources`)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: direct.id, addedBy: owner.id }),
+        expect.objectContaining({ id: article.id, addedBy: owner.id }),
+      ]),
+    );
+    expect(await researcher.read("GET", `${otherBase}/sources`)).toEqual([
+      expect.objectContaining({ id: direct.id, addedBy: researcher.id }),
+    ]);
+    expect(
+      (await researcher.request("GET", `${otherBase}/sources/${article.id}`))
+        .statusCode,
+    ).toBe(404);
+    const otherArticle = await researcher.read(
+      "POST",
+      `${otherBase}/sources`,
+      articleInput,
+    );
+    expect(otherArticle.id).not.toBe(article.id);
+    expect(otherArticle).toMatchObject({ addedBy: researcher.id });
+    expect((await outsider.request("GET", `${base}/sources`)).statusCode).toBe(
+      403,
+    );
+    expect(
+      (await viewer.request("POST", `${base}/sources`, { kind: "offline" }))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (await outsider.request("GET", `${base}/sources/${article.id}`))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (await outsider.request("POST", `${base}/sources`, { kind: "offline" }))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await researcher.request("POST", `${base}/sources`, {
+          kind: "offline",
+          addedBy: owner.id,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await researcher.request("PATCH", `${base}/sources/${article.id}`, {
+          expectedVersion: article.version + 1,
+          bibliography: { title: confirmed("Forged") },
+          addedBy: researcher.id,
+        })
+      ).statusCode,
+    ).toBe(400);
+    const parsed = LibrarySourceSchema.parse(article);
+    expect(parsed.addedBy).toBe(owner.id);
+    const { addedBy: _omitted, ...oldPayload } = parsed;
+    expect(LibrarySourceSchema.safeParse(oldPayload).success).toBe(true);
+    expect(
+      LibrarySourceSchema.safeParse({ ...oldPayload, addedBy: null }).success,
+    ).toBe(true);
+    expect(
+      LibrarySourceSchema.safeParse({ ...oldPayload, addedBy: "not-a-uuid" })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateSourceRequestSchema.safeParse({
+        kind: "offline",
+        addedBy: owner.id,
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateSourceRequestSchema.safeParse({
+        expectedVersion: 1,
+        hidden: true,
+        addedBy: owner.id,
+      }).success,
+    ).toBe(false);
+  }, 120_000);
+
   it("dates a video added through project ingest by the catalog clock", async () => {
     let clock = new Date("2011-03-04T05:06:07.000Z");
     const { register } = await createMigratedFixture(() => clock);
@@ -714,14 +985,28 @@ describe("project Library API", () => {
         })
       ).statusCode,
     ).toBe(409);
+    // #303: the Owner can restore, then hide again for the existing Producer check.
+    const ownerRestored = await owner.read<Shown>(
+      "PATCH",
+      `${base}/sources/${hidden.id}`,
+      { expectedVersion: saved.version, hidden: false },
+    );
+    expect(ownerRestored.hidden).toBe(false);
+    expect((await ids(owner, "hidden=exclude")).sort()).toEqual(
+      [kept.id, hidden.id].sort(),
+    );
+    const ownerRehid = await owner.read<Shown>(
+      "PATCH",
+      `${base}/sources/${hidden.id}`,
+      { expectedVersion: ownerRestored.version, hidden: true },
+    );
+    expect(ownerRehid.hidden).toBe(true);
     // A Producer can show it again, and hide and show sources themself.
-    // The Owner's own successful restore is not asserted here: cut from #298
-    // (review rule 5) and tracked in #303.
     const shown = await producer.read<Shown>(
       "PATCH",
       `${base}/sources/${hidden.id}`,
       {
-        expectedVersion: saved.version,
+        expectedVersion: ownerRehid.version,
         hidden: false,
       },
     );
@@ -1396,7 +1681,7 @@ describe("project Library API", () => {
 
   it("shares YouTube source identity and transcript-backed clips with the legacy API", async () => {
     const { database, register } = await createMigratedFixture();
-    const { read } = await register("shared-library-owner");
+    const { id: ownerId, read } = await register("shared-library-owner");
     const project = await read("POST", "/api/projects", {
       name: "Shared YouTube Library",
     });
@@ -1411,7 +1696,11 @@ describe("project Library API", () => {
     const [source] = sourcesBefore;
     if (!source)
       throw new Error("Missing the source created by the legacy clip API");
-    expect(source).toMatchObject({ kind: "youtube", sourceIdentity });
+    expect(source).toMatchObject({
+      kind: "youtube",
+      sourceIdentity,
+      addedBy: ownerId,
+    });
     const sourceUrl = `${base}/sources/${source.id}`;
     expect(
       await read("PATCH", sourceUrl, {
@@ -1525,6 +1814,8 @@ describe("project Library API", () => {
       await rm(legacyMigrations, { recursive: true, force: true });
     }
 
+    // Permit current clip creation solely to prepare pre-Library fixtures.
+    await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
     const { id: ownerId, read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
       name: "Legacy Library",
@@ -1638,6 +1929,7 @@ describe("project Library API", () => {
       [project.id, pilotVideoId],
     );
 
+    await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(await read("GET", clipUrl)).toEqual(savedClip);

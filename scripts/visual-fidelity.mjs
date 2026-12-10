@@ -404,6 +404,7 @@ export const APP_STATES = new Set([
   "library",
   "source-video",
   "add",
+  "library-still",
 ]);
 
 function validateTarget(label, target) {

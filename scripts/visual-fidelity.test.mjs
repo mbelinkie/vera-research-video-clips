@@ -587,3 +587,28 @@ test("the six add regions are measured in the app's add state", () => {
     assert.ok(region.app.selector, id);
   }
 });
+
+test("the library-still opener waits for the still's decoded picture", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  await APP_STATE_OPENERS["library-still"](page, {
+    origin: "http://127.0.0.1:1",
+  });
+  assert.equal(
+    page.waited.at(-1),
+    'role=region {"name":"Research library"} >> section[aria-label="Library item detail"] >> role=img {"name":"Thermal map of the Fairmount block"}',
+  );
+});
+
+test("the still detail is measured in the app's library-still state", () => {
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.stills.detail",
+  );
+  assert.ok(region);
+  assert.equal(region.app?.state, "library-still");
+  assert.equal(
+    region.app.selector,
+    'section[aria-label="Library item detail"]',
+  );
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+});

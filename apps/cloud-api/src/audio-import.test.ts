@@ -150,9 +150,13 @@ it("publishes only the preview for a file and saves a named Library selection", 
   const source = response.json();
   expect(source).toMatchObject({
     kind: "audio",
+    addedBy: owner,
     details: { durationMs, role: "ambience" },
   });
-  expect((await importFile("file-fixture")).json().id).toBe(source.id);
+  expect((await importFile("file-fixture")).json()).toMatchObject({
+    id: source.id,
+    addedBy: owner,
+  });
   expect(
     (await importFile("file-fixture", { title: "Different title" })).statusCode,
   ).toBe(409);
@@ -247,6 +251,15 @@ it("keeps a verified public audio copy and rejects corrupted object bytes", asyn
   expect(prepare).toHaveBeenCalledWith(fullAudio);
   const source = response.json();
   expect(source.bibliography.url?.value).toBe(sourceUrl);
+  expect(source.addedBy).toBe(owner);
+  expect(
+    (
+      await cloud.inject({
+        url: projectPath + "/sources/" + source.id,
+        headers: auth(viewer),
+      })
+    ).json(),
+  ).toMatchObject({ addedBy: owner });
   const path = `${audioPath}/${source.id}/playback`;
   const playback = await cloud.inject({ url: path, headers: auth(owner) });
   expect(playback.statusCode).toBe(200);
@@ -281,6 +294,9 @@ it("rejects oversized previews, signed URLs and unauthorized URL imports before 
 });
 
 it("does not publish a source if its stored playback cannot be verified", async () => {
+  const before = await db.query(
+    "SELECT id,added_by FROM library_sources ORDER BY id",
+  );
   store.corrupt = true;
   try {
     const failed = await importFile("failed-storage", {
@@ -296,6 +312,10 @@ it("does not publish a source if its stored playback cannot be verified", async 
   });
   expect(sources.statusCode, sources.body).toBe(200);
   expect(sources.json()).toEqual([]);
+  expect(
+    (await db.query("SELECT id,added_by FROM library_sources ORDER BY id"))
+      .rows,
+  ).toEqual(before.rows);
 });
 
 it("stores Speech transcript text for project readers and binds it to the original", async () => {

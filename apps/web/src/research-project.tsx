@@ -333,6 +333,7 @@ export function ResearchProject({
         request={request}
         projectId={projectId}
         tab="sources"
+        userId={userId}
         canHide={canHide}
         refresh={refresh}
         active={tab === "sources" && !sourceId}
