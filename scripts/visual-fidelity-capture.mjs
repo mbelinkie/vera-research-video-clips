@@ -698,6 +698,21 @@ export const APP_STATE_OPENERS = {
       .locator('[data-f="srctitle"][title^="Cooling cities"]')
       .waitFor(APP_WAIT);
   },
+  // The design's still S-0003 open in Library (r14 jump detail-still): the
+  // Thermal map still, its kept copy decoded (the app sets the picture only
+  // once it has decoded, so the img is the last thing to appear).
+  "library-still": async (page, app) => {
+    await APP_STATE_OPENERS.library(page, app);
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("listbox")
+      .getByRole("option", { name: /Thermal map, Fairmount block/ })
+      .click();
+    await library
+      .locator('section[aria-label="Library item detail"]')
+      .getByRole("img", { name: "Thermal map of the Fairmount block" })
+      .waitFor(APP_WAIT);
+  },
   // The Sources toolbar's Add a source dialog, open on Link.
   add: async (page, app) => {
     await openSources(page, app);

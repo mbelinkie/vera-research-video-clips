@@ -27,6 +27,11 @@ import {
   ProcessAcceptedLoggedExportRequestSchema,
   ProcessAcceptedLoggedExportResponseSchema,
   ReadinessReportSchema,
+  ThisComputerStatusSchema,
+  ClearWorkingFilesRequestSchema,
+  ClearWorkingFilesResponseSchema,
+  type ThisComputerStatus,
+  type ClearWorkingFilesResponse,
   RecommendedSetupPlanSchema,
   SetupActionSchema,
   SetupSnapshotSchema,
@@ -212,6 +217,8 @@ export interface LocalAgentDependencies {
     getSnapshot(): SetupSnapshot;
     updateSetup(action: SetupAction): SetupSnapshot;
     getReadinessReport(): Promise<ReadinessReport>;
+    getThisComputerStatus?(): Promise<ThisComputerStatus>;
+    clearWorkingFiles?(): Promise<ClearWorkingFilesResponse>;
     checkRecommendedSetup(model: {
       displayName: string;
       byteSize: number;
@@ -251,7 +258,11 @@ export interface LocalAgentDependencies {
   };
   runtime?: Pick<
     LocalRuntimeCoordinator,
-    "beginDrain" | "getQuiescence" | "beginOperation" | "isDraining"
+    | "beginDrain"
+    | "getQuiescence"
+    | "beginOperation"
+    | "isDraining"
+    | "beginWorkingFilesClear"
   >;
   authorizeRuntime?(authorization: string): Promise<void>;
   resolveClipLibrary?(input: {
@@ -647,7 +658,11 @@ export function createLocalAgent(
     }
     if (
       !dependencies?.runtime ||
-      !tracksRuntimeOperation(request.method, request.url)
+      !tracksRuntimeOperation(
+        request.method,
+        request.url,
+        request.routeOptions.url,
+      )
     ) {
       return;
     }
@@ -867,6 +882,27 @@ export function createLocalAgent(
     app.get("/api/desktop-setup", async () =>
       SetupSnapshotSchema.parse(dependencies.desktopSetup!.getSnapshot()),
     );
+    if (dependencies.desktopSetup.getThisComputerStatus) {
+      app.get("/api/desktop-setup/this-computer", async () =>
+        ThisComputerStatusSchema.parse(
+          await dependencies.desktopSetup!.getThisComputerStatus!(),
+        ),
+      );
+    }
+    if (dependencies.desktopSetup.clearWorkingFiles && dependencies.runtime) {
+      app.post("/api/desktop-setup/working-files/clear", async (request) => {
+        requireDesktopNativeAction(request, dependencies);
+        ClearWorkingFilesRequestSchema.parse(request.body);
+        const operation = dependencies.runtime!.beginWorkingFilesClear();
+        try {
+          return ClearWorkingFilesResponseSchema.parse(
+            await dependencies.desktopSetup!.clearWorkingFiles!(),
+          );
+        } finally {
+          operation.finish();
+        }
+      });
+    }
     app.get("/api/readiness", async () =>
       ReadinessReportSchema.parse(
         await dependencies.desktopSetup!.getReadinessReport(),
@@ -2406,7 +2442,14 @@ function requireDesktopNativeAction(
   }
 }
 
-function tracksRuntimeOperation(method: string, url: string): boolean {
+function tracksRuntimeOperation(
+  method: string,
+  url: string,
+  route?: string,
+): boolean {
+  if (method === "GET" || method === "HEAD") {
+    return route === "/api/projects/:projectId/videos/:videoId/transcript";
+  }
   return (
     !["GET", "HEAD", "OPTIONS"].includes(method) &&
     url.startsWith("/api/") &&
@@ -2470,6 +2513,10 @@ function localFailureMessage(
   operation?: ReturnType<typeof localOperationClass>,
   message?: string,
 ): string {
+  if (candidateCode === "working_files_busy")
+    return "Working files are busy. Try again when local work is idle.";
+  if (candidateCode === "working_files_unavailable")
+    return "Working-files storage is unavailable.";
   if (candidateCode === "local_original_relink_required") {
     return LocalOriginalRelinkMessage;
   }
@@ -2522,6 +2569,8 @@ const SafeLocalMessageCodes = new Set([
 ]);
 
 const SafeLocalErrorCodes = new Set([
+  "working_files_busy",
+  "working_files_unavailable",
   "local_original_relink_required",
   "local_file_action_failed",
   "local_file_relink_required",
