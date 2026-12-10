@@ -134,6 +134,83 @@ describe("Library detail values (r14 detail panel)", () => {
     expect(values.d.fields[0]?.vStyle).toContain("ui-monospace");
   });
 
+  it.each([
+    [9_960, 14_000, "0:10.0", "0:14.0"],
+    [59_970, 65_000, "1:00.0", "1:05.0"],
+    [119_980, 125_000, "2:00.0", "2:05.0"],
+    [3_599_960, 3_605_000, "60:00.0", "1:00:05.0"],
+    [9_949, 9_950, "0:09.9", "0:10.0"],
+    [59_949, 59_950, "0:59.9", "1:00.0"],
+    [9_960, 59_970, "0:10.0", "1:00.0"],
+    [3_600_000, 3_601_250, "1:00:00.0", "1:00:01.3"],
+    [7_199_960, 7_205_000, "2:00:00.0", "2:00:05.0"],
+    [1_150, 2_000, "0:01.1", "0:02.0"],
+  ] as const)(
+    "formats detail %i–%i without changing the range",
+    (startMs, endMs, start, end) => {
+      const handlers = state({
+        item: {
+          ...base,
+          kind: "clip",
+          content: { startMs, endMs, text: "Boundary" },
+        },
+      });
+      const d = liftedLibraryDetailValues(handlers).d;
+      expect.soft(d.fields.map(({ k, v }) => [k, v]).slice(0, 3)).toEqual([
+        ["In", start],
+        ["Out", end],
+        ["Duration", `${((endMs - startMs) / 1_000).toFixed(1)} s`],
+      ]);
+      expect
+        .soft(d.pvPlayAria)
+        .toBe(`Play this clip from In ${start} to Out ${end}`);
+      expect.soft(d.pvTime).toBe(`${start} · Out ${end}`);
+      d.pvPlay?.(click);
+      expect(handlers.onPlay).toHaveBeenCalledWith(startMs, endMs);
+      d.copy?.(click);
+      expect
+        .soft(handlers.onCopy)
+        .toHaveBeenCalledWith(`“Boundary”\nCooling cities, ${start} – ${end}`);
+      expect
+        .soft(
+          liftedLibraryDetailValues({
+            ...handlers,
+            playback: { state: "paused", ms: startMs },
+          }).d.pvStatus,
+        )
+        .toBe(`Paused at ${start}. Play starts again from In.`);
+      expect
+        .soft(
+          liftedLibraryDetailValues({
+            ...handlers,
+            playback: { state: "done" },
+          }).d.pvStatus,
+        )
+        .toBe(`Stopped at Out (${end}). Play starts again from In.`);
+    },
+  );
+
+  it("formats audio endpoints and citation without a lifted player", () => {
+    const handlers = state({
+      item: {
+        ...base,
+        kind: "audio",
+        content: { startMs: 9_960, endMs: 59_970, text: "Boundary" },
+      },
+      playback: { state: "none" },
+    });
+    const d = liftedLibraryDetailValues(handlers).d;
+    expect.soft(d.fields.map(({ k, v }) => [k, v]).slice(0, 2)).toEqual([
+      ["In", "0:10.0"],
+      ["Out", "1:00.0"],
+    ]);
+    expect(d.hasPlayer).toBe(false);
+    d.copy?.(click);
+    expect(handlers.onCopy).toHaveBeenCalledWith(
+      "“Boundary”\nCooling cities, 0:10.0 – 1:00.0",
+    );
+  });
+
   it("plays a clip's saved range and reports where it stopped", () => {
     const idle = liftedLibraryDetailValues(state()).d;
     expect(idle).toMatchObject({
