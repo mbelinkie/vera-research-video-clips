@@ -55,8 +55,9 @@ try {
       "--maxWorkers=1",
       "packages/db-cloud/src/index.test.ts",
       "packages/catalog/src/paid-service-policy.test.ts",
+      "packages/catalog/src/paid-service-limit.test.ts",
       "-t",
-      "paid service policies|paid-service CAS|serializes first and later saves|optionally migrates a clean isolated PostgreSQL|serializes concurrent clean PostgreSQL",
+      "paid service policies|paid-service CAS|serializes first and later saves|optionally migrates a clean isolated PostgreSQL|serializes concurrent clean PostgreSQL|monthly spend on independent PostgreSQL",
     ],
     {
       stdio: "inherit",
