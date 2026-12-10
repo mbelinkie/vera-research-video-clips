@@ -220,6 +220,10 @@ async function fixture(
         ),
       });
     }
+    if (path === `/api/projects/${projectId}/item-count` && method === "GET")
+      return route.fulfill({ json: { total: 0 } });
+    if (path === `/api/projects/${projectId}/source-counts` && method === "GET")
+      return route.fulfill({ json: { visible: sources.length, hidden: 0 } });
     if (path === `/api/projects/${projectId}/sources` && method === "GET") {
       const search = (url.searchParams.get("q") ?? "").toLowerCase();
       const offset = Number(url.searchParams.get("offset") ?? 0);
@@ -231,7 +235,20 @@ async function fixture(
               (field) => field?.toLowerCase().includes(search),
             ),
           )
-          .slice(offset, offset + limit),
+          .slice(offset, offset + limit)
+          .map((source) => {
+            if (url.searchParams.get("includeLoggedCounts") !== "true")
+              return source;
+            const count = quotes.filter(
+              (quote) =>
+                quote.projectId === source.projectId &&
+                quote.sourceId === source.id,
+            ).length;
+            return {
+              ...source,
+              loggedCounts: count ? [{ kind: "quote", count }] : [],
+            };
+          }),
       });
     }
     if (path === `/api/projects/${projectId}/sources` && method === "POST") {

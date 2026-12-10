@@ -66,6 +66,8 @@ async function research(
   page: Page,
   options: {
     reader?: boolean;
+    manyHidden?: boolean;
+    countFixture?: boolean;
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -186,6 +188,25 @@ async function research(
       }),
     ),
   ];
+  if (options.manyHidden) {
+    sources.push(
+      ...Array.from({ length: 103 }, (_, index) =>
+        LibrarySourceSchema.parse({
+          projectId,
+          id: id(1000 + index),
+          kind: "offline",
+          version: 1,
+          details: {},
+          hidden: true,
+          bibliography: { title: confirmed(`Hidden source ${index + 1}`) },
+        }),
+      ),
+    );
+  }
+  if (options.countFixture) {
+    video.addedAt = "2026-11-13T12:00:00.000Z";
+    article.addedAt = null;
+  }
   if (options.attribution) {
     article.addedBy = secondMemberId;
     video.addedBy = userId;
@@ -245,11 +266,32 @@ async function research(
       updatedAt: now,
     }),
   );
+  if (options.countFixture) {
+    items.push(
+      ...Array.from({ length: 101 }, (_, index) =>
+        LibraryItemSchema.parse({
+          ...items[0]!,
+          id: id(2000 + index),
+          sourceId: videoId,
+        }),
+      ),
+    );
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(2200),
+        kind: "still",
+        sourceId: videoId,
+        content: { title: "Mixed still", credit: "Fixture" },
+      }),
+    );
+  }
   // Deliberately differ from UUID order: the browser must preserve server order.
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
   const audio = retryAudio ? retryPreviewAudio : generatedAudio();
   const audioHash = createHash("sha256").update(audio).digest("hex");
   const sourceQueries: URLSearchParams[] = [];
+  const itemQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
   const addedSources: unknown[] = [];
   let delayedOfflineRead = false;
@@ -323,22 +365,34 @@ async function research(
         })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
+    const scopedSources =
+      scope === projectId
+        ? sources
+        : [
+            {
+              ...article,
+              projectId: scope,
+              bibliography: {
+                ...article.bibliography,
+                title: confirmed("Other project article"),
+              },
+            },
+          ];
+    const scopedItems = scope === projectId ? items : [];
+    if (path === "/item-count" && method === "GET")
+      return route.fulfill({ json: { total: scopedItems.length } });
+    if (path === "/source-counts" && method === "GET") {
+      const hidden = scopedSources.filter(
+        (source) => source.hidden === true,
+      ).length;
+      return route.fulfill({
+        json: { visible: scopedSources.length - hidden, hidden },
+      });
+    }
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
       return route.fulfill({
-        json: (scope === projectId
-          ? sources
-          : [
-              {
-                ...article,
-                projectId: scope,
-                bibliography: {
-                  ...article.bibliography,
-                  title: confirmed("Other project article"),
-                },
-              },
-            ]
-        )
+        json: scopedSources
           .filter(
             (source) =>
               (!kind || source.kind === kind) &&
@@ -348,12 +402,32 @@ async function research(
                 .toLowerCase()
                 .includes(q) &&
               (!topic ||
-                items.some(
+                scopedItems.some(
                   (item) =>
                     item.sourceId === source.id && item.topics.includes(topic),
                 )),
           )
-          .slice(offset, offset + limit),
+          .slice(offset, offset + limit)
+          .map((source) => {
+            if (query.get("includeLoggedCounts") !== "true") return source;
+            const counts = new Map<LibraryItem["kind"], number>();
+            for (const item of scopedItems
+              .filter((item) => item.sourceId === source.id)
+              .sort(
+                (a, b) =>
+                  b.createdAt.localeCompare(a.createdAt) ||
+                  a.id.localeCompare(b.id),
+              )) {
+              counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+            }
+            return {
+              ...source,
+              loggedCounts: [...counts].map(([kind, count]) => ({
+                kind,
+                count,
+              })),
+            };
+          }),
       });
     }
     if (path === "/sources" && method === "POST") {
@@ -378,6 +452,7 @@ async function research(
       return route.fulfill({ json: item });
     }
     if (path === "/items" && method === "GET") {
+      itemQueries.push(query);
       if (
         sourceId &&
         kind === "quote" &&
@@ -668,6 +743,7 @@ async function research(
     replies,
     markReadRequests,
     sourceQueries,
+    itemQueries,
     addedSources,
     offlineReadCount,
     offlineReadFailure,
@@ -1917,6 +1993,126 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   await expect(arrival.getByText("today", { exact: true })).toBeVisible({
     timeout: 8_000,
   });
+});
+
+test("Sources shows exact totals above 100 and restores one while others remain", async ({
+  page,
+}) => {
+  // This scenario filters, restores, switches views and loads four pages.
+  // Allow time for the complete sequence on the shared single-worker runner;
+  // keep the normal per-action and assertion deadlines.
+  test.setTimeout(90_000);
+  const { sources } = await research(page, { manyHidden: true });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await expect(catalog.getByText("108 sources", { exact: true })).toBeVisible();
+  await catalog.locator('[data-f="skind"]').selectOption("Web page");
+  await expect(catalog.getByText("Showing 1 of 108 sources")).toBeVisible();
+  await catalog.locator('[data-f="skind"]').selectOption("any");
+  await catalog.getByRole("button", { name: "Show hidden (103)" }).click();
+  await expect(
+    catalog.getByText("103 hidden sources", { exact: true }),
+  ).toBeVisible();
+  await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
+    sources
+      .filter((source) => source.hidden)
+      .slice(0, 30)
+      .map((source) => source.bibliography.title!.value),
+  );
+  await catalog
+    .getByRole("button", {
+      name: "Show in Sources: Hidden source 1",
+      exact: true,
+    })
+    .click();
+  await expect(
+    catalog.getByText("102 hidden sources", { exact: true }),
+  ).toBeVisible();
+  const back = catalog.getByRole("button", { name: "← Back to Sources" });
+  await expect(back).toBeFocused();
+  await back.click();
+  await expect(catalog.getByText("109 sources", { exact: true })).toBeVisible();
+  await expect(
+    catalog.getByRole("button", { name: "Show hidden (102)" }),
+  ).toBeVisible();
+  const visibleTitles = sources
+    .filter((source) => !source.hidden)
+    .map((source) => source.bibliography.title!.value);
+  expect(visibleTitles).toHaveLength(109);
+  expect(visibleTitles.at(-1)).toBe("Hidden source 1");
+  for (let index = 0; index < 4; index += 1) {
+    if (index > 0) {
+      await catalog.getByRole("button", { name: "Next" }).click();
+    }
+    await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
+      visibleTitles.slice(index * 30, (index + 1) * 30),
+    );
+  }
+  await expect(
+    catalog.getByRole("button", { name: "Hidden source 1", exact: true }),
+  ).toBeVisible();
+  await expect(catalog.getByRole("button", { name: "Next" })).toBeDisabled();
+});
+
+test("Sources per-source logged counts refresh without project item GETs; unknown added date is omitted", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const { items, sourceQueries, itemQueries } = await research(page, {
+    countFixture: true,
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const video = catalog.locator(`[data-srow="${videoId}"]`);
+  const article = catalog.locator(`[data-srow="${articleId}"]`);
+  // A normal Playwright 1024 CSS-pixel viewport is above the existing
+  // 900px breakpoint. Check that width, then exercise the actual narrow branch.
+  await expect(video.getByText("13 Nov", { exact: true })).toBeVisible();
+  await expect(article.getByText("None yet", { exact: true })).toBeVisible();
+  await expect(article.getByText(/^Added/)).toHaveCount(0);
+  await page.setViewportSize({ width: 850, height: 768 });
+  await expect(video.getByText("Added 13 Nov", { exact: true })).toBeVisible();
+  await expect(video.getByText("·", { exact: true })).toBeVisible();
+  await expect(
+    video.getByText("102 clips, 1 still", { exact: true }),
+  ).toBeVisible();
+  await expect(article.getByText("None yet", { exact: true })).toBeVisible();
+  await expect(article.getByText(/^Added/)).toHaveCount(0);
+  await expect(article.getByText("·", { exact: true })).toHaveCount(0);
+  expect(itemQueries).toHaveLength(0);
+  const initialReads = sourceQueries.length;
+  items.push(
+    LibraryItemSchema.parse({
+      ...items[0]!,
+      id: id(2300),
+      createdAt: "2026-11-26T12:00:00.000Z",
+    }),
+  );
+  await expect(
+    video.getByText("103 clips, 1 still", { exact: true }),
+  ).toBeVisible({ timeout: 10000 });
+  expect(sourceQueries.length).toBeGreaterThan(initialReads);
+  expect(
+    sourceQueries.every((query) => query.get("includeLoggedCounts") === "true"),
+  ).toBe(true);
+  expect(itemQueries).toHaveLength(0);
+});
+
+test("Sources keeps its rows when only the totals request fails", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const title = catalog.getByRole("button", {
+    name: "A fixture article",
+    exact: true,
+  });
+  await expect(title).toBeVisible();
+  let failed = 0;
+  await page.route("**/source-counts", (route) => {
+    failed += 1;
+    return route.fulfill({ status: 503, json: {} });
+  });
+  await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThan(0);
+  await expect(title).toBeVisible();
 });
 
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({

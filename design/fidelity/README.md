@@ -250,7 +250,9 @@ app's window on a page that shows several, such as `#F1280`; the gate moves
 it to the nearest whole pixel (a relative offset, never a transform) after
 setup, so it lands on the same pixel grid as a real window. The design side's `selector` and
 `setup` may instead be objects keyed by viewport, as in the state book, for a
-design that shows each width in its own frame; route steps take `viewport`. `app: null` means the screen is not in
+design that shows each width in its own frame; route steps take `viewport`.
+State-book entries with `alignFrame: true` also align their captured frame
+to the whole-pixel grid (as the named TL1104 regions do). `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
 named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
 `source-video` (the design's video source, "Cooling cities") and `add` (the Add menu, open).

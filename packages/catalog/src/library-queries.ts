@@ -1,6 +1,8 @@
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  ItemCountSchema,
+  SourceCountsSchema,
   type ItemListQuery,
   type SourceListQuery,
 } from "@research-video/contracts";
@@ -29,6 +31,9 @@ function mapSource(row: DbRow) {
         : new Date(row.added_at as string | Date).toISOString(),
     addedBy: row.added_by ?? null,
     hidden: row.hidden === true,
+    ...(row.logged_counts === undefined
+      ? {}
+      : { loggedCounts: row.logged_counts }),
   });
 }
 
@@ -87,8 +92,7 @@ export async function listLibrarySources(
   projectId: string,
   query: SourceListQuery,
 ) {
-  const { rows } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+  const pageSql = `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1
@@ -106,19 +110,68 @@ export async function listLibrarySources(
          OR ($8 = 'exclude' AND record.hidden_at IS NULL)
          OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
-     LIMIT $5 OFFSET $6`,
-    [
-      projectId,
-      query.kind ?? null,
-      query.topic ? normalizeTagName(query.topic) : null,
-      query.q ?? null,
-      query.limit,
-      query.offset,
-      query.sort === "recent",
-      query.hidden ?? null,
-    ],
-  );
+     LIMIT $5 OFFSET $6`;
+  // Count only items belonging to the returned page's sources, including
+  // legacy clips. Ranking before grouping preserves the existing list order
+  // without returning item bodies or joining topic rows.
+  const sql =
+    query.includeLoggedCounts === "true"
+      ? `WITH page AS (${pageSql})
+       SELECT page.*, COALESCE((
+         SELECT jsonb_agg(jsonb_build_object('kind', counts.kind, 'count', counts.n)
+                          ORDER BY counts.first_pos)
+         FROM (
+           SELECT ranked.kind, count(*)::integer AS n, min(ranked.pos) AS first_pos
+           FROM (
+             SELECT i.kind, row_number() OVER (ORDER BY i.created_at DESC, i.id) AS pos
+             FROM project_library_items i
+             WHERE i.project_id = page.project_id AND i.source_id = page.id
+           ) ranked
+           GROUP BY ranked.kind
+         ) counts
+       ), '[]'::jsonb) AS logged_counts
+       FROM page
+       ORDER BY CASE WHEN $7::boolean THEN page.added_at END DESC NULLS LAST, page.id`
+      : pageSql;
+  const { rows } = await db.query(sql, [
+    projectId,
+    query.kind ?? null,
+    query.topic ? normalizeTagName(query.topic) : null,
+    query.q ?? null,
+    query.limit,
+    query.offset,
+    query.sort === "recent",
+    query.hidden ?? null,
+  ]);
   return rows.map(mapSource);
+}
+
+export async function readLibrarySourceCounts(
+  db: LibraryQueryDatabase,
+  projectId: string,
+) {
+  const {
+    rows: [row],
+  } = await db.query(
+    `SELECT count(*) FILTER (WHERE hidden_at IS NULL)::integer AS visible,
+            count(*) FILTER (WHERE hidden_at IS NOT NULL)::integer AS hidden
+     FROM library_sources WHERE project_id = $1`,
+    [projectId],
+  );
+  return SourceCountsSchema.parse(row);
+}
+
+export async function readLibraryItemCount(
+  db: LibraryQueryDatabase,
+  projectId: string,
+) {
+  const {
+    rows: [row],
+  } = await db.query(
+    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1`,
+    [projectId],
+  );
+  return ItemCountSchema.parse(row);
 }
 
 const itemWithTopics = `SELECT i.*, ARRAY(
