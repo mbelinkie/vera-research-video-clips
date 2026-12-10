@@ -281,7 +281,7 @@ try {
         result.exit !== 1 ||
         result.test.status !== "failed" ||
         !result.test.failureMessages.some((message) =>
-          /^(AssertionError:|Error: promise resolved[\s\S]*instead of rejecting)/.test(
+          /^(AssertionError:|Error: expected [\s\S]*to (match|equal|be)|Error: promise resolved[\s\S]*instead of rejecting|Error: promise rejected[\s\S]*instead of resolving)/.test(
             message,
           ),
         )
