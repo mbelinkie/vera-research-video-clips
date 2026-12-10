@@ -13,6 +13,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { loadConfig } from "../../packages/config/src/index.ts";
+import {
+  changeAccess,
+  disableAccessJob,
+  initializeAccessIntent,
+  readAccessIntent,
+  withAccessLock,
+  type AccessJob,
+} from "./access-intent.ts";
 import { createKeyFile, keyId, readKeyFile } from "./backup-crypto.ts";
 import {
   ensurePrivateDir,
@@ -22,7 +30,12 @@ import {
   writeAtomicFile,
   writeState,
 } from "./files.ts";
-import { labelFor, renderPlist, type PilotJob } from "./launchd.ts";
+import {
+  hasEnabledOverride,
+  labelFor,
+  renderPlist,
+  type PilotJob,
+} from "./launchd.ts";
 import {
   collectStatus,
   destinationKind,
@@ -33,6 +46,17 @@ import {
   runBackup,
   runRestoreDrill,
 } from "./operations.ts";
+import { KeepAwake, powerSource } from "./keep-awake.ts";
+import { Monitor, recordReachability } from "./monitor.ts";
+import {
+  databaseHealthy,
+  HEARTBEAT_PERIOD_MS,
+  keepAwakeWanted,
+  pilotApiIsOrigin,
+  positiveReachability,
+  protectedResponse,
+  tunnelReady,
+} from "./reachability.ts";
 import {
   exportProject,
   listExportProjects,
@@ -107,11 +131,14 @@ async function supervise(options: {
   log: RotatingLog;
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
+  permitted?: () => Promise<boolean>;
+  sidecar?: (pid: number | undefined, signal: AbortSignal) => Promise<void>;
 }): Promise<number> {
   const { log } = options;
   await log.write(
     `[${new Date().toISOString()}] starting ${options.name} (supervisor pid ${process.pid})\n`,
   );
+  if (options.permitted && !(await options.permitted())) return 1;
   const child = spawn(options.command, options.args, {
     cwd: repoRoot,
     env: options.env,
@@ -120,38 +147,78 @@ async function supervise(options: {
   child.stdout.on("data", (chunk: Buffer) => void log.write(chunk));
   child.stderr.on("data", (chunk: Buffer) => void log.write(chunk));
   let stopping = false;
+  let childExited = false;
+  let forceStop: ReturnType<typeof setTimeout> | undefined;
   let unhealthy = false;
+  const controller = new AbortController();
   const stop = () => {
-    if (stopping) return;
+    if (stopping || childExited) return;
     stopping = true;
+    controller.abort();
     child.kill("SIGTERM");
     // Clean shutdown gets 30s (launchd ExitTimeOut is 40s) before SIGKILL.
-    setTimeout(() => child.kill("SIGKILL"), 30_000).unref();
+    forceStop = setTimeout(() => child.kill("SIGKILL"), 30_000);
+    forceStop.unref();
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
   let failures = 0;
+  let checkingHealth = false;
   const watchdog = options.healthy
     ? setInterval(() => {
-        void options.healthy!().then((ok) => {
-          failures = ok ? 0 : failures + 1;
-          if (failures >= 3 && !stopping) {
-            unhealthy = true;
-            void log.write(
-              `[${new Date().toISOString()}] ${options.name}: health check failed 3 times; stopping\n`,
-            );
-            stop();
-          }
-        });
+        if (checkingHealth || stopping || childExited) return;
+        checkingHealth = true;
+        void options.healthy!()
+          .catch(() => false)
+          .then((ok) => {
+            if (stopping || childExited) return;
+            failures = ok ? 0 : failures + 1;
+            if (failures >= 3) {
+              unhealthy = true;
+              void log.write(
+                `[${new Date().toISOString()}] ${options.name}: health check failed 3 times; stopping\n`,
+              );
+              stop();
+            }
+          })
+          .finally(() => {
+            checkingHealth = false;
+          });
       }, 20_000)
     : undefined;
+  // Durable consent is checked independently of the origin watchdog. A
+  // partial disconnect (crash before bootout) still stops this supervisor.
+  let checkingConsent = false;
+  const consent = options.permitted
+    ? setInterval(() => {
+        if (checkingConsent || stopping) return;
+        checkingConsent = true;
+        void options.permitted!()
+          .then((allowed) => {
+            if (!allowed) stop();
+          }, stop)
+          .finally(() => {
+            checkingConsent = false;
+          });
+      }, 1000)
+    : undefined;
+  const sidecar = options
+    .sidecar?.(child.pid, controller.signal)
+    .catch(() => undefined);
   const code = await new Promise<number>((done) => {
     child.once("error", () => done(1));
     child.once("exit", (exitCode, signal) =>
       done(exitCode ?? (signal ? 1 : 0)),
     );
   });
+  childExited = true;
+  controller.abort();
+  if (forceStop) clearTimeout(forceStop);
   if (watchdog) clearInterval(watchdog);
+  if (consent) clearInterval(consent);
+  await sidecar;
+  process.removeListener("SIGTERM", stop);
+  process.removeListener("SIGINT", stop);
   await log.write(
     `[${new Date().toISOString()}] ${options.name} exited (${code}${stopping && !unhealthy ? ", requested" : ""})\n`,
   );
@@ -167,8 +234,13 @@ const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
 
 async function runApi(): Promise<number> {
   const { env, settings } = await loadEnv();
+  const permitted = () => supervisorPermitted(settings.home, "api");
+  if (!(await permitted())) return 1;
   const childEnv = childEnvFrom(env);
   const release = await readReleaseCommit(repoRoot);
+  // Monitoring credentials belong only to this private supervisor, not the API.
+  for (const key of Object.keys(childEnv))
+    if (key.startsWith("PILOT_MONITOR_")) delete childEnv[key];
   delete childEnv.PILOT_RELEASE_COMMIT;
   if (release) childEnv.PILOT_RELEASE_COMMIT = release;
   childEnv.PILOT_RELEASE_PENDING_FILE = pendingReleasePath(repoRoot);
@@ -202,41 +274,25 @@ async function runApi(): Promise<number> {
       args: ["--import", "tsx", "apps/cloud-api/src/main.ts"],
       env: childEnv,
       log,
+      permitted,
     });
   } finally {
     clearInterval(gateSweep);
   }
 }
 
-/**
- * True only when the friends-only pilot API (not a development server) is
- * the one answering on this Mac: its loopback operator port is up and reports
- * the expected public origin.
- */
-async function pilotApiIsOrigin(
-  operatorPort: number,
-  publicOrigin: string,
-  publicPort: number,
-): Promise<boolean> {
-  try {
-    const response = await fetch(
-      `http://127.0.0.1:${operatorPort}/__operator/diagnostics`,
-      { signal: AbortSignal.timeout(2_000), redirect: "error" },
-    );
-    if (!response.ok) return false;
-    const body = (await response.json()) as {
-      publicOrigin?: unknown;
-      publicPort?: unknown;
-    };
-    // Same origin AND the same port the tunnel config points at.
-    return body.publicOrigin === publicOrigin && body.publicPort === publicPort;
-  } catch {
-    return false;
-  }
-}
-
 async function runTunnel(): Promise<number> {
   const { env, settings } = await loadEnv();
+  const permitted = async () => {
+    if (!(await supervisorPermitted(settings.home, "tunnel"))) return false;
+    try {
+      await assertNoPendingUpdate(settings.home);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!(await permitted())) return 1;
   const config = assertFriendFacing(childEnvFrom(env));
   const cloudflared = env.PILOT_CLOUDFLARED ?? process.env.PILOT_CLOUDFLARED;
   if (!cloudflared?.startsWith("/"))
@@ -271,6 +327,92 @@ async function runTunnel(): Promise<number> {
     env: childEnvFrom({}),
     log,
     healthy: isOrigin,
+    permitted,
+    sidecar: async (pid, signal) => {
+      const assertion = new KeepAwake(pid);
+      const monitor = new Monitor(settings.home, settings.monitor);
+      let nextHeartbeat = 0;
+      const release = () => assertion.stop();
+      signal.addEventListener("abort", release, { once: true });
+      try {
+        while (!signal.aborted) {
+          const [allowed, ready, power] = await Promise.all([
+            permitted(),
+            tunnelReady(settings.metricsPort),
+            powerSource(),
+          ]);
+          assertion.reconcile(
+            !signal.aborted &&
+              keepAwakeWanted({
+                accessWanted: allowed,
+                tunnelRunning: Boolean(pid),
+                tunnelReady: ready,
+                power,
+              }),
+          );
+          if (signal.aborted) break;
+          if (Date.now() >= nextHeartbeat) {
+            nextHeartbeat = Date.now() + HEARTBEAT_PERIOD_MS;
+            const [
+              exactOrigin,
+              operatorDatabaseHealthy,
+              publicProtectedResponse,
+            ] =
+              allowed && ready && pid
+                ? await Promise.all([
+                    isOrigin(),
+                    databaseHealthy(settings.operatorPort),
+                    protectedResponse(
+                      settings.publicOrigin,
+                      settings.monitor?.access,
+                      fetch,
+                      signal,
+                    ),
+                  ])
+                : [false, false, false];
+            const positive =
+              !signal.aborted &&
+              positiveReachability({
+                accessWanted: allowed && (await permitted()),
+                exactOrigin,
+                operatorDatabaseHealthy,
+                tunnelRunning: Boolean(pid),
+                tunnelReady: ready && (await tunnelReady(settings.metricsPort)),
+                publicProtectedResponse,
+              });
+            if (!signal.aborted) {
+              await recordReachability(settings.home, {
+                at: new Date().toISOString(),
+                positive,
+                assertion: assertion.active,
+              }).catch(() => undefined);
+              if (positive && !signal.aborted && (await permitted()))
+                await monitor.ping(signal).catch(() => false);
+            }
+          }
+          // Serialized checks; no overlapping requests or late assertion.
+          if (!signal.aborted)
+            await new Promise<void>((done) => {
+              const finish = () => {
+                clearTimeout(timer);
+                signal.removeEventListener("abort", finish);
+                done();
+              };
+              const timer = setTimeout(finish, 5000);
+              signal.addEventListener("abort", finish, { once: true });
+              if (signal.aborted) finish();
+            });
+        }
+      } finally {
+        assertion.stop();
+        signal.removeEventListener("abort", release);
+        await recordReachability(settings.home, {
+          at: new Date().toISOString(),
+          positive: false,
+          assertion: false,
+        }).catch(() => undefined);
+      }
+    },
   });
 }
 
@@ -312,6 +454,38 @@ async function unload(job: PilotJob) {
   throw new Error(`${labelFor(job)} is still loaded; it may still be running`);
 }
 
+async function setEnabled(job: AccessJob, enabled: boolean) {
+  await launchctl([
+    enabled ? "enable" : "disable",
+    `${domain()}/${labelFor(job)}`,
+  ]);
+}
+const accessLaunchd = { loaded: isLoaded, load, unload, setEnabled };
+
+async function supervisorPermitted(home: string, job: AccessJob) {
+  if (!(await readAccessIntent(home)).intent[job]) return false;
+  try {
+    const { stdout } = await run("launchctl", ["print-disabled", domain()], {
+      timeout: 2000,
+    });
+    return (
+      hasEnabledOverride(stdout, job) &&
+      (await readAccessIntent(home)).intent[job]
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function exactOrigin(env: Record<string, string>) {
+  const config = assertFriendFacing(childEnvFrom(env));
+  return pilotApiIsOrigin(
+    config.operatorPort,
+    config.browserPublicOrigin!,
+    config.cloudApiPort,
+  );
+}
+
 async function launchdSettings(
   { envFile, env, settings }: Awaited<ReturnType<typeof loadEnv>>,
   nodePath: string,
@@ -346,7 +520,6 @@ async function launchdSettings(
     backupHour: Number(env.PILOT_BACKUP_HOUR ?? 3),
     drillWeekday: Number(env.PILOT_DRILL_WEEKDAY ?? 0),
   };
-  await ensurePrivateDir(launchd.logDir);
   return launchd;
 }
 
@@ -361,22 +534,43 @@ async function install(flags: Set<string>) {
     )),
     repoRoot: release?.root ?? repoRoot,
   };
-  for (const job of ["api", "tunnel", "backup", "drill"] as const) {
-    const plist = renderPlist(job, launchd);
-    if (flags.has("--dry-run")) {
-      process.stdout.write(`--- ${plistPath(job)}\n${plist}`);
-      continue;
-    }
-    await writeAtomicFile(plistPath(job), plist, 0o644);
+  if (flags.has("--dry-run")) {
+    for (const job of ["api", "tunnel", "backup", "drill"] as const)
+      process.stdout.write(
+        `--- ${plistPath(job)}\n${renderPlist(job, launchd)}`,
+      );
+    return;
   }
-  if (flags.has("--dry-run")) return;
-  process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
-  if (flags.has("--load")) {
-    for (const job of ["api", "backup", "drill"] as const) await load(job);
-    process.stdout.write(
-      "Started the Research API and scheduled backups/drills on this Mac only.\nFriends cannot reach it until you run `npm run pilot -- connect`.\n",
+  const plists = (["api", "tunnel", "backup", "drill"] as const).map((job) => ({
+    job,
+    contents: renderPlist(job, launchd),
+  }));
+  await withAccessLock(context.settings.home, async () => {
+    await assertNoPendingUpdate(context.settings.home);
+    if ((await activeRelease(context.settings.home))?.root !== release?.root)
+      throw new Error("Pilot release changed; retry install.");
+    const intent = await initializeAccessIntent(
+      context.settings.home,
+      accessLaunchd,
+      {
+        adoptOpen: flags.has("--adopt-open"),
+        checkOrigin: () => exactOrigin(context.env),
+        log: (line) => process.stdout.write(line + "\n"),
+      },
     );
-  }
+    await ensurePrivateDir(launchd.logDir);
+    // Close overrides before writing the new plists, including legacy installs.
+    if (!intent.tunnel) await disableAccessJob(accessLaunchd, "tunnel");
+    if (!intent.api) await disableAccessJob(accessLaunchd, "api");
+    for (const { job, contents } of plists)
+      await writeAtomicFile(plistPath(job), contents, 0o644);
+    process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
+    if (flags.has("--load")) {
+      await changeAccess(context.settings.home, accessLaunchd, "start");
+      for (const job of ["backup", "drill"] as const) await load(job);
+    } else if (intent.api) await setEnabled("api", true);
+    if (intent.tunnel) await setEnabled("tunnel", true);
+  });
 }
 
 /**
@@ -600,7 +794,7 @@ export async function main(argv: string[]): Promise<number> {
       const context = await loadEnv();
       const options = {
         settings: context.settings,
-        launchd: { loaded: isLoaded, load, unload },
+        launchd: accessLaunchd,
         plistDir: agentsDir,
         waitForApi: (commit?: string) =>
           waitForPilotRelease(context.settings, commit),
@@ -610,6 +804,7 @@ export async function main(argv: string[]): Promise<number> {
       else {
         const node = await stablePilotNode(repoRoot);
         const launchd = await launchdSettings(context, node);
+        await ensurePrivateDir(launchd.logDir);
         await updatePilot(options, launchd, () =>
           stagePilotRelease(repoRoot, context.settings.home, node),
         );
@@ -622,51 +817,56 @@ export async function main(argv: string[]): Promise<number> {
     case "backup-key":
       await backupKey(rest[0]);
       return 0;
-    case "connect": {
-      const { env, settings } = await loadEnv();
-      await assertNoPendingUpdate(settings.home);
-      const config = assertFriendFacing(childEnvFrom(env));
-      if (
-        !(await pilotApiIsOrigin(
-          config.operatorPort,
-          config.browserPublicOrigin!,
-          config.cloudApiPort,
-        ))
-      )
-        throw new Error(
-          "The pilot API is not running on this Mac; run `npm run pilot -- start` first",
-        );
-      await load("tunnel");
-      process.stdout.write(
-        "Tunnel started: invited friends can reach Research while this Mac is awake.\n",
-      );
-      return 0;
-    }
+    case "connect":
     case "disconnect":
-      await unload("tunnel");
+    case "start":
+    case "stop": {
+      const { env, settings } = await loadEnv();
+      await withAccessLock(settings.home, async () => {
+        let changed = false;
+        try {
+          await changeAccess(settings.home, accessLaunchd, command, () =>
+            exactOrigin(env),
+          );
+          changed = true;
+        } finally {
+          const intent = await readAccessIntent(settings.home);
+          const action =
+            command === "connect" && changed && intent.intent.tunnel
+              ? "resume"
+              : (command === "disconnect" || command === "stop") &&
+                  !intent.intent.tunnel
+                ? "pause"
+                : undefined;
+          if (action && settings.monitor?.reach) {
+            const ok = await new Monitor(settings.home, settings.monitor)
+              .access(action)
+              .catch(() => false);
+            if (!ok)
+              process.stderr.write(
+                "External monitor could not confirm " +
+                  action +
+                  "; check its dashboard manually.\n",
+              );
+          }
+        }
+      });
       process.stdout.write(
-        "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
-      );
-      return 0;
-    case "start": {
-      const { settings } = await loadEnv();
-      await assertNoPendingUpdate(settings.home);
-      await load("api");
-      process.stdout.write(
-        "Research API started on this Mac (friends still need `connect`).\n",
+        {
+          connect:
+            "Tunnel requested: check status for observed reachability.\n",
+          disconnect:
+            "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
+          start:
+            "Research API started on this Mac. Remote access follows saved consent.\n",
+          stop: "Tunnel and Research API stopped. Backups stay scheduled.\n",
+        }[command],
       );
       return 0;
     }
-    case "stop":
-      await unload("tunnel");
-      await unload("api");
-      process.stdout.write(
-        "Tunnel and Research API stopped. Backups stay scheduled.\n",
-      );
-      return 0;
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|update [--recover]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }

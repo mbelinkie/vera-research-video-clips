@@ -72,15 +72,15 @@ command line or log.
 | `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                        |
 | `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, tunnel, restarts in 24h, Access/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
 | `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the four LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                             |
-| `connect`                              | Starts the tunnel (refuses unless the pilot API is running). Invited friends can reach Research while the Mac is awake.                                                                                             |
+| `connect`                              | Saves open-access intent and requests the tunnel (requires the exact pilot API). Check status for observed reachability.                                                                                            |
 | `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                         |
-| `stop` / `start`                       | Stops tunnel and API / starts the API (local only; friends still need `connect`).                                                                                                                                   |
+| `stop` / `start`                       | Stops tunnel and API / starts the API. Remote access follows saved consent; a stopped or paused tunnel stays closed.                                                                                                |
 | `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                               |
 | `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                             |
 | `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                          |
 | `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                      |
 | `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                       |
-| `install [--load\|--dry-run]`          | Writes the four LaunchAgents; `--load` starts the API and schedules backup and drill, **not** the tunnel.                                                                                                           |
+| `install [--load\|--dry-run]`          | Writes four LaunchAgents; `--load` starts the API and schedules backup/drill. Remote access follows saved consent; never implicitly adopts a legacy tunnel.                                                         |
 | `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                             |
 | `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                       |
 
@@ -153,8 +153,8 @@ the tunnel, backup and drill schedules, and API, then takes and verifies the
 usual encrypted backup with the catalog offline. The API applies migrations
 on startup. The public listener and background jobs stay paused until the
 loopback operator listener reports the expected release, origin and port and
-can query PostgreSQL. The updater resumes the tunnel if it was loaded before
-the update, and loads the backup and drill schedules from the new release.
+can query PostgreSQL. The updater resumes the tunnel only if the durable Producer intent authorizes
+it, and loads the backup and drill schedules from the new release.
 The existing `pilot.env`, database name and transcript folder stay in use.
 
 Afterward, confirm `status` reports the expected full SHA on `Research API
@@ -171,8 +171,9 @@ policy.
 
 A build failure leaves the running services alone. A startup or health
 failure stops the candidate, restores the offline backup's PostgreSQL
-catalog, restores the previous plist files and loaded jobs, and checks that
-the previous API answers again. The rollback requires the pilot role to own
+catalog, restores the previous plist files and schedules, and checks that
+the previously authorized API answers again. The tunnel remains disabled
+until the journal is removed, and resumes only under current saved consent. The rollback requires the pilot role to own
 the dedicated database, with its standard `public` schema and no custom
 schemas or extensions. It recreates the application schema and restores its
 data in one PostgreSQL transaction. [PostgreSQL's `psql` transaction option](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-OPTION-SINGLE-TRANSACTION)
@@ -188,15 +189,21 @@ that journal, both releases and the named backup until recovery finishes.
 ## Supervision, restarts, sleep and disk
 
 - Per-user LaunchAgents (`com.vera-research.pilot.{api,tunnel,backup,drill}`),
-  no root. The API and tunnel start at login and are restarted after a crash
-  (15 s throttle). Each API start is recorded; `status` shows restarts in the
-  last 24 h.
+  no root. The API and tunnel start at login only when durable intent and
+  explicit launchd enable overrides permit them. Enabled services restart
+  after crashes (15 s throttle). The API start count includes deliberate
+  starts, not just crashes. **FileVault stays on:** after a reboot, the
+  Producer must unlock and log in at the Mac; nothing starts before login.
 - Shutdown, logout and `stop` send SIGTERM: the API stops accepting
   requests, finishes in-flight ones and closes its PostgreSQL connections
   (30 s grace before a forced stop). PostgreSQL and transcript writes are
   crash-safe (#50: transactional catalog, fsync'd atomic object publish), so a
   power loss or lid close cannot leave a half-published transcript.
-- Sleep simply pauses everything; on wake `cloudflared` reconnects on its own.
+- While the authorized tunnel is ready on AC, its supervisor owns a
+  `caffeinate -s -w <tunnel child PID>` system sleep assertion. Battery,
+  unknown power, lost readiness, child exit or shutdown releases it. No
+  display assertion, lid override, global power setting, root or auto-login.
+  Sleep/offline time still interrupts access.
 - API and tunnel logs rotate at 5 MB, keeping 5 files each, under `logs/` in
   the pilot home.
 - **Interrupted backup:** a backup killed mid-way (power loss) can leave the
@@ -210,6 +217,136 @@ that journal, both releases and the named backup until recovery finishes.
 - **Transcription worker:** not run on the pilot. Friends can view, search
   and log against existing transcripts. New transcription happens on the
   Producer's own setup. `status` never claims a worker is running.
+
+## Reachability and operator acceptance (#279)
+
+The private `state/access-intent.json` in the durable pilot home distinguishes
+what the Producer wants from which jobs are actually loaded. Missing, invalid
+or nonprivate state is not permission to expose Research. `disconnect` saves
+closed remote intent, disables the tunnel for future logins and unloads it;
+`stop` also stops the API. `start` does not reopen deliberately closed access.
+A failed command is not proof that access has closed: check status and retry
+the closure as appropriate. An interrupted update retains the existing
+recovery procedure above. If saved intent is open but the job is disabled
+after an interrupted promotion, confirm the exact active release and origin,
+then explicitly `connect` only if access is still approved.
+
+For the first upgrade from a release predating consent, use the **merged
+#279 checkout's** CLI, not an old updater. Prefer an approved maintenance
+window: explicitly `disconnect`, `start` if needed, then `update`. If retaining
+an already-loaded legacy tunnel is expressly approved, `install --adopt-open`
+is the one-time migration that verifies the exact origin before recording open
+intent; it refuses an unloaded or invalid legacy state. Do not use it to
+override a known pause. `install --dry-run` prints the four plists without
+writing state or touching launchd. After migration and update, confirm
+`status --json`, all four release paths, and that Producer Controls was
+reinstalled from the durable checkout.
+
+### Independent alerting (optional configuration, operator-owned)
+
+Configure two distinct Healthchecks.io checks on an approved free account:
+reachability, with a 60-second period and 900-second grace and **manual
+resume / sticky pause enabled**; backup, on the nightly schedule with a
+stale threshold consistent with the 36-hour warning. Use one phone
+integration per check (ntfy if supported, otherwise an approved push
+integration), down/recovery transitions only, no periodic success reminders.
+No monitoring account or subscription is created by the application.
+
+Set the following in the private mode-0600 `pilot.env`; do not paste values
+into chat, logs, plists or command lines:
+
+- `PILOT_MONITOR_REACHABILITY_ID` and `PILOT_MONITOR_BACKUP_ID`: distinct
+  check UUIDs, not URLs.
+- `PILOT_MONITOR_MANAGEMENT_KEY`: the check-management API key for that
+  dedicated monitor project.
+- `PILOT_MONITOR_ACCESS_CLIENT_ID` and
+  `PILOT_MONITOR_ACCESS_CLIENT_SECRET`: an approved narrow Cloudflare Access
+  service identity for the existing protected application; no user/project
+  grants. If the identity cannot traverse all existing Access/BFF guards,
+  do not weaken them. Public proof remains unavailable.
+
+After setting up the checks, explicitly `connect` to arm the reachability
+monitor (including when access was already open). `disconnect` / `stop`
+close access independently of the monitor and request sticky pause. If status
+shows an unconfirmed command, verify the provider dashboard and correct
+the monitor there; never reopen access just to silence an alert. A positive
+heartbeat requires saved consent, exact origin **and** port, healthy
+operator database, ready tunnel and a noncached protected HTTPS anonymous
+session response. The external service detects loss of these heartbeats
+even when the Mac is dead; it does not independently test each friend's
+network, sign-in or permissions. Status shows last proof and acknowledged
+receipts, not proof of phone delivery. On battery or with the lid closed,
+access is best effort. A backup alert follows only a recorded terminal
+failure after the existing retry policy, or a missed backup; a later
+verified success reports recovery. Uncertain transport may be retried;
+provider transition deduplication is not an exactly-once phone guarantee.
+
+### Planned downtime notice (TL1104 r2)
+
+Set optional `PILOT_NOTICE_ADMIN_SUBJECT` to the **full verified Cognito
+external subject** of the registered host administrator, not an email, raw
+UUID or project role. With it unset nobody may publish/remove the notice.
+The administrator's Account action opens Planned downtime notice. Enter
+the message and a future ISO timestamp with explicit offset or Z; the
+viewer sees a gold strip below the header. Dismissal is per browser
+session, user and revision; editing creates a new revision. Remove or
+expiry hides it for everyone. The private durable
+`state/planned-downtime.json` survives release changes and normal reboot,
+but is not restored from old project backups. This is informational:
+it does not pause monitoring or appear on the Cloudflare error page while
+the host is actually offline.
+
+### Separate operator-only checklist — NOT yet accepted
+
+After reviewed deployment, with explicit permission and a maintenance
+window, no active backup/update, and an approved test identity:
+
+- [ ] Record full release SHA, desired/observed access, four jobs, backup
+      health, FileVault and current configured worker state. Confirm
+      `npm run pilot -- status --json` and the external dashboard; no secrets
+      in evidence. In a disposable label/test config first, verify
+      `launchctl print-disabled gui/$(id -u)`, generated plist syntax with
+      `plutil -lint`, the `caffeinate` manual and `pmset -g assertions` /
+      `pmset -g batt` behavior. Never modify another job or power preferences.
+- [ ] Lid open on AC for 24 hours with approved open access: record
+      start/end status, assertion and sleep-log summary and monitor history
+      (no down events). Test battery release separately; never claim lid-close
+      prevention.
+- [ ] In a disposable pilot or explicitly approved live maintenance window,
+      with no backup/update, terminate only the recorded API **child** with
+      SIGKILL (not its supervisor, database or another process); time recovery
+      to exact operator origin/port and healthy DB. Expect within 60 seconds
+      and a new recorded start; a legitimate backup gate may delay startup.
+- [ ] Unexpected outage: in the test pilot interrupt tunnel/network while
+      keeping saved access open (do not use intentional Pause). Keep it
+      unavailable for 20 minutes despite automatic restart, record one phone
+      down alert, restore the same approved connection, record one recovery.
+      Separately Pause access, verify closed consent and sticky monitor pause;
+      verify a late heartbeat cannot rearm it, then explicitly open only if
+      authorized.
+- [ ] Use only a disposable synthetic backup destination to rehearse a
+      terminal backup failure and verified recovery. Record one phone failure
+      and one recovery and truthful status. Never damage a real backup.
+- [ ] Reboot/login with FileVault enabled, no auto-login: before login
+      unavailable; after login previously authorized API/tunnel and schedules
+      return, exact release and data unchanged. Repeat while paused and while
+      stopped: no unexpected reopen/start. The pilot does not run a separate
+      transcription worker; verify actual configured API-owned work, record
+      separate worker not applicable if absent. Restore the original approved
+      access state.
+- [ ] With authorized synthetic admin/member browsers, check the notice
+      action, validation, strip, independent dismissal, revised notice,
+      remove/expiry and reload/reboot persistence; reject non-admin writes.
+      Check actual font/geometry and controls at 1280×800 and 1024×768 against
+      TL1104 r2. Explicit offset entry and the existing Research account
+      disclosure differ intentionally from the prototype's mock time text
+      and full shell menu.
+
+No actual Mac, power assertion, launchd, 24-hour soak, unexpected 20-minute
+outage, reboot/login, external monitor account or phone delivery was
+exercised by the Linux build. Synthetic test evidence is separate from
+these operator checks. Do not interpret a passing software gate as live
+acceptance or an uptime promise.
 
 ## Backups
 
@@ -276,8 +413,8 @@ Keep the tunnel disconnected throughout recovery. If it is running, use
 None of these were done by #53. Each needs your explicit go-ahead.
 
 1. **Turn on FileVault** (System Settings → Privacy & Security). It is
-   currently **off** on this MacBook; the pilot stores transcripts and the
-   database on this disk.
+   required to remain **on**; the pilot stores transcripts and the database
+   on this disk. The Producer reports it is enabled (#279); verify locally.
 2. **PostgreSQL:** install Postgres.app (free; Homebrew can't supply
    ready-made PostgreSQL for this Intel Mac). Keep it on `localhost` only.
    Create a `vera_pilot` role and database (not superuser) and a `vera_drill`

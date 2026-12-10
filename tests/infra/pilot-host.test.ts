@@ -30,7 +30,18 @@ import {
   writeState,
 } from "../../scripts/pilot-host/files.ts";
 import * as pilotData from "../../scripts/pilot-data.ts";
-import { renderPlist } from "../../scripts/pilot-host/launchd.ts";
+import {
+  accessIntentPath,
+  readAccessIntent,
+  writeAccessIntent,
+  type AccessLaunchd,
+} from "../../scripts/pilot-host/access-intent.ts";
+import {
+  labelFor,
+  PILOT_JOBS,
+  renderPlist,
+  type PilotJob,
+} from "../../scripts/pilot-host/launchd.ts";
 import {
   clearStaleBackupGate,
   collectStatus,
@@ -49,6 +60,8 @@ import {
 import { renderTunnelConfig } from "../../scripts/pilot-host/tunnel.ts";
 import {
   pendingReleasePath,
+  pilotUpdateJournalPath,
+  recoverPilotUpdate,
   readReleaseCommit,
   stagePilotRelease,
 } from "../../scripts/pilot-host/update.ts";
@@ -143,6 +156,188 @@ copyFileSync("site.html", "dist/web/index.html");
   );
   expect(await stat(pendingReleasePath(release.root))).toBeDefined();
 }, 15_000);
+
+it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {
+  const root = await realpath(await newRoot());
+  const home = join(root, "pilot");
+  const bin = join(root, "bin");
+  const envFile = join(home, "pilot.env");
+  await mkdir(home, { mode: 0o700 });
+  await mkdir(bin);
+  const fakeLaunchctl = join(bin, "launchctl");
+  const marker = join(root, "launchctl-called");
+  await writeFile(
+    fakeLaunchctl,
+    `#!/bin/sh
+touch "$VERA_TEST_LAUNCHCTL_MARKER"
+printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n'
+`,
+    { mode: 0o700 },
+  );
+  const config = {
+    NODE_ENV: "production",
+    VERA_RUNTIME_MODE: "mac-pilot",
+    DATABASE_MODE: "postgres",
+    OBJECT_STORE_MODE: "local",
+    PILOT_PG_URL:
+      "postgresql://test:password@127.0.0.1:5432/vera50_test_config",
+    PILOT_OBJECT_ROOT: join(home, "objects"),
+    PILOT_BACKUP_DESTINATION: join(root, "backups"),
+    PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+    LOCAL_UPLOAD_SIGNING_SECRET: "not-a-real-secret-32-characters-long",
+    CLOUD_AUTH_MODE: "browser",
+    CLOUD_API_PORT: "43211",
+    BROWSER_PUBLIC_ORIGIN: "https://research.example",
+    BROWSER_CALLBACK_URL: "https://research.example/cloud-api/auth/callback",
+    BROWSER_LOGOUT_URL: "https://research.example/",
+    COGNITO_ISSUER:
+      "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Example",
+    COGNITO_DOMAIN: "https://vera.auth.us-east-1.amazoncognito.com",
+    COGNITO_CLIENT_ID: "test-client",
+    COGNITO_CLIENT_SECRET: "test-only-not-real",
+    CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
+    CF_ACCESS_AUD: "a".repeat(64),
+    PILOT_CLOUDFLARED: "/usr/bin/false",
+  };
+  await writeFile(
+    envFile,
+    Object.entries(config)
+      .map(([key, value]) => `${key}=${value}`)
+      .join("\n"),
+    { mode: 0o600 },
+  );
+  const run = (...args: string[]) =>
+    promisify(execFile)(
+      process.execPath,
+      ["--import", "tsx", "scripts/pilot-host/cli.ts", ...args],
+      {
+        env: {
+          HOME: root,
+          PATH: `${bin}:/usr/bin:/bin`,
+          PILOT_ENV_FILE: envFile,
+          VERA_TEST_LAUNCHCTL_MARKER: marker,
+        },
+        timeout: 10_000,
+      },
+    );
+  const dry = await run("install", "--dry-run", "--load");
+  expect(dry.stdout.match(/<key>Label<\/key>/gu)).toHaveLength(4);
+  expect(await readdir(home)).toEqual(["pilot.env"]);
+  await expect(stat(join(root, "Library"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(run("run-tunnel")).rejects.toMatchObject({ code: 1 });
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await writeAccessIntent(home, { version: 1, api: true, tunnel: true });
+  const before = await readFile(accessIntentPath(home), "utf8");
+  await run("install", "--dry-run");
+  expect(await readFile(accessIntentPath(home), "utf8")).toBe(before);
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await writeFile(pilotUpdateJournalPath(home), "interrupted");
+  await expect(run("run-tunnel")).rejects.toMatchObject({ code: 1 });
+  await expect(stat(marker)).resolves.toBeDefined();
+  await expect(stat(join(home, "logs"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+}, 30_000);
+
+describe("interrupted update login recovery", () => {
+  it.each([
+    { committed: true, api: true, tunnel: true },
+    { committed: true, api: true, tunnel: false },
+    { committed: true, api: false, tunnel: false },
+    { committed: false, api: true, tunnel: true },
+    { committed: false, api: true, tunnel: false },
+    { committed: false, api: false, tunnel: false },
+    { committed: false, api: null, tunnel: null },
+  ])(
+    "restores only saved consent, not previous loaded jobs: %j",
+    async ({ committed, api, tunnel }) => {
+      const root = await realpath(await newRoot());
+      const home = join(root, "pilot");
+      const release = {
+        root: join(home, "releases", "candidate"),
+        commit: "a".repeat(40),
+      };
+      const plistDir = join(root, "agents");
+      await mkdir(release.root, { recursive: true, mode: 0o700 });
+      await mkdir(plistDir);
+      await writeState(join(release.root, ".pilot-release.json"), {
+        commit: release.commit,
+      });
+      await writeFile(pendingReleasePath(release.root), "");
+      const settings = hostSettings({
+        PILOT_HOME: home,
+        PILOT_PG_URL: "postgres://test:test@localhost:5432/test",
+        PILOT_OBJECT_ROOT: join(home, "objects"),
+        PILOT_BACKUP_DESTINATION: join(root, "backups"),
+        PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+      });
+      const journal = pilotUpdateJournalPath(home);
+      if (api !== null && tunnel !== null)
+        await writeAccessIntent(home, { version: 1, api, tunnel });
+      await writeState(journal, {
+        release,
+        previous: Object.fromEntries(
+          PILOT_JOBS.map((job) => [job, { loaded: true, plist: `old-${job}` }]),
+        ),
+        candidateApiPlist: "candidate-api",
+        catalog: JSON.stringify([
+          "localhost:5432",
+          "/test",
+          settings.objectRoot,
+          settings.destination,
+        ]),
+        committed,
+      });
+      for (const job of PILOT_JOBS)
+        await writeFile(
+          join(plistDir, `${labelFor(job)}.plist`),
+          `candidate-${job}`,
+        );
+      const enabled = new Set<PilotJob>();
+      const loaded = new Set<PilotJob>();
+      const launchd: AccessLaunchd = {
+        loaded: async (job) => loaded.has(job),
+        setEnabled: async (job, on) => {
+          if (on) enabled.add(job);
+          else enabled.delete(job);
+        },
+        load: async (job) => {
+          if (job === "api" || job === "tunnel")
+            expect(enabled.has(job)).toBe(true);
+          if (job === "tunnel")
+            await expect(stat(journal)).rejects.toMatchObject({
+              code: "ENOENT",
+            });
+          loaded.add(job);
+        },
+        unload: async (job) => {
+          loaded.delete(job);
+        },
+      };
+      const before = await readAccessIntent(home);
+      await recoverPilotUpdate({
+        settings,
+        launchd,
+        plistDir,
+        waitForApi: async () => {
+          expect(loaded.has("api")).toBe(true);
+        },
+        log: () => undefined,
+      });
+      expect(await readAccessIntent(home)).toEqual(before);
+      expect(loaded.has("api")).toBe(api === true);
+      expect(loaded.has("tunnel")).toBe(tunnel === true);
+      expect(enabled.has("api")).toBe(api === true);
+      expect(enabled.has("tunnel")).toBe(tunnel === true);
+      expect(loaded.has("backup")).toBe(true);
+      expect(loaded.has("drill")).toBe(true);
+      await expect(stat(journal)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+});
 
 describe("encrypted backup files", () => {
   const key = randomBytes(32);
@@ -329,6 +524,7 @@ describe("launchd jobs", () => {
   it("keeps the API and tunnel alive, schedules backups gently and never embeds secrets", () => {
     const api = renderPlist("api", settings);
     expect(api).toContain("<key>KeepAlive</key><true/>");
+    expect(api).toContain("<key>Disabled</key><true/>");
     expect(api).toContain("<string>run-api</string>");
     expect(api).toContain("VERA Research &lt;app&gt; &amp; co");
     expect(api).toContain("<key>PILOT_ENV_FILE</key>");
@@ -338,10 +534,12 @@ describe("launchd jobs", () => {
     expect(tunnel).toContain("<string>run-tunnel</string>");
     expect(tunnel).toContain("<key>PILOT_CLOUDFLARED</key>");
     expect(tunnel).toContain("<key>KeepAlive</key><true/>");
+    expect(tunnel).toContain("<key>Disabled</key><true/>");
     const backup = renderPlist("backup", settings);
     expect(backup).toContain("<key>StartCalendarInterval</key>");
     expect(backup).toContain("<key>LowPriorityIO</key><true/>");
     expect(backup).not.toContain("KeepAlive");
+    expect(backup).not.toContain("Disabled");
     expect(renderPlist("drill", settings)).toContain(
       "<key>Weekday</key><integer>0</integer>",
     );
@@ -440,7 +638,13 @@ describe("backup retry", () => {
       throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
     });
     const sendNotification = vi.fn(async () => {});
+    const reportMonitor = vi.fn(async () => {
+      expect(
+        JSON.parse(await readFile(state, "utf8")).lastFailure.message,
+      ).toContain("ECONNREFUSED");
+    });
     const waitForRetry = vi.fn(async () => {
+      expect(reportMonitor).not.toHaveBeenCalled();
       await expect(stat(state)).rejects.toMatchObject({ code: "ENOENT" });
       const lock = join(settings.home, "state", "backup.lock");
       await expect(stat(lock)).resolves.toBeDefined();
@@ -455,8 +659,10 @@ describe("backup retry", () => {
         runBackup(settings, now, {
           waitForRetry,
           sendNotification,
+          reportMonitor,
         }),
       ).rejects.toThrow("Pilot API drain status unreachable (ECONNREFUSED)");
+      expect(reportMonitor).toHaveBeenCalledTimes(1);
       expect(probe).toHaveBeenCalledTimes(2);
       expect(waitForRetry).toHaveBeenCalledExactlyOnceWith(180_000);
       expect(sendNotification).toHaveBeenCalledExactlyOnceWith(
@@ -484,10 +690,19 @@ describe("backup retry", () => {
     const sendNotification = vi.fn(async () => {});
     const waitForRetry = vi.fn(async () => {});
     try {
+      const reportMonitor = vi.fn(async () => {
+        throw new Error("monitor unavailable");
+      });
       const result = await runBackup(settings, now, {
         waitForRetry,
         sendNotification,
+        reportMonitor,
       });
+      expect(reportMonitor).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          lastSuccess: expect.objectContaining({ at: now.toISOString() }),
+        }),
+      );
       expect(snapshot).toHaveBeenCalledTimes(2);
       expect(waitForRetry).toHaveBeenCalledTimes(1);
       expect(sendNotification).not.toHaveBeenCalled();
@@ -593,6 +808,12 @@ describe("status report", () => {
   });
 
   describe("Producer Controls launcher", () => {
+    // The fixture deliberately has no saved access intent or monitor settings.
+    const unconfiguredHostWarnings = [
+      "Saved access intent is missing or invalid; login restoration stays closed.",
+      "External reachability monitoring is not configured correctly.",
+      "External backup monitoring is not configured.",
+    ];
     const statusWith = async (repoPath: string | undefined) => {
       const root = await newRoot();
       await mkdir(join(root, "objects"));
@@ -621,6 +842,7 @@ describe("status report", () => {
         expect.stringContaining(
           "/Users/p/vera-research-video-clips/.worktrees/107-producer-controls",
         ),
+        ...unconfiguredHostWarnings,
       ]);
       expect(status.warnings[0]).toContain("npm run controls -- install-app");
       // A warning, not a failure: the runbook reinstalls the app only after
@@ -631,13 +853,13 @@ describe("status report", () => {
       expect(text).toContain("npm run controls -- install-app");
     });
 
-    it("stays quiet on the durable checkout or when the app is not installed", async () => {
+    it("adds no launcher warning on the durable checkout or when the app is not installed", async () => {
       for (const repoPath of [
         "/Users/p/vera-research-video-clips",
         undefined,
       ]) {
         const status = await statusWith(repoPath);
-        expect(status.warnings).toEqual([]);
+        expect(status.warnings).toEqual(unconfiguredHostWarnings);
         expect(formatStatus(status)).not.toContain("Producer Controls");
       }
     });
