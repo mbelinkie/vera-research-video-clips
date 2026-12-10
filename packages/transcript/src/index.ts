@@ -1177,6 +1177,11 @@ export type TranscriptSelectionBoundary = {
   tokenId?: string;
 };
 
+/** Whitespace-insensitive form used to compare a client's selected text. */
+export function normalizeSelectionText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export function deriveTranscriptSelection(input: {
   transcript: NormalizedTranscript;
   anchor: TranscriptSelectionBoundary;
