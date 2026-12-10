@@ -193,6 +193,11 @@ it("disables by-reference registration and Relink in the pilot while rejecting b
   const requests = [
     { url: "/cloud-api" + path + "/local-files", payload: {} },
     {
+      url:
+        "/cloud-api" + path + `/local-files/${randomUUID()}/display-dimensions`,
+      payload: {},
+    },
+    {
       url: "/cloud-api/local-agent" + path + "/local-files/native-selection",
       payload: { path: "/synthetic/original.png" },
     },
