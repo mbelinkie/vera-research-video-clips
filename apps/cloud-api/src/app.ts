@@ -382,8 +382,16 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
+        // The worker caller may hold a different role than the grant owner the
+        // denial was authorized against, so never forward Producer-only spend.
         ...(error instanceof MonthlyLimitReachedError
-          ? { details: error.details }
+          ? {
+              details: {
+                freeRoute: error.details.freeRoute,
+                estimateMicros: error.details.estimateMicros,
+                fits: error.details.fits,
+              },
+            }
           : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
         ...(error instanceof CatalogStaleChangeError

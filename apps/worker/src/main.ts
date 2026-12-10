@@ -231,7 +231,11 @@ if (!config.workerAuthorization) {
         if (!state.rows[0]) throw new PaidServiceDeniedError();
         const startOperation = {
           ...operation,
-          estimatedQuantity: durationSeconds(Number(state.rows[0].duration_ms)),
+          // Prefer the duration measured from the downloaded audio; the
+          // batch item's duration is only known for some sources.
+          estimatedQuantity:
+            context.audioSeconds ??
+            durationSeconds(Number(state.rows[0].duration_ms)),
         };
         await languageServiceOperations.checkProviderOperation(startOperation);
         let adapter;

@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { flacDurationSeconds } from "./flac-duration.ts";
+
 import {
   ActiveTranscriptBundleSchema,
   FinalizedObjectSchema,
@@ -93,6 +95,8 @@ export type TranscriptPipelineOptions = {
       operationId: string;
       attempt: number;
       policy: TranscriptionExecutionPolicy;
+      /** Measured from the acquired audio; absent when unreadable. */
+      audioSeconds?: number;
     },
   ) =>
     | SpeechToTextProvider
@@ -598,6 +602,7 @@ async function resolveSourceTranscript(
     claimed,
     payload,
     true,
+    await flacDurationSeconds(media.scratchPath).catch(() => undefined),
   );
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
@@ -606,9 +611,11 @@ async function resolveSourceTranscript(
     signal: context.signal,
   };
   let transcript: NormalizedTranscript;
+  let cloudSettled = false;
   try {
     transcript = await selectedSpeechToText.transcribe(transcriptionInput);
     if (payload.transcriptionExecutionPolicy?.execution === "cloud") {
+      cloudSettled = true;
       await options.finishCloudSpeechToText?.({
         operationId: claimed.job.id,
         attempt: claimed.lease.attempt,
@@ -619,11 +626,23 @@ async function resolveSourceTranscript(
       });
     }
   } catch (error) {
-    if (
-      !(error instanceof ProviderExecutionError) ||
-      payload.transcriptionExecutionPolicy?.execution !== "cloud" ||
-      payload.transcriptionExecutionPolicy.fallback !== "local"
-    ) {
+    const cloud = payload.transcriptionExecutionPolicy?.execution === "cloud";
+    const fallsBack =
+      error instanceof ProviderExecutionError &&
+      cloud &&
+      payload.transcriptionExecutionPolicy?.fallback === "local";
+    if (!fallsBack) {
+      // Release the reservation on every terminal path; never hold it forever.
+      if (cloud && !cloudSettled)
+        await options.finishCloudSpeechToText?.({
+          operationId: claimed.job.id,
+          attempt: claimed.lease.attempt,
+          state: "failed",
+          sanitizedFailureCode:
+            error instanceof ProviderExecutionError
+              ? error.code
+              : "provider_execution_failed",
+        });
       throw error;
     }
     await options.finishCloudSpeechToText?.({
@@ -680,6 +699,7 @@ async function speechToTextForPolicy(
   claimed: ClaimedTranscriptionJob,
   payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
   start: boolean,
+  audioSeconds?: number,
 ): Promise<SpeechToTextProvider> {
   const policy = payload.transcriptionExecutionPolicy;
   if (!policy || policy.execution === "local") {
@@ -706,6 +726,7 @@ async function speechToTextForPolicy(
     operationId: claimed.job.id,
     attempt: claimed.lease.attempt,
     policy,
+    ...(audioSeconds !== undefined ? { audioSeconds } : {}),
   });
   if (!provider) {
     throw new TranscriptPipelineError(
