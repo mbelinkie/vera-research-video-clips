@@ -35,6 +35,7 @@ import {
   LocalExportWorkerIdentityRepository,
   LocalTranscriptIndex,
   LocalTranscriptCacheAuthorizationRepository,
+  clearVerifiedTranscriptCache,
   localFilesystemIdentitiesMatch,
   openLocalDatabase,
   runLocalMigrations,
@@ -1587,10 +1588,53 @@ describe("verified transcript cache authorizations", () => {
     ).toThrow("authorization scope");
     database
       .prepare(
-        `DELETE FROM verified_transcript_cache
-         WHERE project_id = ? AND video_id = ? AND transcript_version_id = ?`,
+        "INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
       )
-      .run(projectId, catalogVideoId, transcriptVersionId);
+      .run(projectId, "Durable project", "2026-08-23", "2026-08-23");
+    database
+      .prepare(
+        `INSERT INTO verified_transcript_cache
+        (project_id, video_id, transcript_version_id, manifest_sha256,
+         cache_path, sync_state, server_version, verified_at)
+       VALUES (?, ?, ?, ?, ?, 'failed', 1, ?)`,
+      )
+      .run(
+        projectId,
+        catalogVideoId,
+        randomUUID(),
+        "b".repeat(64),
+        "/irrelevant",
+        "2026-08-23",
+      );
+    // An aborted transaction must leave both rows and authorization unchanged.
+    database.exec(
+      "CREATE TRIGGER reject_clear BEFORE DELETE ON verified_transcript_cache BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    );
+    expect(() => clearVerifiedTranscriptCache(database)).toThrow();
+    expect(
+      database
+        .prepare("SELECT count(*) AS count FROM verified_transcript_cache")
+        .get(),
+    ).toEqual({ count: 2 });
+    expect(
+      cacheAuthorizations.hasAuthorization({
+        projectId,
+        catalogVideoId,
+        transcriptVersionId,
+        authorizationScopeSha256: scope,
+      }),
+    ).toBe(true);
+    database.exec("DROP TRIGGER reject_clear;");
+    clearVerifiedTranscriptCache(database);
+    clearVerifiedTranscriptCache(database);
+    expect(
+      database
+        .prepare("SELECT count(*) AS count FROM verified_transcript_cache")
+        .get(),
+    ).toEqual({ count: 0 });
+    expect(
+      database.prepare("SELECT name FROM projects WHERE id = ?").get(projectId),
+    ).toEqual({ name: "Durable project" });
     expect(
       database
         .prepare(
