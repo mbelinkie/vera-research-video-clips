@@ -4,7 +4,6 @@ import {
   useState,
   type ComponentProps,
   type KeyboardEvent,
-  type ReactNode,
   type SyntheticEvent,
 } from "react";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -12,6 +11,7 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
 } from "@research-video/contracts";
+import { desktopBridge } from "./api-client.ts";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
@@ -208,21 +208,46 @@ export function AddSourceActions({
 }
 
 /**
- * VERA Web's File panel (RS-DF-21): the design's lifted panel, then the
- * existing copy and preview actions, which the design does not show. Open in
- * Desktop is not wired yet; the dialog says so only on hover or focus. The
- * pilot keeps its own wording, since it registers no originals at all.
+ * The File panel when this window has no Mac file picker (RS-DF-21). In VERA
+ * Web (the browser, "pilot") it is the design's lifted panel, whose words
+ * replace the pilot sentence; Open in Desktop is not wired yet and the dialog
+ * says so only on hover or focus. The existing copy and preview action stays
+ * below the panel: the design does not show it. Desktop without the picker
+ * keeps its own wording, since it is not VERA Web.
  */
 export function AddFileWebPanel({
-  pilot,
-  actions,
+  web,
+  canWrite,
+  busy,
+  launch,
   onOpenDesktop,
 }: {
-  pilot: boolean;
-  actions: ReactNode;
+  web: boolean;
+  canWrite: boolean;
+  busy: boolean;
+  launch(action: AddAction): void;
   onOpenDesktop: ComponentProps<"button">["onClick"];
 }) {
-  if (pilot) return <div data-f="add-file-web">{actions}</div>;
+  const actions = (
+    <AddSourceActions
+      kind="file"
+      canWrite={canWrite}
+      busy={busy}
+      pilot={false}
+      canChooseFile={false}
+      launch={launch}
+    />
+  );
+  if (!web)
+    return (
+      <div data-f="add-file-web">
+        {actions}
+        <p>
+          Open Research desktop to register an original by reference, or keep a
+          copy or preview.
+        </p>
+      </div>
+    );
   return (
     <>
       <LiftedAddSourceWebFile addOpenDesktop={onOpenDesktop} addDeskNote="" />
@@ -577,8 +602,11 @@ export function AddSourceDialog({
         }
         webFilePanel={
           <AddFileWebPanel
-            pilot={pilot}
-            actions={actions}
+            // VERA Web is any window without the desktop bridge.
+            web={pilot || (typeof window !== "undefined" && !desktopBridge())}
+            canWrite={canWrite}
+            busy={busy || fileBusy}
+            launch={launch}
             onOpenDesktop={values.addOpenDesktop}
           />
         }

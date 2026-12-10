@@ -186,44 +186,44 @@ describe("Add source controller", () => {
     },
   );
 
-  it.each([false, true])(
-    "VERA Web shows the design's File panel and keeps copies and previews (pilot=%s)",
-    (pilot) => {
+  it.each([true, false])(
+    "the File panel without a Mac picker (VERA Web=%s) keeps copies and previews",
+    (web) => {
       const launch = vi.fn();
       const openDesktop = vi.fn();
-      const actions = createElement(AddSourceActions, {
-        kind: "file",
-        canWrite: true,
-        busy: false,
-        pilot,
-        canChooseFile: false,
-        launch,
-      });
       const markup = renderToStaticMarkup(
         createElement(AddFileWebPanel, {
-          pilot,
-          actions,
+          web,
+          canWrite: true,
+          busy: false,
+          launch,
           onOpenDesktop: openDesktop,
         }),
       );
-      expect(markup).toContain("File copy or preview");
-      expect(markup).not.toContain("Open Research desktop");
+      expect(markup).toContain(">File copy or preview</button>");
+      expect(markup).not.toContain("File from this Mac");
       expect(launch).not.toHaveBeenCalled();
       expect(openDesktop).not.toHaveBeenCalled();
-      if (pilot) {
-        expect(markup).not.toContain("Open in Desktop");
+      if (web) {
+        // The design's own words replace the pilot sentence.
         expect(markup).toContain(
-          "Registering originals by reference is unavailable in the pilot.",
+          '<div data-f="add-file-web" style="display:grid;gap:8px;padding:10px 12px;border:1px dashed #6b98b5;border-radius:7px">',
         );
-      } else {
         expect(markup).toContain(
           "Files from your computer are added in VERA Desktop, which keeps the original on that Mac. VERA Web can’t read local files.",
         );
         expect(markup).toContain(
           '<button type="button" data-f="add-open-desktop"',
         );
-        expect(markup).toContain('<span role="status"');
+        expect(markup).not.toContain("unavailable in the pilot");
         expect(markup).not.toContain("(simulated)");
+        expect(markup).not.toContain("Open Research desktop");
+      } else {
+        // Desktop without the picker: no claim that this is VERA Web.
+        expect(markup).not.toContain("Open in Desktop");
+        expect(markup).toContain(
+          "Open Research desktop to register an original by reference",
+        );
       }
     },
   );
