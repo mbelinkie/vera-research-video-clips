@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
+import { asCloudDatabase, type CloudDatabase } from "@research-video/db-cloud";
 
 import {
   CreateItemRequestSchema,
@@ -4378,6 +4379,137 @@ describe("clip comment authority and atomic first comment", () => {
     await expect(
       catalog.readClipComment(owner, project.id, clip.id, beforeMention.id),
     ).resolves.toEqual(beforeMention);
+  });
+
+  it("reads the current range revision with its evidence consistently after non-range edits", async () => {
+    const { catalog, database } = await authorityCatalog();
+    const owner = authorityActor("range-read-owner");
+    await catalog.registerUser(owner, "Range Owner");
+    const project = await catalog.createProject(owner, {
+      name: "Range read fixture",
+    });
+    const clip = await catalog.createClipCandidate(
+      owner,
+      project.id,
+      clipCandidateFixtureInput("range-read"),
+    );
+    expect(clip.rangeRevision).toBe(1);
+    const edited = await catalog.updateClipCandidate(
+      owner,
+      project.id,
+      clip.id,
+      {
+        expectedVersion: clip.version,
+        notes: "New notes",
+        tags: ["New topic"],
+      },
+    );
+    expect(edited).toMatchObject({
+      rangeRevision: 1,
+      version: clip.version + 1,
+      selection: clip.selection,
+      languageEvidence: clip.languageEvidence,
+    });
+    expect(await catalog.getClipCandidate(owner, project.id, clip.id)).toEqual(
+      edited,
+    );
+    expect(await catalog.listClipCandidates(owner, project.id)).toEqual([
+      edited,
+    ]);
+    expect(
+      (
+        await catalog.listClipLibrary(owner, project.id, {
+          limit: 10,
+          completed: "any",
+        })
+      ).entries[0]?.clip,
+    ).toEqual(edited);
+    expect(
+      (
+        await database.query(
+          "SELECT range_revision, range_revision_first_version FROM clip_candidates WHERE id = $1",
+          [clip.id],
+        )
+      ).rows,
+    ).toEqual([{ range_revision: 1, range_revision_first_version: 1 }]);
+    expect(
+      (
+        await database.query(
+          "SELECT clip_id FROM clip_range_revisions WHERE clip_id = $1",
+          [clip.id],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("rechecks authoring snapshot authority at the transaction boundary for creation and replay", async () => {
+    const { database, store, catalog } = await authorityCatalog();
+    const owner = authorityActor("snapshot-owner");
+    const reader = authorityActor("snapshot-reader");
+    await catalog.registerUser(owner, "Snapshot Owner");
+    await catalog.registerUser(reader, "Snapshot Reader");
+    const project = await catalog.createProject(owner, {
+      name: "Snapshot authority",
+    });
+    await catalog.addMember(owner, project.id, reader.userId, "viewer");
+    const clip = await catalog.createClipCandidate(
+      owner,
+      project.id,
+      clipCandidateFixtureInput("snapshot-authority"),
+    );
+    const input = {
+      idempotencyKey: "snapshot-authority-replay",
+      clips: [
+        {
+          clipId: clip.id,
+          expectedClipVersion: clip.version,
+          promotedComments: [],
+        },
+      ],
+    };
+    await catalog.createAuthoringBuildSnapshot(reader, project.id, input);
+    const inner = asCloudDatabase(database);
+    let beforeTransaction: (() => Promise<void>) | undefined;
+    const wrapped: CloudDatabase = {
+      ...inner,
+      async transaction(action, options) {
+        const pending = beforeTransaction;
+        beforeTransaction = undefined;
+        if (pending) await pending();
+        return inner.transaction(action, options);
+      },
+    };
+    const racing = new SharedProjectCatalog(wrapped, store);
+    for (const request of [
+      input,
+      { ...input, idempotencyKey: "snapshot-authority-new" },
+    ]) {
+      beforeTransaction = async () => {
+        const membership = await database.query<{ version: number }>(
+          "SELECT version FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, reader.userId],
+        );
+        await catalog.removeMember(
+          owner,
+          project.id,
+          reader.userId,
+          membership.rows[0]!.version,
+        );
+      };
+      await expect(
+        racing.createAuthoringBuildSnapshot(reader, project.id, request),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+      expect(beforeTransaction).toBeUndefined();
+      expect(
+        (
+          await database.query(
+            "SELECT id FROM authoring_build_snapshots WHERE project_id = $1",
+            [project.id],
+          )
+        ).rows,
+      ).toHaveLength(1);
+      await catalog.addMember(owner, project.id, reader.userId, "viewer");
+    }
   });
 
   it("resolves member mentions, follows safely, searches comments and Topics, and freezes authoring snapshots", async () => {

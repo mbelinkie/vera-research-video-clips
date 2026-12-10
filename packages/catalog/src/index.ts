@@ -3670,20 +3670,10 @@ export class SharedProjectCatalog {
     });
   }
 
-  async listClipCandidates(
-    actor: AuthenticatedActor,
-    projectId: string,
-  ): Promise<ClipCandidate[]> {
-    await this.authorize(actor, projectId, "read");
-    const result = await this.database.query<DbRow>(
-      `${clipCandidateSelect}
-       WHERE c.project_id = $1
-       ORDER BY c.created_at DESC, c.id
-       LIMIT 500`,
-      [projectId],
-    );
+  /** Map rows and their evidence on the caller's single transaction connection. */
+  private async snapshotClipRows(rows: DbRow[]): Promise<ClipCandidate[]> {
     return Promise.all(
-      result.rows.map(async (row) =>
+      rows.map(async (row) =>
         mapClipCandidate(
           row,
           await this.loadClipTags(String(row.id)),
@@ -3693,15 +3683,50 @@ export class SharedProjectCatalog {
     );
   }
 
+  private async readClipCandidate(
+    projectId: string,
+    clipId: string,
+    lock = false,
+  ): Promise<ClipCandidate> {
+    const result = await this.database.query<DbRow>(
+      `${clipCandidateSelect}
+       WHERE c.project_id = $1 AND c.id = $2${lock ? " FOR SHARE OF c" : ""}`,
+      [projectId, clipId],
+    );
+    const [clip] = await this.snapshotClipRows(result.rows);
+    if (!clip) throw new CatalogNotFoundError("Clip candidate not found.");
+    return clip;
+  }
+
+  async listClipCandidates(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<ClipCandidate[]> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const result = await this.database.query<DbRow>(
+          `${clipCandidateSelect}
+         WHERE c.project_id = $1
+         ORDER BY c.created_at DESC, c.id
+         LIMIT 500`,
+          [projectId],
+        );
+        return this.snapshotClipRows(result.rows);
+      },
+      { repeatableRead: true },
+    );
+  }
+
   async listClipLibrary(
     actor: AuthenticatedActor,
     projectId: string,
     query: ClipLibraryQuery,
   ): Promise<ClipLibraryPage> {
-    await this.authorize(actor, projectId, "read");
     const parsed = ClipLibraryQuerySchema.parse(query);
     return this.transaction(
       async () => {
+        await this.authorize(actor, projectId, "read");
         const normalizedQuery = parsed.query
           ? parsed.query.normalize("NFKC").toLocaleLowerCase("en-US")
           : undefined;
@@ -4090,18 +4115,12 @@ export class SharedProjectCatalog {
     projectId: string,
     clipId: string,
   ): Promise<ClipCandidate> {
-    await this.authorize(actor, projectId, "read");
-    const result = await this.database.query<DbRow>(
-      `${clipCandidateSelect}
-       WHERE c.project_id = $1 AND c.id = $2`,
-      [projectId, clipId],
-    );
-    const row = result.rows[0];
-    if (!row) throw new CatalogNotFoundError("Clip candidate not found.");
-    return mapClipCandidate(
-      row,
-      await this.loadClipTags(clipId),
-      await this.loadClipLanguageEvidence(clipId),
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return this.readClipCandidate(projectId, clipId);
+      },
+      { repeatableRead: true },
     );
   }
 
@@ -4710,6 +4729,7 @@ export class SharedProjectCatalog {
     const parsed = CreateAuthoringBuildSnapshotRequestSchema.parse(input);
     const fingerprint = sha256Fingerprint({ projectId, input: parsed });
     return this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "read");
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, snapshot_json
          FROM authoring_build_snapshots
@@ -4726,10 +4746,10 @@ export class SharedProjectCatalog {
       }
       const clips = [];
       for (const requested of parsed.clips) {
-        const clip = await this.getClipCandidate(
-          actor,
+        const clip = await this.readClipCandidate(
           projectId,
           requested.clipId,
+          true,
         );
         if (clip.version !== requested.expectedClipVersion) {
           throw new CatalogConflictError(
@@ -18197,6 +18217,26 @@ export class SharedProjectCatalog {
     requirePermission(result.rows[0]?.role, permission);
   }
 
+  /**
+   * Re-checks a permission inside the caller's open transaction and holds a
+   * share lock on the membership row until it ends, so a removal or downgrade
+   * cannot commit between this check and the writes that depend on it.
+   */
+  private async authorizeLocked(
+    actor: AuthenticatedActor,
+    projectId: string,
+    permission: "read" | "write" | "manage_members",
+  ) {
+    await this.requireRegistered(actor);
+    const result = await this.database.query<{ role: ProjectRole }>(
+      `SELECT role FROM project_members
+       WHERE project_id = $1 AND user_id = $2
+       FOR SHARE`,
+      [projectId, actor.userId],
+    );
+    requirePermission(result.rows[0]?.role, permission);
+  }
+
   private async transaction<Result>(
     action: () => Promise<Result>,
     options: { repeatableRead?: boolean } = {},
@@ -19029,6 +19069,7 @@ function mapClipCandidate(
     exportStatus: row.export_status,
     createdBy: row.created_by,
     version: Number(row.version),
+    rangeRevision: Number(row.range_revision ?? 1),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   });
