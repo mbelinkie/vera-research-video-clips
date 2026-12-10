@@ -115,6 +115,25 @@ button land on different pixel rows (3,787 px at both sizes). Moved by that
 app side: the gate's app is the browser, and the design's fixture picker list
 needs a pick-then-add Mac flow the app does not have yet.
 
+**The VERA header (RS-DF-10, #253).** `tl1104-shell-r2` (TL1104 VERA shell
+r2, the same bytes vera-script-to-timeline locks) governs header row 1, Research
+row 2 (Sources | Library), the account menu and the dark panels. Its
+`tl1104.*` states are the TL state book's own, reached with the design's
+harness and its `select` step. The header is lifted by `design/lift.json`
+(`vera-header`, with the three popovers as slots, and `vera-account-menu`).
+Its regions are all `pending`: `research.frame.row1`, `research.frame.row2`,
+`research.frame.row1.home`, `.role`, `.end` and `research.frame.account-menu`.
+They differ from the design in sample data (project name, counts), in the
+design's 1 px window border (the design's 1280 frame holds 1278 px of app, so
+the app's rows are 2 px wider), in the Authoring switch (gated in Research),
+and by the page's fractional offset (the design's frame sits at
+y = 283.78125). The PR lists each for the Producer.
+
+The gate promotes a region to its own layer and lets the compositor commit it
+before the first screenshot: screenshotting at the moment of promotion fixed
+the layer's raster phase at one of two values for a region at a fractional
+offset, so TL1104 at 1024×768 did not render the same three times.
+
 There are also three overview regions, all `pending`:
 
 | Region                            | Design                               | App                         |
