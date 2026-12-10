@@ -101,9 +101,16 @@ export function PlannedDowntimeBanner({
 export function PlannedDowntimeAccount({
   projection,
   save,
+  openRequest,
 }: {
   projection: PlannedDowntimeProjection;
   save(command: PlannedDowntimeRequest | null): Promise<void>;
+  /**
+   * Set when the VERA header's account menu holds the item (RS-DF-10, #253):
+   * no Account button or menu here, and each increase opens the dialog.
+   * Closing returns focus to the header's account button.
+   */
+  openRequest?: number;
 }) {
   const notice = useActiveNotice(projection.notice);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -115,6 +122,14 @@ export function PlannedDowntimeAccount({
   const [until, setUntil] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const opensFrom = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === undefined || openRequest === opensFrom.current) return;
+    opensFrom.current = openRequest;
+    if (projection.canManage) open();
+    // open() reads only the notice, which the dialog then owns.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest]);
   useEffect(() => {
     const dialog = modal.current;
     if (opened && dialog && !dialog.open) {
@@ -126,7 +141,9 @@ export function PlannedDowntimeAccount({
   function close() {
     modal.current?.close();
     setOpened(false);
-    trigger.current?.focus();
+    (
+      trigger.current ?? document.querySelector<HTMLElement>("[data-acct-btn]")
+    )?.focus();
   }
   function open() {
     setMenu(false);
@@ -149,16 +166,18 @@ export function PlannedDowntimeAccount({
   }
   return (
     <div className="planned-downtime-account">
-      <button
-        type="button"
-        ref={trigger}
-        aria-expanded={menu}
-        aria-label="Account options"
-        onClick={() => setMenu(!menu)}
-      >
-        Account ▾
-      </button>
-      {menu && (
+      {openRequest === undefined && (
+        <button
+          type="button"
+          ref={trigger}
+          aria-expanded={menu}
+          aria-label="Account options"
+          onClick={() => setMenu(!menu)}
+        >
+          Account ▾
+        </button>
+      )}
+      {openRequest === undefined && menu && (
         <div
           className="planned-downtime-menu"
           onKeyDown={(event) => {

@@ -864,6 +864,70 @@ async function noticeStyle(element: Locator, keys: string[]) {
   }, keys);
 }
 
+test("the VERA header's account menu holds the admin's Planned downtime notice item (RS-DF-10)", async ({
+  browser,
+}) => {
+  const a = await browser.newContext({ ignoreHTTPSErrors: true });
+  const b = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    for (const [context, code] of [
+      [a, "alice"],
+      [b, "bob"],
+    ] as const) {
+      const page = await signIn(context, code);
+      await page.getByLabel("Create a project").fill(`${code} header project`);
+      await page
+        .getByRole("button", { name: "Create project", exact: true })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: `${code} header project` }),
+      ).toBeVisible();
+    }
+    const [alice] = a.pages();
+    const [bob] = b.pages();
+    // A member who cannot manage notices sees no downtime item and no second
+    // Account button beside the header.
+    await bob!.locator("[data-acct-btn]").click();
+    await expect(bob!.getByRole("menuitem")).toHaveText([/^Sign out/]);
+    await expect(
+      bob!.getByRole("button", { name: "Account options" }),
+    ).toHaveCount(0);
+
+    await expect(
+      alice!.getByRole("button", { name: "Account options" }),
+    ).toHaveCount(0);
+    const account = alice!.locator("[data-acct-btn]");
+    await account.click();
+    const item = alice!.getByRole("menuitem", {
+      name: /^Planned downtime notice…/,
+    });
+    // The design focuses the first item when the menu opens.
+    await expect(item).toBeFocused();
+    await expect(item).toContainText(
+      "Shown to everyone in VERA. Only you see this item.",
+    );
+    await alice!.keyboard.press("ArrowDown");
+    await expect(
+      alice!.getByRole("menuitem", { name: /^Sign out/ }),
+    ).toBeFocused();
+    await alice!.keyboard.press("ArrowDown");
+    await expect(item).toBeFocused();
+    await item.click();
+    await expect(alice!.getByRole("menu", { name: "Account" })).toHaveCount(0);
+    const dialog = alice!.getByRole("dialog", {
+      name: "Planned downtime notice",
+    });
+    await expect(dialog).toBeVisible();
+    await expect(alice!.getByLabel("Message")).toBeFocused();
+    await alice!.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(account).toBeFocused();
+  } finally {
+    await a.close();
+    await b.close();
+  }
+});
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -901,10 +965,19 @@ for (const viewport of [
       await expect(
         bob.getByRole("button", { name: "Account options" }),
       ).toHaveCount(0);
+      // With a project open the VERA header's account menu holds the item
+      // (RS-DF-10); otherwise the session line's Account options does.
+      const header = alice.locator("[data-acct-btn]");
+      const trigger = async () =>
+        (await header.isVisible())
+          ? header
+          : alice.getByRole("button", { name: "Account options" });
       const open = async () => {
-        await alice.getByRole("button", { name: "Account options" }).click();
+        await (await trigger()).click();
         await alice
-          .getByRole("button", { name: /Planned downtime notice/ })
+          .getByRole((await header.isVisible()) ? "menuitem" : "button", {
+            name: /Planned downtime notice/,
+          })
           .click();
       };
       await open();
@@ -948,9 +1021,7 @@ for (const viewport of [
       expect(rect!.y + rect!.height).toBeLessThanOrEqual(viewport.height);
       await alice.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(
-        alice.getByRole("button", { name: "Account options" }),
-      ).toBeFocused();
+      await expect(await trigger()).toBeFocused();
       await open();
       await alice.getByRole("button", { name: "Show notice" }).click();
       await expect(

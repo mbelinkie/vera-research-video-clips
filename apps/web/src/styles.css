@@ -4167,7 +4167,7 @@ h1 {
   --font-ui: Inter, sans-serif;
   --font-mono: ui-monospace, Menlo, monospace;
   color: #e7e4dd;
-  font-family: Inter, system-ui, sans-serif;
+  font-family: Inter, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -4193,6 +4193,6 @@ h1 {
   color: #c49b50;
 }
 
-.research-frame-header + .shell {
+.shell.framed {
   min-height: auto;
 }

@@ -9,7 +9,13 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -25,6 +31,7 @@ import {
 } from "@research-video/storage";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { PlannedDowntime } from "../../apps/cloud-api/src/planned-downtime.ts";
 import type {
   IdentityProvider,
   VerifiedTokens,
@@ -140,6 +147,9 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
+  // The member manages the planned downtime notice, as the shell design's
+  // Alex Rivera does (TL1104 r2 account menu, RS-DF-10).
+  plannedDowntime: new PlannedDowntime(realpathSync(temp), subject),
   localArtifacts: { store, issuer, objectRoot },
 });
 await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
