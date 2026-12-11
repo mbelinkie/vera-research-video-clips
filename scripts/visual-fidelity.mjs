@@ -452,6 +452,9 @@ export const APP_STATES = new Set([
   "source-article",
   "source-failed",
   "source-audio",
+  "not-member",
+  "new-project",
+  "project-settings",
 ]);
 
 function validateTarget(label, target) {

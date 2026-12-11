@@ -109,6 +109,16 @@ export async function listLibrarySources(
        AND ($8::text IS NULL
          OR ($8 = 'exclude' AND record.hidden_at IS NULL)
          OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
+       AND ($9::uuid IS NULL OR EXISTS (
+         SELECT 1
+         FROM project_keyword_latest_scans latest
+         CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
+         JOIN project_keywords k ON k.project_id = latest.project_id AND k.id = $9
+         WHERE latest.project_id = s.project_id
+           AND latest.video_id = record.legacy_video_id
+           AND counts.entry->>'keywordId' = $9::uuid::text
+           AND (counts.entry->>'occurrenceCount')::bigint > 0
+       ))
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`;
   // Count only items belonging to the returned page's sources, including
@@ -142,6 +152,7 @@ export async function listLibrarySources(
     query.offset,
     query.sort === "recent",
     query.hidden ?? null,
+    query.keywordId ?? null,
   ]);
   return rows.map(mapSource);
 }
@@ -193,7 +204,7 @@ export async function readLibraryItemRow(
   const {
     rows: [row],
   } = await db.query(
-    `${itemWithTopics} WHERE i.project_id = $1 AND i.id = $2`,
+    `${itemWithTopics} WHERE i.project_id = $1 AND i.id = $2 AND i.kind <> 'page'`,
     [projectId, id],
   );
   if (!row) throw new CatalogNotFoundError("Library item not found.");
@@ -209,6 +220,7 @@ export async function listLibraryItems(
     `${itemWithTopics}
      JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
      WHERE i.project_id = $1
+       AND i.kind <> 'page'
        AND ($2::text IS NULL OR i.kind = $2)
        AND ($3::text IS NULL OR EXISTS (
          SELECT 1

@@ -4282,6 +4282,45 @@ h1 {
   }
 }
 
+/* RS-DF-10 (#253): "Not a member" (TL1104 r2) fills the window like the
+   design's app area (#0f1116): the header, the centred card, and New project
+   placed in it (position:absolute). It reads the header's tokens. */
+.research-frame-page {
+  position: relative;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #0f1116;
+  --gold: #c49b50;
+  --font-ui: Inter, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+  color: #e7e4dd;
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+.research-frame-page *,
+.research-frame-page *::before,
+.research-frame-page *::after {
+  box-sizing: border-box;
+}
+
+.research-frame-page :is(button, input, select, textarea) {
+  all: revert;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+}
+
+.research-frame-page :focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.research-no-access-wait {
+  flex: 1 1 auto;
+}
+
 /* The r14 review page around #card-audio (RS-DF-18, #261): its font, and
    one column of its two-column card grid (max-width 1520px, gap 16px). */
 .audio-card-context {

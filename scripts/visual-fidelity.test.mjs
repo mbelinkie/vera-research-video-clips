@@ -413,9 +413,31 @@ test("the VERA header is locked with only the five differences the Producer acce
   const frame = regions.regions.filter((region) =>
     region.id.startsWith("research.frame."),
   );
-  assert.equal(frame.length, 6);
+  const locked = [
+    "research.frame.row1",
+    "research.frame.row2",
+    "research.frame.row1.home",
+    "research.frame.row1.role",
+    "research.frame.row1.end",
+    "research.frame.account-menu",
+  ];
+  // Slice 2 (Not a member, Project settings, New project) is measured and
+  // waits for the Producer's ruling on its named differences.
+  const pending = [
+    "research.frame.not-member",
+    "research.frame.project-settings",
+    "research.frame.new-project",
+  ];
+  assert.deepEqual(
+    frame.map((region) => region.id),
+    [...locked, ...pending],
+  );
   for (const region of frame) {
-    assert.equal(region.status, "locked");
+    assert.equal(
+      region.status,
+      locked.includes(region.id) ? "locked" : "pending",
+      region.id,
+    );
     // Each TL1104 frame is moved to a whole pixel before it is measured.
     assert.equal(region.design.frame, "[data-frame]");
   }

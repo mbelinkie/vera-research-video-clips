@@ -213,6 +213,49 @@ describe("deterministic project keyword scanning", () => {
     expect(result.occurrenceCount).toBe(0);
   });
 
+  it("matches mul aliases across en and fr without broadening exact language aliases", async () => {
+    const french = baseInput.tracks[1]!;
+    const input = {
+      ...baseInput,
+      aliases: [
+        { ...baseInput.aliases[0]!, language: "MUL", phrase: "climate change" },
+        { ...baseInput.aliases[1]!, language: "en", phrase: "climate change" },
+        {
+          ...baseInput.aliases[2]!,
+          language: "en-US",
+          phrase: "climate change",
+        },
+      ],
+      tracks: [
+        baseInput.tracks[0]!,
+        {
+          ...french,
+          track: { ...french.track, language: "fr" },
+          segments: [{ ...french.segments[0]!, text: "climate change" }],
+        },
+      ],
+    };
+    const result = await scanProjectKeywords(input);
+    expect(result.occurrenceCount).toBe(1);
+    const evidence = result.artifact.occurrences[0]!.evidence;
+    expect(
+      evidence.map(({ aliasId, language }) => [aliasId, language]).sort(),
+    ).toEqual(
+      [
+        [ids.englishAlias, "en"],
+        [ids.englishAlias, "fr"],
+        [ids.spanishAlias, "en"],
+      ].sort(),
+    );
+    expect(
+      await scanProjectKeywords({
+        ...input,
+        tracks: [...input.tracks].reverse(),
+        aliases: [...input.aliases].reverse(),
+      }),
+    ).toEqual(result);
+  });
+
   it("preserves repeated literal occurrences inside one cue", async () => {
     const spanish = baseInput.tracks[1]!;
     const result = await scanProjectKeywords({
