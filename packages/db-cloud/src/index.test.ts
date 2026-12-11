@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(77);
+    expect(applied).toHaveLength(79);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -235,7 +235,9 @@ describe("cloud migrations", () => {
           "0073_pilot_subject_admission",
           "0074_clip_range_revisions",
           "0076_project_paid_service_spend",
-          "0077_project_keyword_settings",
+          "0077_library_pages",
+          "0078_library_page_reviews",
+          "0079_project_keyword_settings",
         ]);
         expect(
           (
@@ -273,7 +275,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(77);
+        expect(results.flat()).toHaveLength(79);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -371,7 +373,9 @@ describe("cloud migrations", () => {
       "0073_pilot_subject_admission",
       "0074_clip_range_revisions",
       "0076_project_paid_service_spend",
-      "0077_project_keyword_settings",
+      "0077_library_pages",
+      "0078_library_page_reviews",
+      "0079_project_keyword_settings",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1570,13 +1574,13 @@ describe("cloud migrations", () => {
 
   it("adds latest scan projection and preserves legacy phrase owners on upgrade", async () => {
     const directory = mkdtempSync(
-      join(tmpdir(), "research-video-pglite-0077-keywords-"),
+      join(tmpdir(), "research-video-pglite-0079-keywords-"),
     );
     temporaryDirectories.add(directory);
     const migrations = join(directory, "migrations");
     mkdirSync(migrations);
     for (const filename of readdirSync(cloudMigrationDirectory)) {
-      if (filename < "0077")
+      if (filename < "0079")
         copyFileSync(
           join(cloudMigrationDirectory, filename),
           join(migrations, filename),
@@ -1638,13 +1642,13 @@ describe("cloud migrations", () => {
     const before = (
       await database.query("SELECT * FROM project_keyword_aliases ORDER BY id")
     ).rows;
-    const filename = "0077_project_keyword_settings.sql";
+    const filename = "0079_project_keyword_settings.sql";
     copyFileSync(
       join(cloudMigrationDirectory, filename),
       join(migrations, filename),
     );
     expect(await runCloudMigrations(database, migrations)).toEqual([
-      "0077_project_keyword_settings",
+      "0079_project_keyword_settings",
     ]);
     expect(
       (

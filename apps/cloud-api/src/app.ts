@@ -23,6 +23,7 @@ import {
   CatalogNotFoundError,
   TranscriptIntegrityError,
   type SharedProjectCatalog,
+  type PageEvidenceProvider,
 } from "@research-video/catalog";
 import {
   deterministicProviderOperationId,
@@ -204,6 +205,7 @@ import {
 } from "./audio-import.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { registerPageRoutes } from "./page-routes.ts";
 import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
@@ -219,6 +221,8 @@ import { registerLibraryReferencePictureRoutes } from "./library-reference-pictu
 
 export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
+  /** Server-owned evidence adapter; absent in the current production wiring. */
+  pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: BrowserAuth;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
@@ -565,6 +569,7 @@ export function createCloudApi(
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);
+  registerPageRoutes(app, dependencies);
 
   // The browser BFF registers its own session route.
   if (!browserAuth)

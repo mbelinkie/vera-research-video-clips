@@ -1,0 +1,198 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import {
+  CreatePageRequestSchema,
+  EditPageRequestSchema,
+  PageListQuerySchema,
+  PageRevisionQuerySchema,
+  PreparePageRefreshSchema,
+  RefreshPageRequestSchema,
+} from "@research-video/contracts/page-library";
+import {
+  InvalidStillImage,
+  prepareStill,
+} from "@research-video/media/still-images";
+import type { CloudApiDependencies } from "./app.ts";
+
+const root = "/api/projects/:projectId";
+const Project = z.object({ projectId: z.uuid() });
+const Source = Project.extend({ sourceId: z.uuid() });
+const Page = Project.extend({ pageId: z.uuid() });
+const Revision = Page.extend({
+  revision: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+const Capture = z.strictObject({
+  expectedSourceVersion: z.number().int().positive().max(2147483647),
+  // An explicit author assertion of intended extent, not proof of actual full-page coverage.
+  extent: z.literal("confirmed_page_picture"),
+  pngBase64: z
+    .string()
+    .min(4)
+    .max(28 * 1024 * 1024)
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/u),
+});
+export function registerPageRoutes(
+  app: FastifyInstance,
+  { catalog, authenticate, pageEvidenceProvider }: CloudApiDependencies,
+) {
+  const lib = catalog.library;
+  app.post(
+    root + "/sources/:sourceId/page-captures",
+    {
+      bodyLimit: 29 * 1024 * 1024,
+      onRequest: async (request) => {
+        const { projectId } = Source.parse(request.params);
+        await catalog.authorizeSourceWrite(
+          await authenticate(request),
+          projectId,
+        );
+      },
+    },
+    async (request, reply) => {
+      const { projectId, sourceId } = Source.parse(request.params);
+      const actor = await authenticate(request);
+      const body = Capture.parse(request.body);
+      const bytes = Buffer.from(body.pngBase64, "base64");
+      if (bytes.toString("base64") !== body.pngBase64)
+        throw new z.ZodError([
+          {
+            code: "custom",
+            path: ["pngBase64"],
+            message: "Invalid canonical base64.",
+          },
+        ]);
+      let image;
+      try {
+        image = (await prepareStill(bytes)).original;
+      } catch (error) {
+        if (error instanceof InvalidStillImage)
+          throw new z.ZodError([
+            { code: "custom", path: ["pngBase64"], message: error.message },
+          ]);
+        throw error;
+      }
+      if (image.mimeType !== "image/png")
+        throw new z.ZodError([
+          { code: "custom", path: ["pngBase64"], message: "Expected PNG." },
+        ]);
+      return reply
+        .code(201)
+        .header("cache-control", "private, no-store")
+        .send(
+          await lib.retainPageCapture(
+            actor,
+            projectId,
+            sourceId,
+            body.expectedSourceVersion,
+            {
+              bytes: image.bytes,
+              width: image.width,
+              height: image.height,
+              intendedPageExtent: true,
+            },
+          ),
+        );
+    },
+  );
+  app.post(root + "/sources/:sourceId/page", async (request, reply) => {
+    const { projectId, sourceId } = Source.parse(request.params);
+    return reply
+      .code(201)
+      .header("cache-control", "private, no-store")
+      .send(
+        await lib.createPage(
+          await authenticate(request),
+          projectId,
+          sourceId,
+          CreatePageRequestSchema.parse(request.body),
+        ),
+      );
+  });
+  app.get(root + "/sources/:sourceId/page", async (request, reply) => {
+    const { projectId, sourceId } = Source.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    const pages = await lib.listPages(await authenticate(request), projectId, {
+      sourceId,
+      limit: 1,
+    });
+    return pages[0] ?? null;
+  });
+  app.get(root + "/pages", async (request, reply) => {
+    const { projectId } = Project.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return lib.listPages(
+      await authenticate(request),
+      projectId,
+      PageListQuerySchema.parse(request.query),
+    );
+  });
+  app.get(root + "/pages/:pageId", async (request, reply) => {
+    const { projectId, pageId } = Page.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return lib.getPage(await authenticate(request), projectId, pageId);
+  });
+  app.get(
+    root + "/pages/:pageId/revisions/:revision",
+    async (request, reply) => {
+      const { projectId, pageId, revision } = Revision.parse(request.params);
+      reply.header("cache-control", "private, no-store");
+      return lib.getPageRevision(
+        await authenticate(request),
+        projectId,
+        pageId,
+        revision,
+        PageRevisionQuerySchema.parse(request.query).revisionHash,
+      );
+    },
+  );
+  app.get(
+    root + "/pages/:pageId/revisions/:revision/raster",
+    async (request, reply) => {
+      const { projectId, pageId, revision } = Revision.parse(request.params);
+      const object = await lib.getPageRaster(
+        await authenticate(request),
+        projectId,
+        pageId,
+        revision,
+        PageRevisionQuerySchema.parse(request.query).revisionHash,
+      );
+      return reply
+        .header("cache-control", "private, no-store")
+        .header("x-content-type-options", "nosniff")
+        .type("image/png")
+        .send(Buffer.from(object.bytes));
+    },
+  );
+  app.post(root + "/pages/:pageId/edits", async (request, reply) => {
+    const { projectId, pageId } = Page.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return lib.editPage(
+      await authenticate(request),
+      projectId,
+      pageId,
+      EditPageRequestSchema.parse(request.body),
+    );
+  });
+  app.post(root + "/pages/:pageId/refresh/reviews", async (request, reply) => {
+    const { projectId, pageId } = Page.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return lib.preparePageRefresh(
+      await authenticate(request),
+      projectId,
+      pageId,
+      PreparePageRefreshSchema.parse(request.body),
+      pageEvidenceProvider,
+    );
+  });
+  app.post(root + "/pages/:pageId/refresh", async (request, reply) => {
+    const { projectId, pageId } = Page.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return lib.refreshPage(
+      await authenticate(request),
+      projectId,
+      pageId,
+      RefreshPageRequestSchema.parse(request.body),
+      pageEvidenceProvider,
+    );
+  });
+}

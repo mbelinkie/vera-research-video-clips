@@ -11,6 +11,8 @@ import React, {
   useState,
 } from "react";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
+import { ResearchNoAccessPage } from "./research-no-access-page.tsx";
+import { useProjectAccess } from "./research-project-access.ts";
 import ReactDOM from "react-dom/client";
 
 import {
@@ -1200,14 +1202,28 @@ function App() {
 
   // RS-DF-10 (#253): the VERA header from TL1104 r2 replaces the interim top
   // bar, Sign out line and tabs once a signed-in member has a project open.
+  const frameRole =
+    (activeProject &&
+      "currentUserRole" in activeProject &&
+      ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
+    "owner";
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
         projectName={activeProject.name}
-        role={
-          ("currentUserRole" in activeProject &&
-            ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
-          "owner"
+        role={frameRole}
+        // Project settings opens on Members, which the server lets only the
+        // Owner read; for everyone else the gear is not wired yet.
+        settings={
+          frameRole === "owner"
+            ? {
+                projectId: activeProject.id,
+                projectName: activeProject.name,
+                selfUserId: session.user.id,
+                openToJoin: activeProject.visibility === "open_to_join",
+                auth: { authorization, csrfToken, onUnavailable: loseSession },
+              }
+            : undefined
         }
         account={{
           name: session.user.displayName,
@@ -1223,6 +1239,53 @@ function App() {
         onSignOut={() => void signOut()}
       />
     ) : null;
+
+  // RS-DF-10 (#253): a signed-in member who opened a link to a project that
+  // is not in their list asks the server; when it says they are not a
+  // member, the app shows TL1104 r2's "Not a member" page, which names
+  // neither the project nor whether it exists.
+  const projectAccess = useProjectAccess(
+    projectId,
+    Boolean(
+      browserMode &&
+      session?.authenticated &&
+      session.registered &&
+      session.user &&
+      projectId &&
+      !activeProject,
+    ),
+    { authorization, csrfToken, onUnavailable: loseSession },
+  );
+
+  async function createProjectFromHeader(command: {
+    name: string;
+    description: string;
+  }) {
+    const parsed = CreateProjectRequestSchema.parse(command);
+    const response = await cloudFetch(
+      "/cloud-api/api/projects",
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(parsed),
+      },
+      { authorization, csrfToken, onUnavailable: loseSession },
+    );
+    const payload = await response.json().catch(() => undefined);
+    if (!response.ok) throw new Error("Unable to create project.");
+    const project = ProjectSchema.parse(payload);
+    // The design opens the new project in Research.
+    closeSourceReceipt();
+    setResearchTab("sources");
+    setProjects((current) => [
+      ...current.filter((candidate) => candidate.id !== project.id),
+      project,
+    ]);
+    setProjectId(project.id);
+  }
 
   if (browserMode && (!session?.authenticated || !session.registered)) {
     return (
@@ -1278,6 +1341,23 @@ function App() {
       </main>
     );
   }
+  if (projectAccess === "denied" && session?.authenticated && session.user)
+    return (
+      <ResearchNoAccessPage
+        account={{ name: session.user.displayName }}
+        auth={{ authorization, csrfToken, onUnavailable: loseSession }}
+        ownProjectNames={projects.map((project) => project.name)}
+        signOutBusy={sessionBusy}
+        onGoHome={() => {
+          // "Your projects": leave the link and open the member's own.
+          closeSourceReceipt();
+          setResearchTab("sources");
+          setProjectId(projects[0]?.id ?? "");
+        }}
+        onSignOut={() => void signOut()}
+        onCreateProject={createProjectFromHeader}
+      />
+    );
   return (
     <main className="shell">
       {frameHeader}

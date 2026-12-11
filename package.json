@@ -57,6 +57,8 @@
     "test:project-export:postgres": "node scripts/test-project-export-postgres.mjs",
     "test:local-video-dimensions:mutations": "node scripts/test-local-video-dimensions-mutations.mjs",
     "test:project-export:mutations": "node scripts/test-project-export-mutations.mjs",
+    "test:page:postgres": "node scripts/test-page-postgres.mjs",
+    "test:page:mutations": "node scripts/test-page-mutations.mjs",
     "test:paid-service-policy:postgres": "node scripts/test-paid-service-policy-postgres.mjs",
     "test:paid-service-policy:mutations": "node scripts/test-paid-service-policy-mutations.mjs",
     "test:keyword-settings:postgres": "node scripts/test-keyword-settings-postgres.mjs",

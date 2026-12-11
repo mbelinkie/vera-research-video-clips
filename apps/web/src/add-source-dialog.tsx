@@ -16,6 +16,7 @@ import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
 import { localFileAddValues } from "./lifted/local-file-add-values.ts";
+import { typedLocation } from "./lifted/type-quote-panel-values.ts";
 import { LiftedAddSourceLink } from "./lifted/add-source-link.generated.tsx";
 import { LiftedAddSourceWebFile } from "./lifted/add-source-web-file.generated.tsx";
 import { LiftedAddSourceWhy } from "./lifted/add-source-why.generated.tsx";
@@ -314,7 +315,8 @@ export function AddSourceDialog({
   onSearchCandidatesSelected?(urls: string[]): void;
   onClose(): void;
   onLaunch(action: AddAction, url: string): void;
-  onSaved(id?: string, quote?: QuoteItem): void;
+  /** `another`: Save and add another, which continues in the source's panel. */
+  onSaved(id?: string, quote?: QuoteItem, another?: boolean): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<AddKind>("link");
@@ -419,11 +421,7 @@ export function AddSourceDialog({
         source,
         quote: {
           ...quote,
-          page: quote.page.trim()
-            ? locationKind === "Page"
-              ? quote.page
-              : `${locationKind}: ${quote.page}`
-            : "",
+          page: typedLocation(locationKind, quote.page),
         },
         sourceKey: sourceKey.current,
         quoteKey: quoteKey.current,
@@ -432,16 +430,9 @@ export function AddSourceDialog({
         onSource: setExistingSourceId,
       });
       if (!item || controller.signal.aborted) return;
-      if (another) {
-        onSaved();
-        setQuote(emptyTypedQuoteDraft());
-        quoteKey.current = crypto.randomUUID();
-        queueMicrotask(() =>
-          root.current
-            ?.querySelector<HTMLElement>('[data-f="addt-text"]')
-            ?.focus(),
-        );
-      } else onSaved(item.sourceId, item);
+      // r14: both close Add and open the new source; Save and add another
+      // opens its Type a quote panel there.
+      onSaved(item.sourceId, item, another);
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(

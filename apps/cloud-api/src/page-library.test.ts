@@ -1,0 +1,568 @@
+import { createHash, randomUUID } from "node:crypto";
+import { deflateSync } from "node:zlib";
+import { expect, it } from "vitest";
+import {
+  SharedProjectCatalog,
+  type RegionEvidence,
+} from "@research-video/catalog";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import {
+  refreshConfirmationDigest,
+  oneBoxFromLines,
+  type PageCaptureRef,
+  type PageRect,
+  type SpotlightConfirmation,
+  type RefreshReview,
+} from "@research-video/contracts/page-revision";
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { authenticateDevBearer, createCloudApi } from "./app.ts";
+
+it("authorizes Page commands, retains exact below-fold pixels and publishes only reviewed decisions", async () => {
+  const db = await createMigratedCloudTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  const catalog = new SharedProjectCatalog(db, store);
+  let app = createCloudApi({ catalog, authenticate: authenticateDevBearer });
+  try {
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:page-http-owner",
+    };
+    const viewer = {
+      userId: randomUUID(),
+      externalSubject: "fixture:page-http-viewer",
+    };
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:page-http-outsider",
+    };
+    const writer = {
+      userId: randomUUID(),
+      externalSubject: "fixture:page-http-writer",
+    };
+    for (const [a, n] of [
+      [actor, "Owner"],
+      [viewer, "Viewer"],
+      [outsider, "Outsider"],
+      [writer, "Writer"],
+    ] as const)
+      await catalog.registerUser(a, n);
+    const project = await catalog.createProject(actor, {
+      name: "HTTP Page",
+      kind: "shared",
+    });
+    await catalog.addMember(actor, project.id, viewer.userId, "viewer");
+    await catalog.addMember(actor, project.id, writer.userId, "researcher");
+    const root = "/api/projects/" + project.id;
+    const request = (
+      method: "GET" | "POST" | "PATCH" | "DELETE",
+      path: string,
+      payload?: object,
+      a = actor,
+    ) =>
+      app.inject({
+        method,
+        url: root + path,
+        headers: { authorization: `Bearer ${a.userId}|${a.externalSubject}` },
+        ...(payload ? { payload } : {}),
+      });
+    const post = async (path: string, payload: object, status = 200) => {
+      const r = await request("POST", path, payload);
+      expect(r.statusCode, r.body).toBe(status);
+      return r.json();
+    };
+    const source = await post(
+      "/sources",
+      {
+        kind: "web_page",
+        bibliography: {
+          url: { value: "https://example.org/page-http", state: "confirmed" },
+        },
+      },
+      201,
+    );
+    const src = "/sources/" + source.id;
+    const quote = await post(
+      "/items",
+      {
+        sourceId: source.id,
+        kind: "quote",
+        content: { text: "Independent quote" },
+      },
+      201,
+    );
+    const comment = { id: randomUUID(), body: "Shared source discussion" };
+    expect(
+      (await request("POST", src + "/discussion", comment)).statusCode,
+    ).toBe(201);
+    const picture = makePng(20, 2000).toString("base64");
+    const upload = {
+      expectedSourceVersion: source.version,
+      extent: "confirmed_page_picture",
+      pngBase64: picture,
+    };
+    expect(
+      (await request("POST", src + "/page-captures", upload, viewer))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await request("POST", src + "/page-captures", {
+          ...upload,
+          pngBase64: picture.slice(0, 44),
+        })
+      ).statusCode,
+    ).toBe(400);
+    const capture = await post(src + "/page-captures", upload, 201);
+    const page = await post(
+      src + "/page",
+      {
+        expectedSourceVersion: source.version,
+        capture,
+        idempotencyKey: "create",
+      },
+      201,
+    );
+    const path = "/pages/" + page.id;
+    expect(page.revision.groups).toEqual([]);
+    const regionId = randomUUID();
+    const edit = {
+      expected: page.head,
+      idempotencyKey: "edit",
+      edit: {
+        kind: "add_group",
+        groupId: randomUUID(),
+        name: "Below fold",
+        region: {
+          id: regionId,
+          kind: "box",
+          shape: "box",
+          box: { x: 2, y: 1800, width: 10, height: 20 },
+        },
+      },
+    };
+    expect(
+      (await request("POST", path + "/edits", edit, viewer)).statusCode,
+    ).toBe(403);
+    const added = await post(path + "/edits", edit);
+    expect(
+      (
+        await request(
+          "POST",
+          path + "/edits",
+          {
+            ...edit,
+            idempotencyKey: "second-writer",
+          },
+          writer,
+        )
+      ).statusCode,
+    ).toBe(409);
+    expect(added.revision.groups[0].regions[0].box.y).toBe(1800);
+    expect((await request("GET", path, undefined, outsider)).statusCode).toBe(
+      403,
+    );
+    expect((await request("GET", path, undefined, viewer)).json()).toEqual(
+      added,
+    );
+    expect((await request("GET", "/items/" + page.id)).statusCode).toBe(404);
+    expect(
+      (
+        await request("PATCH", "/items/" + page.id, {
+          expectedVersion: 2,
+          title: "Bypass",
+        })
+      ).statusCode,
+    ).toBeGreaterThanOrEqual(400);
+    expect(
+      (
+        await request("POST", "/items", {
+          sourceId: source.id,
+          kind: "page",
+          content: {},
+        })
+      ).statusCode,
+    ).toBe(400);
+    const oldRaster = await request(
+      "GET",
+      path + "/revisions/2/raster",
+      undefined,
+      viewer,
+    );
+    expect(oldRaster.statusCode).toBe(200);
+    expect(oldRaster.rawPayload.toString("base64")).toBe(picture);
+    expect(oldRaster.headers["cache-control"]).toBe("private, no-store");
+    const next = await post(
+      src + "/page-captures",
+      { ...upload, pngBase64: makePng(20, 2000, 0x77).toString("base64") },
+      201,
+    );
+    const prep = {
+      expectedSourceVersion: source.version,
+      expected: added.head,
+      capture: next,
+    };
+    const cancelled = await post(path + "/refresh/reviews", prep);
+    await post(path + "/refresh", {
+      action: "cancel",
+      reviewId: cancelled.reviewId,
+    });
+    expect((await request("GET", path)).json()).toEqual(added);
+    const review = await post(path + "/refresh/reviews", prep);
+    expect(review.review.regions).toEqual([{ regionId, outcome: "missing" }]);
+    const save = (
+      decisions: Parameters<typeof refreshConfirmationDigest>[1],
+    ) => ({
+      action: "save",
+      ...prep,
+      reviewId: review.reviewId,
+      decisions,
+      confirmationDigest: refreshConfirmationDigest(
+        review.review as RefreshReview,
+        decisions,
+      ),
+      idempotencyKey: "refresh",
+    });
+    expect(
+      (await request("POST", path + "/refresh", save([]))).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await request(
+          "POST",
+          path + "/refresh",
+          save([{ regionId, decision: "accept" }]),
+        )
+      ).statusCode,
+    ).toBe(409);
+    expect((await request("GET", path)).json()).toEqual(added);
+    const command = save([
+      {
+        regionId,
+        decision: "redraw",
+        box: { x: 3, y: 1900, width: 10, height: 10 },
+      },
+    ]);
+    const refreshed = await post(path + "/refresh", command);
+    expect(refreshed.head.revision).toBe(3);
+    expect(refreshed.revision.groups[0].regions[0].box.y).toBe(1900);
+    expect(await post(path + "/refresh", command)).toEqual(refreshed);
+    expect((await request("GET", src + "/page")).json()).toEqual(refreshed);
+    expect((await request("GET", path + "/revisions/2")).json()).toEqual(
+      added.revision,
+    );
+    const stale = await post(src + "/page-captures", upload, 201);
+    const stalePrep = { ...prep, expected: refreshed.head, capture: stale };
+    const staleReview = await post(path + "/refresh/reviews", stalePrep);
+    const renamed = await post(path + "/edits", {
+      expected: refreshed.head,
+      idempotencyKey: "rename",
+      edit: {
+        kind: "rename_group",
+        groupId: refreshed.revision.groups[0].id,
+        name: "Renamed",
+      },
+    });
+    const remove = [{ regionId, decision: "remove" as const }];
+    expect(
+      (
+        await request("POST", path + "/refresh", {
+          action: "save",
+          ...stalePrep,
+          reviewId: staleReview.reviewId,
+          decisions: remove,
+          confirmationDigest: refreshConfirmationDigest(
+            staleReview.review,
+            remove,
+          ),
+          idempotencyKey: "stale",
+        })
+      ).statusCode,
+    ).toBe(409);
+    const sourcePrep = { ...stalePrep, expected: renamed.head };
+    const sourceReview = await post(path + "/refresh/reviews", sourcePrep);
+    expect(
+      (
+        await request("PATCH", src, {
+          expectedVersion: source.version,
+          hidden: true,
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await request("POST", path + "/refresh", {
+          action: "save",
+          ...sourcePrep,
+          reviewId: sourceReview.reviewId,
+          decisions: remove,
+          confirmationDigest: refreshConfirmationDigest(
+            sourceReview.review,
+            remove,
+          ),
+          idempotencyKey: "stale-source",
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect((await request("GET", path)).json()).toEqual(renamed);
+    const undone = await post(path + "/edits", {
+      expected: renamed.head,
+      idempotencyKey: "undo-rename",
+      edit: { kind: "restore_revision", ...refreshed.head },
+    });
+    expect(undone.revision.groups).toEqual(refreshed.revision.groups);
+    await app.close();
+    let binding: RegionEvidence | undefined;
+    app = createCloudApi({
+      catalog: new SharedProjectCatalog(db, store),
+      authenticate: authenticateDevBearer,
+      pageEvidenceProvider: {
+        load: async (_tx, _scope, id) =>
+          binding?.regionId === id ? binding : undefined,
+      },
+    });
+    expect((await request("GET", src + "/page")).json()).toEqual(undone);
+    expect(
+      (
+        await request(
+          "GET",
+          path +
+            "/revisions/2?revisionHash=" +
+            encodeURIComponent(added.head.revisionHash),
+        )
+      ).json(),
+    ).toEqual(added.revision);
+    expect(
+      (await request("GET", path + "/revisions/2/raster")).rawPayload.toString(
+        "base64",
+      ),
+    ).toBe(picture);
+    expect(
+      (await request("GET", path + "/revisions/3/raster")).rawPayload.toString(
+        "base64",
+      ),
+    ).toBe(makePng(20, 2000, 0x77).toString("base64"));
+    expect((await request("GET", "/items/" + quote.id)).json()).toEqual(quote);
+    expect((await request("GET", src + "/discussion")).json().comments).toEqual(
+      [expect.objectContaining(comment)],
+    );
+    expect(
+      (await request("GET", "/pages?sourceId=" + source.id)).json(),
+    ).toEqual([undone]);
+
+    // Exercise the server-only evidence seam through real storage and HTTP.
+    // These are independent synthetic records, not a production OCR adapter.
+    const textId = randomUUID();
+    const textGroup = randomUUID();
+    const oldLine = { x: 3, y: 1500, width: 10, height: 12 };
+    const newLine = { x: 4, y: 1600, width: 10, height: 12 };
+    const mixed = await post(path + "/edits", {
+      expected: undone.head,
+      idempotencyKey: "text",
+      edit: {
+        kind: "add_group",
+        groupId: textGroup,
+        name: "Text",
+        region: {
+          id: textId,
+          kind: "text",
+          shape: "lines",
+          lineBoxes: [oldLine],
+          box: oneBoxFromLines([oldLine], undone.revision.capture),
+        },
+      },
+    });
+    const shaped = await post(path + "/edits", {
+      expected: mixed.head,
+      idempotencyKey: "shape",
+      edit: {
+        kind: "set_region_shape",
+        groupId: textGroup,
+        regionId: textId,
+        shape: "box",
+      },
+    });
+    const ordered = await post(path + "/edits", {
+      expected: shaped.head,
+      idempotencyKey: "order",
+      edit: {
+        kind: "reorder_groups",
+        order: [textGroup, shaped.revision.groups[0].id],
+      },
+    });
+    expect(ordered.revision.groups.map((g: { id: string }) => g.id)).toEqual([
+      textGroup,
+      shaped.revision.groups[0].id,
+    ]);
+    const currentSource = (await request("GET", src)).json();
+    const destination = await post(
+      src + "/page-captures",
+      {
+        ...upload,
+        expectedSourceVersion: currentSource.version,
+        pngBase64: makePng(20, 2000, 0x88).toString("base64"),
+      },
+      201,
+    );
+    const oldConfirmation = fixtureConfirmation(
+      ordered.revision.capture,
+      oldLine,
+    );
+    const destinationConfirmation = fixtureConfirmation(destination, newLine);
+    binding = {
+      scope: {
+        projectId: project.id,
+        sourceId: source.id,
+        pageId: page.id,
+        baseHead: ordered.head,
+        capture: destination,
+      },
+      regionId: textId,
+      oldConfirmationId: oldConfirmation.recordId,
+      destinationConfirmationId: destinationConfirmation.recordId,
+      oldConfirmation,
+      destination: {
+        regionId: textId,
+        outcome: "carried_over",
+        confirmation: destinationConfirmation,
+      },
+      proposals: [],
+      decisions: [],
+    };
+    const evidencePrep = {
+      expectedSourceVersion: currentSource.version,
+      expected: ordered.head,
+      capture: destination,
+    };
+    const evidenceReview = await post(path + "/refresh/reviews", evidencePrep);
+    expect(evidenceReview.review.regions).toEqual([
+      binding.destination,
+      { regionId, outcome: "missing" },
+    ]);
+    const evidenceDecisions = [
+      { regionId: textId, decision: "accept" as const },
+      { regionId, decision: "remove" as const },
+    ];
+    const evidenceSave = {
+      ...evidencePrep,
+      action: "save",
+      reviewId: evidenceReview.reviewId,
+      decisions: evidenceDecisions,
+      confirmationDigest: refreshConfirmationDigest(
+        evidenceReview.review,
+        evidenceDecisions,
+      ),
+      idempotencyKey: "accepted-evidence",
+    };
+    const originalBinding = binding;
+    const replacement = fixtureConfirmation(destination, {
+      ...newLine,
+      y: 1700,
+    });
+    binding = {
+      ...originalBinding,
+      destinationConfirmationId: replacement.recordId,
+      destination: {
+        ...originalBinding.destination,
+        confirmation: replacement,
+      },
+    };
+    expect(
+      (await request("POST", path + "/refresh", evidenceSave)).statusCode,
+    ).toBe(409);
+    expect((await request("GET", path)).json()).toEqual(ordered);
+    binding = originalBinding;
+    const accepted = await post(path + "/refresh", evidenceSave);
+    expect(accepted.head.revision).toBe(ordered.head.revision + 1);
+    expect(accepted.revision.groups[0].regions[0]).toMatchObject({
+      id: textId,
+      shape: "box",
+      lineBoxes: [newLine],
+      remap: {
+        evidenceId: destinationConfirmation.recordId,
+        outcome: "carried_over",
+      },
+    });
+    expect(accepted.revision.groups[1].regions).toEqual([]);
+    expect((await request("GET", src + "/page")).json()).toEqual(accepted);
+  } finally {
+    await app.close();
+    await db.close();
+  }
+}, 120_000);
+function fixtureConfirmation(
+  capture: PageCaptureRef,
+  line: PageRect,
+): SpotlightConfirmation {
+  const geometry = [
+    { ...line, id: "fixture-line", granularity: "line" as const },
+  ];
+  const canonical = JSON.stringify(
+    geometry.map((rect) =>
+      Object.fromEntries(
+        Object.entries(rect).sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    ),
+  );
+  return {
+    recordId: randomUUID(),
+    recordType: "author_confirmation",
+    source: "ocr_proposal",
+    raster: {
+      captureRevisionId: capture.captureId,
+      rasterDigest: capture.rasterDigest,
+      width: capture.width,
+      height: capture.height,
+    },
+    geometry,
+    geometryDigest:
+      "sha256:" +
+      createHash("sha256")
+        .update(canonical + "\n")
+        .digest("hex"),
+    remapDecisionId: null,
+  };
+}
+function makePng(width: number, height: number, blue = 0x55): Buffer {
+  const rows = Buffer.alloc(height * (width * 4 + 1));
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 4 + 1);
+    rows[row] = 0;
+    for (let x = 0; x < width; x++) {
+      const pixel = row + 1 + x * 4;
+      rows[pixel] = x < width / 2 ? 0xec : 0x22;
+      rows[pixel + 1] = y === 0 ? 0x72 : 0x99;
+      rows[pixel + 2] = blue;
+      rows[pixel + 3] = 0xff;
+    }
+  }
+  const signature = Buffer.from("\x89PNG\r\n\x1a\n", "binary");
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const chunk = (type: string, data: Buffer) => {
+    const name = Buffer.from(type, "ascii");
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length, 0);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([name, data])), 0);
+    return Buffer.concat([length, name, data, crc]);
+  };
+  return Buffer.concat([
+    signature,
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function crc32(data: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++)
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}

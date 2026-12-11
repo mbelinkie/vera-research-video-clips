@@ -204,7 +204,8 @@ replaced by a ReactNode prop, by its start text), `imports` (prop name for a
 `<dc-import>`, default the PascalCase name), `fills` (unique literal markup
 lifted as the same markup with a `{{ fill }}`, for a value the design
 hard-codes, such as its video's length) and `code` / `codeParameters`
-(design code copied verbatim). A region may start at an `<sc-if>`; its
+(design code copied verbatim; an `expression` starts at its first string, or
+at its `from` text when it begins with a condition). A region may start at an `<sc-if>`; its
 blocks render as one fragment. Every other value is a prop typed from how the
 template reads it. A text fill renders the design's `sc-interp` span, or the
 React node the app passes in. An imported component renders the design's

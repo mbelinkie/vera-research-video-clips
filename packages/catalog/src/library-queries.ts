@@ -204,7 +204,7 @@ export async function readLibraryItemRow(
   const {
     rows: [row],
   } = await db.query(
-    `${itemWithTopics} WHERE i.project_id = $1 AND i.id = $2`,
+    `${itemWithTopics} WHERE i.project_id = $1 AND i.id = $2 AND i.kind <> 'page'`,
     [projectId, id],
   );
   if (!row) throw new CatalogNotFoundError("Library item not found.");
@@ -220,6 +220,7 @@ export async function listLibraryItems(
     `${itemWithTopics}
      JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
      WHERE i.project_id = $1
+       AND i.kind <> 'page'
        AND ($2::text IS NULL OR i.kind = $2)
        AND ($3::text IS NULL OR EXISTS (
          SELECT 1

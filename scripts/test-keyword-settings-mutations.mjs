@@ -28,7 +28,7 @@ if (
 const catalog = "packages/catalog/src/index.ts";
 const library = "packages/catalog/src/library-queries.ts";
 const migration =
-  "packages/db-cloud/migrations/0077_project_keyword_settings.sql";
+  "packages/db-cloud/migrations/0079_project_keyword_settings.sql";
 const catalogTests = "packages/catalog/src/index.test.ts";
 const migrationTests = "packages/db-cloud/src/index.test.ts";
 const create =

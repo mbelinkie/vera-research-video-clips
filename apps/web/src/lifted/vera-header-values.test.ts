@@ -37,6 +37,17 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     );
   });
 
+  it("shows the outside-a-project header (Projects, New project, no row 2)", () => {
+    let opened = 0;
+    const v = veraHeaderValues(input({ home: { onNew: () => (opened += 1) } }));
+    expect(v.hdrHome).toBe(true);
+    expect(v.hdrProj).toBe(false);
+    expect(v.isRes).toBe(false);
+    v.openNew?.({} as never);
+    expect(opened).toBe(1);
+    expect(veraHeaderValues(input()).openNew).toBeUndefined();
+  });
+
   it("selects Research in gold and keeps Authoring disabled (Not available yet)", () => {
     const v = veraHeaderValues(input());
     expect(v.swR.cur).toBe("page");

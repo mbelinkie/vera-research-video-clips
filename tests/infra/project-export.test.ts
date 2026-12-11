@@ -366,7 +366,7 @@ function fakeSnapshot(
         rows = missing ? [] : [{ id: projectId, name: "Sample" }];
       } else if (sql.includes("count(*) FILTER")) {
         expect(sql).toContain(
-          "FROM project_library_items WHERE project_id = $1",
+          "FROM project_library_items WHERE project_id = $1 AND kind <> 'page'",
         );
         expect(sql).toContain(
           "FROM project_library_sources WHERE project_id = $1",
