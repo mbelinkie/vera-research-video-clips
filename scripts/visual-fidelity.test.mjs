@@ -227,6 +227,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
+      "research.stills.detail",
       "research.local-files.web",
       "research.sources.hidden-row",
       "research.frame.row1",
@@ -1012,8 +1013,8 @@ test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF
   );
   assert.equal(regionAt(region, "1280x800").design.frame, "#F1280");
   assert.equal(regionAt(region, "1024x768").design.frame, "#F1024");
-  // Not locked: see the next test.
-  assert.equal(region.status, "pending");
+  // Locked with the differences pinned in the next test.
+  assert.equal(region.status, "locked");
 });
 
 test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)", async () => {
