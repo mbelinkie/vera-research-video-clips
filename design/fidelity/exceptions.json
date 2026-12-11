@@ -575,12 +575,13 @@
         {
           "region": "research.stills.detail",
           "viewport": "1280x800",
-          "difference": "The detail is 520×564 in the app and 520×624 in the design; compared over the app's 564 px.",
+          "difference": "The detail is 520×564 in the app and 520×624 in the design; compared over the app's 564 px. The design has 40 elements and the app 35: the five trailing ones are the comments block.",
           "size": {
             "design": { "width": 520, "height": 624 },
             "app": { "width": 520, "height": 564 }
           },
           "structure": {
+            "elements": { "design": 40, "app": 35 },
             "ignore": [
               { "path": "section", "properties": ["box.height"] },
               { "path": "section>div:1", "properties": ["box.height"] }
@@ -590,12 +591,13 @@
         {
           "region": "research.stills.detail",
           "viewport": "1024x768",
-          "difference": "The detail is 1008×564 in the app and 1024×594 in the design; compared over the app's 1008×564 (the width is rs-df-17-compact-page-scrollbar).",
+          "difference": "The detail is 1008×564 in the app and 1024×594 in the design; compared over the app's 1008×564 (the width is rs-df-17-compact-page-scrollbar). The design has 40 elements and the app 35: the five trailing ones are the comments block.",
           "size": {
             "design": { "width": 1024, "height": 594 },
             "app": { "width": 1008, "height": 564 }
           },
           "structure": {
+            "elements": { "design": 40, "app": 35 },
             "ignore": [
               { "path": "section", "properties": ["box.height"] },
               { "path": "section>div:1", "properties": ["box.height"] }
