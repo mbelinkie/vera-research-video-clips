@@ -162,7 +162,7 @@ export function acceptedSize(sizes, design, app) {
 export function compareStructure(
   design,
   app,
-  { ignoreProperties = [], ignore = [], limit = 40 } = {},
+  { ignoreProperties = [], ignore = [], elementCounts = [], limit = 40 } = {},
 ) {
   const everywhere = new Set(ignoreProperties);
   // An exception's `structure.ignore` names one element (its path), or that
@@ -183,7 +183,28 @@ export function compareStructure(
     count += 1;
     if (differences.length < limit) differences.push(difference);
   };
-  if (design.length !== app.length) {
+  // An exception's `structure.elements` accepts a count difference only at
+  // its exact counts. The shared elements are still compared pairwise below,
+  // and then their paths must match too, so the extra elements must trail.
+  // Cut scope (#415): a count exception applies only when both captures
+  // select the same roots. When the design selects more roots than the app
+  // (say a main section plus a footer), the root paths differ, so the gate
+  // keeps reporting the count difference instead of waiving it.
+  const roots = (side) =>
+    [
+      ...new Set(
+        side.map((element) => String(element.path ?? "").split(">")[0]),
+      ),
+    ]
+      .sort()
+      .join("|");
+  const sameRoots = roots(design) === roots(app);
+  const acceptedCount =
+    sameRoots &&
+    elementCounts.some(
+      (counts) => counts.design === design.length && counts.app === app.length,
+    );
+  if (design.length !== app.length && !acceptedCount) {
     note({
       index: -1,
       property: "element count",
@@ -195,6 +216,14 @@ export function compareStructure(
   for (let index = 0; index < length; index += 1) {
     const left = design[index];
     const right = app[index];
+    if (acceptedCount && left.path !== right.path)
+      note({
+        index,
+        path: left.path,
+        property: "path",
+        design: left.path,
+        app: right.path,
+      });
     for (const key of ["tag", "role", "text"]) {
       if (!ignored.has(key, left.path) && left[key] !== right[key]) {
         note({
@@ -725,6 +754,16 @@ function validateExceptionPart(exceptionLabel, part, regions) {
       `${label}: size needs a viewport and both sides' exact whole-pixel sizes`,
     );
   }
+  const elements = part.structure?.elements;
+  if (elements !== undefined) {
+    const count = (value) => Number.isSafeInteger(value) && value >= 0;
+    invariant(
+      count(elements?.design) &&
+        count(elements?.app) &&
+        elements.design !== elements.app,
+      `${label}: structure.elements needs both sides' exact, different element counts`,
+    );
+  }
 }
 
 export function exceptionsFor(list, regionId, viewport) {
@@ -752,6 +791,9 @@ export function exceptionsFor(list, regionId, viewport) {
     ignore: matching.flatMap((exception) => exception.structure?.ignore ?? []),
     sizes: matching.flatMap((exception) =>
       exception.size ? [exception.size] : [],
+    ),
+    elementCounts: matching.flatMap((exception) =>
+      exception.structure?.elements ? [exception.structure.elements] : [],
     ),
     ids: applying.map((exception) => exception.id),
   };

@@ -931,7 +931,13 @@ export function evidenceImages(source, candidate) {
 function compareCaptures(
   left,
   right,
-  { rectangles = [], ignoreProperties = [], ignore = [], sizes = [] } = {},
+  {
+    rectangles = [],
+    ignoreProperties = [],
+    ignore = [],
+    sizes = [],
+    elementCounts = [],
+  } = {},
 ) {
   // A size difference is compared only when an exception names both exact
   // sizes; then the top-left of the larger side is compared with the other.
@@ -952,6 +958,7 @@ function compareCaptures(
       ? compareStructure(left.base.structure, right.base.structure, {
           ignoreProperties,
           ignore,
+          elementCounts,
         })
       : {
           match: false,

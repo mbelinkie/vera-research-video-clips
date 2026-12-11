@@ -347,6 +347,7 @@ test("exceptions need the Producer's linked approval", () => {
     ignoreProperties: [],
     ignore: [],
     sizes: [],
+    elementCounts: [],
     ids: ["example"],
   });
   assert.equal(
@@ -520,6 +521,7 @@ test("one accepted difference can apply to several regions and sizes", () => {
     ignoreProperties: [],
     ignore: [{ path: "div", properties: ["text"] }],
     sizes: [],
+    elementCounts: [],
     ids: ["sample"],
   });
   const both = clone(list);
@@ -577,6 +579,137 @@ test("structure ignores are scoped to one element or its subtree", () => {
     ),
     ["div>span:1 text", "div>span:1 box.x"],
   );
+});
+
+test("an element-count exception is not applied when the captures select different roots (cut #415)", () => {
+  const element = (root, index) => ({
+    path: `${root}>span:${index}`,
+    tag: "span",
+    role: "",
+    text: `t${index}`,
+    aria: {},
+    box: { x: index, y: 0, width: 1, height: 1 },
+    style: {},
+  });
+  const design = [
+    ...Array.from({ length: 35 }, (_, i) => element("section:0", i)),
+    ...Array.from({ length: 5 }, (_, i) => element("section:1", i)),
+  ];
+  const app = Array.from({ length: 35 }, (_, i) => element("section", i));
+  const result = compareStructure(design, app, {
+    elementCounts: [{ design: 40, app: 35 }],
+  });
+  assert.equal(result.match, false);
+  assert.deepEqual(result.differences, [
+    { index: -1, property: "element count", design: 40, app: 35 },
+  ]);
+});
+
+test("an element-count exception accepts only its exact counts with trailing extras", () => {
+  const { regions } = inputs;
+  const exception = {
+    id: "comments",
+    region: regions.regions[0].id,
+    difference: "the app omits the trailing comments block",
+    reason: "another slice",
+    approval: { by: "Producer", link: APPROVAL },
+    structure: { elements: { design: 40, app: 35 } },
+  };
+  const list = { schemaVersion: 1, exceptions: [exception] };
+  assert.doesNotThrow(() => validateExceptions(list, regions));
+  const allowed = exceptionsFor(list, regions.regions[0].id, "1024x768");
+  assert.deepEqual(allowed.elementCounts, [{ design: 40, app: 35 }]);
+  for (const elements of [
+    { design: 40 },
+    { design: 40, app: 34.5 },
+    { design: -1, app: 35 },
+    { design: 40, app: 40 },
+    { design: "40", app: 35 },
+  ]) {
+    const broken = clone(list);
+    broken.exceptions[0].structure.elements = elements;
+    assert.throws(
+      () => validateExceptions(broken, regions),
+      /structure.elements/,
+    );
+  }
+
+  const element = (index, text = `t${index}`) => ({
+    path: `div>span:${index}`,
+    tag: "span",
+    role: "",
+    text,
+    aria: {},
+    box: { x: index, y: 0, width: 1, height: 1 },
+    style: {},
+  });
+  const range = (count) => Array.from({ length: count }, (_, i) => element(i));
+  const design = range(40);
+  const options = { elementCounts: allowed.elementCounts };
+  const exact = compareStructure(design, range(35), options);
+  assert.equal(exact.match, true);
+  assert.equal(exact.differenceCount, 0);
+  assert.deepEqual(exact.elements, { design: 40, app: 35 });
+  for (const count of [34, 36]) {
+    const other = compareStructure(design, range(count), options);
+    assert.equal(other.match, false);
+    assert.deepEqual(other.differences, [
+      { index: -1, property: "element count", design: 40, app: count },
+    ]);
+  }
+  // Without the exception the count difference fails exactly as before.
+  assert.deepEqual(
+    compareStructure(design, range(35)),
+    compareStructure(design, range(35), { elementCounts: [] }),
+  );
+  assert.deepEqual(compareStructure(design, range(35)).differences, [
+    { index: -1, property: "element count", design: 40, app: 35 },
+  ]);
+  // Shared elements are still compared pairwise: a missing middle element
+  // shifts every later partner and fails.
+  const middle = [...range(10), ...range(36).slice(11)];
+  assert.equal(middle.length, 35);
+  const shifted = compareStructure(design, middle, options);
+  assert.equal(shifted.match, false);
+  assert.ok(shifted.differences.every((difference) => difference.index >= 10));
+  const changed = range(35);
+  changed[3] = element(3, "other");
+  assert.deepEqual(compareStructure(design, changed, options).differences, [
+    {
+      index: 3,
+      path: "div>span:3",
+      property: "text",
+      design: "t3",
+      app: "other",
+    },
+  ]);
+  // A middle deletion whose later elements look identical still fails: under
+  // an accepted count every shared element's path must match too.
+  const hidden = (path) => ({ ...element(0, ""), path });
+  const nested = [
+    ...["r>g>i:0", "r>g>i:1", "r>g>i:2", "r>g>i:3", "r>g>i:4"].map(hidden),
+    hidden("r>tail"),
+  ];
+  const pathOnly = compareStructure(nested, [hidden("r>tail")], {
+    elementCounts: [{ design: 6, app: 1 }],
+  });
+  assert.deepEqual(pathOnly.differences, [
+    {
+      index: 0,
+      path: "r>g>i:0",
+      property: "path",
+      design: "r>g>i:0",
+      app: "r>tail",
+    },
+  ]);
+  assert.equal(
+    compareStructure(nested, nested.slice(0, 1), {
+      elementCounts: [{ design: 6, app: 1 }],
+    }).match,
+    true,
+  );
+  // The counts are directional: 35 design vs 40 app is not the same exception.
+  assert.equal(compareStructure(range(35), design, options).match, false);
 });
 
 test("pixel comparison is exact, masks only approved rectangles", () => {
@@ -1009,6 +1142,11 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
         (part.pixels?.rectangles ?? [])
           .map(({ x, y, width, height }) => [x, y, width, height].join(","))
           .join(" "),
+        ...(part.structure?.elements
+          ? [
+              `elements ${part.structure.elements.design}>${part.structure.elements.app}`,
+            ]
+          : []),
         ...(part.structure?.ignore ?? []).map(
           (entry) =>
             `${entry.path}${entry.subtree ? "/*" : ""} ${entry.properties.join(" ")}`,
@@ -1018,8 +1156,8 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
     assert.deepEqual(parts, pinned[exception.id.slice("rs-df-17-".length)]);
   }
   // With these, both sizes compare at 0 px; the one difference left is the
-  // element count (40 vs 35, the design's comments block), which no
-  // exceptions.json field can accept, so the region stays pending.
+  // element count (40 vs 35, the design's comments block). RS#260 accepts it
+  // with `structure.elements`; that pair is pinned here as `elements 40>35`.
   // The ⋯ and ✕ fallback glyphs match only because the still detail lets
   // Chromium synthesize bold, as the design does (#397).
   const css = await readFile("apps/web/src/styles.css", "utf8");
