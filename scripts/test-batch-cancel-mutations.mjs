@@ -120,12 +120,14 @@ try {
         !result.test.failureMessages.some((message) =>
           name === "terminal item guard"
             ? /promise resolved[\s\S]*instead of rejecting/i.test(message)
-            : /expected[\s\S]*to match object[\s\S]*[+-][\s\S]*"(?:failed|readyForReview|canceled)"/i.test(
+            : /bulk cancellation must preserve ready and failed counts/i.test(
                 message,
               ),
         )
-      )
+      ) {
+        console.error("Unexpected mutation result", name, result.test);
         throw new Error("No expected assertion rejected mutation: " + name);
+      }
       console.log("REJECTED", name, result.test.failureMessages[0]);
     } finally {
       writeFileSync(file, original);

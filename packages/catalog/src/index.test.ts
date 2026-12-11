@@ -9734,7 +9734,10 @@ describe("claimed transcript finalization", () => {
         expectedVersion: mixedBefore.batch.version,
       },
     );
-    expect(mixedAfter.progress).toMatchObject({
+    expect(
+      mixedAfter.progress,
+      "bulk cancellation must preserve ready and failed counts",
+    ).toMatchObject({
       readyForReview: 1,
       failed: 1,
       canceled: 1,
