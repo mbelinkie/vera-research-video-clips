@@ -4290,3 +4290,11 @@ h1 {
   font-family: Inter, system-ui, sans-serif;
   max-width: calc((1520px - 16px) / 2);
 }
+
+/* Page picture draft is confined to its own lifted workspace. */
+.research-page-workspace {
+  position: relative;
+  min-width: 0;
+  height: max(480px, calc(100vh - 200px));
+  margin-top: 12px;
+}

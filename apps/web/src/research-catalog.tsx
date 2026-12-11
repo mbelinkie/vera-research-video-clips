@@ -1393,7 +1393,10 @@ function LibraryRow({
 }
 
 /** A Research picture as an object URL, fetched with the member's access. */
-function useResearchImage(request: ResearchRequest, path: string | undefined) {
+export function useResearchImage(
+  request: ResearchRequest,
+  path: string | undefined,
+) {
   const identity = useMemo(() => ({ request, path }), [request, path]);
   const [image, setImage] = useState<{
     identity: typeof identity;

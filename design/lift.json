@@ -818,6 +818,34 @@
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div id=\"tl-settings\" role=\"dialog\"",
       "component": "LiftedVeraProjectSettings"
+    },
+    {
+      "id": "page-workspace",
+      "design": "research-pages-r5",
+      "file": "Pages Spotlight Page workspace r5.dc.html",
+      "start": "<div data-f=\"picwrap\"",
+      "component": "LiftedPageWorkspace",
+      "slots": {
+        "picture": "<div ref=\"{{ pageRef }}\""
+      },
+      "fills": {
+        "The site refused capture on 20 Nov 2026 (HTTP 403). The article text and its quotes are unaffected. Highlights need a picture of the page.": "{{ captureMessage }}",
+        "Recaptured 23 Nov 2026, 09:12 on Desktop": "{{ recaptureLabel }}",
+        "The page changed. Revision {{ rev }} stays in use until you review each region against the new picture.": "{{ recaptureMessage }}",
+        ">Review recapture</button>": ">{{ reviewLabel }}</button>",
+        "Prototype: acquisition is simulated and shows the fixture article.": "{{ preparationNote }}",
+        "Prototype: autosave and revisions are simulated in this session.": "{{ saveNote }}"
+      },
+      "code": [
+        {
+          "name": "SEG",
+          "start": "const SEG = "
+        },
+        {
+          "name": "TAG",
+          "start": "const TAG = "
+        }
+      ]
     }
   ]
 }
