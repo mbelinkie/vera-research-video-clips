@@ -3838,6 +3838,43 @@ h1 {
   border-right: 1px solid #1e2229;
 }
 
+/* A web page's body (RS-DF-15): the design's body grid, or its failed
+   status, fills the view. Its markup is the design's own, so none of the
+   app's element styles reach it, except the app's quote form in its rail. */
+.video-source-body.web-page-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.web-page-body-frame {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: normal;
+}
+
+.web-page-body-frame > :first-child,
+.web-page-body-frame
+  > :first-child
+  :not(.research-quote-form, .research-quote-form *) {
+  all: revert;
+}
+
+/* The browser selects the article's text; the app reads it as whole words. */
+.web-page-body-frame [data-text] {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
+.web-page-body-frame .research-quote-form {
+  padding: 12px 16px;
+  border-bottom: 1px solid #262b33;
+  background: #131519;
+}
+
 /* Research's records (Comments, Open transcript, the shared reason) sit
    below the transcript and the rail. */
 .video-source-records {

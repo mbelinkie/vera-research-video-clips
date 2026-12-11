@@ -449,6 +449,8 @@ export const APP_STATES = new Set([
   "source-video",
   "add",
   "library-still",
+  "source-article",
+  "source-failed",
   "source-audio",
   "not-member",
   "new-project",

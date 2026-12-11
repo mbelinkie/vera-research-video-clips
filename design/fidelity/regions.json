@@ -1569,6 +1569,10 @@
           "1280x800": "#F1280 div:has(> aside[data-f=\"rail\"]):has([data-text=\"1\"])",
           "1024x768": "#F1024 div:has(> aside[data-f=\"rail\"]):has([data-text=\"1\"])"
         },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -1592,7 +1596,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "source-article",
+        "selector": "div:has(> aside[data-f=\"rail\"]):has([data-text=\"1\"])"
+      }
     },
     {
       "id": "research.source.web-page.failed",
@@ -1608,6 +1615,10 @@
         "selector": {
           "1280x800": "#F1280 div:has(> div > [data-f=\"other-pill\"])",
           "1024x768": "#F1024 div:has(> div > [data-f=\"other-pill\"])"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
         },
         "window": {
           "width": 1600,
@@ -1632,7 +1643,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "source-failed",
+        "selector": "div:has(> div > [data-f=\"other-pill\"])"
+      }
     },
     {
       "id": "research.sources.hide-status",

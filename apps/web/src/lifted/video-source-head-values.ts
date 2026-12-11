@@ -39,6 +39,8 @@ export const closedHead: VideoSourceHeadState = {
 
 export type VideoSourceHeadData = {
   title: string;
+  /** The kind line, when the source is not a video ("Web page"). */
+  kindLine?: string | undefined;
   durationMs?: number | undefined;
   reason?:
     | { text: string; updatedByName: string; updatedAt: string }
@@ -85,9 +87,10 @@ export function videoSourceHeadValues(
     onBack,
     title: data.title,
     kindLine:
-      data.durationMs === undefined
+      data.kindLine ??
+      (data.durationMs === undefined
         ? "YouTube"
-        : `YouTube · ${videoLength(data.durationMs)}`,
+        : `YouTube · ${videoLength(data.durationMs)}`),
     whyLabel: has ? "Why added" : "+ Why this?",
     hasWhy: has,
     why,

@@ -737,6 +737,15 @@ async function openSources(page, app, search = "") {
     .waitFor(APP_WAIT);
 }
 
+async function openWebPage(page, app, title, { selector }) {
+  await openSources(page, app);
+  await page.getByRole("button", { name: title }).click();
+  await page
+    .getByRole("region", { name: "Source workspace" })
+    .locator(selector)
+    .waitFor(APP_WAIT);
+}
+
 const NOT_A_MEMBER_PROJECT = "00000000-0000-4000-8000-00000000f253";
 const NOT_A_MEMBER_SOURCE = "00000000-0000-4000-8000-00000000f254";
 
@@ -807,6 +816,16 @@ export const APP_STATE_OPENERS = {
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
       .waitFor(APP_WAIT);
   },
+  // The design's web page article (r14 s4, jump article): its clean text.
+  "source-article": (page, app) =>
+    openWebPage(page, app, /^The block where the shade came back/, {
+      selector: '[data-text="1"]',
+    }),
+  // The design's paywalled web page (r14 s11, jump failed): its status pill.
+  "source-failed": (page, app) =>
+    openWebPage(page, app, /^Council trims the street-tree watering/, {
+      selector: '[data-f="other-pill"]',
+    }),
   // TL1104 r2 "Not a member" (RS-DF-10, #253): a link to a project the
   // signed-in member is not in. The server answers the same for a project
   // that exists without them and one that doesn't, so a fixed id no project
