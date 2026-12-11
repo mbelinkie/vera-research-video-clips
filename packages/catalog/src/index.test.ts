@@ -1541,6 +1541,56 @@ describe("transcription batch retry and archive", () => {
       expect(
         await catalog.claimTranscriptionJob(owner, "local", 120),
       ).toBeUndefined();
+      if (state === "failed") {
+        const before = await catalog.getTranscriptionBatch(
+          owner,
+          project.id,
+          original.batch.id,
+        );
+        const failedItem = before.items[0]!;
+        expect(failedItem.version).toBeGreaterThan(original.items[0]!.version);
+        const snapshot = async () => ({
+          batch: await catalog.getTranscriptionBatch(
+            owner,
+            project.id,
+            original.batch.id,
+          ),
+          job: (
+            await database.query("SELECT * FROM jobs WHERE id = $1", [jobId])
+          ).rows,
+          receipts: (
+            await database.query(
+              "SELECT * FROM transcription_batch_item_cancel_commands WHERE item_id = $1",
+              [failedItem.id],
+            )
+          ).rows,
+          requests: (
+            await database.query(
+              "SELECT * FROM transcription_job_cancel_requests WHERE job_id = $1",
+              [jobId],
+            )
+          ).rows,
+        });
+        const evidence = await snapshot();
+        for (const expectedVersion of [
+          original.items[0]!.version,
+          failedItem.version,
+        ]) {
+          await expect(
+            catalog.cancelTranscriptionBatchItem(
+              owner,
+              project.id,
+              original.batch.id,
+              failedItem.id,
+              {
+                idempotencyKey: `failed-cancel-${expectedVersion}`,
+                expectedVersion,
+              },
+            ),
+          ).rejects.toMatchObject({ code: "conflict" });
+          expect(await snapshot()).toEqual(evidence);
+        }
+      }
       const retry = catalog.retryTranscriptionBatchItem(
         owner,
         project.id,
@@ -9575,6 +9625,140 @@ describe("claimed transcript finalization", () => {
         "uploading",
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
+
+    const readyItem = batch.items[0]!;
+    expect(readyItem.version).toBeGreaterThan(item.version);
+    const snapshot = async () => ({
+      batch: await catalog.getTranscriptionBatch(
+        actor,
+        project.id,
+        created.batch.id,
+      ),
+      inbox: await catalog.listReviewInbox(actor, project.id),
+      job: (
+        await database.query("SELECT * FROM jobs WHERE id = $1", [item.jobId])
+      ).rows,
+      transcript: (
+        await database.query(
+          "SELECT * FROM transcript_versions WHERE id = $1",
+          [transcriptVersionId],
+        )
+      ).rows,
+      link: (
+        await database.query(
+          "SELECT * FROM project_videos WHERE project_id = $1 AND video_id = $2",
+          [project.id, item.catalogVideoId],
+        )
+      ).rows,
+      receipts: (
+        await database.query(
+          "SELECT * FROM transcription_batch_item_cancel_commands WHERE item_id = $1",
+          [item.id],
+        )
+      ).rows,
+      requests: (
+        await database.query(
+          "SELECT * FROM transcription_job_cancel_requests WHERE job_id = $1",
+          [item.jobId],
+        )
+      ).rows,
+    });
+    const beforeCancel = await snapshot();
+    expect(beforeCancel.inbox.items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: readyItem.id })]),
+    );
+    for (const expectedVersion of [item.version, readyItem.version]) {
+      await expect(
+        catalog.cancelTranscriptionBatchItem(
+          actor,
+          project.id,
+          created.batch.id,
+          item.id,
+          {
+            idempotencyKey: `ready-cancel-${expectedVersion}`,
+            expectedVersion,
+          },
+        ),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(await snapshot()).toEqual(beforeCancel);
+    }
+
+    const mixed = await catalog.createTranscriptionBatch(actor, {
+      projectId: project.id,
+      name: "Mixed cancellation fixture",
+      options: created.batch,
+      items: ["M7lc1UVf-VE", "MixedFail01", "MixedWait01"].map(
+        (youtubeVideoId, inputIndex) => ({
+          inputIndex,
+          input: `https://youtu.be/${youtubeVideoId}`,
+          status: "ready" as const,
+          processingNeed: "transcription" as const,
+          youtubeVideoId,
+          canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+          title: youtubeVideoId,
+          sourceLanguage: "en",
+        }),
+      ),
+    });
+    const mixedClaim = await catalog.claimTranscriptionJob(actor, "local", 120);
+    expect(mixedClaim).toBeDefined();
+    await catalog.failTranscriptionJob(actor, mixedClaim!.job.id, {
+      attempt: mixedClaim!.lease.attempt,
+      code: "fixture_failure",
+      message: "Keep this failure.",
+      retryable: true,
+    });
+    const mixedBefore = await catalog.getTranscriptionBatch(
+      actor,
+      project.id,
+      mixed.batch.id,
+    );
+    expect(mixedBefore.progress).toMatchObject({
+      readyForReview: 1,
+      failed: 1,
+      queued: 1,
+    });
+    const preserved = mixedBefore.items.filter((row) => row.state !== "queued");
+    const mixedInbox = await catalog.listReviewInbox(actor, project.id);
+    const failedJob = (
+      await database.query("SELECT * FROM jobs WHERE id = $1", [
+        mixedClaim!.job.id,
+      ])
+    ).rows;
+    const mixedAfter = await catalog.controlTranscriptionBatch(
+      actor,
+      project.id,
+      mixed.batch.id,
+      {
+        action: "cancel_all",
+        expectedVersion: mixedBefore.batch.version,
+      },
+    );
+    expect(mixedAfter.progress).toMatchObject({
+      readyForReview: 1,
+      failed: 1,
+      canceled: 1,
+      queued: 0,
+    });
+    expect(mixedAfter.items.filter((row) => row.state !== "canceled")).toEqual(
+      preserved,
+    );
+    expect(await catalog.listReviewInbox(actor, project.id)).toEqual(
+      mixedInbox,
+    );
+    expect(
+      (
+        await database.query("SELECT * FROM jobs WHERE id = $1", [
+          mixedClaim!.job.id,
+        ])
+      ).rows,
+    ).toEqual(failedJob);
+    await expect(
+      catalog.archiveTranscriptionBatch(actor, project.id, mixed.batch.id, {
+        idempotencyKey: "archive-mixed",
+        expectedVersion: mixedAfter.batch.version,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
 
     const revisionBatch = await catalog.createTranscriptionBatch(actor, {
       projectId: project.id,
