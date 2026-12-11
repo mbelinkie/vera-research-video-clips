@@ -3165,14 +3165,26 @@ for (const viewport of [
     await expect(panel.getByText(/Saved revision 3 is available/)).toBeVisible({
       timeout: 15000,
     });
-    expect(rasterReads).toEqual([2]);
+    // StrictMode can repeat the read on mount. The invariant is that no
+    // different revision is requested until the explicit switch.
+    expect([...new Set(rasterReads)]).toEqual([2]);
+    await expect(
+      panel.getByRole("button", { name: "Saved group 2, 1 region" }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Saved group 3, 1 region" }),
+    ).toHaveCount(0);
+    await expect(panel.locator("svg mask")).toHaveCount(1);
     await panel
       .getByRole("button", { name: "View latest saved revision" })
       .click();
     await expect(
       panel.getByRole("button", { name: "Saved group 3, 1 region" }),
     ).toBeVisible();
-    await expect.poll(() => rasterReads).toContain(3);
+    await expect.poll(() => [...new Set(rasterReads)]).toEqual([2, 3]);
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toBeVisible();
     await expect(panel.locator('[data-f="spot"]')).toHaveAttribute(
       "aria-pressed",
       "false",
