@@ -737,6 +737,19 @@ async function openSources(page, app, search = "") {
     .waitFor(APP_WAIT);
 }
 
+const NOT_A_MEMBER_PROJECT = "00000000-0000-4000-8000-00000000f253";
+const NOT_A_MEMBER_SOURCE = "00000000-0000-4000-8000-00000000f254";
+
+async function openNotMember(page, app) {
+  await page.goto(
+    `${app.origin}/?projectId=${NOT_A_MEMBER_PROJECT}&sourceId=${NOT_A_MEMBER_SOURCE}`,
+    { waitUntil: "load" },
+  );
+  await page
+    .getByRole("heading", { name: "You don’t have access to this project" })
+    .waitFor(APP_WAIT);
+}
+
 /**
  * How the gate reaches each app state, using the app's own controls on the
  * host's sample project (tests/fidelity/sample-data.ts). Each opener ends when
@@ -793,6 +806,29 @@ export const APP_STATE_OPENERS = {
       .locator('section[aria-label="Library item detail"]')
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
       .waitFor(APP_WAIT);
+  },
+  // TL1104 r2 "Not a member" (RS-DF-10, #253): a link to a project the
+  // signed-in member is not in. The server answers the same for a project
+  // that exists without them and one that doesn't, so a fixed id no project
+  // has stands for both.
+  "not-member": async (page, app) => {
+    await openNotMember(page, app);
+  },
+  // TL1104 r2 Project settings (dark), open on Members from the gear, with
+  // the sample project's members loaded.
+  "project-settings": async (page, app) => {
+    await openSources(page, app);
+    await page.locator("[data-gear]").click();
+    await page
+      .locator('[data-pop="settings"] [data-mem-row]')
+      .first()
+      .waitFor(APP_WAIT);
+  },
+  // TL1104 r2 New project (dark), opened from that page's header.
+  "new-project": async (page, app) => {
+    await openNotMember(page, app);
+    await page.locator("[data-newp-btn]").click();
+    await page.locator('[data-pop="newp"] [data-np-name]').waitFor(APP_WAIT);
   },
   // The Sources toolbar's Add a source dialog, open on Link.
   add: async (page, app) => {

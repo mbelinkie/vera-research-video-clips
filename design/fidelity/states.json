@@ -1677,7 +1677,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "not-member",
       "region": ["RS-DF-10"]
     },
     {
@@ -1896,7 +1896,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "project-settings",
       "region": ["RS-DF-10"]
     },
     {
@@ -1957,7 +1957,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "new-project",
       "region": ["RS-DF-10"]
     }
   ]
