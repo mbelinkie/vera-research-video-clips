@@ -186,9 +186,6 @@ export function compareStructure(
   // An exception's `structure.elements` accepts a count difference only at
   // its exact counts. The shared elements are still compared pairwise below,
   // and then their paths must match too, so the extra elements must trail.
-  // A one-root capture labels its root `tag`, a several-root one `tag:0`,
-  // `tag:1`…; a lone root is compared as root 0.
-  const rooted = (path) => path?.replace(/^[^>:]+(?=>|$)/, "$&:0");
   const acceptedCount = elementCounts.some(
     (counts) => counts.design === design.length && counts.app === app.length,
   );
@@ -204,7 +201,7 @@ export function compareStructure(
   for (let index = 0; index < length; index += 1) {
     const left = design[index];
     const right = app[index];
-    if (acceptedCount && rooted(left.path) !== rooted(right.path))
+    if (acceptedCount && left.path !== right.path)
       note({
         index,
         path: left.path,
