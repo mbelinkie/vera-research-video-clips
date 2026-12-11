@@ -163,6 +163,14 @@ RS-DF-19) and no confirmation before Hide (the note and Undo are the
 confirmation), so those states have no region. They stay as the app's
 existing behaviour, covered by the RS-DF-20 e2e cases.
 
+`research.stills.detail` is the still detail (RS-DF-17, #260), the r14
+`review` frames' detail after "jump: detail-still", against the app's
+`library-still` state. It is `locked` at both sizes with the seven
+`rs-df-17-*` differences the Producer accepted (2026-12-09), each pinned by a
+test. The design's trailing comments block (five elements; Library comments
+are another slice) is accepted by `rs-df-17-still-comments` at exactly 40
+design and 35 app elements (Producer, 2026-12-10, #413).
+
 Typed quotes and offline sources (RS-DF-16, #259, slice 1) has three regions,
 all `pending`, each reached on both sides with the design's own steps (Add,
 Typed, `A` in the title, `Q` in the quote) and the review frame snapped to
