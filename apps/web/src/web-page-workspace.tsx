@@ -44,6 +44,9 @@ import {
   type FailedValuesData,
 } from "./lifted/web-page-failed-values.ts";
 
+import { readSourcePage } from "./page-workspace-data.ts";
+import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
+
 const unavailableFailedControls =
   '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4';
 
@@ -214,11 +217,29 @@ export function WebPageWorkspace({
     view === "picture",
     refresh + retry,
   );
+  const loadPage = useCallback(
+    (signal: AbortSignal) =>
+      readSourcePage(request, projectId, sourceId, signal),
+    [request, projectId, sourceId],
+  );
+  const page = useResearchRead(
+    loadPage,
+    view === "picture",
+    refresh + retry,
+    true,
+  );
   const capture = picture.data;
   const asset =
     capture?.assets.find(
       ({ role }) => role === "passage" && capture.itemId === pictureItemId,
     ) ?? capture?.assets.find(({ role }) => role === "top");
+
+  const showPageWorkspace =
+    view === "picture" &&
+    page.loaded &&
+    (!pictureItemId ||
+      ((picture.loaded || picture.error) && asset?.role !== "passage")) &&
+    (!!page.data || ((picture.loaded || picture.error) && !asset));
 
   useEffect(() => {
     if (span && view === "text")
@@ -392,6 +413,29 @@ export function WebPageWorkspace({
         </nav>
         {comments && <div hidden={view === "details"}>{comments}</div>}
       </div>
+      {view === "picture" && page.error && (
+        <p role="alert">
+          {page.error}{" "}
+          <button type="button" onClick={() => setRetry((n) => n + 1)}>
+            Try again
+          </button>
+        </p>
+      )}
+      {showPageWorkspace && (
+        <PagePictureWorkspace
+          key={sourceId}
+          page={page.data ?? null}
+          title={source.bibliography.title?.value ?? "Page"}
+          request={request}
+          canWrite={canWrite}
+          captureMessage={
+            picture.error
+              ? "Picture could not be loaded: " + picture.error
+              : undefined
+          }
+          onBack={() => setView("text")}
+        />
+      )}
       <div
         className={
           failedView
@@ -399,7 +443,13 @@ export function WebPageWorkspace({
             : "research-article-split"
         }
       >
-        <div className="research-detail">
+        <div
+          className={
+            showPageWorkspace
+              ? "research-page-legacy-navigation"
+              : "research-detail"
+          }
+        >
           {view === "text" &&
             (text ? (
               <>
@@ -518,7 +568,7 @@ export function WebPageWorkspace({
                   </button>
                 </nav>
               )}
-              {picture.error && (
+              {picture.error && !showPageWorkspace && (
                 <p role="alert">
                   {picture.error}{" "}
                   <button type="button" onClick={() => setRetry((n) => n + 1)}>
@@ -526,13 +576,13 @@ export function WebPageWorkspace({
                   </button>
                 </p>
               )}
-              {!picture.loaded && !picture.error && (
+              {!showPageWorkspace && !picture.loaded && !picture.error && (
                 <p role="status">Loading picture…</p>
               )}
-              {picture.loaded && !asset && (
+              {!showPageWorkspace && picture.loaded && !asset && (
                 <p>No saved picture for this view.</p>
               )}
-              {asset && capture && (
+              {!showPageWorkspace && asset && capture && (
                 <>
                   <p>
                     {asset.role === "passage"

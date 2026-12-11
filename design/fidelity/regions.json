@@ -3101,6 +3101,23 @@
         ]
       },
       "routes": []
+    },
+    {
+      "id": "research.page.workspace",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"picwrap\"]",
+        "setup": []
+      },
+      "app": null,
+      "routes": []
     }
   ]
 }
