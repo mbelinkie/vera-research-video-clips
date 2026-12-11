@@ -678,6 +678,26 @@ test("an element-count exception accepts only its exact counts with trailing ext
     }).match,
     true,
   );
+  // A trailing block captured as its own root: the design has two roots
+  // (`section:0`, `footer:1`), the app one (`section`). Root 0 pairs with the
+  // lone root; the same block as root 1 does not.
+  const block = (root, count) => [
+    hidden(root),
+    ...Array.from({ length: count }, (_, i) => hidden(`${root}>div:${i}`)),
+  ];
+  const twoRoots = [...block("section:0", 2), ...block("footer:1", 1)];
+  const counts = { elementCounts: [{ design: 5, app: 3 }] };
+  assert.equal(
+    compareStructure(twoRoots, block("section", 2), counts).match,
+    true,
+  );
+  const second = [...block("footer:0", 1), ...block("section:1", 2)];
+  assert.deepEqual(
+    compareStructure(second, block("section", 2), {
+      elementCounts: [{ design: 5, app: 3 }],
+    }).differences.map((difference) => difference.property),
+    ["path", "path", "path"],
+  );
   // The counts are directional: 35 design vs 40 app is not the same exception.
   assert.equal(compareStructure(range(35), design, options).match, false);
 });
