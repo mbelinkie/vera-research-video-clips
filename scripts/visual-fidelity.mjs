@@ -162,7 +162,7 @@ export function acceptedSize(sizes, design, app) {
 export function compareStructure(
   design,
   app,
-  { ignoreProperties = [], ignore = [], limit = 40 } = {},
+  { ignoreProperties = [], ignore = [], elementCounts = [], limit = 40 } = {},
 ) {
   const everywhere = new Set(ignoreProperties);
   // An exception's `structure.ignore` names one element (its path), or that
@@ -183,7 +183,13 @@ export function compareStructure(
     count += 1;
     if (differences.length < limit) differences.push(difference);
   };
-  if (design.length !== app.length) {
+  // An exception's `structure.elements` accepts a count difference only at
+  // its exact counts. The shared elements are still compared pairwise below,
+  // so the extra elements must trail them.
+  const acceptedCount = elementCounts.some(
+    (counts) => counts.design === design.length && counts.app === app.length,
+  );
+  if (design.length !== app.length && !acceptedCount) {
     note({
       index: -1,
       property: "element count",
@@ -725,6 +731,16 @@ function validateExceptionPart(exceptionLabel, part, regions) {
       `${label}: size needs a viewport and both sides' exact whole-pixel sizes`,
     );
   }
+  const elements = part.structure?.elements;
+  if (elements !== undefined) {
+    const count = (value) => Number.isSafeInteger(value) && value >= 0;
+    invariant(
+      count(elements?.design) &&
+        count(elements?.app) &&
+        elements.design !== elements.app,
+      `${label}: structure.elements needs both sides' exact, different element counts`,
+    );
+  }
 }
 
 export function exceptionsFor(list, regionId, viewport) {
@@ -752,6 +768,9 @@ export function exceptionsFor(list, regionId, viewport) {
     ignore: matching.flatMap((exception) => exception.structure?.ignore ?? []),
     sizes: matching.flatMap((exception) =>
       exception.size ? [exception.size] : [],
+    ),
+    elementCounts: matching.flatMap((exception) =>
+      exception.structure?.elements ? [exception.structure.elements] : [],
     ),
     ids: applying.map((exception) => exception.id),
   };
