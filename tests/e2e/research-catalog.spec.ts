@@ -4851,12 +4851,22 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
   const keywords = {
     projectId,
     keywordSetVersion: 1,
+    counts: {
+      updating: false,
+      pendingSourceCount: 0,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    },
+    phraseConflicts: [],
     keywords: ["Canopy", "Council"].map((label, index) => ({
       id: id(860 + index),
       projectId,
       label,
       enabled: true,
       version: 1,
+      matchCount: 0,
+      sourceCount: 0,
       createdBy: actor,
       createdAt: now,
       updatedAt: now,

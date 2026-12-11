@@ -227,6 +227,35 @@ describe("project keyword scan worker", () => {
     expect(api.fail).not.toHaveBeenCalled();
   });
 
+  it("finalizes mul matches on the actual track language without matching regional aliases", async () => {
+    const value = fixture();
+    const alias = value.input.aliases[0]!;
+    const snapshot = ProjectKeywordScanInputSnapshotSchema.parse({
+      ...value.input,
+      aliases: [
+        { ...alias, language: "mul" },
+        { ...alias, aliasId: randomUUID(), language: "en-US" },
+      ],
+    });
+    const { api, uploaded, finalized } = controlPlane({
+      claim: value.claim,
+      snapshot,
+      objects: value.objects,
+    });
+    await expect(
+      new ClaimingProjectKeywordScanWorker(api).runOnce(),
+    ).resolves.toBe("processed");
+    const artifact = JSON.parse(new TextDecoder().decode(uploaded[0]));
+    expect(artifact.occurrences).toHaveLength(1);
+    expect(artifact.occurrences[0].evidence).toEqual([
+      expect.objectContaining({ aliasId: alias.aliasId, language: "en" }),
+    ]);
+    expect(finalized[0]).toMatchObject({
+      occurrenceCount: 1,
+      keywordCounts: [{ keywordId: alias.keywordId, occurrenceCount: 1 }],
+    });
+  });
+
   it("composes the strict HTTP claim/input/download/upload/finalize path", async () => {
     const value = fixture();
     const requested: Array<{ path: string; method: string; body?: unknown }> =

@@ -41,7 +41,7 @@ export type DeterministicKeywordScanResult = {
 
 /**
  * Produces byte-stable private scan evidence from already verified transcript
- * tracks. It deliberately performs exact-language literal matching only.
+ * tracks. It performs literal matching on exact-language tracks, or all tracks for mul.
  */
 export async function scanProjectKeywords(
   input: DeterministicKeywordScanInput,
@@ -60,9 +60,10 @@ export async function scanProjectKeywords(
 
   for (const track of tracks) {
     const trackLanguage = normalizeLanguageTag(track.track.language);
-    const trackAliases = aliases.filter(
-      (alias) => normalizeLanguageTag(alias.language) === trackLanguage,
-    );
+    const trackAliases = aliases.filter((alias) => {
+      const language = normalizeLanguageTag(alias.language);
+      return language === "mul" || language === trackLanguage;
+    });
     if (trackAliases.length === 0) continue;
     const searchable = buildKeywordSearchTrack(track);
     for (const alias of trackAliases) {

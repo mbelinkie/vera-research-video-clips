@@ -382,6 +382,8 @@ function fakeSnapshot(
           params?.[5],
           false,
           null,
+          // The export is never keyword-filtered.
+          null,
         ]);
         const offset = Number(params?.[5]);
         sourceOffsets.push(offset);
