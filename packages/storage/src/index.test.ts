@@ -33,6 +33,25 @@ describe("memory transcript object store", () => {
     expect(await store.list("projects/project-b/")).toHaveLength(0);
   });
 
+  it("copies Buffer input and every returned version without aliasing", async () => {
+    const store = new MemoryTranscriptObjectStore();
+    const input = Buffer.from([1, 2, 3]);
+    const stored = await store.put({
+      key: "projects/a/page.png",
+      bytes: input,
+      contentType: "image/png",
+      sha256: "a".repeat(64),
+    });
+    input[0] = 9;
+    stored.bytes[1] = 9;
+    const read = await store.getBounded(stored.key, stored.versionId, 3);
+    expect(read?.bytes).toEqual(new Uint8Array([1, 2, 3]));
+    read!.bytes[2] = 9;
+    expect((await store.get(stored.key, stored.versionId))?.bytes).toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+  });
+
   it("preserves immutable versions and returns the newest by default", async () => {
     const store = new MemoryTranscriptObjectStore();
     const first = await store.put({

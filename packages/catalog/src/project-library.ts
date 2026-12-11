@@ -1,3 +1,22 @@
+import {
+  createLibraryPage,
+  preparePageRefresh,
+  refreshLibraryPage,
+  editLibraryPage,
+  getPage,
+  getPageRevision,
+  listPages,
+  retainPageRaster,
+  readPageRaster,
+  type ConfirmedPageRaster,
+} from "./library-pages.ts";
+import type {
+  CreatePageRequest,
+  EditPageRequest,
+  PreparePageRefresh,
+  RefreshPageRequest,
+} from "@research-video/contracts/page-library";
+import type { PageEvidenceProvider } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { AuthorizationError, requirePermission } from "@research-video/auth";
@@ -544,6 +563,141 @@ export class ProjectLibrary {
     return this.sourceDiscussionCounts(actor, projectId, [sourceId]);
   }
 
+  async retainPageCapture(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    expectedSourceVersion: number,
+    raster: ConfirmedPageRaster,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      retainPageRaster(
+        tx,
+        this.store,
+        projectId,
+        sourceId,
+        actor.userId,
+        expectedSourceVersion,
+        raster,
+        this.now().toISOString(),
+      ),
+    );
+  }
+  async createPage(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    input: CreatePageRequest,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      createLibraryPage(
+        tx,
+        this.store,
+        projectId,
+        sourceId,
+        actor.userId,
+        input,
+        this.now().toISOString(),
+      ),
+    );
+  }
+  async editPage(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: EditPageRequest,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      editLibraryPage(
+        tx,
+        this.store,
+        projectId,
+        pageId,
+        actor.userId,
+        input,
+        this.now().toISOString(),
+      ),
+    );
+  }
+  async preparePageRefresh(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: PreparePageRefresh,
+    provider?: PageEvidenceProvider,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      preparePageRefresh(
+        tx,
+        this.store,
+        projectId,
+        pageId,
+        actor.userId,
+        input,
+        provider,
+      ),
+    );
+  }
+  async refreshPage(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: RefreshPageRequest,
+    provider?: PageEvidenceProvider,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      refreshLibraryPage(
+        tx,
+        this.store,
+        projectId,
+        pageId,
+        actor.userId,
+        input,
+        this.now().toISOString(),
+        provider,
+      ),
+    );
+  }
+  async getPage(actor: Actor, projectId: string, pageId: string) {
+    await this.authorizeRead(actor, projectId);
+    return getPage(this.db, projectId, pageId);
+  }
+  async listPages(actor: Actor, projectId: string, input: unknown) {
+    await this.authorizeRead(actor, projectId);
+    return listPages(this.db, projectId, input);
+  }
+  async getPageRevision(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    revision: number,
+    hash?: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return getPageRevision(this.db, projectId, pageId, revision, hash);
+  }
+  async getPageRaster(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    revision: number,
+    hash?: string,
+  ) {
+    const rev = await this.getPageRevision(
+      actor,
+      projectId,
+      pageId,
+      revision,
+      hash,
+    );
+    return readPageRaster(
+      this.db,
+      this.store,
+      projectId,
+      rev.sourceId,
+      rev.capture,
+    );
+  }
   async getItem(actor: Actor, projectId: string, id: string) {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;

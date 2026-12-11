@@ -1,3 +1,8 @@
+export type {
+  PageEvidenceProvider,
+  RegionEvidence,
+  EvidenceScope,
+} from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { ZodError } from "zod";
