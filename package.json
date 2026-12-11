@@ -62,7 +62,8 @@
     "test:paid-service-policy:postgres": "node scripts/test-paid-service-policy-postgres.mjs",
     "test:paid-service-policy:mutations": "node scripts/test-paid-service-policy-mutations.mjs",
     "test:keyword-settings:postgres": "node scripts/test-keyword-settings-postgres.mjs",
-    "test:keyword-settings:mutations": "node scripts/test-keyword-settings-mutations.mjs"
+    "test:keyword-settings:mutations": "node scripts/test-keyword-settings-mutations.mjs",
+    "test:batch-cancel:mutations": "node scripts/test-batch-cancel-mutations.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1101.0",
