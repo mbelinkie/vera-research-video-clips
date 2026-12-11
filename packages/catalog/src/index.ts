@@ -38,6 +38,8 @@ import {
   AcceptLoggedExportDeliveryRequestSchema,
   CancelLoggedExportRequestSchema,
   CancelLoggedExportResponseSchema,
+  cancelableTranscriptionItemStates,
+  isTranscriptionItemCancelable,
   CancelTranscriptionBatchItemRequestSchema,
   CancelTranscriptionBatchItemResponseSchema,
   RetryTranscriptionBatchItemRequestSchema,
@@ -12567,9 +12569,13 @@ export class SharedProjectCatalog {
             "The transcription batch item changed; reload it before canceling.",
           );
         }
-        const active = transcriptionActiveStates.has(
-          String(item.state) as TranscriptionBatchItem["state"],
-        );
+        const state = String(item.state) as TranscriptionBatchItem["state"];
+        if (state !== "canceling" && !isTranscriptionItemCancelable(state)) {
+          throw new CatalogConflictError(
+            "Only waiting or running transcription batch items can be canceled.",
+          );
+        }
+        const active = transcriptionActiveStates.has(state);
         if (active && item.job_id) {
           item = (
             await this.database.query<DbRow>(
@@ -13002,9 +13008,9 @@ export class SharedProjectCatalog {
                  ELSE 'canceled'
                END,
                version = version + 1, updated_at = $1
-           WHERE batch_id = $2 AND state NOT IN ('canceling', 'canceled')
+           WHERE batch_id = $2 AND state = ANY($3::text[])
            RETURNING id, job_id, state`,
-          [updatedAt, batchId],
+          [updatedAt, batchId, [...cancelableTranscriptionItemStates]],
         );
         const jobIds = [
           ...new Set(

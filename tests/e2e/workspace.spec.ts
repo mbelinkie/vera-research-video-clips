@@ -2589,11 +2589,137 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
   await expect(row(1).getByRole("button")).toBeDisabled();
   for (const index of [0, 2]) {
     await expect(row(index)).toContainText("ready_for_review");
-    await expect(row(index).getByRole("button")).toHaveText("Cancel");
+    await expect(
+      row(index).getByRole("button", { name: "Cancel", exact: true }),
+    ).toHaveCount(0);
   }
   const review = page.locator(".review-list .review-item");
   await expect(review).toHaveCount(2);
   await expect(review.filter({ hasText: titles[1]! })).toHaveCount(0);
   expect(cancelBodies).toHaveLength(1);
   expect(controlCalls).toBe(0);
+});
+
+test("RS-411 hosted batch: stale Cancel refreshes completed work and failed rows offer no Cancel", async ({
+  page,
+}) => {
+  const failedId = "019fbb95-cd76-7920-93fa-e23ba755ee54";
+  const running = fakeBatch(liveProject, liveBatch, liveVideo, "transcribing", {
+    title: "Finishing interview",
+    attempt: 1,
+  });
+  const failed = {
+    ...fakeBatch(liveProject, liveBatch, "FailedVid01", "failed", {
+      id: failedId,
+      title: "Failed interview",
+      inputIndex: 1,
+      attempt: 1,
+      version: 2,
+      error: {
+        code: "worker_execution_failed",
+        message: "Synthetic failure",
+        retryable: true,
+      },
+    }).items[0]!,
+    catalogVideoId: "019fbb95-cd76-7920-93fa-e23ba755ee64",
+  };
+  const completed = fakeBatch(
+    liveProject,
+    liveBatch,
+    liveVideo,
+    "ready_for_review",
+    {
+      title: "Finishing interview",
+      attempt: 1,
+      version: 2,
+    },
+  );
+  let finished = false;
+  const cancelBodies: unknown[] = [];
+  const conflict =
+    "The transcription batch item changed; reload it before canceling.";
+  const current = () => {
+    const base = finished ? completed : running;
+    return {
+      ...base,
+      items: [...base.items, failed],
+      summary: { ...base.summary, total: 2, ready: 2 },
+      progress: {
+        ...base.progress,
+        total: 2,
+        failed: 1,
+        retryableFailed: 1,
+        unreviewed: finished ? 1 : 0,
+      },
+    };
+  };
+  await page.route("**/cloud-api/api/projects/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/review-inbox"))
+      return route.fulfill({
+        json: {
+          items: finished
+            ? [{ ...completed.items[0], batchName: "Immediate review" }]
+            : [],
+        },
+      });
+    if (path.endsWith("/transcription-batches"))
+      return route.fulfill({
+        json: {
+          batches: [{ batch: current().batch, progress: current().progress }],
+        },
+      });
+    if (path.endsWith(`/items/${liveItem}/cancel`)) {
+      expect(request.method()).toBe("POST");
+      cancelBodies.push(request.postDataJSON());
+      // Commit completion after the screen was read, before the stale request is evaluated.
+      finished = true;
+      return route.fulfill({
+        status: 409,
+        json: {
+          error: { code: "conflict", message: conflict, retryable: false },
+        },
+      });
+    }
+    if (path.endsWith(`/transcription-batches/${liveBatch}`))
+      return route.fulfill({ json: current() });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await connectFakeProject(page);
+  const row = (title: string) =>
+    page.locator(".batch-detail tbody tr", { hasText: title });
+  const failedRow = row("Failed interview");
+  const finishingRow = row("Finishing interview");
+  await expect(failedRow).toContainText("failed");
+  await expect(failedRow).toContainText("Transcript processing failed");
+  await expect(
+    failedRow.getByRole("button", { name: "Cancel", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".review-list .review-item")).toHaveCount(0);
+  await expect(finishingRow).toContainText("transcribing");
+  await finishingRow
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(page.getByText(conflict, { exact: true })).toBeVisible();
+  await expect(finishingRow).toContainText("ready_for_review");
+  await expect(
+    finishingRow.getByRole("button", { name: "Cancel", exact: true }),
+  ).toHaveCount(0);
+  await expect(failedRow).toContainText("failed");
+  await expect(failedRow).toContainText("Transcript processing failed");
+  await expect(
+    failedRow.getByRole("button", { name: "Cancel", exact: true }),
+  ).toHaveCount(0);
+  const review = page.locator(".review-list .review-item");
+  await expect(review).toHaveCount(1);
+  await expect(review).toContainText("Finishing interview");
+  expect(cancelBodies).toEqual([
+    {
+      expectedVersion: 1,
+      idempotencyKey: expect.stringMatching(
+        /^transcription-batch-item-cancel:[0-9a-f]{64}$/,
+      ),
+    },
+  ]);
 });
