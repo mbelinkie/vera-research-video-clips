@@ -227,6 +227,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
+      "research.stills.detail",
       "research.local-files.web",
       "research.sources.hidden-row",
       "research.frame.row1",
@@ -1012,8 +1013,8 @@ test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF
   );
   assert.equal(regionAt(region, "1280x800").design.frame, "#F1280");
   assert.equal(regionAt(region, "1024x768").design.frame, "#F1024");
-  // Not locked: see the next test.
-  assert.equal(region.status, "pending");
+  // Locked with the differences pinned in the next test.
+  assert.equal(region.status, "locked");
 });
 
 test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)", async () => {
@@ -1085,6 +1086,7 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
         "1280x800",
         "520x624>520x564",
         "",
+        "elements 40>35",
         "section box.height",
         "section>div:1 box.height",
       ],
@@ -1092,6 +1094,7 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
         "1024x768",
         "1024x594>1008x564",
         "",
+        "elements 40>35",
         "section box.height",
         "section>div:1 box.height",
       ],
@@ -1155,9 +1158,9 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
     });
     assert.deepEqual(parts, pinned[exception.id.slice("rs-df-17-".length)]);
   }
-  // With these, both sizes compare at 0 px; the one difference left is the
-  // element count (40 vs 35, the design's comments block). RS#260 accepts it
-  // with `structure.elements`; that pair is pinned here as `elements 40>35`.
+  // With these, both sizes compare identical. The element count (40 vs 35,
+  // the design's trailing comments block) is accepted only at those exact
+  // counts by `structure.elements`, pinned above as `elements 40>35`.
   // The ⋯ and ✕ fallback glyphs match only because the still detail lets
   // Chromium synthesize bold, as the design does (#397).
   const css = await readFile("apps/web/src/styles.css", "utf8");
