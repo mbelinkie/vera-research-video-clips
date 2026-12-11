@@ -41,6 +41,8 @@ function item(
 
 describe("batch item Cancel (shared by desktop and hosted web)", () => {
   const eligible = new Set<TranscriptionBatchItem["state"]>([
+    "needs_language_confirmation",
+    "blocked",
     "queued",
     "resolving",
     "acquiring",

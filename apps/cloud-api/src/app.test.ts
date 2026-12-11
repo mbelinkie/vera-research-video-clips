@@ -5015,6 +5015,24 @@ describe("cloud API", () => {
         ])
       ).rows,
     ).toEqual([{ state: "queued" }]);
+    const blocked = readyBefore.batch.items.find(
+      (row: { state: string }) => row.state === "blocked",
+    )!;
+    const canceledBlocked = await app.inject({
+      method: "POST",
+      url: `${detailUrl}/items/${blocked.id}/cancel`,
+      headers: { authorization },
+      payload: {
+        idempotencyKey: "cancel-blocked-item",
+        expectedVersion: blocked.version,
+      },
+    });
+    expect(canceledBlocked.statusCode).toBe(200);
+    expect(canceledBlocked.json()).toMatchObject({
+      outcome: "canceled",
+      item: { id: blocked.id, state: "canceled" },
+      jobCancellationRequested: false,
+    });
     const repeatedUrl = `/api/projects/${projectId}/transcription-batches/${repeatedBody.batch.id}`;
     const inboxBeforeBulk = await readInbox();
     const bulk = await app.inject({
@@ -5028,16 +5046,14 @@ describe("cloud API", () => {
     });
     expect(bulk.statusCode).toBe(200);
     expect(bulk.json()).toMatchObject({
-      progress: { readyForReview: 2, blocked: 2, canceled: 2, queued: 0 },
+      progress: { readyForReview: 2, blocked: 0, canceled: 4, queued: 0 },
     });
     expect(
       bulk
         .json()
         .items.filter((row: { state: string }) => row.state !== "canceled"),
     ).toEqual(
-      repeatedBody.items.filter(
-        (row) => row.state !== "queued" && row.state !== "canceled",
-      ),
+      repeatedBody.items.filter((row) => row.state === "ready_for_review"),
     );
     expect(await readInbox()).toEqual(inboxBeforeBulk);
 

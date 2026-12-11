@@ -8990,6 +8990,91 @@ describe("project-video language decisions", () => {
     });
   });
 
+  it("cancels language-confirmation items individually and in bulk, allowing archive", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const actor: AuthenticatedActor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:cancel-waiting-language",
+    };
+    await catalog.registerUser(actor, "Waiting language owner");
+    const project = await catalog.createProject(actor, {
+      name: "Waiting language cancellation",
+    });
+    for (const mode of ["individual", "bulk"] as const) {
+      const created = await catalog.createTranscriptionBatch(actor, {
+        projectId: project.id,
+        name: `Waiting language ${mode}`,
+        options: {
+          targetLanguage: "en",
+          transcriptionProfile: "default",
+          sourcePolicy: "prefer-existing",
+          executionLocation: "local",
+          priority: "normal",
+        },
+        items: [
+          {
+            inputIndex: 0,
+            input: "https://youtu.be/M7lc1UVf-VE",
+            status: "ready",
+            processingNeed: "transcription",
+            youtubeVideoId: "M7lc1UVf-VE",
+            canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+            title: "Unknown fixture video",
+          },
+        ],
+      });
+      const item = created.items[0]!;
+      expect(item.state).toBe("needs_language_confirmation");
+      expect(item.jobId).toBeUndefined();
+      if (mode === "individual") {
+        await expect(
+          catalog.cancelTranscriptionBatchItem(
+            actor,
+            project.id,
+            created.batch.id,
+            item.id,
+            {
+              idempotencyKey: "cancel-waiting-language",
+              expectedVersion: item.version,
+            },
+          ),
+        ).resolves.toMatchObject({
+          outcome: "canceled",
+          item: { state: "canceled" },
+          jobCancellationRequested: false,
+        });
+      } else {
+        await expect(
+          catalog.controlTranscriptionBatch(
+            actor,
+            project.id,
+            created.batch.id,
+            {
+              action: "cancel_all",
+              expectedVersion: created.batch.version,
+            },
+          ),
+        ).resolves.toMatchObject({ items: [{ state: "canceled" }] });
+      }
+      const detail = await catalog.getTranscriptionBatch(
+        actor,
+        project.id,
+        created.batch.id,
+      );
+      expect(detail.items[0]!.state).toBe("canceled");
+      await expect(
+        catalog.archiveTranscriptionBatch(actor, project.id, created.batch.id, {
+          idempotencyKey: `archive-waiting-language-${mode}`,
+          expectedVersion: detail.batch.version,
+        }),
+      ).resolves.toMatchObject({ outcome: "archived" });
+    }
+  });
+
   it("blocks unknown language, preserves exact confirmation replays, and exposes the current gate", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(

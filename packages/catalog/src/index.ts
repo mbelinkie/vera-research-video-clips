@@ -12572,7 +12572,7 @@ export class SharedProjectCatalog {
         const state = String(item.state) as TranscriptionBatchItem["state"];
         if (state !== "canceling" && !isTranscriptionItemCancelable(state)) {
           throw new CatalogConflictError(
-            "Only queued or running transcription batch items can be canceled.",
+            "Only waiting or running transcription batch items can be canceled.",
           );
         }
         const active = transcriptionActiveStates.has(state);

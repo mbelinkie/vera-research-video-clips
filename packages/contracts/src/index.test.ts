@@ -213,8 +213,10 @@ const now = "2026-08-01T12:00:00.000Z";
 const id = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 
 describe("shared contracts", () => {
-  it("allows new batch item cancellation only for queued and running states", () => {
+  it("allows new batch item cancellation only for waiting and running states", () => {
     const expected = [
+      "needs_language_confirmation",
+      "blocked",
       "queued",
       "resolving",
       "acquiring",

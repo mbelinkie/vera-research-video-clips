@@ -2061,8 +2061,10 @@ export const TranscriptionItemStateSchema = z.enum([
   "canceled",
 ]);
 
-// Only queued or actively processing items accept a new cancellation.
+// Waiting (including language/remediation gates) and running work can be canceled.
 export const cancelableTranscriptionItemStates = [
+  "needs_language_confirmation",
+  "blocked",
   "queued",
   "resolving",
   "acquiring",
