@@ -3069,6 +3069,134 @@ for (const viewport of [
   });
 }
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-DF-23 saved Page and Spotlight at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sent } = await research(page);
+    const pageId = id(801);
+    const digest = (n: number) => "sha256:" + String(n).repeat(64);
+    const prefix = `/cloud-api/api/projects/${projectId}`;
+    let latest = 2;
+    let absent = false;
+    const rasterReads: number[] = [];
+    await page.route(`**${prefix}/sources/${articleId}/page`, (route) => {
+      expect(route.request().method()).toBe("GET");
+      const head = { revision: latest, revisionHash: digest(latest) };
+      return route.fulfill({
+        json: absent
+          ? null
+          : {
+              kind: "page",
+              id: pageId,
+              projectId,
+              sourceId: articleId,
+              head,
+              revision: {
+                schema: "vera.page-revision.v1",
+                pageId,
+                sourceId: articleId,
+                ...head,
+                capture: {
+                  captureId: id(803),
+                  rasterDigest: digest(1),
+                  width: 400,
+                  height: 400,
+                },
+                groups: [
+                  {
+                    id: id(802),
+                    name: `Saved group ${latest}`,
+                    regions: [
+                      {
+                        id: id(804),
+                        kind: "box",
+                        shape: "box",
+                        box: { x: 10, y: 20, width: 30, height: 40 },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+      });
+    });
+    await page.route(
+      `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
+      (route) => {
+        expect(route.request().method()).toBe("GET");
+        const url = new URL(route.request().url());
+        const revision = Number(url.pathname.split("/").at(-2));
+        expect(url.searchParams.get("revisionHash")).toBe(digest(revision));
+        rasterReads.push(revision);
+        return route.fulfill({
+          contentType: "image/png",
+          body: Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+            "base64",
+          ),
+        });
+      },
+    );
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    const panel = page.locator(".research-page-workspace");
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toBeVisible();
+    await panel
+      .getByRole("button", { name: "Saved group 2, 1 region" })
+      .click();
+    await panel.locator('[data-f="spot"]').click();
+    await expect(panel.locator("svg mask")).toHaveCount(1);
+    await expect(panel.locator('[data-f="m-box"]')).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    latest = 3;
+    await expect(panel.getByText(/Saved revision 3 is available/)).toBeVisible({
+      timeout: 15000,
+    });
+    expect(rasterReads).toEqual([2]);
+    await panel
+      .getByRole("button", { name: "View latest saved revision" })
+      .click();
+    await expect(
+      panel.getByRole("button", { name: "Saved group 3, 1 region" }),
+    ).toBeVisible();
+    await expect.poll(() => rasterReads).toContain(3);
+    await expect(panel.locator('[data-f="spot"]')).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    absent = true;
+    await page.route(
+      `**${prefix}/sources/${articleId}/extension-captures?*`,
+      (route) => route.fulfill({ status: 503, json: {} }),
+    );
+    await page
+      .getByRole("navigation", { name: "Article views" })
+      .getByRole("button", { name: "Text", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    await expect(
+      panel.getByText("No page picture for this source"),
+    ).toBeVisible();
+    await expect(panel.getByText(/Picture could not be loaded/)).toBeVisible();
+    expect(sent).toEqual([]);
+  });
+}
+
 test("shows read counts in the source workspace and retains the article reply draft", async ({
   page,
 }) => {

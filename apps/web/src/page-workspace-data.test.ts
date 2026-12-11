@@ -83,4 +83,25 @@ describe("saved Page display data", () => {
       ),
     ).resolves.toBeNull();
   });
+  it("rejects a receipt for another project with the correct source", async () => {
+    await expect(
+      readSourcePage(
+        async () => Response.json(saved),
+        captureId,
+        sourceId,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("does not belong");
+  });
+  it("rejects mismatched revision identity and digest independently", () => {
+    for (const revision of [
+      { ...saved.revision, pageId: captureId },
+      { ...saved.revision, sourceId: captureId },
+      { ...saved.revision, revisionHash: "sha256:" + "b".repeat(64) },
+    ]) {
+      expect(DisplayPageSchema.safeParse({ ...saved, revision }).success).toBe(
+        false,
+      );
+    }
+  });
 });

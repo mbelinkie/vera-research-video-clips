@@ -423,7 +423,7 @@ export function WebPageWorkspace({
       )}
       {showPageWorkspace && (
         <PagePictureWorkspace
-          key={sourceId}
+          key={JSON.stringify([projectId, sourceId])}
           page={page.data ?? null}
           title={source.bibliography.title?.value ?? "Page"}
           request={request}
