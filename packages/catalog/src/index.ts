@@ -8963,6 +8963,12 @@ export class SharedProjectCatalog {
               "A project keyword with that display label already exists; suggest this phrase as an alias for it.",
             );
           }
+          const keywordCount = await this.database.query<{ count: number }>(
+            "SELECT count(*)::integer AS count FROM project_keywords WHERE project_id = $1",
+            [projectId],
+          );
+          if (Number(keywordCount.rows[0]?.count) >= 200)
+            throw new CatalogKeywordLimitError();
           keywordId = randomUUID();
           attemptedKeywordId = keywordId;
           await this.database.query(

@@ -3963,6 +3963,33 @@ describe("project local processing policy", () => {
       }),
     ).rejects.toMatchObject({ code: "keyword_limit", statusCode: 409 });
     expect(await snapshot()).toEqual(atLimit);
+    // Approving a suggestion that would create keyword 201 is refused too.
+    const overflow = await catalog.suggestProjectKeyword(owner, project.id, {
+      proposedLabel: "Aaa overflow",
+      language: "en",
+      phrase: "aaa overflow",
+      idempotencyKey: "suggest-overflow",
+    });
+    if (overflow.resolution === "already_approved")
+      throw new Error("Expected a pending overflow suggestion");
+    await expect(
+      catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        overflow.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 5,
+          idempotencyKey: "approve-overflow",
+        },
+      ),
+    ).rejects.toMatchObject({ code: "keyword_limit", statusCode: 409 });
+    const afterOverflow = await database.query<{ n: number }>(
+      "SELECT count(*)::integer AS n FROM project_keywords WHERE project_id = $1",
+      [project.id],
+    );
+    expect(afterOverflow.rows[0]?.n).toBe(200);
     expect(
       await catalog.createProjectKeyword(owner, project.id, quick),
     ).toEqual(created);
