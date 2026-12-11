@@ -185,7 +185,7 @@ export function compareStructure(
   };
   // An exception's `structure.elements` accepts a count difference only at
   // its exact counts. The shared elements are still compared pairwise below,
-  // so the extra elements must trail them.
+  // and then their paths must match too, so the extra elements must trail.
   const acceptedCount = elementCounts.some(
     (counts) => counts.design === design.length && counts.app === app.length,
   );
@@ -201,6 +201,14 @@ export function compareStructure(
   for (let index = 0; index < length; index += 1) {
     const left = design[index];
     const right = app[index];
+    if (acceptedCount && left.path !== right.path)
+      note({
+        index,
+        path: left.path,
+        property: "path",
+        design: left.path,
+        app: right.path,
+      });
     for (const key of ["tag", "role", "text"]) {
       if (!ignored.has(key, left.path) && left[key] !== right[key]) {
         note({

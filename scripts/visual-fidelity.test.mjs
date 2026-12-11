@@ -659,6 +659,25 @@ test("an element-count exception accepts only its exact counts with trailing ext
       app: "other",
     },
   ]);
+  // A middle deletion whose later elements look identical still fails: under
+  // an accepted count every shared element's path must match too.
+  const hidden = (path) => ({ ...element(0, ""), path });
+  const nested = [
+    ...["g>i:0", "g>i:1", "g>i:2", "g>i:3", "g>i:4"].map(hidden),
+    hidden("tail"),
+  ];
+  const pathOnly = compareStructure(nested, [hidden("tail")], {
+    elementCounts: [{ design: 6, app: 1 }],
+  });
+  assert.deepEqual(pathOnly.differences, [
+    { index: 0, path: "g>i:0", property: "path", design: "g>i:0", app: "tail" },
+  ]);
+  assert.equal(
+    compareStructure(nested, nested.slice(0, 1), {
+      elementCounts: [{ design: 6, app: 1 }],
+    }).match,
+    true,
+  );
   // The counts are directional: 35 design vs 40 app is not the same exception.
   assert.equal(compareStructure(range(35), design, options).match, false);
 });
@@ -1093,6 +1112,11 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
         (part.pixels?.rectangles ?? [])
           .map(({ x, y, width, height }) => [x, y, width, height].join(","))
           .join(" "),
+        ...(part.structure?.elements
+          ? [
+              `elements ${part.structure.elements.design}>${part.structure.elements.app}`,
+            ]
+          : []),
         ...(part.structure?.ignore ?? []).map(
           (entry) =>
             `${entry.path}${entry.subtree ? "/*" : ""} ${entry.properties.join(" ")}`,
@@ -1102,8 +1126,8 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
     assert.deepEqual(parts, pinned[exception.id.slice("rs-df-17-".length)]);
   }
   // With these, both sizes compare at 0 px; the one difference left is the
-  // element count (40 vs 35, the design's comments block), which no
-  // exceptions.json field can accept, so the region stays pending.
+  // element count (40 vs 35, the design's comments block). RS#260 accepts it
+  // with `structure.elements`; that pair is pinned here as `elements 40>35`.
   // The ⋯ and ✕ fallback glyphs match only because the still detail lets
   // Chromium synthesize bold, as the design does (#397).
   const css = await readFile("apps/web/src/styles.css", "utf8");
