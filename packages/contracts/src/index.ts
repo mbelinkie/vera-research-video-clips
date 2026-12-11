@@ -2061,6 +2061,25 @@ export const TranscriptionItemStateSchema = z.enum([
   "canceled",
 ]);
 
+// Only queued or actively processing items accept a new cancellation.
+export const cancelableTranscriptionItemStates = [
+  "queued",
+  "resolving",
+  "acquiring",
+  "transcribing",
+  "translating",
+  "aligning",
+  "uploading",
+] as const satisfies readonly z.infer<typeof TranscriptionItemStateSchema>[];
+
+export function isTranscriptionItemCancelable(
+  state: z.infer<typeof TranscriptionItemStateSchema>,
+): boolean {
+  return cancelableTranscriptionItemStates.some(
+    (eligible) => eligible === state,
+  );
+}
+
 export const OfflineProjectBookmarkCommandTypeSchema = z.enum([
   "bookmark.create.v1",
   "bookmark.update.v1",

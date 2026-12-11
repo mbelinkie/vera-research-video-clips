@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   ApiErrorSchema,
+  TranscriptionItemStateSchema,
+  cancelableTranscriptionItemStates,
+  isTranscriptionItemCancelable,
   ProjectSourceCaptionsSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
@@ -210,6 +213,24 @@ const now = "2026-08-01T12:00:00.000Z";
 const id = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 
 describe("shared contracts", () => {
+  it("allows new batch item cancellation only for queued and running states", () => {
+    const expected = [
+      "queued",
+      "resolving",
+      "acquiring",
+      "transcribing",
+      "translating",
+      "aligning",
+      "uploading",
+    ];
+    expect(cancelableTranscriptionItemStates).toEqual(expected);
+    for (const state of TranscriptionItemStateSchema.options) {
+      expect(isTranscriptionItemCancelable(state), state).toBe(
+        expected.includes(state),
+      );
+    }
+  });
+
   it("preserves explicit derived token ends without changing legacy tokens", () => {
     const token = {
       id,

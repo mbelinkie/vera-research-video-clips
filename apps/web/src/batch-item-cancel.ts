@@ -1,5 +1,6 @@
 import {
   CancelTranscriptionBatchItemResponseSchema,
+  isTranscriptionItemCancelable,
   type CancelTranscriptionBatchItemResponse,
   type TranscriptionBatchItem,
 } from "@research-video/contracts";
@@ -17,8 +18,16 @@ export function batchItemCancelLabel(state: ItemState) {
       : "Cancel";
 }
 
+export function batchItemCancelVisible(state: ItemState) {
+  return (
+    isTranscriptionItemCancelable(state) ||
+    state === "canceling" ||
+    state === "canceled"
+  );
+}
+
 export function batchItemCancelDisabled(state: ItemState, busy: boolean) {
-  return busy || state === "canceling" || state === "canceled";
+  return busy || !isTranscriptionItemCancelable(state);
 }
 
 export async function payloadIdempotencyKey(scope: string, payload: unknown) {

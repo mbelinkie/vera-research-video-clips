@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { TranscriptionBatchItem } from "@research-video/contracts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  TranscriptionItemStateSchema,
+  type TranscriptionBatchItem,
+} from "@research-video/contracts";
+
+import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
 
 import {
   batchItemCancelDisabled,
@@ -33,6 +40,47 @@ function item(
 }
 
 describe("batch item Cancel (shared by desktop and hosted web)", () => {
+  const eligible = new Set<TranscriptionBatchItem["state"]>([
+    "queued",
+    "resolving",
+    "acquiring",
+    "transcribing",
+    "translating",
+    "aligning",
+    "uploading",
+  ]);
+
+  it.each(TranscriptionItemStateSchema.options)(
+    "renders the correct control for %s, with and without busy",
+    (state) => {
+      for (const busy of [false, true]) {
+        expect(batchItemCancelDisabled(state, busy)).toBe(
+          busy || !eligible.has(state),
+        );
+        const markup = renderToStaticMarkup(
+          createElement(BatchItemCancelButton, {
+            item: item(state),
+            busy,
+            onCancel: () => {},
+          }),
+        );
+        if (eligible.has(state)) {
+          expect(markup).toContain(">Cancel</button>");
+          expect(markup.includes("disabled=")).toBe(busy);
+        } else if (state === "canceling" || state === "canceled") {
+          expect(markup).toContain("disabled=");
+          expect(markup).toContain(
+            state === "canceling"
+              ? ">Canceling…</button>"
+              : ">Canceled</button>",
+          );
+        } else {
+          expect(markup).toBe("");
+        }
+      }
+    },
+  );
+
   it("keeps the desktop labels and disabled states", () => {
     expect(batchItemCancelLabel("transcribing")).toBe("Cancel");
     expect(batchItemCancelLabel("queued")).toBe("Cancel");
