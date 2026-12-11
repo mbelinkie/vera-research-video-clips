@@ -186,9 +186,24 @@ export function compareStructure(
   // An exception's `structure.elements` accepts a count difference only at
   // its exact counts. The shared elements are still compared pairwise below,
   // and then their paths must match too, so the extra elements must trail.
-  const acceptedCount = elementCounts.some(
-    (counts) => counts.design === design.length && counts.app === app.length,
-  );
+  // Cut scope (#415): a count exception applies only when both captures
+  // select the same roots. When the design selects more roots than the app
+  // (say a main section plus a footer), the root paths differ, so the gate
+  // keeps reporting the count difference instead of waiving it.
+  const roots = (side) =>
+    [
+      ...new Set(
+        side.map((element) => String(element.path ?? "").split(">")[0]),
+      ),
+    ]
+      .sort()
+      .join("|");
+  const sameRoots = roots(design) === roots(app);
+  const acceptedCount =
+    sameRoots &&
+    elementCounts.some(
+      (counts) => counts.design === design.length && counts.app === app.length,
+    );
   if (design.length !== app.length && !acceptedCount) {
     note({
       index: -1,

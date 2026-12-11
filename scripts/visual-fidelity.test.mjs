@@ -581,6 +581,30 @@ test("structure ignores are scoped to one element or its subtree", () => {
   );
 });
 
+test("an element-count exception is not applied when the captures select different roots (cut #415)", () => {
+  const element = (root, index) => ({
+    path: `${root}>span:${index}`,
+    tag: "span",
+    role: "",
+    text: `t${index}`,
+    aria: {},
+    box: { x: index, y: 0, width: 1, height: 1 },
+    style: {},
+  });
+  const design = [
+    ...Array.from({ length: 35 }, (_, i) => element("section:0", i)),
+    ...Array.from({ length: 5 }, (_, i) => element("section:1", i)),
+  ];
+  const app = Array.from({ length: 35 }, (_, i) => element("section", i));
+  const result = compareStructure(design, app, {
+    elementCounts: [{ design: 40, app: 35 }],
+  });
+  assert.equal(result.match, false);
+  assert.deepEqual(result.differences, [
+    { index: -1, property: "element count", design: 40, app: 35 },
+  ]);
+});
+
 test("an element-count exception accepts only its exact counts with trailing extras", () => {
   const { regions } = inputs;
   const exception = {
@@ -663,14 +687,20 @@ test("an element-count exception accepts only its exact counts with trailing ext
   // an accepted count every shared element's path must match too.
   const hidden = (path) => ({ ...element(0, ""), path });
   const nested = [
-    ...["g>i:0", "g>i:1", "g>i:2", "g>i:3", "g>i:4"].map(hidden),
-    hidden("tail"),
+    ...["r>g>i:0", "r>g>i:1", "r>g>i:2", "r>g>i:3", "r>g>i:4"].map(hidden),
+    hidden("r>tail"),
   ];
-  const pathOnly = compareStructure(nested, [hidden("tail")], {
+  const pathOnly = compareStructure(nested, [hidden("r>tail")], {
     elementCounts: [{ design: 6, app: 1 }],
   });
   assert.deepEqual(pathOnly.differences, [
-    { index: 0, path: "g>i:0", property: "path", design: "g>i:0", app: "tail" },
+    {
+      index: 0,
+      path: "r>g>i:0",
+      property: "path",
+      design: "r>g>i:0",
+      app: "r>tail",
+    },
   ]);
   assert.equal(
     compareStructure(nested, nested.slice(0, 1), {
