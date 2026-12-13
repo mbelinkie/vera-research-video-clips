@@ -524,7 +524,9 @@ it.each(["Sources", "item-count", "clip and Page"])(
         },
       });
       const counts = () => read("/sources?includeLoggedCounts=true");
-      expect(await counts()).toMatchObject([{ id: source.id, loggedCounts: [] }]);
+      expect(await counts()).toMatchObject([
+        { id: source.id, loggedCounts: [] },
+      ]);
       expect(await read("/item-count")).toEqual({ total: 0 });
       const path = `/sources/${source.id}`;
       const capture = await read(path + "/page-captures", {
