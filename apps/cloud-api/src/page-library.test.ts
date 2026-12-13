@@ -523,10 +523,8 @@ it.each(["Sources", "item-count", "clip and Page"])(
           url: { value: "https://example.org/page-counts", state: "confirmed" },
         },
       });
-      const sourcesPath = "/sources?includeLoggedCounts=true";
-      expect(await read(sourcesPath)).toMatchObject([
-        { id: source.id, loggedCounts: [] },
-      ]);
+      const counts = () => read("/sources?includeLoggedCounts=true");
+      expect(await counts()).toMatchObject([{ id: source.id, loggedCounts: [] }]);
       expect(await read("/item-count")).toEqual({ total: 0 });
       const path = `/sources/${source.id}`;
       const capture = await read(path + "/page-captures", {
@@ -549,16 +547,12 @@ it.each(["Sources", "item-count", "clip and Page"])(
       const mixed = scenario === "clip and Page";
       if (scenario !== "Sources") {
         const items = await read("/items");
-        expect(items.map(({ kind }: { kind: string }) => kind)).toEqual(
-          mixed ? ["clip"] : [],
-        );
+        expect(items).toMatchObject(mixed ? [{ kind: "clip" }] : []);
         expect.soft(await read("/item-count")).toEqual({ total: items.length });
       }
       if (scenario !== "item-count") {
         const loggedCounts = mixed ? [{ kind: "clip", count: 1 }] : [];
-        expect(await read(sourcesPath)).toMatchObject([
-          { id: source.id, loggedCounts },
-        ]);
+        expect(await counts()).toMatchObject([{ id: source.id, loggedCounts }]);
       }
     } finally {
       await app.close();

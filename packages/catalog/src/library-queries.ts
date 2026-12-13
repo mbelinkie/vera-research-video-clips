@@ -136,6 +136,7 @@ export async function listLibrarySources(
              SELECT i.kind, row_number() OVER (ORDER BY i.created_at DESC, i.id) AS pos
              FROM project_library_items i
              WHERE i.project_id = page.project_id AND i.source_id = page.id
+               AND i.kind <> 'page'
            ) ranked
            GROUP BY ranked.kind
          ) counts
@@ -179,7 +180,7 @@ export async function readLibraryItemCount(
   const {
     rows: [row],
   } = await db.query(
-    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1`,
+    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1 AND kind <> 'page'`,
     [projectId],
   );
   return ItemCountSchema.parse(row);
