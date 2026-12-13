@@ -489,6 +489,85 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
     await db.close();
   }
 }, 120_000);
+it.each(["Sources", "item-count", "clip and Page"])(
+  "excludes Pages from Library counts: %s",
+  async (scenario) => {
+    const db = await createMigratedCloudTestDatabase();
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(db, store);
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    try {
+      const actor = { userId: randomUUID(), externalSubject: "fixture:counts" };
+      await catalog.registerUser(actor, "Owner");
+      const project = await catalog.createProject(actor, {
+        name: "Page counts",
+        kind: "shared",
+      });
+      const authorization = `Bearer ${actor.userId}|${actor.externalSubject}`;
+      const read = async (path: string, payload?: object) => {
+        const r = await app.inject({
+          method: payload ? "POST" : "GET",
+          url: `/api/projects/${project.id}${path}`,
+          headers: { authorization },
+          ...(payload ? { payload } : {}),
+        });
+        expect(r.statusCode, r.body).toBe(payload ? 201 : 200);
+        return r.json();
+      };
+      const source = await read("/sources", {
+        kind: "web_page",
+        bibliography: {
+          url: { value: "https://example.org/page-counts", state: "confirmed" },
+        },
+      });
+      const sourcesPath = "/sources?includeLoggedCounts=true";
+      expect(await read(sourcesPath)).toMatchObject([
+        { id: source.id, loggedCounts: [] },
+      ]);
+      expect(await read("/item-count")).toEqual({ total: 0 });
+      const path = `/sources/${source.id}`;
+      const capture = await read(path + "/page-captures", {
+        expectedSourceVersion: source.version,
+        extent: "confirmed_page_picture",
+        pngBase64: makePng(20, 20).toString("base64"),
+      });
+      await read(path + "/page", {
+        expectedSourceVersion: source.version,
+        capture,
+        idempotencyKey: "page-counts-create",
+      });
+      if (scenario === "clip and Page") {
+        await read("/items", {
+          sourceId: source.id,
+          kind: "clip",
+          content: { startMs: 0, endMs: 1000 },
+        });
+      }
+      const mixed = scenario === "clip and Page";
+      if (scenario !== "Sources") {
+        const items = await read("/items");
+        expect(items.map(({ kind }: { kind: string }) => kind)).toEqual(
+          mixed ? ["clip"] : [],
+        );
+        expect.soft(await read("/item-count")).toEqual({ total: items.length });
+      }
+      if (scenario !== "item-count") {
+        const loggedCounts = mixed ? [{ kind: "clip", count: 1 }] : [];
+        expect(await read(sourcesPath)).toMatchObject([
+          { id: source.id, loggedCounts },
+        ]);
+      }
+    } finally {
+      await app.close();
+      await db.close();
+    }
+  },
+  120_000,
+);
+
 function fixtureConfirmation(
   capture: PageCaptureRef,
   line: PageRect,
