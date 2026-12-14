@@ -1105,6 +1105,10 @@ for (const viewport of [
   test(`registers and relinks a local original through the desktop picker bridge at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
+    // Six staged picks, three confirmation attempts and three relinks now
+    // share one scenario. Allow the full sequence on the shared runner;
+    // leave the normal individual assertion deadlines in place.
+    test.setTimeout(60_000);
     await page.setViewportSize(viewport);
     const { sources } = await research(page, { localVideo: true });
     const source = sources.find(({ id }) => id === localVideoId)!;
