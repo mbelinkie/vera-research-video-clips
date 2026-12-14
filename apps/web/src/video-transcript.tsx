@@ -34,6 +34,7 @@ import {
 import type { CaptureMarks } from "./lifted/capture-frame-values.ts";
 import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
 import type { TranscriptSelection } from "@research-video/contracts";
+import { isTranscriptFindKey } from "./transcript-find-key.ts";
 
 const { pillStyle } = statusCode() as { pillStyle(pill: string): string };
 // Research App r14 line 634: the pill's warn and err colours.
@@ -120,6 +121,18 @@ export function VideoTranscript({
   );
 }
 
+const SEARCH_FIELD = 'input[data-f="search"]';
+
+function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
+  return Boolean(
+    element?.isConnected &&
+    element.getClientRects().length &&
+    getComputedStyle(element).visibility === "visible" &&
+    !element.matches(":disabled") &&
+    !element.closest("[inert]"),
+  );
+}
+
 function TranscriptColumn({
   text,
   transcript,
@@ -143,6 +156,8 @@ function TranscriptColumn({
 }) {
   const [s, setS] = useState<TranscriptState>(initialTranscript);
   const [said, setSaid] = useState("");
+  const sectionRef = useRef<HTMLElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
@@ -153,6 +168,42 @@ function TranscriptColumn({
     if (capture?.marks.inMs === undefined && capture?.marks.outMs === undefined)
       keyboardAnchor.current = undefined;
   }, [capture?.marks.inMs, capture?.marks.outMs]);
+  const hasSpeech = text.W.some((word) => !word.gap && word.t.trim());
+  useEffect(() => {
+    if (!hasSpeech) return;
+    const find = (event: globalThis.KeyboardEvent) => {
+      if (
+        !isTranscriptFindKey(event) ||
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"]',
+        )
+      )
+        return;
+      const field =
+        sectionRef.current?.querySelector<HTMLInputElement>(SEARCH_FIELD);
+      if (!field || !canRestoreFocus(field)) return;
+      const active = document.activeElement;
+      if (active !== field) {
+        previousFocus.current =
+          active instanceof HTMLElement && active !== document.body
+            ? active
+            : null;
+        field.focus({ preventScroll: true });
+      }
+      // Leave native Find alone if the browser refused to focus the field.
+      if (document.activeElement !== field) {
+        previousFocus.current = null;
+        return;
+      }
+      event.preventDefault();
+      field.select();
+    };
+    window.addEventListener("keydown", find);
+    return () => {
+      window.removeEventListener("keydown", find);
+      previousFocus.current = null;
+    };
+  }, [hasSpeech]);
   const timers = useRef<number[]>([]);
   const patch = (next: Partial<TranscriptState>) =>
     setS((current) => ({ ...current, ...next }));
@@ -276,7 +327,14 @@ function TranscriptColumn({
       scRef,
       setQ: (event) => patch({ q: event.target.value, mi: 0 }),
       searchKey: (event) => {
-        if (event.key === "Escape") patch({ q: "", mi: 0 });
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const previous = previousFocus.current;
+        previousFocus.current = null;
+        if (canRestoreFocus(previous)) previous.focus({ preventScroll: true });
+        if (document.activeElement !== previous)
+          textRef.current?.focus({ preventScroll: true });
       },
       textDown: (event: MouseEvent<HTMLDivElement>) => {
         if (event.button !== 0) return;
@@ -345,8 +403,13 @@ function TranscriptColumn({
   );
   return (
     <section
+      ref={sectionRef}
       className="video-source-frame video-transcript"
       aria-label="Transcript"
+      onBlurCapture={(event) => {
+        // A direct click or Tab back into Find starts a new focus session.
+        if (event.target.matches(SEARCH_FIELD)) previousFocus.current = null;
+      }}
     >
       <LiftedVideoTranscript {...values} />
       <p role="status" className="visually-hidden">

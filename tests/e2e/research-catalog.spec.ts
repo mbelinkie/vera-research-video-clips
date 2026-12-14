@@ -5135,7 +5135,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       column.getByRole("button", { name: "Next match" }),
     ).toBeDisabled();
     await search.press("Escape");
-    await expect(search).toHaveValue("");
+    await expect(search).toHaveValue("zebra");
+    await expect(text).toBeFocused();
+    await search.fill("");
 
     // A keyword chip jumps to its next mention and counts it.
     const chip = column.getByRole("button", {
@@ -5150,6 +5152,123 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     await expect(chip).toBeFocused();
     expect(await focusOnBody(page)).toBe(false);
+  });
+
+  const dispatchFind = (page: Page, modifier: "ctrlKey" | "metaKey") =>
+    page.evaluate((modifier) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "f",
+        [modifier]: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement?.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, modifier);
+
+  test("Find keyboard focuses the existing field and Escape retains query and capture", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    const heading = page.getByRole("heading", {
+      level: 2,
+      name: "A fixture video",
+    });
+    await text.focus();
+    await text.press("Shift+ArrowRight");
+    const tools = page.locator('[data-f="tools"]');
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We”");
+    await page.keyboard.press("Control+f");
+    await expect(search).toBeFocused();
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await page.keyboard.press("Meta+f");
+    await expect(search).toBeFocused();
+    expect(
+      await search.evaluate((el: HTMLInputElement) => [
+        el.selectionStart,
+        el.selectionEnd,
+      ]),
+    ).toEqual([0, 8]);
+    expect(await dispatchFind(page, "ctrlKey")).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(text).toBeFocused();
+    await expect(search).toHaveValue("heat isl");
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We”");
+    await expect(search).toHaveCount(1);
+    await heading.focus();
+    await page.keyboard.press("Meta+f");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(heading).toBeFocused();
+    await search.focus();
+    await search.press("Escape");
+    await expect(text).toBeFocused();
+    await expect(search).toHaveValue("heat isl");
+  });
+
+  test("Find leaves the Sources list shortcut alone", async ({ page }) => {
+    await research(page);
+    const source = page.getByRole("button", {
+      name: "A fixture video",
+      exact: true,
+    });
+    await source.focus();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(source).toBeFocused();
+    }
+  });
+
+  test("Find leaves a modal's keyboard focus and native shortcut alone", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    // Synthetic native modal: no extra app route or real user data required.
+    await page.evaluate(() => {
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label", "Fixture modal");
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", "Modal field");
+      dialog.append(input);
+      document.body.append(dialog);
+      dialog.showModal();
+      input.focus();
+    });
+    const modalField = page.getByRole("textbox", { name: "Modal field" });
+    await expect(modalField).toBeFocused();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(modalField).toBeFocused();
+    }
+    await page.evaluate(() => {
+      document.querySelector('dialog[aria-label="Fixture modal"]')?.remove();
+      // The rebuilt app also uses ARIA dialogs without native focus trapping.
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "Fixture ARIA modal");
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", "ARIA modal field");
+      dialog.append(input);
+      document.body.append(dialog);
+      input.focus();
+    });
+    const ariaField = page.getByRole("textbox", { name: "ARIA modal field" });
+    await expect(ariaField).toBeFocused();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(ariaField).toBeFocused();
+    }
+    await page.evaluate(() =>
+      document.querySelector('[aria-label="Fixture ARIA modal"]')?.remove(),
+    );
+    await column.getByRole("document").focus();
+    expect(await dispatchFind(page, "metaKey")).toBe(true);
+    await expect(search).toBeFocused();
   });
 
   for (const viewport of [
@@ -5215,6 +5334,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       "This project has no published English transcript for this video yet.",
     );
     await expect(column.getByRole("document")).toHaveCount(0);
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(
+        column.getByRole("textbox", { name: "Search transcript" }),
+      ).toHaveCount(0);
+    }
     // The player, Comments and Open transcript still work.
     await expect(
       page
