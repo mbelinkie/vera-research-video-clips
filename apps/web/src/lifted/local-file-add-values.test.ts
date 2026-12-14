@@ -51,3 +51,15 @@ it.each([
     '<button type="button" disabled="">File from this Mac</button>',
   );
 });
+
+it("displays only the chosen safe basename alongside the native picker", () => {
+  const picker = createElement("button", null, "File from this Mac");
+  const html = renderToStaticMarkup(
+    createElement(
+      LiftedLocalFileAdd,
+      localFileAddValues(picker, "Interview & take.wav"),
+    ),
+  );
+  expect(html).toContain("Selected: Interview &amp; take.wav");
+  expect(html).not.toContain('role="radio"');
+});
