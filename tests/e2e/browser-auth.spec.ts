@@ -1413,154 +1413,323 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
   }
 });
 
-test("RS-DF-10 linked denial: New project opens a new one", async ({
-  browser,
-}) => {
-  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
-  const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
-  try {
-    await signIn(owner, "alice");
-    const project = await json<{ id: string }>(
-      await api(owner, "/cloud-api/api/projects", "POST", {
-        name: "Private to Alice",
-      }),
-    );
-    await (await signIn(outsider, "bob")).close();
-    const page = await outsider.newPage();
-    const reads = watchLinkedReads(page, project.id);
-    await page.goto(
-      `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
-    );
-    await expect(
-      page.getByRole("heading", {
-        name: "You don’t have access to this project",
-      }),
-    ).toBeVisible();
-    await expect(page.getByText(/You’re signed in as bob \(@/)).toBeVisible();
-    // The page names neither the project nor anything in it.
-    await expect(page.getByText("Private to Alice")).toHaveCount(0);
-    const header = page.locator("[data-product-nav]");
-    await expect(
-      header.getByRole("heading", { name: "Projects" }),
-    ).toBeVisible();
-    await expect(header.locator("[data-topline2]")).toHaveCount(0);
-
-    // New project: the design's dark dialog, focused on Name, Escape closes.
-    await page.locator("[data-newp-btn]").click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await expect(dialog.locator("[data-np-name]")).toBeFocused();
-    await dialog.getByRole("button", { name: "Create" }).click();
-    await expect(dialog.getByRole("alert")).toHaveText(
-      "Enter a name for the project.",
-    );
-    await expect(dialog.locator("[data-np-name]")).toHaveAttribute(
-      "aria-invalid",
-      "true",
-    );
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
-    await expect(page.locator("[data-newp-btn]")).toBeFocused();
-
-    await page.locator("[data-newp-btn]").click();
-    await dialog.locator("[data-np-name]").fill("Bob's own project");
-    await dialog.locator("[data-np-desc]").fill("Started from a link.");
-    await dialog.getByRole("button", { name: "Create" }).click();
-    // It opens in Research, and the link to Alice's project is gone.
-    await expect(header.locator("[data-toptitle]")).toHaveText(
-      "Bob's own project",
-    );
-    await expect(page).not.toHaveURL(/projectId=|sourceId=/);
-    expect(reads).toEqual([]);
-    const mine = await json<{ name: string; description: string }[]>(
-      await api(outsider, "/cloud-api/api/projects"),
-    );
-    expect(mine.map((p) => [p.name, p.description])).toContainEqual([
-      "Bob's own project",
-      "Started from a link.",
-    ]);
-  } finally {
-    await owner.close();
-    await outsider.close();
+// Use real sequential keyboard focus and explicit expected controls at both wrap boundaries.
+async function cycleDialogKeys(page: Page, controls: Locator[]) {
+  await expect(controls[0]!).toBeFocused();
+  for (const control of [...controls.slice(1), controls[0]!]) {
+    await page.keyboard.press("Tab");
+    await expect(control).toBeFocused();
   }
-});
+  for (const control of [...controls.slice(1).reverse(), controls[0]!]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(control).toBeFocused();
+  }
+}
 
-test("the owner opens Project settings on Members from the gear; others see it is not available yet (RS-DF-10)", async ({
-  browser,
-}) => {
-  const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
-  const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
-  try {
-    const owner = await signIn(ownerContext, "alice");
-    const member = await signIn(memberContext, "bob");
-    const project = await json<{ id: string }>(
-      await api(ownerContext, "/cloud-api/api/projects", "POST", {
-        name: "Settings on Members",
-      }),
-    );
-    expect(
-      (
-        await api(
-          ownerContext,
-          `/cloud-api/api/projects/${project.id}/members/by-email`,
-          "POST",
-          { email: "bob@example.test", role: "editor" },
+for (const { width, height } of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-DF-10 dialog New project keyboard and name at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+    const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      await signIn(owner, "alice");
+      const project = await json<{ id: string }>(
+        await api(owner, "/cloud-api/api/projects", "POST", {
+          name: `Private to Alice ${width}`,
+        }),
+      );
+      await (await signIn(outsider, "bob")).close();
+      const ownName = `Bob's existing project ${width}`;
+      await json(
+        await api(outsider, accessListPath, "POST", { name: ownName }),
+      );
+      const page = await outsider.newPage();
+      await page.setViewportSize({ width, height });
+      const posts: unknown[] = [];
+      page.on("request", (request) => {
+        if (
+          new URL(request.url()).pathname === accessListPath &&
+          request.method() === "POST"
         )
-      ).ok(),
-    ).toBeTruthy();
+          posts.push(request.postDataJSON());
+      });
+      const reads = watchLinkedReads(page, project.id);
+      await page.goto(
+        `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
+      );
+      await expect(
+        page.getByRole("heading", {
+          name: "You don’t have access to this project",
+        }),
+      ).toBeVisible();
+      await expect(page.getByText(/You’re signed in as bob \(@/)).toBeVisible();
+      // The page names neither the project nor anything in it.
+      await expect(page.getByText(`Private to Alice ${width}`)).toHaveCount(0);
+      const header = page.locator("[data-product-nav]");
+      await expect(
+        header.getByRole("heading", { name: "Projects" }),
+      ).toBeVisible();
+      await expect(header.locator("[data-topline2]")).toHaveCount(0);
 
-    await owner.reload();
-    await owner.getByLabel("Target project").selectOption(project.id);
-    const gear = owner.locator("[data-gear]");
-    await gear.click();
-    const panel = owner.getByRole("dialog", {
-      name: "Project settings · Settings on Members",
-    });
-    await expect(panel).toBeVisible();
-    await expect(gear).toHaveAttribute("aria-expanded", "true");
-    // Members first, from the server.
-    await expect(panel.locator('[data-set-nav="members"]')).toHaveAttribute(
-      "aria-current",
-      "true",
-    );
-    await expect(panel.locator("[data-mem-summary]")).toHaveText(
-      "2 members · 1 can write the script",
-    );
-    await expect(panel.locator("[data-mem-name]")).toHaveText([
-      "alice (you)",
-      "bob",
-    ]);
-    await expect(panel.getByText("alice@example.test")).toBeVisible();
-    await expect(panel.getByText("You: Producer · Owner")).toBeVisible();
-    // Opening focused Close, the panel's first control.
-    await expect(panel.locator("[data-set-close]")).toBeFocused();
-    // Invite is drawn but not wired: it says so only on focus.
-    const tip = owner.getByRole("tooltip", { name: "Not available yet" });
-    await expect(tip).toHaveCount(0);
-    await panel.locator("[data-invite-email]").focus();
-    await expect(tip).toBeVisible();
-    // Another section, then Escape back to the gear.
-    await panel.locator('[data-set-nav="delivery"]').click();
-    await expect(panel.getByText("Not part of this shell.")).toBeVisible();
-    await owner.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
-    await expect(gear).toBeFocused();
-    await expect(gear).toHaveAttribute("aria-expanded", "false");
+      const trigger = page.locator("[data-newp-btn]");
+      const dialog = page.getByRole("dialog", { name: "New project" });
+      const name = dialog.locator("[data-np-name]");
+      const description = dialog.locator("[data-np-desc]");
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      const create = dialog.getByRole("button", { name: "Create" });
+      await trigger.click();
+      await expect(dialog).toHaveAttribute("aria-modal", "true");
+      await expect(name).toBeFocused();
+      await expect(name).toHaveValue("");
+      await expect(description).toHaveValue("");
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      await cycleDialogKeys(page, [name, description, cancel, create]);
+      await name.fill("discard this draft");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
 
-    // A Researcher's gear is not wired yet: no panel, the note on focus.
-    await member.reload();
-    await member.getByLabel("Target project").selectOption(project.id);
-    const memberGear = member.locator("[data-gear]");
-    await memberGear.click();
-    await expect(member.getByRole("dialog")).toHaveCount(0);
-    await memberGear.focus();
-    await expect(
-      member.getByRole("tooltip", { name: "Not available yet" }),
-    ).toBeVisible();
-  } finally {
-    await ownerContext.close();
-    await memberContext.close();
-  }
-});
+      await trigger.click();
+      await expect(name).toHaveValue("");
+      await expect(name).toBeFocused();
+      await cancel.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+
+      await trigger.click();
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Enter a name for the project.",
+      );
+      await expect(name).toBeFocused();
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await name.fill(" " + ownName.toUpperCase() + " ");
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        `You already have a project called “${ownName.toUpperCase()}”. Choose a different name.`,
+      );
+      await expect(name).toBeFocused();
+
+      const validName = `Bob ${width} `.padEnd(160, "x");
+      const invalidName = validName + "x";
+      await name.fill(invalidName);
+      await description.fill("Started from a link.");
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Enter a name of 160 characters or fewer.",
+      );
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await expect(name).toHaveAttribute("aria-describedby", "np-err");
+      await expect(name).toBeFocused();
+      await expect(name).toHaveValue(invalidName);
+      await expect(description).toHaveValue("Started from a link.");
+      expect(posts).toEqual([]);
+
+      await name.fill(" " + validName + " ");
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      await page.route(
+        `**${accessListPath}`,
+        async (route) => {
+          expect(route.request().method()).toBe("POST");
+          await route.fulfill({
+            status: 500,
+            json: { error: { message: "Synthetic failure" } },
+          });
+        },
+        { times: 1 },
+      );
+      await create.click();
+      await expect(dialog.locator("[data-np-failed]")).toBeVisible();
+      await expect(name).toHaveValue(" " + validName + " ");
+      await expect(description).toHaveValue("Started from a link.");
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      expect(posts).toHaveLength(1);
+      await create.click();
+      await expect(header.locator("[data-toptitle]")).toHaveText(validName);
+      await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+      expect(posts).toHaveLength(2);
+      expect(posts[1]).toMatchObject({
+        name: validName,
+        description: "Started from a link.",
+      });
+      expect(reads).toEqual([]);
+      const mine = await json<{ name: string; description: string }[]>(
+        await api(outsider, "/cloud-api/api/projects"),
+      );
+      expect(mine.map((p) => [p.name, p.description])).toContainEqual([
+        validName,
+        "Started from a link.",
+      ]);
+    } finally {
+      await owner.close();
+      await outsider.close();
+    }
+  });
+
+  test(`RS-DF-10 dialog Project settings keyboard and delayed members at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      const owner = await signIn(ownerContext, "alice");
+      const member = await signIn(memberContext, "bob");
+      await owner.setViewportSize({ width, height });
+      await member.setViewportSize({ width, height });
+      const project = await json<{ id: string }>(
+        await api(ownerContext, "/cloud-api/api/projects", "POST", {
+          name: `Settings on Members ${width}`,
+        }),
+      );
+      expect(
+        (
+          await api(
+            ownerContext,
+            `/cloud-api/api/projects/${project.id}/members/by-email`,
+            "POST",
+            { email: "bob@example.test", role: "editor" },
+          )
+        ).ok(),
+      ).toBeTruthy();
+
+      await owner.reload();
+      await owner.getByLabel("Target project").selectOption(project.id);
+      const gear = owner.locator("[data-gear]");
+      const panel = owner.getByRole("dialog", {
+        name: `Project settings · Settings on Members ${width}`,
+      });
+      const membersPath = `${accessListPath}/${project.id}/members`;
+      const originalMembers = await json(await api(ownerContext, membersPath));
+      let release!: () => void;
+      let intercepted!: () => void;
+      let settled!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const requested = new Promise<void>((resolve) => {
+        intercepted = resolve;
+      });
+      const finished = new Promise<void>((resolve) => {
+        settled = resolve;
+      });
+      await owner.route(
+        `**${membersPath}`,
+        async (route) => {
+          try {
+            const response = await route.fetch();
+            expect(response.status()).toBe(200);
+            intercepted();
+            await held;
+            // Chromium may reject the late fulfilment after the intentional abort.
+            await route.fulfill({ response }).catch(() => undefined);
+          } finally {
+            settled();
+          }
+        },
+        { times: 1 },
+      );
+      try {
+        await gear.click();
+        await requested;
+        await expect(gear).toHaveAttribute("aria-expanded", "true");
+        await expect(panel).toHaveCount(0);
+        await owner.keyboard.press("Escape");
+        await expect(gear).toBeFocused();
+        await expect(gear).toHaveAttribute("aria-expanded", "false");
+      } finally {
+        release();
+      }
+      await finished;
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await gear.click();
+      await expect(panel).toBeVisible();
+      await expect(gear).toHaveAttribute("aria-expanded", "true");
+      // Members first, from the server.
+      await expect(panel.locator('[data-set-nav="members"]')).toHaveAttribute(
+        "aria-current",
+        "true",
+      );
+      await expect(panel.locator("[data-mem-summary]")).toHaveText(
+        "2 members · 1 can write the script",
+      );
+      await expect(panel.locator("[data-mem-name]")).toHaveText([
+        "alice (you)",
+        "bob",
+      ]);
+      await expect(panel.getByText("alice@example.test")).toBeVisible();
+      await expect(panel.getByText("You: Producer · Owner")).toBeVisible();
+      await expect(panel.getByLabel("Role for bob")).toHaveValue("R");
+      // Opening focused Close, the panel's first control.
+      await expect(panel.locator("[data-set-close]")).toBeFocused();
+      const close = panel.locator("[data-set-close]");
+      const nav = ["members", "pace", "delivery"].map((section) =>
+        panel.locator(`[data-set-nav="${section}"]`),
+      );
+      const inviteEmail = panel.locator("[data-invite-email]");
+      const tip = owner.getByRole("tooltip", { name: "Not available yet" });
+      await expect(tip).toHaveCount(0);
+      await expect(panel.locator("[data-own-pick]")).toBeDisabled();
+      await expect(panel.locator("[data-own-go]")).toBeDisabled();
+      const membersControls = [
+        close,
+        ...nav,
+        inviteEmail,
+        panel.locator("[data-invite-role]"),
+        panel.locator("[data-invite-go]"),
+        panel.getByLabel("Role for bob"),
+        panel.getByRole("button", { name: "More actions for bob" }),
+        panel.locator("[data-otj-box]"),
+      ];
+      await cycleDialogKeys(owner, membersControls);
+      await inviteEmail.focus();
+      await expect(tip).toBeVisible();
+      for (const section of ["delivery", "pace"]) {
+        await panel.locator(`[data-set-nav="${section}"]`).click();
+        await expect(panel.getByText("Not part of this shell.")).toBeVisible();
+        await expect(inviteEmail).toHaveCount(0);
+        await close.focus();
+        await cycleDialogKeys(owner, [close, ...nav]);
+      }
+      await panel.locator('[data-set-nav="members"]').click();
+      await expect(inviteEmail).toBeVisible();
+      await close.focus();
+      await cycleDialogKeys(owner, membersControls);
+      await owner.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await expect(gear).toHaveAttribute("aria-expanded", "false");
+      await gear.click();
+      await expect(close).toBeFocused();
+      await close.click();
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await expect(gear).toHaveAttribute("aria-expanded", "false");
+      expect(await json(await api(ownerContext, membersPath))).toEqual(
+        originalMembers,
+      );
+
+      // A Researcher's gear is not wired yet: no panel, the note on focus.
+      await member.reload();
+      await member.getByLabel("Target project").selectOption(project.id);
+      const memberGear = member.locator("[data-gear]");
+      await memberGear.click();
+      await expect(member.getByRole("dialog")).toHaveCount(0);
+      await memberGear.focus();
+      await expect(
+        member.getByRole("tooltip", { name: "Not available yet" }),
+      ).toBeVisible();
+    } finally {
+      await ownerContext.close();
+      await memberContext.close();
+    }
+  });
+}
 
 test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
   browser,
