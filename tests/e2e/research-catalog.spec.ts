@@ -5253,6 +5253,26 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     }
   });
 
+  test("Find leaves the native shortcut alone for an empty published transcript", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true, {
+      ...transcript,
+      transcript: { ...transcript.transcript, segments: [], tokens: [] },
+    });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await expect(search).toBeVisible();
+    const heading = page.getByRole("heading", {
+      level: 2,
+      name: "A fixture video",
+    });
+    await heading.focus();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(heading).toBeFocused();
+    }
+  });
+
   test("Find leaves a modal's keyboard focus and native shortcut alone", async ({
     page,
   }) => {
