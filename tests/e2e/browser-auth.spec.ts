@@ -919,6 +919,102 @@ test("an admin's planned downtime control stays below the VERA header", async ({
   }
 });
 
+for (const allowed of [false, true]) {
+  test(`RS-DF-10 linked workspace waits for delayed ${allowed ? "allowed" : "denied"} membership`, async ({
+    browser,
+  }) => {
+    const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+    const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const ownerPage = await signIn(owner, "alice");
+      const project = await json<{ id: string }>(
+        await api(owner, "/cloud-api/api/projects", "POST", {
+          name: `Delayed membership ${crypto.randomUUID()}`,
+        }),
+      );
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(
+          owner,
+          `/__fixture/projects/${project.id}/transcript`,
+          "POST",
+        ),
+      );
+      const page = allowed ? ownerPage : await signIn(outsider, "bob");
+      await page.route("https://www.youtube.com/**", (route) => route.abort());
+      const projectPath = `/cloud-api/api/projects/${project.id}/`;
+      const membershipPath = projectPath + "my-membership";
+      const targetReads: string[] = [];
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith(projectPath) && path !== membershipPath)
+          targetReads.push(path);
+      });
+      let intercepted!: () => void;
+      const membershipRequested = new Promise<void>((resolve) => {
+        intercepted = resolve;
+      });
+      await page.route(`**${membershipPath}`, async (route) => {
+        const response = await route.fetch();
+        expect(response.status()).toBe(allowed ? 200 : 403);
+        intercepted();
+        await held;
+        await route.fulfill({ response });
+      });
+      const listResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/cloud-api/api/projects" &&
+          response.request().method() === "GET" &&
+          response.ok(),
+      );
+      await page.goto(`/?projectId=${project.id}&sourceId=${sourceId}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await membershipRequested;
+      await listResponse;
+      await expect(
+        page.getByText("Checking project access…", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Transcription queue" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("navigation", { name: "Research" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByText("Synthetic browser transcript", { exact: true }),
+      ).toHaveCount(0);
+      expect(targetReads).toEqual([]);
+      release();
+      if (allowed) {
+        await expect(page.locator("[data-toptitle]")).toBeVisible();
+        await expect(
+          page
+            .getByText("Synthetic browser transcript", { exact: true })
+            .first(),
+        ).toBeVisible();
+        expect(
+          targetReads.some((path) => path.endsWith(`/sources/${sourceId}`)),
+        ).toBe(true);
+      } else {
+        await expect(
+          page.getByRole("heading", {
+            name: "You don’t have access to this project",
+          }),
+        ).toBeVisible();
+        expect(targetReads).toEqual([]);
+      }
+    } finally {
+      release();
+      await owner.close();
+      await outsider.close();
+    }
+  });
+}
+
 test("a link to someone else's project shows Not a member, and New project opens a new one (RS-DF-10)", async ({
   browser,
 }) => {
