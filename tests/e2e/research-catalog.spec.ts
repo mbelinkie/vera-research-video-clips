@@ -81,6 +81,7 @@ async function research(
     quoteSaveFailures?: number;
     speech?: boolean | "absent";
     audioPlaybackUnavailable?: boolean;
+    audioManifestUnavailable?: boolean;
     wrongAudioReceipt?: boolean;
     audioRoleSnapshots?: boolean;
     localAudio?: boolean | "retry";
@@ -291,6 +292,11 @@ async function research(
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
   const audio = retryAudio ? retryPreviewAudio : generatedAudio();
   const audioHash = createHash("sha256").update(audio).digest("hex");
+  const audioReads = { manifest: 0, playback: 0 };
+  const audioUnavailable = {
+    manifest: options.audioManifestUnavailable ?? false,
+    playback: options.audioPlaybackUnavailable ?? false,
+  };
   const sourceQueries: URLSearchParams[] = [];
   const itemQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
@@ -518,7 +524,13 @@ async function research(
         }
       }
     }
-    if ((options.speech || options.localAudio) && path === `/audio/${audioId}`)
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}`
+    ) {
+      audioReads.manifest++;
+      if (audioUnavailable.manifest)
+        return route.fulfill({ status: 404, json: {} });
       return route.fulfill({
         json: {
           durationMs: options.localAudio ? audioDurationMs : 12000,
@@ -531,13 +543,16 @@ async function research(
           peaks: Array.from({ length: 256 }, (_, index) => (index % 8) / 8),
         },
       });
+    }
     if (
       (options.speech || options.localAudio) &&
       path === `/audio/${audioId}/playback`
-    )
-      return options.audioPlaybackUnavailable
+    ) {
+      audioReads.playback++;
+      return audioUnavailable.playback
         ? route.fulfill({ status: 404, json: {} })
         : route.fulfill({ contentType: "audio/wav", body: audio });
+    }
     if (
       (options.localAudio || options.speech === "absent") &&
       path === `/audio/${audioId}/transcript`
@@ -764,6 +779,8 @@ async function research(
     offlineReadFailure,
     visibilityRequests,
     replyRequests,
+    audioReads,
+    audioUnavailable,
   };
 }
 
@@ -3982,30 +3999,215 @@ for (const viewport of [
   });
 }
 
-test("audio playback unavailable keeps real selection metadata and saved list", async ({
-  page,
-}) => {
-  await research(page, { speech: "absent", audioPlaybackUnavailable: true });
-  await page
-    .getByRole("button", { name: "Fixture audio", exact: true })
-    .click();
-  const workspace = page.getByRole("region", { name: "Audio workspace" });
-  await expect(
-    workspace.getByText("Kept audio is unavailable.", { exact: false }),
-  ).toBeVisible();
-  await expect(
-    workspace.getByRole("button", { name: "Try playback again" }),
-  ).toBeVisible();
-  await expect(
-    workspace.getByRole("button", { name: "Play selection" }),
-  ).toBeDisabled();
-  await expect(workspace.locator("#card-audio")).toContainText(
-    "Transcript pending",
-  );
-  await expect(
-    workspace.getByRole("button", { name: "Ambient audio", exact: true }),
-  ).toBeVisible();
-});
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`audio playback unavailable and retry preserve live selection at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { audioReads, audioUnavailable, sent } = await research(page, {
+      speech: "absent",
+      audioPlaybackUnavailable: true,
+    });
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const form = workspace.locator("form.audio-form");
+    const card = workspace.locator("#card-audio");
+    const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
+    const player = workspace.getByLabel("Audio playback", { exact: true });
+    const play = workspace.getByRole("button", { name: "Play selection" });
+    const retry = workspace.getByRole("button", { name: "Try playback again" });
+    const unavailable = workspace.getByText("Kept audio is unavailable.", {
+      exact: false,
+    });
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    await expect(unavailable).toBeVisible();
+    await expect(play).toBeDisabled();
+    await expect(player).toHaveCount(0);
+    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
+      256,
+    );
+    await expect(
+      waveform.locator(".audio-waveform-peaks span").nth(4),
+    ).toHaveCSS("--peak", "50%");
+    await expect(card.locator("dl > dt")).toHaveText([
+      "Range",
+      "Name",
+      "Audio role",
+      "Speaker",
+      "Transcript",
+    ]);
+    await expect(card.locator("dl > dd")).toHaveCount(5);
+    await expect(card.locator(":scope > span")).toHaveCount(2);
+    await expect(card.locator(".sc-interp")).toHaveCount(0);
+    await expect(saved.getByRole("listitem")).toHaveCount(1);
+    await expect(saved.getByRole("listitem")).toContainText(
+      "0:00.010–0:01.000 · Ambience",
+    );
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    await expect(card).toContainText("Transcript pending");
+    await form.getByLabel("Selection name").fill("Unavailable draft");
+    await form.getByLabel("In (seconds)").fill("3");
+    await form.getByLabel("Out (seconds)").fill("4.5");
+    await form.getByLabel("Topics (comma-separated)").fill("Evidence");
+    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect
+      .poll(() =>
+        waveform.locator(".audio-waveform-selection").evaluate((element) => {
+          const parent = element.parentElement!;
+          const style = getComputedStyle(element);
+          return {
+            leftPercent: (parseFloat(style.left) / parent.clientWidth) * 100,
+            widthPercent:
+              (element.getBoundingClientRect().width / parent.clientWidth) *
+              100,
+          };
+        }),
+      )
+      .toEqual({
+        leftPercent: expect.closeTo(25, 0),
+        widthPercent: expect.closeTo(12.5, 0),
+      });
+    // Structural containment, not a screenshot comparison or fixed design height.
+    for (const part of [waveform, card, saved.getByRole("listitem")]) {
+      await expect(part).toBeVisible();
+      const bounds = await part.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const parent = element
+          .closest(".audio-workspace")!
+          .getBoundingClientRect();
+        return {
+          width: rect.width,
+          height: rect.height,
+          left: rect.left - parent.left,
+          right: parent.right - rect.right,
+          overflow: element.scrollWidth - element.clientWidth,
+        };
+      });
+      expect(bounds.width).toBeGreaterThan(0);
+      expect(bounds.height).toBeGreaterThan(0);
+      expect(bounds.left).toBeGreaterThanOrEqual(-1);
+      expect(bounds.right).toBeGreaterThanOrEqual(-1);
+      expect(bounds.overflow).toBeLessThanOrEqual(1);
+    }
+    const beforeRetry = { ...audioReads };
+    expect(beforeRetry.playback).toBeGreaterThan(0);
+    audioUnavailable.playback = false;
+    await retry.click();
+    await expect
+      .poll(() => audioReads.playback)
+      .toBeGreaterThan(beforeRetry.playback);
+    await expect(unavailable).toHaveCount(0);
+    await expect(player).toHaveAttribute("src", /^blob:/u);
+    await expect(play).toBeEnabled();
+    await expect(form.getByLabel("Selection name")).toHaveValue(
+      "Unavailable draft",
+    );
+    await expect(form.getByLabel("Topics (comma-separated)")).toHaveValue(
+      "Evidence",
+    );
+    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    await player.evaluate((audio: HTMLAudioElement) => {
+      audio.muted = true;
+    });
+    await play.click();
+    await expect
+      .poll(() =>
+        player.evaluate((audio: HTMLAudioElement) => audio.currentTime),
+      )
+      .toBeGreaterThan(3);
+    await expect
+      .poll(() =>
+        player.evaluate((audio: HTMLAudioElement) => ({
+          paused: audio.paused,
+          position: audio.currentTime,
+        })),
+      )
+      .toEqual({ paused: true, position: 4.5 });
+    expect(audioReads.manifest).toBe(beforeRetry.manifest);
+    expect(sent).toHaveLength(0);
+  });
+
+  test(`audio manifest unavailable and retry recover without phantom metadata at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { audioReads, audioUnavailable, sent } = await research(page, {
+      speech: "absent",
+      audioManifestUnavailable: true,
+    });
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const card = workspace.locator("#card-audio");
+    const waveform = workspace.getByRole("img", { name: /Waveform/ });
+    const player = workspace.getByLabel("Audio playback", { exact: true });
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    const retry = workspace.getByRole("button", {
+      name: "Try again",
+      exact: true,
+    });
+    await expect(retry).toBeVisible();
+    await expect(
+      workspace.getByText("Research could not complete this request.", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(waveform).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    await expect(player).toHaveCount(0);
+    await expect(
+      workspace.getByRole("button", { name: "Save selection" }),
+    ).toHaveCount(0);
+    await expect(
+      workspace.getByRole("button", { name: "Play selection" }),
+    ).toHaveCount(0);
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    const beforeRetry = { ...audioReads };
+    expect(beforeRetry.manifest).toBeGreaterThan(0);
+    expect(beforeRetry.playback).toBe(0);
+    audioUnavailable.manifest = false;
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+    await expect(waveform).toHaveAttribute("aria-label", "Waveform, 0:12.000");
+    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
+      256,
+    );
+    await expect(card).toContainText("0:00.0 – 0:12.0");
+    await expect(card).toContainText("Transcript pending");
+    await expect(
+      workspace.getByRole("button", { name: "Play selection" }),
+    ).toBeEnabled();
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    await saved
+      .getByRole("button", { name: "Ambient audio", exact: true })
+      .click();
+    await expect(workspace.getByLabel("In (seconds)")).toHaveValue("0.01");
+    await expect(workspace.getByLabel("Out (seconds)")).toHaveValue("1");
+    await expect(card).toContainText("0:00.0 – 0:01.0");
+    expect(audioReads.manifest).toBeGreaterThan(beforeRetry.manifest);
+    expect(audioReads.playback).toBeGreaterThan(0);
+    expect(sent).toHaveLength(0);
+  });
+}
 
 test("audio reader retains playback and saved selections without draft writes", async ({
   page,
