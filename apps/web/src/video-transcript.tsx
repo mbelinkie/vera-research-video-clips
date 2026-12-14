@@ -7,6 +7,7 @@
  */
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -160,6 +161,7 @@ function TranscriptColumn({
   const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
+  const pendingMatch = useRef<number | undefined>(undefined);
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
     undefined,
   );
@@ -236,6 +238,34 @@ function TranscriptColumn({
       return;
     sc.scrollTop = Math.max(0, top - 110);
   };
+  // Find scrolls to the actual start character, not the start of a merged
+  // span (which can occupy several wrapped lines). Only the transcript scrolls.
+  const scrollMatch = (i: number) => {
+    const sc = scRef.current;
+    const offset = text.WC[i];
+    if (!sc || offset === undefined) return;
+    for (const run of sc.querySelectorAll<HTMLElement>("[data-c]")) {
+      let relative = offset - Number(run.dataset.c);
+      if (relative < 0 || relative >= (run.textContent?.length ?? 0)) continue;
+      // The lift runtime wraps interpolated text in a span.
+      const walker = document.createTreeWalker(run, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const length = node.textContent?.length ?? 0;
+        if (relative >= length) {
+          relative -= length;
+          continue;
+        }
+        const range = document.createRange();
+        range.setStart(node, relative);
+        range.setEnd(node, relative + 1);
+        const rect = range.getBoundingClientRect();
+        const viewport = sc.getBoundingClientRect();
+        sc.scrollTop +=
+          rect.top - viewport.top - Math.min(110, sc.clientHeight / 3);
+        return;
+      }
+    }
+  };
   // The design's charAt (line 247): the text offset under the pointer.
   const charAt = (x: number, y: number) => {
     const range = document.caretRangeFromPoint?.(x, y);
@@ -274,10 +304,18 @@ function TranscriptColumn({
 
   // The view follows the playing word, as the design's tick does.
   const playW = playing ? wordAtTime(text, ph) : -1;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (playW >= 0 && !drag.current) scrollTo(playW, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playW]);
+  // Run after the playing-word follow and after React commits new runs.
+  // Explicit Find navigation wins over any previous playhead in this commit.
+  useLayoutEffect(() => {
+    const i = pendingMatch.current;
+    if (i === undefined) return;
+    pendingMatch.current = undefined;
+    scrollMatch(i);
+  });
 
   useEffect(() => {
     const move = (event: globalThis.MouseEvent) => {
@@ -387,6 +425,12 @@ function TranscriptColumn({
       },
       textFocus: () => patch({ tf: true }),
       textBlur: () => patch({ tf: false }),
+      jumpMatch: ([a], next, message) => {
+        pendingMatch.current = a;
+        patch(next);
+        play(a);
+        say(message);
+      },
       jump: ([a, b], next, message) => {
         patch(next);
         scrollTo(a);
