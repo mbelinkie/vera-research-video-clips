@@ -348,7 +348,11 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   await expect(
     queue.getByRole("button", { name: /^Immediate review/ }),
   ).toContainText("active · 0 ready · 1 active · 0 queued");
-  await expect(queue.getByRole("cell", { name: "transcribing" })).toBeVisible();
+  const batchRow = queue.locator(".batch-detail tbody tr", {
+    hasText: canonicalUrl,
+  });
+  await expect(batchRow.getByRole("cell").nth(1)).toHaveText("transcribing");
+  await expect(batchRow.getByRole("cell").nth(2)).toHaveText("0");
   // A pasted YouTube link goes to the existing YouTube path.
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add a source" });
@@ -358,6 +362,13 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   await expect(page.getByLabel("YouTube URL or video ID")).toHaveValue(
     canonicalUrl,
   );
+  expect(writes).toEqual([
+    `search:${liveProject}`,
+    `preflight:${liveProject}`,
+    `search:${liveProject}`,
+    `preflight:${liveProject}`,
+    `create:${liveProject}`,
+  ]);
 });
 
 for (const delayed of [false, true]) {
@@ -2720,7 +2731,14 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
   await connectFakeProject(page);
   const row = (index: number) =>
     page.locator(".batch-detail tbody tr", { hasText: titles[index]! });
-  await expect(row(1)).toContainText("transcribing");
+  for (const index of [0, 1, 2]) {
+    await expect(row(index).getByRole("cell").nth(1)).toHaveText(
+      index === 2 ? "queued" : "transcribing",
+    );
+    await expect(row(index).getByRole("cell").nth(2)).toHaveText(
+      index === 2 ? "0" : "1",
+    );
+  }
   // The batch-level control is kept as it is.
   await expect(
     page.getByRole("button", { name: "Cancel unstarted" }),
@@ -2761,14 +2779,21 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
     timeout: 10_000,
   });
   await expect(row(1).getByRole("button")).toBeDisabled();
+  await expect(row(1).getByRole("cell").nth(1)).toHaveText("canceled");
+  await expect(row(1).getByRole("cell").nth(2)).toHaveText("1");
   for (const index of [0, 2]) {
-    await expect(row(index)).toContainText("ready_for_review");
+    await expect(row(index).getByRole("cell").nth(1)).toHaveText(
+      "ready_for_review",
+    );
+    await expect(row(index).getByRole("cell").nth(2)).toHaveText("1");
     await expect(
       row(index).getByRole("button", { name: "Cancel", exact: true }),
     ).toHaveCount(0);
   }
   const review = page.locator(".review-list .review-item");
   await expect(review).toHaveCount(2);
+  await expect(review.filter({ hasText: titles[0]! })).toHaveCount(1);
+  await expect(review.filter({ hasText: titles[2]! })).toHaveCount(1);
   await expect(review.filter({ hasText: titles[1]! })).toHaveCount(0);
   expect(cancelBodies).toHaveLength(1);
   expect(controlCalls).toBe(0);
