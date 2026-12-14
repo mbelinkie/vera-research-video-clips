@@ -818,6 +818,7 @@ it("private queue excludes other owners, labels revoked work, and cancels a shar
     const other = await f.catalog.createProject(f.guest, {
       name: "Other owner",
     });
+    await f.catalog.addMember(f.guest, other.id, f.owner.userId, "researcher");
     await f.submit(f.guest, other.id);
     const batch = await f.catalog.createTranscriptionBatch(f.owner, {
       projectId: f.project.id,
@@ -950,6 +951,14 @@ it("running cancellation uses the lease, rejects a stale attempt, and does not c
     const queued = (
       await f.catalog.pilotTranscriptionQueue(f.owner.externalSubject)
     ).jobs[0]!;
+    await expect(
+      f.catalog.cancelPilotTranscription(f.owner.externalSubject, {
+        jobId: queued.jobId,
+        expectedAttempt: queued.attempt,
+        expectedGeneration: queued.generation + 1,
+        idempotencyKey: "wrong-generation",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
     const claim = (await f.claim())!;
     expect(claim.job.id).toBe(queued.jobId);
     const input = {
