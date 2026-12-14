@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
@@ -85,6 +85,8 @@ async function research(
     localAudio?: boolean | "retry";
     sessionUserId?: string;
     localVideo?: boolean;
+    localVideoLateRange?: boolean;
+    localVideoUnknownDuration?: boolean;
     localImage?: boolean;
     delayOfflineRead?: boolean;
     failOfflineReads?: boolean;
@@ -171,7 +173,9 @@ async function research(
                       localFile: { ...localVideoIdentity, format: "mp4" },
                       width: 640,
                       height: 360,
-                      durationMs: 32_000,
+                      ...(options.localVideoUnknownDuration
+                        ? {}
+                        : { durationMs: 32_000 }),
                     }
                   : {},
         bibliography: { title: confirmed(`Fixture ${kind}`) },
@@ -244,6 +248,19 @@ async function research(
               startMs: 1000,
               endMs: 2000,
               title: "Saved local range",
+            },
+          },
+        ]
+      : []),
+    ...(options.localVideoLateRange
+      ? [
+          {
+            kind: "clip",
+            sourceId: localVideoId,
+            content: {
+              startMs: 31_000,
+              endMs: 32_000,
+              title: "Late local range",
             },
           },
         ]
@@ -1388,6 +1405,10 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
   );
   await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/playable?*`,
+    (route) => route.fulfill({ status: 503, body: "conversion unavailable" }),
+  );
+  await page.route(
     `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
     (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
   );
@@ -1497,6 +1518,10 @@ test("retries the original once when the recheck confirms it is available at the
   );
   let originalRequests = 0;
   await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/playable?*`,
+    (route) => route.fulfill({ status: 503, body: "conversion unavailable" }),
+  );
+  await page.route(
     `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
     (route) => {
       originalRequests += 1;
@@ -1594,6 +1619,10 @@ test("keeps the shared preview playing after two failed original loads at the sa
   );
   let originalRequests = 0;
   let checksBeforeSecondFailure = 0;
+  await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/playable?*`,
+    (route) => route.fulfill({ status: 503, body: "conversion unavailable" }),
+  );
   await page.route(
     `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
     async (route) => {
@@ -1713,6 +1742,583 @@ test("keeps the shared preview playing after two failed original loads at the sa
   await expect(preview).toBeVisible();
   await expect(original).toHaveCount(0);
   expect(originalRequests).toBe(2);
+});
+
+// Only these tests replace video clocks. Native decoding events are ignored so
+// the test exercises the real React media handlers with deterministic metadata,
+// errors and relative time, not the host Chromium codec set.
+async function stubLocalVideo(
+  page: Page,
+  availability?: "available" | "relink_required" | "unavailable",
+) {
+  const { sources } = await research(page, {
+    localVideo: true,
+    localVideoLateRange: true,
+  });
+  return installLocalVideoStub(
+    page,
+    sources.find(({ id }) => id === localVideoId)!,
+    availability,
+  );
+}
+
+async function installLocalVideoStub(
+  page: Page,
+  source: LibrarySource,
+  availability?: "available" | "relink_required" | "unavailable",
+) {
+  const path = `/api/projects/${projectId}/local-files/${localVideoId}`;
+  const mediaRequests: string[] = [];
+  await page.route(
+    (url) =>
+      url.pathname === path + "/original" ||
+      url.pathname === path + "/playable",
+    (route) => {
+      const url = new URL(route.request().url());
+      mediaRequests.push(url.pathname + url.search);
+      // No decoder is required: all media events below are explicitly dispatched.
+      return route.fulfill({ status: 503, body: "synthetic media" });
+    },
+  );
+  await page.route(`**/cloud-api${path}/preview`, (route) =>
+    route.fulfill({
+      contentType: "video/mp4",
+      body: Buffer.from("synthetic preview"),
+    }),
+  );
+  await page.route(`**/cloud-api${path}/thumbnail`, (route) =>
+    route.fulfill({ status: 404, json: {} }),
+  );
+  await page.route(`**/cloud-api${path}/transcript`, (route) =>
+    route.fulfill({ json: { transcript: null } }),
+  );
+  await page.evaluate(
+    ({ source, userId, availability, path }) => {
+      const events = [
+        "error",
+        "loadedmetadata",
+        "canplay",
+        "durationchange",
+        "timeupdate",
+      ];
+      for (const name of events)
+        document.addEventListener(
+          name,
+          (event) => {
+            if (
+              event.isTrusted &&
+              event.target instanceof HTMLVideoElement &&
+              event.target.closest(".local-video-player")
+            )
+              event.stopImmediatePropagation();
+          },
+          true,
+        );
+
+      const clocks = new WeakMap<
+        HTMLVideoElement,
+        {
+          time: number;
+          duration: number;
+          plays: number;
+          pauses: number;
+          paused: boolean;
+        }
+      >();
+      function clock(element: HTMLVideoElement) {
+        let value = clocks.get(element);
+        if (!value) {
+          value = { time: 0, duration: NaN, plays: 0, pauses: 0, paused: true };
+          clocks.set(element, value);
+        }
+        return value;
+      }
+      Object.defineProperties(HTMLVideoElement.prototype, {
+        duration: {
+          configurable: true,
+          get(this: HTMLVideoElement) {
+            return clock(this).duration;
+          },
+        },
+        currentTime: {
+          configurable: true,
+          get(this: HTMLVideoElement) {
+            return clock(this).time;
+          },
+          set(this: HTMLVideoElement, value: number) {
+            clock(this).time = value;
+          },
+        },
+        seekable: {
+          configurable: true,
+          get() {
+            return { length: 0 };
+          },
+        },
+        paused: {
+          configurable: true,
+          get(this: HTMLVideoElement) {
+            return clock(this).paused;
+          },
+        },
+        play: {
+          configurable: true,
+          value(this: HTMLVideoElement) {
+            const value = clock(this);
+            value.plays++;
+            value.paused = false;
+            return Promise.resolve();
+          },
+        },
+        pause: {
+          configurable: true,
+          value(this: HTMLVideoElement) {
+            const value = clock(this);
+            value.pauses++;
+            value.paused = true;
+          },
+        },
+      });
+      Reflect.set(window, "localVideoTestClock", clock);
+      Reflect.set(window, "localVideoTestChecks", 0);
+      Reflect.set(window, "localVideoTestAvailability", availability);
+      Reflect.set(window, "localVideoTestLocalPaths", []);
+      if (availability === undefined) return;
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (input.target === "local") {
+              if (input.path.startsWith(path + "/"))
+                Reflect.get(window, "localVideoTestLocalPaths").push(
+                  input.path,
+                );
+              if (input.path === path + "/availability") {
+                Reflect.set(
+                  window,
+                  "localVideoTestChecks",
+                  Number(Reflect.get(window, "localVideoTestChecks")) + 1,
+                );
+                return {
+                  status: 200,
+                  contentType: "application/json",
+                  body: JSON.stringify({
+                    status: Reflect.get(window, "localVideoTestAvailability"),
+                  }),
+                };
+              }
+              return { status: 404, body: "{}" };
+            }
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            const contentType =
+              response.headers.get("content-type") ?? "application/json";
+            return contentType.startsWith("video/")
+              ? {
+                  status: response.status,
+                  contentType,
+                  body: "",
+                  bytes: new Uint8Array(await response.arrayBuffer()),
+                }
+              : {
+                  status: response.status,
+                  contentType,
+                  body: await response.text(),
+                };
+          },
+        },
+      });
+    },
+    { source, userId, availability, path },
+  );
+  return {
+    path,
+    mediaRequests,
+    checks: () =>
+      page.evaluate(() => Number(Reflect.get(window, "localVideoTestChecks"))),
+  };
+}
+
+async function videoMetadata(video: Locator, duration: number) {
+  await video.evaluate((element: HTMLVideoElement, duration) => {
+    Reflect.get(window, "localVideoTestClock")(element).duration = duration;
+    element.dispatchEvent(new Event("loadedmetadata"));
+  }, duration);
+}
+
+async function videoError(video: Locator) {
+  await video.evaluate((element) => element.dispatchEvent(new Event("error")));
+}
+
+async function openLocalVideo(
+  page: Page,
+  caller: "Sources" | "Library",
+  late = true,
+) {
+  if (caller === "Sources") {
+    await page
+      .getByRole("button", { name: "Fixture local_video", exact: true })
+      .click();
+    await page
+      .getByRole("region", { name: "Saved clips" })
+      .getByRole("button", {
+        name: late ? /Late local range/ : /Saved local range/,
+      })
+      .click();
+  } else {
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("option")
+      .filter({ hasText: late ? "Late local range" : "Saved local range" })
+      .click();
+  }
+}
+
+for (const caller of ["Sources", "Library"] as const) {
+  test(`local converted video: ${caller} plays 31s saved range on relative clock`, async ({
+    page,
+  }) => {
+    const { path, checks, mediaRequests } = await stubLocalVideo(
+      page,
+      "available",
+    );
+    await openLocalVideo(page, caller);
+    const original = page.getByLabel("Original video", { exact: true });
+    const converted = page.getByLabel("Converted original video", {
+      exact: true,
+    });
+    const preview = page.getByLabel("Shared video preview", { exact: true });
+    const play = page.getByRole("button", { name: "Play saved range" });
+    await expect(original).toHaveAttribute("src", path + "/original");
+    await expect
+      .poll(() => mediaRequests.includes(path + "/original"))
+      .toBe(true);
+    const initialChecks = await checks();
+    const oldOriginal = await original.elementHandle();
+    await videoError(original);
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=0");
+    await expect
+      .poll(() => mediaRequests.includes(path + "/playable?start=0"))
+      .toBe(true);
+    await expect(
+      page.getByText("Full-length original, converted on this Mac"),
+    ).toBeVisible();
+    await expect(preview).toHaveCount(0);
+    expect(await checks()).toBe(initialChecks);
+    await videoMetadata(converted, Infinity);
+    await expect(play).toBeEnabled();
+    const oldConverted = await converted.elementHandle();
+    await play.click();
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+    await expect
+      .poll(() => mediaRequests.includes(path + "/playable?start=31"))
+      .toBe(true);
+    await expect(play).toBeDisabled();
+    // Late notifications from retired elements cannot consume the pending play.
+    for (const retired of [oldOriginal, oldConverted]) {
+      await retired!.evaluate((element) => {
+        for (const type of ["error", "loadedmetadata", "timeupdate"])
+          element.dispatchEvent(new Event(type));
+      });
+    }
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+    await videoMetadata(converted, Infinity);
+    await expect
+      .poll(() =>
+        converted.evaluate((element: HTMLVideoElement) => ({
+          time: element.currentTime,
+          plays: Reflect.get(window, "localVideoTestClock")(element).plays,
+          paused: element.paused,
+        })),
+      )
+      .toEqual({ time: 0, plays: 1, paused: false });
+    await converted.evaluate((element: HTMLVideoElement) => {
+      element.currentTime = 0.99;
+      element.dispatchEvent(new Event("timeupdate"));
+    });
+    await expect
+      .poll(() =>
+        converted.evaluate((element: HTMLVideoElement) => element.paused),
+      )
+      .toBe(false);
+    await converted.evaluate((element: HTMLVideoElement) => {
+      element.currentTime = 1.01;
+      element.dispatchEvent(new Event("timeupdate"));
+    });
+    await expect
+      .poll(() =>
+        converted.evaluate((element: HTMLVideoElement) => element.paused),
+      )
+      .toBe(true);
+    // No impossible absolute seek or clamp on a nonseekable fragment.
+    expect(
+      await converted.evaluate(
+        (element: HTMLVideoElement) => element.currentTime,
+      ),
+    ).toBe(1.01);
+    // Repeating the same offset replaces the element; duplicate metadata plays once.
+    const retired = await converted.elementHandle();
+    await play.click();
+    await expect
+      .poll(() => retired!.evaluate((element) => element.isConnected))
+      .toBe(false);
+    await videoMetadata(converted, Infinity);
+    await videoMetadata(converted, Infinity);
+    await expect
+      .poll(() =>
+        converted.evaluate(
+          (element: HTMLVideoElement) =>
+            Reflect.get(window, "localVideoTestClock")(element).plays,
+        ),
+      )
+      .toBe(1);
+    expect(await checks()).toBe(initialChecks);
+    await expect(preview).toHaveCount(0);
+    expect(mediaRequests.indexOf(path + "/original")).toBeLessThan(
+      mediaRequests.indexOf(path + "/playable?start=0"),
+    );
+    expect(mediaRequests.indexOf(path + "/playable?start=0")).toBeLessThan(
+      mediaRequests.indexOf(path + "/playable?start=31"),
+    );
+  });
+}
+
+test("local converted video: changing saved range cancels pending fragment autoplay", async ({
+  page,
+}) => {
+  const { path } = await stubLocalVideo(page, "available");
+  await openLocalVideo(page, "Sources");
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  const play = page.getByRole("button", { name: "Play saved range" });
+  await videoError(page.getByLabel("Original video", { exact: true }));
+  await videoMetadata(converted, Infinity);
+  await play.click();
+  await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+  await page
+    .getByRole("region", { name: "Saved clips" })
+    .getByRole("button", { name: /Saved local range/ })
+    .click();
+  await videoMetadata(converted, Infinity);
+  expect(
+    await converted.evaluate(
+      (element: HTMLVideoElement) =>
+        Reflect.get(window, "localVideoTestClock")(element).plays,
+    ),
+  ).toBe(0);
+  await play.click();
+  await expect(converted).toHaveAttribute("src", path + "/playable?start=1");
+  await videoMetadata(converted, Infinity);
+  await expect
+    .poll(() =>
+      converted.evaluate((element: HTMLVideoElement) => element.paused),
+    )
+    .toBe(false);
+});
+
+test("local converted video: terminal failures recheck once per chain, retry only once, then preview", async ({
+  page,
+}) => {
+  const { path, checks } = await stubLocalVideo(page, "available");
+  await openLocalVideo(page, "Library", false);
+  const original = page.getByLabel("Original video", { exact: true });
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  const preview = page.getByLabel("Shared video preview", { exact: true });
+  const play = page.getByRole("button", { name: "Play saved range" });
+  await expect(original).toHaveAttribute("src", path + "/original");
+  const initialChecks = await checks();
+  for (let chain = 0; chain < 2; chain++) {
+    await videoError(original);
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=0");
+    expect(await checks()).toBe(initialChecks + chain);
+    await videoError(converted);
+    await expect.poll(checks).toBe(initialChecks + chain + 1);
+    if (chain === 0)
+      await expect(original).toHaveAttribute("src", path + "/original");
+  }
+  await expect(preview).toHaveAttribute("src", /^blob:/);
+  await expect(
+    page.getByText(
+      "The original could not be played. Showing the shared preview.",
+    ),
+  ).toBeVisible();
+  await videoMetadata(preview, 4);
+  await play.click();
+  expect(
+    await preview.evaluate((element: HTMLVideoElement) => element.currentTime),
+  ).toBe(1);
+  await videoError(preview);
+  await expect(
+    page.getByText("The shared video preview could not be played."),
+  ).toBeVisible();
+  expect(await checks()).toBe(initialChecks + 2);
+  await expect(original).toHaveCount(0);
+  await expect(converted).toHaveCount(0);
+});
+
+test("local converted video: losing availability retires pending converted playback", async ({
+  page,
+}) => {
+  const { path, checks } = await stubLocalVideo(page, "available");
+  await openLocalVideo(page, "Library");
+  const original = page.getByLabel("Original video", { exact: true });
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  await videoError(original);
+  await videoMetadata(converted, Infinity);
+  await page.getByRole("button", { name: "Play saved range" }).click();
+  await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+  const retired = await converted.elementHandle();
+  const initialChecks = await checks();
+  await page.evaluate(() => {
+    Reflect.set(window, "localVideoTestAvailability", "relink_required");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+  const preview = page.getByLabel("Shared video preview", { exact: true });
+  await expect(preview).toHaveAttribute("src", /^blob:/);
+  await retired!.evaluate((element) => {
+    element.dispatchEvent(new Event("loadedmetadata"));
+    element.dispatchEvent(new Event("error"));
+  });
+  expect(
+    await retired!.evaluate(
+      (element) => Reflect.get(window, "localVideoTestClock")(element).plays,
+    ),
+  ).toBe(0);
+  await videoMetadata(preview, 30);
+  await expect(
+    page.getByRole("button", { name: "Play saved range" }),
+  ).toBeDisabled();
+  await expect(original).toHaveCount(0);
+  await expect(converted).toHaveCount(0);
+  expect(await checks()).toBe(initialChecks + 1);
+});
+
+for (const availability of [
+  undefined,
+  "relink_required",
+  "unavailable",
+] as const) {
+  test(`local converted video: ${availability ?? "no agent"} never requests private media`, async ({
+    page,
+  }) => {
+    const { path, checks, mediaRequests } = await stubLocalVideo(
+      page,
+      availability,
+    );
+    await openLocalVideo(page, "Library");
+    if (availability) {
+      await expect(
+        page.getByText(
+          availability === "relink_required"
+            ? "Relink required on this Mac"
+            : "Original availability could not be checked",
+        ),
+      ).toBeVisible();
+      expect(await checks()).toBe(1);
+    }
+    const preview = page.getByLabel("Shared video preview", { exact: true });
+    await videoMetadata(preview, 30);
+    await expect(
+      page.getByRole("button", { name: "Play saved range" }),
+    ).toBeDisabled();
+    await videoError(preview);
+    await expect(
+      page.getByText("The shared video preview could not be played."),
+    ).toBeVisible();
+    await expect(
+      page.getByLabel("Original video", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByLabel("Converted original video", { exact: true }),
+    ).toHaveCount(0);
+    expect(mediaRequests).toEqual([]);
+    expect(
+      await page.evaluate(() =>
+        Reflect.get(window, "localVideoTestLocalPaths"),
+      ),
+    ).toEqual(availability ? [path + "/availability"] : []);
+  });
+}
+
+test("local converted video: unknown full duration permits only loaded range", async ({
+  page,
+}) => {
+  const { sources } = await research(page, {
+    localVideo: true,
+    localVideoLateRange: true,
+    localVideoUnknownDuration: true,
+  });
+  await installLocalVideoStub(
+    page,
+    sources.find(({ id }) => id === localVideoId)!,
+    "available",
+  );
+  await openLocalVideo(page, "Library");
+  await videoError(page.getByLabel("Original video", { exact: true }));
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  const play = page.getByRole("button", { name: "Play saved range" });
+  await videoMetadata(converted, Infinity);
+  await expect(play).toBeDisabled();
+  await videoMetadata(converted, 30);
+  await expect(play).toBeDisabled();
+  await videoMetadata(converted, 32);
+  await expect(play).toBeEnabled();
+});
+
+test("local converted video: working original retains absolute clock and does not convert", async ({
+  page,
+}) => {
+  const { path, checks, mediaRequests } = await stubLocalVideo(
+    page,
+    "available",
+  );
+  await openLocalVideo(page, "Library");
+  const original = page.getByLabel("Original video", { exact: true });
+  await videoMetadata(original, 32);
+  const initialChecks = await checks();
+  await page.getByRole("button", { name: "Play saved range" }).click();
+  expect(
+    await original.evaluate((element: HTMLVideoElement) => element.currentTime),
+  ).toBe(31);
+  await original.evaluate((element: HTMLVideoElement) => {
+    element.currentTime = 32.01;
+    element.dispatchEvent(new Event("timeupdate"));
+  });
+  await expect
+    .poll(() =>
+      original.evaluate((element: HTMLVideoElement) => ({
+        time: element.currentTime,
+        paused: element.paused,
+      })),
+    )
+    .toEqual({ time: 32, paused: true });
+  await expect(original).toHaveAttribute("src", path + "/original");
+  expect(await checks()).toBe(initialChecks);
+  expect(mediaRequests.every((request) => request === path + "/original")).toBe(
+    true,
+  );
+  await expect(
+    page.getByLabel("Converted original video", { exact: true }),
+  ).toHaveCount(0);
 });
 
 test("shows a missing local image original in saved still detail and relinks it", async ({
