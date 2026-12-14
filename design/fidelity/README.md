@@ -375,6 +375,11 @@ npm run build:web
 npm run fidelity:gate -- --region research.sources.overview --viewport 1280x800
 ```
 
+`--region` accepts a comma-separated list of exact region IDs, not glob
+patterns. For example, `--region research.frame.row1,research.frame.row2`
+selects both header rows. `--viewport` likewise accepts comma-separated exact
+viewport IDs; omit it to run both sizes.
+
 `--no-app` checks only the designs. The evidence goes to `out/fidelity`
 (`--evidence <dir>` to change it).
 
