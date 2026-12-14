@@ -197,7 +197,7 @@ describe("project Library API", () => {
     if (!clip) throw new Error("Missing legacy fixture");
     const unlinked = clip.video_id;
     await database.query(
-      "UPDATE clip_candidates SET created_at='2019-01-01', updated_at='2025-01-01' WHERE id=$1",
+      "UPDATE clip_candidates SET created_at='2019-01-01T00:00:00Z', updated_at='2025-01-01T00:00:00Z' WHERE id=$1",
       [legacy.id],
     );
     await database.query(
@@ -275,7 +275,7 @@ describe("project Library API", () => {
       const itemId = randomUUID();
       await database.query(
         `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
-         VALUES($1,$2,$3,'quote',$4,$5,$6,'2025-01-01')`,
+         VALUES($1,$2,$3,'quote',$4,$5,$6,'2025-01-01T00:00:00Z')`,
         [
           itemId,
           projectId,
@@ -303,7 +303,7 @@ describe("project Library API", () => {
       );
     const addVideo = async (videoId: string, mediaId: string) => {
       await database.query(
-        "INSERT INTO videos(id,youtube_video_id,source_provider,provider_media_id,canonical_url,title,created_at) VALUES($1,$2,'youtube',$2,$3,'Linked fixture','2001-01-01')",
+        "INSERT INTO videos(id,youtube_video_id,source_provider,provider_media_id,canonical_url,title,created_at) VALUES($1,$2,'youtube',$2,$3,'Linked fixture','2001-01-01T00:00:00Z')",
         [videoId, mediaId, `https://www.youtube.com/watch?v=${mediaId}`],
       );
     };
@@ -318,31 +318,31 @@ describe("project Library API", () => {
       );
     };
     await addVideo(linked, "F1xTur3A-03");
-    await linkVideo(project.id, linked, "2018-01-01");
-    await linkVideo(other.id, linked, "2009-01-01");
+    await linkVideo(project.id, linked, "2018-01-01T00:00:00Z");
+    await linkVideo(other.id, linked, "2009-01-01T00:00:00Z");
     const pageReceipt = async (sourceId: string, date: string) =>
       database.query(
         `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,page_url,created_at)
          VALUES($1,$2,$3,'page',$4,$5,'https://example.org/history',$6)`,
         [project.id, randomUUID(), owner.id, "a".repeat(64), sourceId, date],
       );
-    await pageReceipt(capture, "2022-01-01");
-    await pageReceipt(old, "2024-01-01"); // earliest evidence wins across receipt types
+    await pageReceipt(capture, "2022-01-01T00:00:00Z");
+    await pageReceipt(old, "2024-01-01T00:00:00Z"); // earliest evidence wins across receipt types
     const batchId = randomUUID();
     await database.query(
       "INSERT INTO transcription_batches(id,project_id,name,execution_location,created_by) VALUES($1,$2,'Synthetic batch','local',$3)",
       [batchId, project.id, owner.id],
     );
     await database.query(
-      "INSERT INTO chrome_video_submissions(id,project_id,source_id,created_by,request_id,batch_id,created_at) VALUES($1,$2,$3,$4,$5,$6,'2023-01-01')",
+      "INSERT INTO chrome_video_submissions(id,project_id,source_id,created_by,request_id,batch_id,created_at) VALUES($1,$2,$3,$4,$5,$6,'2023-01-01T00:00:00Z')",
       [randomUUID(), project.id, submission, owner.id, randomUUID(), batchId],
     );
     await database.query(
-      "INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,created_by,created_at) VALUES($1,$2,$3,500,$4,'2017-01-01')",
+      "INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,created_by,created_at) VALUES($1,$2,$3,500,$4,'2017-01-01T00:00:00Z')",
       [randomUUID(), project.id, moment, owner.id],
     );
     await database.query(
-      "UPDATE library_sources SET youtube_reason='Fixture reason',youtube_reason_updated_by=$3,youtube_reason_updated_at='2016-01-01' WHERE project_id=$1 AND id=$2",
+      "UPDATE library_sources SET youtube_reason='Fixture reason',youtube_reason_updated_by=$3,youtube_reason_updated_at='2016-01-01T00:00:00Z' WHERE project_id=$1 AND id=$2",
       [project.id, reason, owner.id],
     );
     await migrateBefore(database, "0065_");
@@ -499,17 +499,17 @@ describe("project Library API", () => {
     expect(await listIds("sort=recent&q=recent")).toEqual([recent]);
     expect(await listIds("")).toEqual([...expected].sort());
     const dates: [string, string | null][] = [
-      [old, "2020-01-01"],
-      [recent, "2021-01-01"],
-      [tied, "2021-01-01"],
+      [old, "2020-01-01T00:00:00Z"],
+      [recent, "2021-01-01T00:00:00Z"],
+      [tied, "2021-01-01T00:00:00Z"],
       [unknown, null],
       [late, null],
-      [capture, "2022-01-01"],
-      [submission, "2023-01-01"],
-      [unlinked, "2019-01-01"],
-      [linked, "2018-01-01"],
-      [moment, "2017-01-01"],
-      [reason, "2016-01-01"],
+      [capture, "2022-01-01T00:00:00Z"],
+      [submission, "2023-01-01T00:00:00Z"],
+      [unlinked, "2019-01-01T00:00:00Z"],
+      [linked, "2018-01-01T00:00:00Z"],
+      [moment, "2017-01-01T00:00:00Z"],
+      [reason, "2016-01-01T00:00:00Z"],
     ];
     for (const [sourceId, date] of dates) {
       expect(
@@ -549,11 +549,11 @@ describe("project Library API", () => {
           `${base}/sources/${old}`,
         )
       ).addedAt,
-    ).toBe(new Date("2020-01-01").toISOString());
+    ).toBe(new Date("2020-01-01T00:00:00Z").toISOString());
     expect(
       (
         await database.query(
-          "SELECT id,recent_sort_at=CASE WHEN id=$2 THEN '2009-01-01'::timestamptz ELSE '2010-01-01'::timestamptz END AS correct FROM library_sources WHERE project_id=$1 ORDER BY id",
+          "SELECT id,recent_sort_at=CASE WHEN id=$2 THEN '2009-01-01T00:00:00Z'::timestamptz ELSE '2010-01-01T00:00:00Z'::timestamptz END AS correct FROM library_sources WHERE project_id=$1 ORDER BY id",
           [other.id, linked],
         )
       ).rows,
