@@ -4,6 +4,7 @@ import {
   type BrowserContext,
   type Locator,
   type Page,
+  type Request,
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
@@ -1597,13 +1598,12 @@ for (const { width, height } of [
         ).ok(),
       ).toBeTruthy();
 
-      await owner.reload();
       const membersPath = `${accessListPath}/${project.id}/members`;
       // The Sources catalog reads this same URL on project selection. Only
       // ResearchProjectSettings sends an explicit JSON Accept header. Observe
       // the real catalog read first, then hold only the Settings request,
       // even if another catalog read happens while the gear is opening.
-      const isSettingsRead = (request: import("@playwright/test").Request) =>
+      const isSettingsRead = (request: Request) =>
         request.method() === "GET" &&
         new URL(request.url()).pathname === membersPath &&
         request.headers()["accept"] === "application/json";
@@ -1613,6 +1613,9 @@ for (const { width, height } of [
           response.request().method() === "GET" &&
           !isSettingsRead(response.request()),
       );
+      // Auto-connect can select the first project during reload, so register
+      // the observer before reload as well as before explicit selection.
+      await owner.reload();
       await owner.getByLabel("Target project").selectOption(project.id);
       const catalog = await catalogResponse;
       expect(catalog.status()).toBe(200);
