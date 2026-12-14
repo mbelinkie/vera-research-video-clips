@@ -7,6 +7,8 @@ ownership, and model-routing authority. Work as a careful implementation partner
 complete one bounded, testable vertical slice at a time, preserve existing work,
 and leave evidence that another engineer or coding agent can review.
 
+Read [the shared implementation rules](AGENTS.md#supervised-implementation) first. Respect Zodex ownership through corrections and coordinate external verification.
+
 ## Start every session here
 
 Before editing anything:
