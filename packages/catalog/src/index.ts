@@ -4867,7 +4867,11 @@ export class SharedProjectCatalog {
         );
       }
       const range = await this.requireClipCommentRange(projectId, clipId);
-      if (parsed.sourceTimeMs !== null)
+      if (
+        parsed.sourceTimeMs !== null &&
+        parsed.sourceTimeMs !==
+          (row.source_time_ms == null ? undefined : Number(row.source_time_ms))
+      )
         assertClipCommentSourceTime(parsed.sourceTimeMs, range);
       const nextSourceTime = Object.hasOwn(parsed, "sourceTimeMs")
         ? (parsed.sourceTimeMs ?? null)
@@ -5334,8 +5338,15 @@ export class SharedProjectCatalog {
         "An explicit re-export must preserve the source version's language, subtitle, and speech evidence.",
       );
     }
+    // A re-export reproduces an earlier version. Once the clip's range was
+    // revised it would silently export the new range under the old pin. The
+    // comparison happens under the clip lock inside the enqueue transaction,
+    // so a save cannot slip in between the check and the queued request.
     return this.createClipExportInternal(actor, projectId, clipId, parsed, {
       artifactVersionId,
+      selectionFingerprint: sha256Fingerprint(
+        normalizeHistoricalSelection(source.selection),
+      ),
     });
   }
 
@@ -5344,33 +5355,34 @@ export class SharedProjectCatalog {
     projectId: string,
     clipId: string,
     input: CreateClipExportRequest,
-    reexport?: { artifactVersionId: string },
+    reexport?: { artifactVersionId: string; selectionFingerprint: string },
   ): Promise<ExportRequest> {
     await this.authorize(actor, projectId, "write");
-    const clip = await this.getClipCandidate(actor, projectId, clipId);
-    const clipNoSpeechAttestation =
-      clip.selection.selectionType === "player_time_range"
-        ? clip.selection.noSpeechAttestation
+    const noSpeechAttestationOf = (candidate: ClipCandidate) =>
+      candidate.selection.selectionType === "player_time_range"
+        ? candidate.selection.noSpeechAttestation
         : undefined;
-    if (
-      JSON.stringify(input.noSpeechAttestation ?? null) !==
-      JSON.stringify(clipNoSpeechAttestation ?? null)
-    ) {
-      throw new CatalogValidationError(
-        "Export speech attestation must match the immutable logged clip selection.",
-      );
-    }
-    if (
-      clip.selection.selectionType === "player_time_range" &&
-      clip.selection.speechStatus !== "no_speech" &&
-      !clip.selection.transcriptAttachment
-    ) {
-      throw new CatalogValidationError(
-        clip.selection.speechStatus === "transcript_unavailable"
-          ? "This clip can be logged, but export requires a new selection after exact transcript evidence becomes available."
-          : "This speech range can be logged, but export requires exact attached transcript evidence.",
-      );
-    }
+    const assertExportable = (candidate: ClipCandidate) => {
+      if (
+        JSON.stringify(input.noSpeechAttestation ?? null) !==
+        JSON.stringify(noSpeechAttestationOf(candidate) ?? null)
+      ) {
+        throw new CatalogValidationError(
+          "Export speech attestation must match the immutable logged clip selection.",
+        );
+      }
+      if (
+        candidate.selection.selectionType === "player_time_range" &&
+        candidate.selection.speechStatus !== "no_speech" &&
+        !candidate.selection.transcriptAttachment
+      ) {
+        throw new CatalogValidationError(
+          candidate.selection.speechStatus === "transcript_unavailable"
+            ? "This clip can be logged, but export requires a new selection after exact transcript evidence becomes available."
+            : "This speech range can be logged, but export requires exact attached transcript evidence.",
+        );
+      }
+    };
     const idempotencyKey = reexport
       ? `clip-reexport:${clipId}:${reexport.artifactVersionId}:${input.idempotencyKey}`
       : `clip-export:${clipId}:${input.idempotencyKey}`;
@@ -5397,6 +5409,10 @@ export class SharedProjectCatalog {
           "This clip export command identity already belongs to different source, subtitle, or settings evidence.",
         );
       }
+      assertExportSourceRightsMatchVideo(
+        persisted.sourceRights,
+        persisted.video,
+      );
       return persisted;
     };
     const existing = await this.database.query<DbRow>(
@@ -5404,17 +5420,18 @@ export class SharedProjectCatalog {
        WHERE j.idempotency_key = $1 AND er.project_id = $2`,
       [idempotencyKey, projectId],
     );
-    if (existing.rows[0]) {
-      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
-      return adoptCompatibleReplay(existing.rows[0]);
-    }
+    if (existing.rows[0]) return adoptCompatibleReplay(existing.rows[0]);
+
+    // A concurrent caller may enqueue this key before we acquire the clip
+    // lock. Replay that request before validating the current range.
     const requestId = randomUUID();
     let resolvedRequestId: string = requestId;
     const jobId = randomUUID();
     const now = this.now().toISOString();
     await this.transaction(async () => {
-      const lockedClip = await this.database.query<{ export_status: string }>(
-        `SELECT export_status FROM clip_candidates
+      await this.authorizeLocked(actor, projectId, "write");
+      const lockedClip = await this.database.query<DbRow>(
+        `SELECT * FROM clip_candidates
          WHERE id = $1 AND project_id = $2
          FOR UPDATE`,
         [clipId, projectId],
@@ -5422,7 +5439,6 @@ export class SharedProjectCatalog {
       if (!lockedClip.rows[0]) {
         throw new CatalogNotFoundError("Clip candidate not found.");
       }
-      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
       const racedReplay = await this.database.query<DbRow>(
         `${loggedExportRequestSelect}
          WHERE j.idempotency_key = $1 AND er.project_id = $2`,
@@ -5432,6 +5448,23 @@ export class SharedProjectCatalog {
         resolvedRequestId = adoptCompatibleReplay(racedReplay.rows[0]).id;
         return;
       }
+      const clip = mapClipCandidate(
+        lockedClip.rows[0],
+        await this.loadClipTags(clipId),
+        await this.loadClipLanguageEvidence(clipId),
+      );
+      assertExportSourceRightsMatchVideo(input.sourceRights, clip.video);
+      if (
+        reexport &&
+        reexport.selectionFingerprint !==
+          sha256Fingerprint(normalizeHistoricalSelection(clip.selection))
+      ) {
+        throw new CatalogConflictError(
+          "This artifact version was exported from an earlier range of the clip. Export the current range as a new request instead.",
+        );
+      }
+      assertExportable(clip);
+      const clipNoSpeechAttestation = noSpeechAttestationOf(clip);
       if (
         !reexport &&
         input.requestOrigin === "clip_library" &&
@@ -19687,7 +19720,9 @@ function mapLoggedExportBatchRows(rows: DbRow[]): LoggedExportBatch {
 }
 
 function mapLoggedExportRequest(row: DbRow): ExportRequest {
-  const selection = ClipSelectionSchema.parse(row.selection_snapshot);
+  const selection = ClipSelectionSchema.parse(
+    normalizeHistoricalSelection(row.selection_snapshot),
+  );
   const noSpeechAttestation =
     selection.selectionType === "player_time_range"
       ? selection.noSpeechAttestation
@@ -19785,7 +19820,9 @@ function mapArtifactVersionSummary(row: DbRow) {
     );
   }
   const packageIdentity = result.artifacts[0]!.packageIdentity;
-  const selection = ClipSelectionSchema.parse(row.selection_snapshot);
+  const selection = ClipSelectionSchema.parse(
+    normalizeHistoricalSelection(row.selection_snapshot),
+  );
   const noSpeechAttestation =
     selection.selectionType === "player_time_range"
       ? selection.noSpeechAttestation
