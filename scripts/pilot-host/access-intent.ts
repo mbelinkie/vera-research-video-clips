@@ -15,7 +15,7 @@ export type AccessLaunchd = {
   loaded(job: PilotJob): Promise<boolean>;
   load(job: PilotJob): Promise<void>;
   unload(job: PilotJob): Promise<void>;
-  setEnabled(job: AccessJob, enabled: boolean): Promise<void>;
+  setEnabled(job: AccessJob | "worker", enabled: boolean): Promise<void>;
 };
 const closed = (): AccessIntent => ({ version: 1, api: false, tunnel: false });
 export const accessIntentPath = (home: string) =>
@@ -167,7 +167,10 @@ export async function initializeAccessIntent(
   return intent;
 }
 
-export async function disableAccessJob(launchd: AccessLaunchd, job: AccessJob) {
+export async function disableAccessJob(
+  launchd: AccessLaunchd,
+  job: AccessJob | "worker",
+) {
   // Even a failed override must not prevent an attempted runtime stop.
   try {
     await launchd.setEnabled(job, false);
@@ -176,7 +179,10 @@ export async function disableAccessJob(launchd: AccessLaunchd, job: AccessJob) {
   }
 }
 
-export async function enableAccessJob(launchd: AccessLaunchd, job: AccessJob) {
+export async function enableAccessJob(
+  launchd: AccessLaunchd,
+  job: AccessJob | "worker",
+) {
   await launchd.setEnabled(job, true);
   await launchd.load(job);
 }
@@ -214,7 +220,10 @@ export async function changeAccess(
     if (api && state.kind === "missing")
       await attempt(() => launchd.setEnabled("api", true));
     await attempt(() => launchd.unload("tunnel"));
-    if (!api) await attempt(() => launchd.unload("api"));
+    if (!api) {
+      await attempt(() => disableAccessJob(launchd, "worker"));
+      await attempt(() => launchd.unload("api"));
+    }
     if (errors.length)
       throw new AggregateError(
         errors,

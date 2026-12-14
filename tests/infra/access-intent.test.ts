@@ -109,6 +109,21 @@ describe("durable pilot access", () => {
     expect((await f.state()).kind).toBe("invalid");
   });
 
+  it("keeps the local worker through disconnect and shuts it down before the API on stop", async () => {
+    const f = await fixture();
+    await f.command("start");
+    await f.launchd.setEnabled("worker", true);
+    await f.launchd.load("worker");
+    await f.command("disconnect");
+    expect(f.loaded.has("worker")).toBe(true);
+    await f.command("stop");
+    expect(f.enabled.has("worker")).toBe(false);
+    expect(f.loaded.has("worker")).toBe(false);
+    expect(f.events.indexOf("unload:worker")).toBeLessThan(
+      f.events.indexOf("unload:api"),
+    );
+  });
+
   it("restores open access, then preserves pause and stop across login", async () => {
     const f = await fixture();
     await f.migrate();

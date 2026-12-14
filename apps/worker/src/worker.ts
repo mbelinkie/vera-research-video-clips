@@ -523,7 +523,7 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
     message:
       known?.message ??
       "Transcript processing failed; check source availability and local providers.",
-    retryable: !known,
+    retryable: !known || code === "pilot_tool_missing",
   });
 }
 
