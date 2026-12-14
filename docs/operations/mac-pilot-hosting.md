@@ -332,7 +332,30 @@ The fifth LaunchAgent, `com.vera-research.pilot.worker`, uses the same
 PostgreSQL catalog and private object store as the API. It opens no port.
 Only the configured Producer's submissions are eligible. Keep the existing
 browser restrictions and tunnel rules. Invited researchers' submissions
-and per-person scheduling belong to #277.
+and per-person scheduling are introduced by #277. The configuration
+foundation defines the following private `pilot.env` settings; do not enable
+invited processing until the complete implementation has passed acceptance.
+
+```dotenv
+PILOT_INVITED_TRANSCRIPTION_ENABLED=false
+PILOT_TRANSCRIPTION_PERSON_OUTSTANDING=5
+PILOT_TRANSCRIPTION_PROJECT_OUTSTANDING=20
+PILOT_TRANSCRIPTION_PERSON_DAILY=10
+PILOT_TRANSCRIPTION_PROJECT_DAILY=50
+```
+
+The opt-in accepts only literal `true` or `false`; limits are positive integers
+from 1 to 10,000. The intended enabled policy applies to the Producer and
+invited writers alike, with per-person limits across pilot projects and
+per-project limits across writers. Outstanding means queued (including
+paused) plus claimed/processing work, including unsettled cancellations.
+Daily admissions use UTC calendar days; each new executable job or explicit
+retry consumes a slot, not duplicate attachment, reuse, or lease recovery.
+Canceling or failing work does not refund daily admissions. Historical
+admission backfill records only the known initial creation event, not
+unverifiable retries; unknown historical submitters remain unattributed
+and must not grant invited eligibility. The existing worker enable flag
+and disk/backup fences remain separate.
 
 Existing installations default to disabled. To enable local transcription
 in a reviewed release, first confirm that `PILOT_PEOPLE_PRODUCER_SUBJECT`
