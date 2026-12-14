@@ -353,22 +353,26 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   });
   await expect(batchRow.getByRole("cell").nth(1)).toHaveText("transcribing");
   await expect(batchRow.getByRole("cell").nth(2)).toHaveText("0");
-  // A pasted YouTube link goes to the existing YouTube path.
-  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a source" });
-  await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
-  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByLabel("YouTube URL or video ID")).toHaveValue(
-    canonicalUrl,
-  );
-  expect(writes).toEqual([
+  const batchWrites = [
     `search:${liveProject}`,
     `preflight:${liveProject}`,
     `search:${liveProject}`,
     `preflight:${liveProject}`,
     `create:${liveProject}`,
-  ]);
+  ];
+  // Typing a YouTube link is read-only; explicit Add starts immediate review.
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+  expect(writes).toEqual(batchWrites);
+  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByLabel("YouTube URL or video ID")).toHaveValue(
+    canonicalUrl,
+  );
+  await expect
+    .poll(() => writes)
+    .toEqual([...batchWrites, `create:${liveProject}`]);
 });
 
 for (const delayed of [false, true]) {
