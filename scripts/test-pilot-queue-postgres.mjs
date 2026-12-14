@@ -84,8 +84,13 @@ try {
     "ON_ERROR_STOP=1",
     "-c",
     `CREATE ROLE vera277_fixture LOGIN CREATEDB NOSUPERUSER NOCREATEROLE PASSWORD '${password}'`,
+    "-c",
+    "CREATE DATABASE vera277_migrations OWNER vera277_fixture",
   ]);
   const url = `postgresql://vera277_fixture:${password}@127.0.0.1:${port}/postgres`;
+  // The migration tests create isolated schemas, which requires CREATE on the
+  // database (CREATEDB alone does not grant it on the admin-owned postgres DB).
+  const migrationUrl = new URL("vera277_migrations", url).href;
   const suite = "tests/integration/pilot-host.postgres.test.ts";
   const reportPath = join(root, "results.json");
   function fixture(suite, title) {
@@ -108,7 +113,7 @@ try {
           ...process.env,
           VERA53_TEST_PG_BIN: bin,
           VERA53_TEST_PG_ADMIN_URL: url,
-          CLOUD_DATABASE_TEST_URL: url,
+          CLOUD_DATABASE_TEST_URL: migrationUrl,
         },
       },
     );
