@@ -5028,8 +5028,37 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     })),
     suggestions: [],
   };
-  async function openVideo(page: Page, withTranscript: boolean) {
-    await research(page);
+  async function openVideo(
+    page: Page,
+    withTranscript: boolean,
+    fixture = transcript,
+    signedIn = false,
+  ) {
+    await research(
+      page,
+      signedIn
+        ? {
+            attribution: {
+              browserSession: true,
+              roster: async (scope) => [
+                {
+                  projectId: scope,
+                  userId,
+                  role: "owner",
+                  version: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  user: {
+                    id: userId,
+                    handle: "fixture",
+                    displayName: "Fixture Owner",
+                  },
+                },
+              ],
+            },
+          }
+        : {},
+    );
     await page.route("https://www.youtube.com/iframe_api", (route) =>
       route.fulfill({
         contentType: "application/javascript",
@@ -5038,7 +5067,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
     if (withTranscript) {
       await page.route("**/transcripts/english/M7lc1UVf-VE", (route) =>
-        route.fulfill({ json: transcript }),
+        route.fulfill({ json: fixture }),
       );
       await page.route(`**/projects/${projectId}/keywords`, (route) =>
         route.fulfill({ json: keywords }),
@@ -5129,13 +5158,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(column.getByText("1 of 1")).toBeVisible();
     await search.press("Enter");
     await expect(search).toBeFocused();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14.9, 36]);
     await search.fill("zebra");
     await expect(column.getByText("None")).toBeVisible();
     await expect(
       column.getByRole("button", { name: "Next match" }),
     ).toBeDisabled();
     await search.press("Escape");
-    await expect(search).toHaveValue("");
+    await expect(search).toHaveValue("zebra");
+    await expect(text).toBeFocused();
+    await search.fill("");
 
     // A keyword chip jumps to its next mention and counts it.
     const chip = column.getByRole("button", {
@@ -5143,7 +5175,8 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     await chip.click();
     await expect(chip).toHaveText("Canopy1/1");
-    // The mention flashes amber, then fades (the playhead is on "cover").
+    // The mention flashes amber, then fades (the playhead is on "Heat").
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14.9, 36]);
     await expect(canopy).toHaveCSS("background-color", "rgb(244, 225, 185)");
     await expect(canopy).toHaveCSS("background-color", "rgba(0, 0, 0, 0)", {
       timeout: 5_000,
@@ -5151,6 +5184,371 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(chip).toBeFocused();
     expect(await focusOnBody(page)).toBe(false);
   });
+
+  const dispatchFind = (page: Page, modifier: "ctrlKey" | "metaKey") =>
+    page.evaluate((modifier) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "f",
+        [modifier]: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement?.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, modifier);
+
+  test("Find keyboard focuses the existing field and Escape retains query and capture", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    const heading = page.getByRole("heading", {
+      level: 2,
+      name: "A fixture video",
+    });
+    await text.focus();
+    await text.press("Shift+ArrowRight");
+    const tools = page.locator('[data-f="tools"]');
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We”");
+    await page.keyboard.press("Control+f");
+    await expect(search).toBeFocused();
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await page.keyboard.press("Meta+f");
+    await expect(search).toBeFocused();
+    expect(
+      await search.evaluate((el: HTMLInputElement) => [
+        el.selectionStart,
+        el.selectionEnd,
+      ]),
+    ).toEqual([0, 8]);
+    expect(await dispatchFind(page, "ctrlKey")).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(text).toBeFocused();
+    await expect(search).toHaveValue("heat isl");
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We”");
+    await expect(search).toHaveCount(1);
+    await heading.focus();
+    await page.keyboard.press("Meta+f");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(heading).toBeFocused();
+    await search.focus();
+    await search.press("Escape");
+    await expect(text).toBeFocused();
+    await expect(search).toHaveValue("heat isl");
+  });
+
+  test("Find leaves the Sources list shortcut alone", async ({ page }) => {
+    await research(page);
+    const source = page.getByRole("button", {
+      name: "A fixture video",
+      exact: true,
+    });
+    await source.focus();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(source).toBeFocused();
+    }
+  });
+
+  test("Find leaves the native shortcut alone for an empty published transcript", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true, {
+      ...transcript,
+      transcript: { ...transcript.transcript, segments: [], tokens: [] },
+    });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await expect(search).toBeVisible();
+    const heading = page.getByRole("heading", {
+      level: 2,
+      name: "A fixture video",
+    });
+    await heading.focus();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(heading).toBeFocused();
+    }
+  });
+
+  test("Find leaves a modal's keyboard focus and native shortcut alone", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    // Synthetic native modal: no extra app route or real user data required.
+    await page.evaluate(() => {
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label", "Fixture modal");
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", "Modal field");
+      dialog.append(input);
+      document.body.append(dialog);
+      dialog.showModal();
+      input.focus();
+    });
+    const modalField = page.getByRole("textbox", { name: "Modal field" });
+    await expect(modalField).toBeFocused();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(modalField).toBeFocused();
+    }
+    await page.evaluate(() => {
+      document.querySelector('dialog[aria-label="Fixture modal"]')?.remove();
+      // The rebuilt app also uses ARIA dialogs without native focus trapping.
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "Fixture ARIA modal");
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", "ARIA modal field");
+      dialog.append(input);
+      document.body.append(dialog);
+      input.focus();
+    });
+    const ariaField = page.getByRole("textbox", { name: "ARIA modal field" });
+    await expect(ariaField).toBeFocused();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(ariaField).toBeFocused();
+    }
+    await page.evaluate(() =>
+      document.querySelector('[aria-label="Fixture ARIA modal"]')?.remove(),
+    );
+    await column.getByRole("document").focus();
+    expect(await dispatchFind(page, "metaKey")).toBe(true);
+    await expect(search).toBeFocused();
+  });
+
+  // Many separated chunks ensure the final occurrence starts offscreen at
+  // either viewport. The first phrase crosses two adjacent caption cues.
+  function longTranscript(timingPrecision: "word" | "cue") {
+    const lines = Array.from({ length: 24 }, (_, index) => ({
+      startMs: index === 1 ? 15_200 : 14_000 + index * 8_000,
+      text:
+        index === 0
+          ? "We measured canopy heat"
+          : index === 1
+            ? "island data here"
+            : index === 12 || index === 23
+              ? "Later HEAT island data"
+              : "More ordinary transcript words",
+    }));
+    return {
+      ...transcript,
+      transcript: {
+        ...transcript.transcript,
+        track: { ...transcript.transcript.track, timingPrecision },
+        segments: lines.map((line, index) => ({
+          id: id(1000 + index),
+          trackId: id(801),
+          ordinal: index,
+          startMs: line.startMs,
+          endMs: line.startMs + 1200,
+          text: line.text,
+        })),
+        tokens:
+          timingPrecision === "cue"
+            ? []
+            : lines.flatMap((line, index) =>
+                line.text.split(" ").map((text, k) => ({
+                  id: id(1100 + index * 4 + k),
+                  segmentId: id(1000 + index),
+                  ordinal: index * 4 + k,
+                  text,
+                  startMs: line.startMs + k * 300,
+                  endMs: line.startMs + k * 300 + 250,
+                })),
+              ),
+      },
+    };
+  }
+
+  // Read the actual word's Range geometry without scrolling it into view.
+  // Generated runs can merge words and contain nested interpolation spans.
+  const matchInViewport = (
+    text: import("@playwright/test").Locator,
+    ordinal: number,
+  ) =>
+    text.evaluate((documentNode, ordinal) => {
+      const sc = documentNode.parentElement!;
+      const viewport = sc.getBoundingClientRect();
+      const ranges: DOMRect[] = [];
+      for (const run of documentNode.querySelectorAll("[data-c]")) {
+        const walker = document.createTreeWalker(run, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          for (const match of (node.textContent ?? "").matchAll(/\bheat\b/gi)) {
+            const range = document.createRange();
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
+            ranges.push(range.getBoundingClientRect());
+          }
+        }
+      }
+      const rect = ranges[ordinal];
+      return Boolean(
+        rect && rect.top >= viewport.top && rect.bottom <= viewport.bottom,
+      );
+    }, ordinal);
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    test(`Find wraps, seeks and scrolls without changing capture at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize(viewport);
+      const signedIn = testInfo.project.name === "chromium-attribution";
+      const column = await openVideo(
+        page,
+        true,
+        longTranscript("word"),
+        signedIn,
+      );
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname.endsWith(
+            `/projects/${projectId}/items`,
+          )
+        )
+          writes.push(request.url());
+      });
+      const text = column.getByRole("document");
+      const search = column.getByRole("textbox", { name: "Search transcript" });
+      const tools = page.locator('[data-f="tools"]');
+      const player = page.getByRole("complementary", { name: "Player" });
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      await text.press("Shift+ArrowRight");
+      const excerpt = tools.getByLabel("Selected text");
+      const input = tools.getByRole("textbox", { name: /^In time/ });
+      const output = tools.getByRole("textbox", { name: /^Out time/ });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      await expect(excerpt).toHaveText("“We measured”");
+      await expect(input).toHaveValue("0:14.0");
+      await expect(output).toHaveValue("0:14.55");
+      if (signedIn) await expect(log).toBeEnabled();
+      else await expect(log).toBeDisabled();
+      await page.keyboard.press("Control+f");
+      await search.fill("heat");
+      await expect(column.getByText("1 of 3", { exact: true })).toBeVisible();
+      await expect(text).toContainText("More ordinary transcript words");
+      await expect(
+        text.locator("[data-c]", { hasText: /^heat$/i }).first(),
+      ).toHaveCSS("background-color", "rgb(201, 206, 214)");
+      await expect(
+        text.locator("[data-c]", { hasText: /^heat$/i }).last(),
+      ).toHaveCSS("background-color", "rgb(230, 232, 235)");
+      expect(await seeks(page)).toEqual([]);
+      expect(await matchInViewport(text, 2)).toBe(false);
+      await page.screenshot({ path: testInfo.outputPath("find-focused.png") });
+      const pageScroll = await page.evaluate(() => window.scrollY);
+      const expected: number[] = [];
+      for (const [chord, index, seconds, time] of [
+        ["Enter", 1, 110.3, "1:50.3"],
+        ["Enter", 2, 198.3, "3:18.3"],
+        ["Enter", 0, 14.9, "0:14.9"],
+        ["Shift+Enter", 2, 198.3, "3:18.3"],
+        ["Shift+Enter", 1, 110.3, "1:50.3"],
+      ] as const) {
+        await search.press(chord);
+        expected.push(seconds);
+        await expect.poll(() => seeks(page)).toEqual(expected);
+        await expect(
+          column.getByText(`${index + 1} of 3`, { exact: true }),
+        ).toBeVisible();
+        await expect(
+          player.getByRole("slider", { name: "Seek" }),
+        ).toHaveAttribute("aria-valuetext", `${time} of 10:00`);
+        await expect.poll(() => matchInViewport(text, index)).toBe(true);
+        await expect(search).toBeFocused();
+        expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+        if (index === 2 && chord === "Enter")
+          await page.screenshot({
+            path: testInfo.outputPath("find-offscreen-match.png"),
+          });
+      }
+      await player.getByRole("button", { name: "Pause", exact: true }).click();
+      await column.getByRole("button", { name: "Next match" }).click();
+      expected.push(198.3);
+      await expect.poll(() => seeks(page)).toEqual(expected);
+      await expect(column.getByText("3 of 3", { exact: true })).toBeVisible();
+      await column.getByRole("button", { name: "Previous match" }).click();
+      expected.push(110.3);
+      await expect.poll(() => seeks(page)).toEqual(expected);
+      await expect(column.getByText("2 of 3", { exact: true })).toBeVisible();
+      await search.fill("zebra");
+      await expect(column.getByText("None", { exact: true })).toBeVisible();
+      await expect(
+        column.getByRole("button", { name: "Next match" }),
+      ).toBeDisabled();
+      await expect(
+        column.getByRole("button", { name: "Previous match" }),
+      ).toBeDisabled();
+      await search.press("Enter");
+      await search.press("Escape");
+      await expect(search).toHaveValue("zebra");
+      await expect(text).toBeFocused();
+      await expect(excerpt).toHaveText("“We measured”");
+      await expect(input).toHaveValue("0:14.0");
+      await expect(output).toHaveValue("0:14.55");
+      if (signedIn) await expect(log).toBeEnabled();
+      else await expect(log).toBeDisabled();
+      await page.screenshot({
+        path: testInfo.outputPath("find-none-retained-capture.png"),
+      });
+      expect(writes).toEqual([]);
+      await search.fill("");
+      await expect(column.getByText("None", { exact: true })).toHaveCount(0);
+      await expect(
+        column.getByRole("button", { name: "Next match" }),
+      ).toBeDisabled();
+      expect(await seeks(page)).toEqual(expected);
+      await text.focus();
+      await text.press("Escape");
+      await expect(tools).toHaveCount(0);
+    });
+
+    test(`Find cross-cue phrases use honest cue timing and scroll at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const column = await openVideo(page, true, longTranscript("cue"));
+      const text = column.getByRole("document");
+      const search = column.getByRole("textbox", { name: "Search transcript" });
+      await search.fill("HEAT   isl");
+      await expect(column.getByText("1 of 3", { exact: true })).toBeVisible();
+      expect(await matchInViewport(text, 2)).toBe(false);
+      await search.press("Shift+Enter");
+      await expect(column.getByText("3 of 3", { exact: true })).toBeVisible();
+      await expect.poll(() => seeks(page)).toEqual([198]);
+      await expect.poll(() => matchInViewport(text, 2)).toBe(true);
+      await search.press("Enter");
+      await expect(column.getByText("1 of 3", { exact: true })).toBeVisible();
+      await expect.poll(() => seeks(page)).toEqual([198, 14]);
+      await expect.poll(() => matchInViewport(text, 0)).toBe(true);
+      // The cue-timed transcript has no playing-word follow: Find itself
+      // must move the exact occurrence into view.
+      await expect(search).toBeFocused();
+      await expect(text).toContainText("More ordinary transcript words");
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      const source = page.getByRole("button", {
+        name: "A fixture video",
+        exact: true,
+      });
+      await source.focus();
+      expect(await dispatchFind(page, "ctrlKey")).toBe(false);
+      await source.click();
+      await expect(search).toHaveValue("");
+    });
+  }
 
   for (const viewport of [
     { width: 1280, height: 800 },
@@ -5215,6 +5613,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       "This project has no published English transcript for this video yet.",
     );
     await expect(column.getByRole("document")).toHaveCount(0);
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(
+        column.getByRole("textbox", { name: "Search transcript" }),
+      ).toHaveCount(0);
+    }
     // The player, Comments and Open transcript still work.
     await expect(
       page
