@@ -1,0 +1,260 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { Pool } from "pg";
+import { z } from "zod";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import type { AuthenticatedActor } from "@research-video/contracts";
+import { ConnectionAffineDatabase } from "@research-video/db-cloud";
+import { LocalTranscriptObjectStore } from "@research-video/storage";
+import { createMediaAcquisitionProvider } from "@research-video/media";
+import { createLocalAlignmentProvider } from "@research-video/providers/alignment-local";
+import { createCaptionProvider } from "@research-video/providers/captions-local";
+import { createSpeechToTextProvider } from "@research-video/providers/speech-whisper-cpp";
+import type { loadConfig } from "@research-video/config";
+import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
+import {
+  createTranscriptPipelineExecutor,
+  type TranscriptPublicationClient,
+} from "../../apps/worker/src/pipeline.ts";
+import {
+  WorkerControlPlaneError,
+  ClaimingTranscriptionWorker,
+  TranscriptionWorkerService,
+  type TranscriptionWorkerControlPlane,
+} from "../../apps/worker/src/worker.ts";
+import { sweepAbandonedTranscriptionScratch } from "../../apps/worker/src/transcription-scratch-sweeper.ts";
+import { withPilotWorkerWrite } from "./worker-gate.ts";
+
+type Config = ReturnType<typeof loadConfig>;
+
+export function pilotProducerSubject(config: Config, subject?: string) {
+  const prefix = `cognito:${config.cognitoIssuer}#`;
+  if (
+    !config.cognitoIssuer ||
+    !subject?.startsWith(prefix) ||
+    !z.uuid().safeParse(subject.slice(prefix.length)).success
+  )
+    throw new Error("Configure the pilot Producer for the current issuer.");
+  if (
+    config.workerExecutionLocation !== "local" ||
+    config.translationProvider !== "disabled" ||
+    !["disabled", "whisper-cpp"].includes(config.speechToTextProvider)
+  )
+    throw new Error(
+      "The pilot worker requires local transcription and disabled translation.",
+    );
+  return subject;
+}
+
+// One adapter per lane. No bearer, worker HTTP route or signed URL leaves this process.
+export function createPilotWorkerAdapter(
+  catalog: SharedProjectCatalog,
+  actor: AuthenticatedActor,
+  write: <T>(action: () => Promise<T>) => Promise<T>,
+  leaseSeconds: number,
+): TranscriptionWorkerControlPlane & TranscriptPublicationClient {
+  let upload: { jobId: string; attempt: number; uploadId: string } | undefined;
+  return {
+    claim: () =>
+      write(() =>
+        catalog.claimTranscriptionJob(
+          actor,
+          "local",
+          leaseSeconds,
+          false,
+          true,
+        ),
+      ),
+    heartbeat: (id, attempt, stage) =>
+      write(async () => {
+        const response = await catalog.heartbeatTranscriptionJob(
+          actor,
+          id,
+          attempt,
+          leaseSeconds,
+          stage,
+        );
+        if (response.status === "cancellation_requested")
+          throw new WorkerControlPlaneError(
+            "Transcription cancellation was requested.",
+            409,
+            "transcription_cancellation_requested",
+            false,
+          );
+        return response.lease;
+      }),
+    recordSourcePlan: (id, attempt, plan) =>
+      write(() => catalog.recordTranscriptSourcePlan(actor, id, attempt, plan)),
+    observeLanguageEvidence: (id, request) =>
+      write(() => catalog.observeWorkerLanguageEvidence(actor, id, request)),
+    fail: (id, request) =>
+      write(() => catalog.failTranscriptionJob(actor, id, request)),
+    async createUpload(jobId, input) {
+      const grant = await write(() =>
+        catalog.createClaimedTranscriptUpload(
+          actor,
+          jobId,
+          input.attempt,
+          input,
+        ),
+      );
+      upload = { jobId, attempt: input.attempt, uploadId: grant.uploadId };
+      return grant;
+    },
+    async upload(target, bytes, contentType) {
+      if (
+        !upload ||
+        (contentType !== "application/json" &&
+          contentType !== "application/x-subrip")
+      )
+        throw new Error("Invalid pilot artifact.");
+      const { jobId, attempt, uploadId } = upload;
+      return write(() =>
+        catalog.uploadClaimedTranscriptArtifact(actor, jobId, uploadId, {
+          attempt,
+          type: target.type,
+          objectKey: target.objectKey,
+          contentType,
+          bytes,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        }),
+      );
+    },
+    finalize: (jobId, { attempt, ...input }) =>
+      write(() => catalog.finalizeTranscript(actor, input, { jobId, attempt })),
+  };
+}
+
+export async function checkPilotTools(config: Config) {
+  const tools = [config.ytDlpPath];
+  if (config.speechToTextProvider === "whisper-cpp")
+    tools.push(config.whisperCppPath, config.ffmpegPath, config.ffprobePath);
+  if (config.wordTimingPython)
+    tools.push(config.wordTimingPython, config.ffmpegPath);
+  try {
+    if (
+      config.captionProvider === "disabled" &&
+      (config.mediaProvider === "disabled" ||
+        config.speechToTextProvider === "disabled")
+    )
+      throw new Error();
+    for (const path of tools) {
+      if (!isAbsolute(path)) throw new Error();
+      await access(path, constants.X_OK);
+    }
+    if (config.speechToTextProvider === "whisper-cpp") {
+      if (
+        !config.whisperCppModelPath ||
+        !isAbsolute(config.whisperCppModelPath)
+      )
+        throw new Error();
+      await access(config.whisperCppModelPath, constants.R_OK);
+    }
+  } catch {
+    throw Object.assign(new Error("Local transcription tools unavailable."), {
+      code: "pilot_tool_missing",
+    });
+  }
+}
+
+export async function runPilotWorker(
+  config: Config,
+  subject: string | undefined,
+  home: string,
+  ready: () => Promise<boolean>,
+) {
+  const identity = pilotProducerSubject(config, subject);
+  const root = config.pilotObjectRoot!;
+  const pool = new Pool({
+    connectionString: config.pilotPgUrl!,
+    connectionTimeoutMillis: 5000,
+  });
+  const shutdown = new AbortController();
+  const stop = () => shutdown.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    const catalog = new SharedProjectCatalog(
+      new ConnectionAffineDatabase(pool),
+      new LocalTranscriptObjectStore(root),
+    );
+    const user = await catalog.findUserByVerifiedSubject(identity);
+    if (!user)
+      throw new Error("The pilot Producer must register before transcription.");
+    const disk = new DiskSpaceMonitor(
+      root,
+      config.diskPauseBelowMb * 1024 * 1024,
+    );
+    const adapter = createPilotWorkerAdapter(
+      catalog,
+      { userId: user.id, externalSubject: identity },
+      (action) =>
+        withPilotWorkerWrite(pool, root, async () => {
+          if (await disk.paused())
+            throw new Error("Pilot storage unavailable.");
+          return action();
+        }),
+      config.workerLeaseSeconds,
+    );
+    const scratchRoot = join(home, "transcription-scratch");
+    await sweepAbandonedTranscriptionScratch(scratchRoot);
+    const media = createMediaAcquisitionProvider({
+      mode: config.mediaProvider,
+      ytDlpPath: config.ytDlpPath,
+    });
+    const captions = createCaptionProvider({
+      mode: config.captionProvider,
+      ytDlpPath: config.ytDlpPath,
+    });
+    const speechToText =
+      config.speechToTextProvider === "whisper-cpp"
+        ? createSpeechToTextProvider({
+            mode: "whisper-cpp",
+            executable: config.whisperCppPath,
+            modelPath: config.whisperCppModelPath!,
+            modelName: config.whisperCppModelName!,
+          })
+        : undefined;
+    const worker = new ClaimingTranscriptionWorker(
+      {
+        ...adapter,
+        claim: async () => ((await ready()) ? adapter.claim() : undefined),
+      },
+      async (job, context) => {
+        await checkPilotTools(config);
+        const alignment = config.wordTimingPython
+          ? await createLocalAlignmentProvider({
+              python: config.wordTimingPython,
+              ffmpeg: config.ffmpegPath,
+            })
+          : undefined;
+        return createTranscriptPipelineExecutor({
+          ...(media ? { media } : {}),
+          ...(captions ? { captions } : {}),
+          ...(speechToText ? { speechToText } : {}),
+          ...(alignment ? { alignment } : {}),
+          publication: adapter,
+          scratchRoot,
+        })(job, context);
+      },
+      undefined,
+      {
+        heartbeatIntervalMs: Math.floor((config.workerLeaseSeconds * 1000) / 3),
+      },
+    );
+    await new TranscriptionWorkerService(worker, {
+      concurrency: 1,
+      idlePollMs: config.workerPollIntervalMs,
+      errorBackoffMs: config.workerErrorBackoffMs,
+      onUnexpectedError: () => {
+        process.stderr.write("Pilot worker error. Retrying.\n");
+      },
+    }).run(shutdown.signal);
+  } finally {
+    process.removeListener("SIGTERM", stop);
+    process.removeListener("SIGINT", stop);
+    await pool.end();
+  }
+}

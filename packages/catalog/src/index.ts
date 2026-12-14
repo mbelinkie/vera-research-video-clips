@@ -942,6 +942,21 @@ const batchItemWithComment = `SELECT bi.*, b.name AS batch_name, preview.total A
         AND s.project_id=b.project_id AND s.source_id=bi.catalog_video_id ORDER BY s.created_at,s.id LIMIT 3) c
     ) preview ON true`;
 
+// Automatic local batches can contain submissions from several people.
+// Ownership of the batch alone does not establish who submitted a video.
+const producerSubmission = `AND pm.role = 'owner'
+  AND EXISTS (
+    SELECT 1 FROM project_videos pv JOIN videos v ON v.id = pv.video_id
+    WHERE pv.project_id = j.project_id AND pv.video_id::text = j.payload->>'catalogVideoId'
+      AND pv.added_by = pm.user_id AND v.youtube_video_id IS NOT NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM transcription_batch_items item
+    JOIN transcription_batches batch ON batch.id = item.batch_id
+    WHERE item.job_id = j.id AND batch.processing_origin <> 'project_local'
+      AND batch.created_by <> pm.user_id
+  )`;
+
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
@@ -13325,11 +13340,30 @@ export class SharedProjectCatalog {
     return Boolean(result.rows[0]);
   }
 
+  async producerTranscriptionCounts(subject: string) {
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT count(*) FILTER (WHERE j.state='queued') AS queued,
+              count(*) FILTER (WHERE j.state IN ('claimed','processing')) AS running
+       FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
+       JOIN users u ON u.id = pm.user_id
+       JOIN projects p ON p.id = j.project_id
+       WHERE u.external_subject = $1 AND NOT u.admission_disabled
+         AND j.kind = 'transcription' AND j.payload->>'executionLocation' = 'local'
+         AND p.local_processing_state = 'automatic' ${producerSubmission}`,
+      [subject],
+    );
+    return {
+      queued: Number(rows[0]!.queued),
+      running: Number(rows[0]!.running),
+    };
+  }
+
   async claimTranscriptionJob(
     actor: AuthenticatedActor,
     executionLocation: "local" | "hosted",
     leaseSeconds: number,
     requireQueueDelivery = false,
+    producerOnly = false,
   ): Promise<ClaimedTranscriptionJob | undefined> {
     await this.requireRegistered(actor);
     const claimedAt = this.now();
@@ -13344,8 +13378,18 @@ export class SharedProjectCatalog {
            AND request.revoked_at IS NULL AND request.completed_at IS NULL
            AND job.state IN ('claimed', 'processing')
            AND (lease.job_id IS NULL OR lease.expires_at <= $1)
+           ${
+             producerOnly
+               ? `AND EXISTS (
+             SELECT 1 FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
+             WHERE j.id = job.id AND pm.user_id = $2 AND j.payload->>'executionLocation' = 'local'
+             ${producerSubmission})`
+               : ""
+           }
          FOR UPDATE OF request, job`,
-        [claimedAt.toISOString()],
+        producerOnly
+          ? [claimedAt.toISOString(), actor.userId]
+          : [claimedAt.toISOString()],
       );
       for (const cancellation of expiredCancellations.rows) {
         const cancellationJobId = String(cancellation.job_id);
@@ -13392,6 +13436,7 @@ export class SharedProjectCatalog {
            AND pm.role IN ('owner', 'administrator', 'researcher')
            AND j.payload->>'executionLocation' = $2
            AND ($2 = 'hosted' OR p.local_processing_state = 'automatic')
+           ${producerOnly ? producerSubmission : ""}
            ${requireQueueDelivery ? "AND (j.state <> 'queued' OR j.payload->>'queueDeliveredAt' IS NOT NULL)" : ""}
            AND EXISTS (
              SELECT 1
