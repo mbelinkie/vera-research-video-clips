@@ -513,6 +513,12 @@ function renderTranscriptionQueue() {
                 "span",
                 { class: "text" },
                 job.project + " · " + (job.submitter ?? "Unknown submitter"),
+                " · Accepted ",
+                h(
+                  "time",
+                  { datetime: job.admittedAt },
+                  new Date(job.admittedAt).toLocaleString(),
+                ),
                 job.state !== "canceling"
                   ? h(
                       "button",

@@ -859,6 +859,7 @@ it("private queue excludes other owners, labels revoked work, and cancels a shar
     expect(queue.jobs).toHaveLength(2);
     const target = queue.jobs.find((job) => job.submitter === "Researcher")!;
     expect(target.state).toBe("ineligible");
+    expect(target.admittedAt).toBe("2026-12-14T23:59:00.001Z");
     const input = {
       jobId: target.jobId,
       expectedAttempt: target.attempt,

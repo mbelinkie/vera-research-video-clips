@@ -13435,7 +13435,7 @@ export class SharedProjectCatalog {
   async pilotTranscriptionQueue(subject: string): Promise<PilotQueueList> {
     const producerId = await this.requirePilotQueueProducer(subject);
     const { rows } = await this.database.query<DbRow>(
-      `SELECT j.id, j.attempt, a.generation, left(p.name, 256) AS project,
+      `SELECT j.id, j.attempt, a.generation, a.admitted_at, left(p.name, 256) AS project,
         left(COALESCE(v.title, 'Untitled video'), 256) AS title,
         left(submitter.display_name, 256) AS submitter,
         CASE WHEN EXISTS (
@@ -13466,6 +13466,7 @@ export class SharedProjectCatalog {
         project: row.project,
         title: row.title,
         submitter: row.submitter,
+        admittedAt: new Date(iso(row.admitted_at)).toISOString(),
         attempt: Number(row.attempt),
         generation: Number(row.generation),
         state: row.state,

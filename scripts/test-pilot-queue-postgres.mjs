@@ -11,6 +11,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { createServer } from "node:net";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -53,7 +54,8 @@ try {
     "-D",
     data,
     "--username=vera277_admin",
-    "--auth=trust",
+    "--auth-local=trust",
+    "--auth-host=scram-sha-256",
     "--no-locale",
     "--encoding=UTF8",
   ]);
@@ -68,9 +70,10 @@ try {
     "start",
   ]);
   started = true;
+  const password = randomBytes(24).toString("hex");
   run("psql", [
     "-h",
-    "127.0.0.1",
+    root,
     "-p",
     String(port),
     "-U",
@@ -80,9 +83,9 @@ try {
     "-v",
     "ON_ERROR_STOP=1",
     "-c",
-    "CREATE ROLE vera277_fixture LOGIN CREATEDB NOSUPERUSER NOCREATEROLE",
+    `CREATE ROLE vera277_fixture LOGIN CREATEDB NOSUPERUSER NOCREATEROLE PASSWORD '${password}'`,
   ]);
-  const url = `postgresql://vera277_fixture@127.0.0.1:${port}/postgres`;
+  const url = `postgresql://vera277_fixture:${password}@127.0.0.1:${port}/postgres`;
   const suite = "tests/integration/pilot-host.postgres.test.ts";
   const reportPath = join(root, "results.json");
   function fixture(suite, title) {
@@ -142,13 +145,20 @@ try {
     )
       throw new Error("Required PostgreSQL fixture failed or was skipped");
   }
-  requirePass(fixture(suite), 9);
-  for (const title of [
-    "runs each migration through the PostgreSQL transaction boundary",
-    "optionally migrates a clean isolated PostgreSQL schema and preserves populated rows",
-    "serializes concurrent clean PostgreSQL migration runners",
-  ])
-    requirePass(fixture("packages/db-cloud/src/index.test.ts", title), 1);
+  if (process.argv.includes("--backup-only")) {
+    requirePass(
+      fixture(suite, "backs up online, stores an encrypted verified copy"),
+      1,
+    );
+  } else {
+    requirePass(fixture(suite), 9);
+    for (const title of [
+      "runs each migration through the PostgreSQL transaction boundary",
+      "optionally migrates a clean isolated PostgreSQL schema and preserves populated rows",
+      "serializes concurrent clean PostgreSQL migration runners",
+    ])
+      requirePass(fixture("packages/db-cloud/src/index.test.ts", title), 1);
+  }
   if (mutations) {
     const file = "packages/catalog/src/index.ts";
     const original = readFileSync(file, "utf8");

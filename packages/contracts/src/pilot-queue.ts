@@ -16,6 +16,7 @@ export const PilotQueueRowSchema = z
     project: z.string().max(256),
     title: z.string().max(256),
     submitter: z.string().max(256).nullable(),
+    admittedAt: z.iso.datetime({ offset: true }),
     attempt: z.number().int().nonnegative(),
     generation: z.number().int().positive(),
     state: z.enum(["queued", "running", "canceling", "ineligible"]),

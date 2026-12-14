@@ -15,6 +15,9 @@ test("Producer Controls refreshes and confirms fixture queue cancellation", asyn
     await queue.getByRole("button", { name: "Refresh queue" }).click();
     await expect(queue.getByText("Example queued video")).toBeVisible();
     await expect(queue.getByText("Example running video")).toBeVisible();
+    await expect(
+      queue.locator('time[datetime="2026-01-01T09:00:00.000Z"]'),
+    ).toBeVisible();
     await queue
       .getByRole("button", {
         name: "Cancel transcription for Example queued video",
