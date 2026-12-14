@@ -3641,7 +3641,7 @@ for (const edit of ["numeric", "player"] as const) {
   test(`Speech excerpt follows the audio range after ${edit} edits`, async ({
     page,
   }) => {
-    // This scenario includes three saves and a workspace reopen.
+    // This scenario includes four saves and a workspace reopen.
     test.setTimeout(90_000);
     await page.setViewportSize(
       edit === "numeric"
@@ -3736,9 +3736,38 @@ for (const edit of ["numeric", "player"] as const) {
       },
     });
 
+    // Keep In before the excerpt (2–4s), cutting only its end. Moving
+    // both bounds away would not independently exercise the end guard.
+    await setBounds(1, 3);
+    await expect(form.locator("blockquote")).toHaveCount(0);
+    await expect(workspace.locator("#card-audio")).not.toContainText(
+      "Alpha passage",
+    );
+    await save("Truncated speech");
+    expect(sent[1]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      content: {
+        title: "Truncated speech",
+        role: "speech",
+        startMs: 1000,
+        endMs: 3000,
+      },
+    });
+    expect(sent[1]).not.toHaveProperty("content.text");
+    await expect(
+      saved.getByRole("listitem").filter({ hasText: "Truncated speech" }),
+    ).not.toContainText("Alpha passage");
+    // Restoring Out without reselecting words restores the original excerpt.
+    await setBounds(1, 5);
+    await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+    await expect(workspace.locator("#card-audio")).toContainText(
+      "Alpha passage",
+    );
+
     await setBounds(8, 10);
     await save("Moved speech");
-    expect(sent[1]).toMatchObject({
+    expect(sent[2]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       content: {
@@ -3748,7 +3777,7 @@ for (const edit of ["numeric", "player"] as const) {
         endMs: 10000,
       },
     });
-    expect(sent[1]).not.toHaveProperty("content.text");
+    expect(sent[2]).not.toHaveProperty("content.text");
     await expect(form.locator("blockquote")).toHaveCount(0);
     await expect(workspace.locator("#card-audio")).not.toContainText(
       "Alpha passage",
@@ -3763,13 +3792,16 @@ for (const edit of ["numeric", "player"] as const) {
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
     ).not.toContainText("Alpha passage");
     await expect(
+      saved.getByRole("listitem").filter({ hasText: "Truncated speech" }),
+    ).not.toContainText("Alpha passage");
+    await expect(
       saved.getByRole("listitem").filter({ hasText: "Padded speech" }),
     ).toContainText("Alpha passage");
     await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
     await form.getByLabel("Selection role").selectOption("music");
     await setBounds(6, 7);
     await save("Manual music");
-    expect(sent[2]).toMatchObject({
+    expect(sent[3]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       content: {
@@ -3779,7 +3811,7 @@ for (const edit of ["numeric", "player"] as const) {
         endMs: 7000,
       },
     });
-    expect(sent[2]).not.toHaveProperty("content.text");
+    expect(sent[3]).not.toHaveProperty("content.text");
   });
 }
 
