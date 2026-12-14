@@ -226,8 +226,9 @@ verify(evidence);
 const css = "apps/web/src/styles.css";
 const original = readFileSync(css);
 const source = original.toString("utf8");
-const frame = `.research-sources-view:has(> :first-child > :last-child > [role="status"]) {
-  background: transparent;
+const frame = `/* r14 exposes its light backing outside the rounded Sources frame. */
+.research-sources-view:has(> :first-child > :last-child > [role="status"]) {
+  background: #fff;
 }
 
 .research-sources-view > :first-child:has(> :last-child > [role="status"]) {
