@@ -1224,7 +1224,7 @@ async function holdFirstLinkResponses(page: Page, membershipPath: string) {
         seen.add(path);
         // Intentionally detach only these two already-in-flight requests from
         // AbortSignal, so the scope/abort checks must reject obsolete replies.
-        const response = await realFetch(input, { ...init, signal: undefined });
+        const response = await realFetch(input, { ...init, signal: null });
         held.received.push({ path, status: response.status });
         await wait;
         held.released++;
