@@ -269,15 +269,52 @@ it("rotates ten real fixture publications across worker restart and refuses unsa
       return action();
     });
     const order: string[] = [];
-    const makeWorker = () => {
+    const makeWorker = (race?: "cancel-first" | "complete-first") => {
       const adapter = createPilotWorkerAdapter(catalog, owner, write, 120);
+      const publication = race
+        ? {
+            ...adapter,
+            async finalize(
+              jobId: string,
+              input: Parameters<typeof adapter.finalize>[1],
+            ) {
+              const queued = (
+                await catalog.pilotTranscriptionQueue(owner.externalSubject)
+              ).jobs.find((job) => job.jobId === jobId)!;
+              expect(queued.state).toBe("running");
+              const command = {
+                jobId,
+                expectedAttempt: queued.attempt,
+                expectedGeneration: queued.generation,
+                idempotencyKey: race,
+              };
+              if (race === "cancel-first") {
+                expect(
+                  await catalog.cancelPilotTranscription(
+                    owner.externalSubject,
+                    command,
+                  ),
+                ).toEqual({ outcome: "canceling" });
+                return adapter.finalize(jobId, input);
+              }
+              const result = await adapter.finalize(jobId, input);
+              await expect(
+                catalog.cancelPilotTranscription(
+                  owner.externalSubject,
+                  command,
+                ),
+              ).rejects.toMatchObject({ statusCode: 409 });
+              return result;
+            },
+          }
+        : adapter;
       return {
         adapter,
         worker: new ClaimingTranscriptionWorker(
           adapter,
           createTranscriptPipelineExecutor({
             scratchRoot,
-            publication: adapter,
+            publication,
             captions: {
               discover: async (videoId) => {
                 order.push(videoId);
@@ -370,6 +407,74 @@ it("rotates ten real fixture publications across worker restart and refuses unsa
       ).rows,
     ).toEqual([{ ordinal: 10 }]);
     expect(await readdir(scratchRoot)).toEqual([]);
+    // Exercise both orders at the real publication boundary using the same
+    // local adapter and immutable fixture objects, not fabricated job states.
+    for (const [race, id, expected] of [
+      ["cancel-first", "RaceCancel1", "canceled"],
+      ["complete-first", "RaceFinish1", "complete"],
+    ] as const) {
+      const video = await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId: id,
+          canonicalUrl: "https://www.youtube.com/watch?v=" + id,
+          title: "Fixture publication race",
+          sourceLanguage: "en",
+          durationMs: 60000,
+        },
+        { automaticLocalProcessing: true },
+      );
+      const before = (
+        await catalog.pilotTranscriptionQueue(owner.externalSubject)
+      ).jobs[0]!;
+      const outcome = await makeWorker(race).worker.runOnce();
+      expect(outcome).toBe(race === "cancel-first" ? "failed" : "processed");
+      expect(
+        (
+          await database.query("SELECT state FROM jobs WHERE id=$1", [
+            before.jobId,
+          ])
+        ).rows,
+      ).toEqual([{ state: expected }]);
+      expect(
+        (
+          await database.query(
+            "SELECT job_id FROM worker_leases WHERE job_id=$1",
+            [before.jobId],
+          )
+        ).rows,
+      ).toEqual([]);
+      const versions = (
+        await database.query(
+          "SELECT id FROM transcript_versions WHERE video_id=$1",
+          [video.id],
+        )
+      ).rows;
+      expect(versions).toHaveLength(race === "cancel-first" ? 0 : 1);
+      expect(
+        (
+          await database.query(
+            "SELECT state FROM transcription_batch_items WHERE job_id=$1",
+            [before.jobId],
+          )
+        ).rows,
+      ).toEqual([
+        { state: race === "cancel-first" ? "canceled" : "ready_for_review" },
+      ]);
+      expect(
+        (
+          await database.query(
+            "SELECT video_id FROM project_videos WHERE project_id=$1 AND video_id=$2",
+            [project.id, video.id],
+          )
+        ).rows,
+      ).toHaveLength(1);
+      expect(await readdir(scratchRoot)).toEqual([]);
+    }
+    expect(
+      (await database.query("SELECT id FROM transcript_versions")).rows,
+    ).toHaveLength(11);
   } finally {
     await database.close();
     await rm(root, { recursive: true, force: true });

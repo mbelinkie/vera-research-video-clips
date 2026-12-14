@@ -1,8 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { expect, it } from "vitest";
 import { SharedProjectCatalog } from "../../catalog/src/index.ts";
@@ -10,15 +6,13 @@ import { MemoryTranscriptObjectStore } from "../../storage/src/index.ts";
 import { runCloudMigrations } from "./index.ts";
 
 it("backfills only known initial local admissions, preserving unknown provenance and excluding upload/hosted work", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "vera277-migration-"));
-  const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
   const db = new PGlite();
   try {
-    for (const filename of await readdir(migrations)) {
-      if (filename < "0080")
-        await cp(join(migrations, filename), join(directory, filename));
-    }
-    await runCloudMigrations(db, directory);
+    // Seed the legacy job/batch/source tables via the current catalog, which
+    // needs the additive queue tables even with pilot admission disabled.
+    // Remove exactly the additive migration tables/receipts before replaying
+    // migrations: the legacy schema and all original source/job rows remain.
+    await runCloudMigrations(db);
     const now = new Date("2026-12-13T23:59:59.000Z");
     const catalog = new SharedProjectCatalog(
       db,
@@ -127,8 +121,17 @@ it("backfills only known initial local admissions, preserving unknown provenance
     await db.query("UPDATE jobs SET state='failed',attempt=3 WHERE id=$1", [
       autoJob,
     ]);
+    await db.exec(`
+      DROP TABLE pilot_transcription_cancel_commands;
+      DROP TABLE pilot_transcription_last_served;
+      DROP TABLE pilot_transcription_scheduler;
+      DROP TABLE pilot_transcription_admission_events;
+      DROP TABLE pilot_transcription_admissions;
+      DELETE FROM schema_migrations WHERE version IN ('0080_pilot_transcription_queue', '0081_pilot_queue_cancel_commands');
+    `);
     expect(await runCloudMigrations(db)).toEqual([
       "0080_pilot_transcription_queue",
+      "0081_pilot_queue_cancel_commands",
     ]);
     const rows = (
       await db.query<{
@@ -196,6 +199,5 @@ it("backfills only known initial local admissions, preserving unknown provenance
     ]);
   } finally {
     await db.close();
-    await rm(directory, { recursive: true, force: true });
   }
 }, 60000);

@@ -592,6 +592,63 @@ describe.skipIf(!adminUrl)("Pilot #277 durable fair claim", () => {
       expect(
         await a.claimTranscriptionJob(outsider, "local", 120),
       ).toBeDefined();
+      // A concurrent worker holding the job lock must not deadlock a private
+      // cancellation or mutate its items. Reload and retry after it releases.
+      const queue = await a.pilotTranscriptionQueue(owner.externalSubject);
+      expect(queue.jobs).toHaveLength(4);
+      expect(queue.jobs.every((job) => job.state === "ineligible")).toBe(true);
+      const target = queue.jobs[0]!;
+      const command = {
+        jobId: target.jobId,
+        expectedAttempt: target.attempt,
+        expectedGeneration: target.generation,
+        idempotencyKey: "pg-lock",
+      };
+      await db2.withTransaction(async () => {
+        await db2.query("SELECT id FROM jobs WHERE id=$1 FOR UPDATE", [
+          target.jobId,
+        ]);
+        await expect(
+          a.cancelPilotTranscription(owner.externalSubject, command),
+        ).rejects.toMatchObject({ code: "55P03" });
+      });
+      expect(
+        await b.cancelPilotTranscription(owner.externalSubject, command),
+      ).toEqual({ outcome: "canceled" });
+      expect(
+        await a.cancelPilotTranscription(owner.externalSubject, command),
+      ).toEqual({ outcome: "canceled" });
+      // An admitted running guest's cancellation still settles by lease
+      // expiry if their membership is removed before the worker returns.
+      await submit(guest, "Expire00001");
+      const active = (await claim(a))!;
+      expect(active.job.payload.youtubeVideoId).toBe("Expire00001");
+      const row = (
+        await b.pilotTranscriptionQueue(owner.externalSubject)
+      ).jobs.find((job) => job.jobId === active.job.id)!;
+      await b.cancelPilotTranscription(owner.externalSubject, {
+        jobId: row.jobId,
+        expectedAttempt: row.attempt,
+        expectedGeneration: row.generation,
+        idempotencyKey: "pg-expiry",
+      });
+      await db.query(
+        "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [project.id, guest.userId],
+      );
+      tick += 121000;
+      expect(await claim(a)).toBeUndefined();
+      expect(
+        (await db.query("SELECT state FROM jobs WHERE id=$1", [row.jobId]))
+          .rows,
+      ).toEqual([{ state: "canceled" }]);
+      expect(
+        (
+          await db.query("SELECT job_id FROM worker_leases WHERE job_id=$1", [
+            row.jobId,
+          ])
+        ).rows,
+      ).toEqual([]);
     } finally {
       await db.close();
       await db2.close();

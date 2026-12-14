@@ -239,6 +239,7 @@ describe("cloud migrations", () => {
           "0078_library_page_reviews",
           "0079_project_keyword_settings",
           "0080_pilot_transcription_queue",
+          "0081_pilot_queue_cancel_commands",
         ]);
         expect(
           (
@@ -378,6 +379,7 @@ describe("cloud migrations", () => {
       "0078_library_page_reviews",
       "0079_project_keyword_settings",
       "0080_pilot_transcription_queue",
+      "0081_pilot_queue_cancel_commands",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(

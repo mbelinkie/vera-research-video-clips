@@ -25,6 +25,12 @@ import {
   type SqlDatabase,
 } from "@research-video/db-cloud";
 import {
+  PilotQueueCancelSchema,
+  PilotQueueListSchema,
+  PilotQueueCancelResultSchema,
+  type PilotQueueCancel,
+  type PilotQueueList,
+  type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
   type PaidService,
@@ -986,6 +992,21 @@ const invitedPilotSubmission = `AND pm.role = 'owner'
     WHERE admission.job_id = j.id AND admission.project_id = j.project_id
       AND NOT submitter.admission_disabled
       AND member.role IN ('owner', 'administrator', 'researcher')
+      AND v.source_provider = 'youtube' AND v.youtube_video_id IS NOT NULL
+  )`;
+
+// Operator scope is intentionally broader than claim eligibility: revoked or
+// paused submitters' outstanding work must remain visible and cancelable.
+const pilotOperatorScope = `AND pm.role = 'owner'
+  AND j.kind = 'transcription'
+  AND j.payload->>'executionLocation' = 'local'
+  AND split_part(lower(j.payload->>'targetLanguage'), '-', 1) = 'en'
+  AND COALESCE(j.payload->'transcriptionExecutionPolicy'->>'execution', 'local') = 'local'
+  AND NOT (j.payload ? 'transcriptionGrantId' OR j.payload ? 'translationGrantId')
+  AND EXISTS (
+    SELECT 1 FROM pilot_transcription_admissions admission
+    JOIN videos v ON v.id::text = j.payload->>'catalogVideoId'
+    WHERE admission.job_id = j.id AND admission.project_id = j.project_id
       AND v.source_provider = 'youtube' AND v.youtube_video_id IS NOT NULL
   )`;
 
@@ -13399,6 +13420,152 @@ export class SharedProjectCatalog {
     return Boolean(result.rows[0]);
   }
 
+  private async requirePilotQueueProducer(subject: string) {
+    if (!this.pilotAdmission || subject !== this.pilotAdmission.producerSubject)
+      throw new AuthorizationError("Configured pilot Producer required.");
+    const result = await this.database.query<DbRow>(
+      "SELECT id FROM users WHERE external_subject=$1 AND NOT admission_disabled",
+      [subject],
+    );
+    if (!result.rows[0])
+      throw new AuthorizationError("Configured pilot Producer required.");
+    return String(result.rows[0].id);
+  }
+
+  async pilotTranscriptionQueue(subject: string): Promise<PilotQueueList> {
+    const producerId = await this.requirePilotQueueProducer(subject);
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT j.id, j.attempt, a.generation, left(p.name, 256) AS project,
+        left(COALESCE(v.title, 'Untitled video'), 256) AS title,
+        left(submitter.display_name, 256) AS submitter,
+        CASE WHEN EXISTS (
+          SELECT 1 FROM transcription_job_cancel_requests c
+          WHERE c.job_id=j.id AND c.revoked_at IS NULL AND c.completed_at IS NULL
+        ) THEN 'canceling'
+        WHEN j.state IN ('claimed','processing') THEN 'running'
+        WHEN EXISTS (SELECT 1 FROM jobs j
+          WHERE j.id=a.job_id ${invitedPilotSubmission})
+          AND EXISTS (SELECT 1 FROM transcription_batch_items bi
+            JOIN transcription_batches b ON b.id=bi.batch_id
+            WHERE bi.job_id=j.id AND bi.state='queued' AND b.dispatch_status='active')
+          THEN 'queued' ELSE 'ineligible' END AS state
+       FROM jobs j JOIN projects p ON p.id=j.project_id
+       JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=$1
+       JOIN users producer ON producer.id=pm.user_id AND NOT producer.admission_disabled
+       JOIN pilot_transcription_admissions a ON a.job_id=j.id AND a.project_id=p.id
+       JOIN videos v ON v.id::text=j.payload->>'catalogVideoId'
+       LEFT JOIN users submitter ON submitter.id=a.submitter_id
+       WHERE j.state IN ('queued','claimed','processing') ${pilotOperatorScope}
+       ORDER BY CASE WHEN j.state IN ('claimed','processing') THEN 0 ELSE 1 END,
+         j.created_at, j.id LIMIT 101`,
+      [producerId],
+    );
+    return PilotQueueListSchema.parse({
+      jobs: rows.slice(0, 100).map((row) => ({
+        jobId: row.id,
+        project: row.project,
+        title: row.title,
+        submitter: row.submitter,
+        attempt: Number(row.attempt),
+        generation: Number(row.generation),
+        state: row.state,
+      })),
+      truncated: rows.length > 100,
+    });
+  }
+
+  async cancelPilotTranscription(
+    subject: string,
+    input: PilotQueueCancel,
+  ): Promise<PilotQueueCancelResult> {
+    const command = PilotQueueCancelSchema.parse(input);
+    const digest = createHash("sha256")
+      .update(canonicalJson(command))
+      .digest("hex");
+    return this.transaction(async () => {
+      await this.lockPilotScheduler();
+      const producerId = await this.requirePilotQueueProducer(subject);
+      // Use the same job-first order as worker heartbeat/finalize. Existing
+      // public item cancellation can lock the item first; NOWAIT on items
+      // rolls this entire command back rather than deadlocking that writer.
+      const selected = await this.database.query<DbRow>(
+        `SELECT j.id, j.project_id, j.state, j.attempt, a.generation
+         FROM jobs j JOIN projects p ON p.id=j.project_id
+         JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=$1
+         JOIN users producer ON producer.id=pm.user_id AND NOT producer.admission_disabled
+         JOIN pilot_transcription_admissions a ON a.job_id=j.id AND a.project_id=p.id
+         WHERE j.id=$2 ${pilotOperatorScope}
+         FOR UPDATE OF j NOWAIT FOR SHARE OF p, pm, producer NOWAIT`,
+        [producerId, command.jobId],
+      );
+      const job = selected.rows[0];
+      if (!job)
+        throw new AuthorizationError("Pilot job owner authority required.");
+      const replay = await this.database.query<DbRow>(
+        "SELECT request_sha256, outcome FROM pilot_transcription_cancel_commands WHERE producer_id=$1 AND idempotency_key=$2",
+        [producerId, command.idempotencyKey],
+      );
+      if (replay.rows[0]) {
+        if (replay.rows[0].request_sha256 !== digest)
+          throw new CatalogIdempotencyConflictError(
+            "Cancellation key already used.",
+          );
+        return PilotQueueCancelResultSchema.parse({
+          outcome: replay.rows[0].outcome,
+        });
+      }
+      if (
+        Number(job.attempt) !== command.expectedAttempt ||
+        Number(job.generation) !== command.expectedGeneration ||
+        !["queued", "claimed", "processing"].includes(String(job.state))
+      )
+        throw new CatalogConflictError(
+          "Job changed; reload the queue before canceling.",
+        );
+      await this.database.query(
+        "SELECT id FROM transcription_batch_items WHERE job_id=$1 ORDER BY id FOR UPDATE NOWAIT",
+        [command.jobId],
+      );
+      const at = this.now().toISOString();
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state='canceling', version=version+1, updated_at=$1
+         WHERE job_id=$2 AND state=ANY($3::text[])`,
+        [at, command.jobId, [...cancelableTranscriptionItemStates]],
+      );
+      const alreadyRequested = await this.database.query(
+        `SELECT 1 FROM transcription_job_cancel_requests WHERE job_id=$1
+         AND reason='batch_item' AND revoked_at IS NULL AND completed_at IS NULL`,
+        [command.jobId],
+      );
+      const disposition =
+        job.state !== "queued" && alreadyRequested.rows.length
+          ? "requested"
+          : await this.requestTranscriptionJobCancellation(
+              String(job.project_id),
+              command.jobId,
+              producerId,
+              at,
+            );
+      const outcome = disposition === "requested" ? "canceling" : "canceled";
+      await this.database.query(
+        `INSERT INTO pilot_transcription_cancel_commands
+          (producer_id,idempotency_key,job_id,request_sha256,outcome,attempt,admission_generation)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          producerId,
+          command.idempotencyKey,
+          command.jobId,
+          digest,
+          outcome,
+          command.expectedAttempt,
+          command.expectedGeneration,
+        ],
+      );
+      return { outcome };
+    });
+  }
+
   async producerTranscriptionCounts(subject: string) {
     if (this.pilotAdmission && subject !== this.pilotAdmission.producerSubject)
       return { queued: 0, running: 0 };
@@ -13454,7 +13621,7 @@ export class SharedProjectCatalog {
              SELECT 1 FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
              JOIN projects p ON p.id = j.project_id
              WHERE j.id = job.id AND pm.user_id = $2 AND j.payload->>'executionLocation' = 'local'
-             ${submission})`
+             ${fair ? pilotOperatorScope : submission})`
                : ""
            }
          FOR UPDATE OF request, job`,
@@ -13705,6 +13872,10 @@ export class SharedProjectCatalog {
                 ).rows[0],
               );
         if (!activeDependency) {
+          const privateCancel = await this.hasPendingPrivateCancellation(
+            jobId,
+            attempt,
+          );
           await this.database.query(
             `UPDATE jobs SET state = 'canceled', updated_at = $1
              WHERE id = $2 AND state IN ('claimed', 'processing')`,
@@ -13713,9 +13884,10 @@ export class SharedProjectCatalog {
           await this.database.query(
             `UPDATE transcription_batch_items
              SET state = 'canceled', version = version + 1, updated_at = $1
-             WHERE job_id = $2 AND attempt = $3
+             WHERE job_id = $2
+               AND (attempt = $3 OR ($4 AND state='canceling'))
                AND state NOT IN ('ready_for_review', 'canceled')`,
-            [heartbeatAt.toISOString(), jobId, attempt],
+            [heartbeatAt.toISOString(), jobId, attempt, privateCancel],
           );
           await this.database.query(
             `UPDATE transcription_job_cancel_requests SET completed_at = $1
@@ -13816,6 +13988,25 @@ export class SharedProjectCatalog {
     });
   }
 
+  /** Called with the job lock held. A new dependency can legitimately revive
+   * work; do not suppress that dependency or an unrelated retry generation. */
+  private async hasPendingPrivateCancellation(jobId: string, attempt: number) {
+    const pending = await this.database.query(
+      `SELECT 1 FROM pilot_transcription_cancel_commands command
+       JOIN pilot_transcription_admissions admission ON admission.job_id=command.job_id
+       JOIN transcription_job_cancel_requests request ON request.job_id=command.job_id
+       WHERE command.job_id=$1 AND command.attempt=$2 AND command.outcome='canceling'
+         AND command.admission_generation=admission.generation
+         AND request.reason='batch_item' AND request.revoked_at IS NULL AND request.completed_at IS NULL
+       LIMIT 1`,
+      [jobId, attempt],
+    );
+    return (
+      Boolean(pending.rows.length) &&
+      !(await this.hasLiveTranscriptionDependency(jobId))
+    );
+  }
+
   async failTranscriptionJob(
     actor: AuthenticatedActor,
     jobId: string,
@@ -13835,6 +14026,27 @@ export class SharedProjectCatalog {
         [jobId],
       );
       await this.requireActiveWorkerLease(actor, jobId, failure.attempt);
+      // A private cancel that won the job lock is terminal even if the
+      // worker reports an execution failure instead of another heartbeat.
+      if (await this.hasPendingPrivateCancellation(jobId, failure.attempt)) {
+        await this.database.query(
+          "UPDATE jobs SET state='canceled', updated_at=$1 WHERE id=$2",
+          [failedAt, jobId],
+        );
+        await this.database.query(
+          "UPDATE transcription_batch_items SET state='canceled', version=version+1, updated_at=$1 WHERE job_id=$2 AND state='canceling'",
+          [failedAt, jobId],
+        );
+        await this.database.query(
+          "UPDATE transcription_job_cancel_requests SET completed_at=$1 WHERE job_id=$2",
+          [failedAt, jobId],
+        );
+        await this.database.query(
+          "DELETE FROM worker_leases WHERE job_id=$1 AND worker_id=$2 AND attempt=$3",
+          [jobId, actor.userId, failure.attempt],
+        );
+        return;
+      }
       await this.database.query(
         `UPDATE jobs
          SET state = 'failed',
@@ -15596,6 +15808,13 @@ export class SharedProjectCatalog {
         if (!lease.rows[0]) {
           throw new CatalogConflictError(
             "Worker lease is no longer active for this attempt.",
+          );
+        }
+        if (
+          await this.hasPendingPrivateCancellation(claim.jobId, claim.attempt)
+        ) {
+          throw new CatalogConflictError(
+            "Transcription cancellation was requested.",
           );
         }
       }

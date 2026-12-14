@@ -585,3 +585,112 @@ it("reads only an owner-private regular operator token file", async () => {
   await writeFile(path, "x".repeat(257));
   await expect(readPilotPeopleToken(path)).rejects.toThrow();
 });
+
+it("private transcription operator strictly binds Producer and deployment; reads survive maintenance but cancel does not", async () => {
+  const root = await newRoot();
+  let freeBytes = 100;
+  let pending = false;
+  const gate = new PilotWriteGate(
+    root,
+    new DiskSpaceMonitor(root, 50, Date.now, async () => freeBytes, 0),
+  );
+  const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
+  const producerSubject = "cognito:" + issuer + "#" + randomUUID();
+  const publicOrigin = "https://research.example";
+  const binding = { issuer, publicOrigin, audience, producerSubject };
+  const token = "a".repeat(43);
+  const list = vi.fn(async () => ({ jobs: [], truncated: false }));
+  const cancel = vi.fn(async () => {
+    expect(gate.inFlightWrites).toBe(1);
+    return { outcome: "canceling" as const };
+  });
+  const app = createOperatorApi({
+    port: 43114,
+    gate,
+    counters: new OperatorCounters(),
+    people: {
+      ...binding,
+      token,
+      catalog: {} as SharedProjectCatalog,
+      sessions: { invalidateSubject: vi.fn() },
+      releasePending: async () => pending,
+      queue: {
+        pilotTranscriptionQueue: list,
+        cancelPilotTranscription: cancel,
+      },
+    },
+  });
+  const command = {
+    jobId: randomUUID(),
+    expectedAttempt: 1,
+    expectedGeneration: 1,
+    idempotencyKey: "fixture",
+  };
+  const payload = { ...binding, action: "cancel", ...command };
+  const post = (body: object = payload, headers: Record<string, string> = {}) =>
+    app.inject({
+      method: "POST",
+      url: "/__operator/transcription-queue",
+      headers: {
+        host: "127.0.0.1:43114",
+        "x-vera-people-token": token,
+        ...headers,
+      },
+      payload: body,
+    });
+  try {
+    for (const h of [
+      { "x-vera-people-token": "bad" },
+      { origin: publicOrigin },
+      { cookie: "test=x" },
+      { authorization: "Bearer fixture" },
+      { "sec-fetch-site": "same-origin" },
+      { "cf-ray": "test" },
+      { forwarded: "for=127.0.0.1" },
+      { host: "wrong.example" },
+    ])
+      expect((await post(payload, h)).statusCode).toBe(404);
+    expect((await post({ ...payload, extra: true })).statusCode).toBe(400);
+    expect((await post({ ...payload, expectedAttempt: -1 })).statusCode).toBe(
+      400,
+    );
+    expect(
+      (
+        await post({
+          ...payload,
+          producerSubject: "cognito:" + issuer + "#" + randomUUID(),
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect((await post({ ...payload, audience: "wrong" })).statusCode).toBe(
+      403,
+    );
+    expect(
+      (await post({ ...payload, publicOrigin: "https://wrong.example" }))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (await post({ ...payload, issuer: "https://wrong.example" })).statusCode,
+    ).toBe(403);
+    await mkdir(join(root, ".vera-backup-writes-blocked"));
+    expect((await post()).statusCode).toBe(503);
+    expect((await post({ ...binding, action: "list" })).statusCode).toBe(200);
+    await rm(join(root, ".vera-backup-writes-blocked"), { recursive: true });
+    pending = true;
+    expect((await post()).statusCode).toBe(503);
+    pending = false;
+    freeBytes = 0;
+    expect((await post()).statusCode).toBe(503);
+    expect((await post({ ...binding, action: "list" })).statusCode).toBe(200);
+    expect(cancel).not.toHaveBeenCalled();
+    freeBytes = 100;
+    const result = await post();
+    expect(result.statusCode).toBe(200);
+    expect(result.headers["cache-control"]).toBe("no-store");
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(producerSubject, command);
+    expect(list).toHaveBeenCalledWith(producerSubject);
+    expect(gate.inFlightWrites).toBe(0);
+  } finally {
+    await app.close();
+  }
+});

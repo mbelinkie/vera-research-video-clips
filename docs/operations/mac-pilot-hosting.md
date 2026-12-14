@@ -365,6 +365,16 @@ or revoked submitter cannot be silently charged to the Producer.
 Existing over-limit admissions are not removed. The existing worker
 enable flag and disk/backup fences remain separate.
 
+Producer Controls Overview has a private Transcription queue card: refresh
+to inspect up to 100 outstanding jobs, including paused or no-longer-eligible
+submissions. Cancel affects the selected job and all requests attached to it,
+not its source video or completed transcripts. A running cancellation remains
+pending until its worker/lease settles; refreshing shows the current state.
+The private operator token, issuer, audience, origin and configured Producer
+must match. Backup, release updates and disk pause refuse cancellation while
+queue inspection remains available. No private queue endpoint is exposed by
+the public Research API.
+
 Existing installations default to disabled. To enable local transcription
 in a reviewed release, first confirm that `PILOT_PEOPLE_PRODUCER_SUBJECT`
 identifies the intended Producer under the configured Cognito issuer.

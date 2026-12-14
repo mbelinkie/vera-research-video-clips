@@ -561,6 +561,7 @@ const people =
         audience: config.cloudflareAccessAud,
         producerSubject: peopleProducerSubject,
         catalog,
+        ...(pilotAdmission ? { queue: catalog } : {}),
         sessions: browserAuth,
         releasePending: awaitingPilotUpdate,
       }

@@ -18,9 +18,13 @@ import {
   PilotWriteGate,
 } from "../../apps/cloud-api/src/pilot-operations.ts";
 
-// Private cancellation becomes unconditional in phase 4.
 // No fixture calls an external provider.
-const red = it.skipIf(process.env.VERA_277_RED !== "1");
+const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Fixture";
+const binding = {
+  issuer,
+  publicOrigin: "https://research.example",
+  audience: "a".repeat(64),
+};
 
 const defaultLimits = {
   personOutstanding: 5,
@@ -31,7 +35,10 @@ const defaultLimits = {
 
 async function fixture(limits = defaultLimits, enabled = true) {
   const database = await createMigratedCloudTestDatabase();
-  const owner = { userId: randomUUID(), externalSubject: "fixture:owner" };
+  const owner = {
+    userId: randomUUID(),
+    externalSubject: "cognito:" + issuer + "#" + randomUUID(),
+  };
   const guest = { userId: randomUUID(), externalSubject: "fixture:guest" };
   let now = new Date("2026-12-14T23:59:00Z");
   const catalog = new SharedProjectCatalog(
@@ -240,7 +247,7 @@ it("existing disk guard refuses real video admission and allows project video re
   }
 });
 
-red("Producer private operator can cancel one queued job", async () => {
+it("Producer private operator can cancel one queued job", async () => {
   const f = await fixture();
   const root = await mkdtemp(join(tmpdir(), "vera277-cancel-"));
   const app = createOperatorApi({
@@ -250,13 +257,20 @@ red("Producer private operator can cancel one queued job", async () => {
       new DiskSpaceMonitor(root, 50, Date.now, async () => 100, 0),
     ),
     counters: new OperatorCounters(),
+    people: {
+      ...binding,
+      producerSubject: f.owner.externalSubject,
+      token: "a".repeat(43),
+      catalog: f.catalog,
+      queue: f.catalog,
+      sessions: { invalidateSubject: () => {} },
+    },
   });
   try {
     await f.submit(f.owner);
     const jobs = await f.database.query<{ id: string }>(
       "SELECT id FROM jobs WHERE state='queued'",
     );
-    // Phase 4: bind the actual private queue operator with the configured Producer/token.
     const result = await app.inject({
       method: "POST",
       url: "/__operator/transcription-queue",
@@ -265,7 +279,11 @@ red("Producer private operator can cancel one queued job", async () => {
         "x-vera-people-token": "a".repeat(43),
       },
       payload: {
+        ...binding,
+        producerSubject: f.owner.externalSubject,
         action: "cancel",
+        expectedAttempt: 0,
+        expectedGeneration: 1,
         jobId: jobs.rows[0]!.id,
         idempotencyKey: "fixture-cancel",
       },
@@ -787,6 +805,203 @@ it("individual retry refuses at daily cap, then admits once at UTC midnight", as
         )
       ).rows,
     ).toEqual([{ generation: 1 }, { generation: 2 }]);
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("private queue excludes other owners, labels revoked work, and cancels a shared job once without refunding daily admission", async () => {
+  const f = await fixture();
+  try {
+    const video = await f.submit(f.guest);
+    await f.submit(f.owner);
+    const other = await f.catalog.createProject(f.guest, {
+      name: "Other owner",
+    });
+    await f.submit(f.guest, other.id);
+    const batch = await f.catalog.createTranscriptionBatch(f.owner, {
+      projectId: f.project.id,
+      name: "Second dependency",
+      options: {
+        targetLanguage: "en",
+        transcriptionProfile: "default",
+        sourcePolicy: "prefer-existing",
+        executionLocation: "local",
+        priority: "normal",
+      },
+      items: [
+        {
+          inputIndex: 0,
+          input: "https://youtu.be/Fixture0001",
+          status: "ready",
+          processingNeed: "transcription",
+          catalogVideoId: video.id,
+          youtubeVideoId: "Fixture0001",
+          canonicalUrl: "https://www.youtube.com/watch?v=Fixture0001",
+          title: "Fixture",
+          sourceLanguage: "en",
+          durationMs: 60000,
+        },
+      ],
+    });
+    expect(batch.items).toHaveLength(1);
+    await expect(
+      f.catalog.pilotTranscriptionQueue(f.guest.externalSubject),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await f.database.query(
+      "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [f.project.id, f.guest.userId],
+    );
+    const queue = await f.catalog.pilotTranscriptionQueue(
+      f.owner.externalSubject,
+    );
+    expect(queue.jobs).toHaveLength(2);
+    const target = queue.jobs.find((job) => job.submitter === "Researcher")!;
+    expect(target.state).toBe("ineligible");
+    const input = {
+      jobId: target.jobId,
+      expectedAttempt: target.attempt,
+      expectedGeneration: target.generation,
+      idempotencyKey: "private-shared",
+    };
+    const count = await f.database.query(
+      "SELECT id FROM transcription_batch_items WHERE job_id=$1",
+      [target.jobId],
+    );
+    expect(count.rows.length).toBeGreaterThan(1);
+    const admissionsBefore = await f.database.query(
+      "SELECT * FROM pilot_transcription_admission_events",
+    );
+    await expect(
+      f.catalog.cancelPilotTranscription(f.guest.externalSubject, input),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(
+      await f.catalog.cancelPilotTranscription(f.owner.externalSubject, input),
+    ).toEqual({ outcome: "canceled" });
+    const settled = await f.database.query<{ state: string; version: number }>(
+      "SELECT state,version FROM transcription_batch_items WHERE job_id=$1 ORDER BY id",
+      [target.jobId],
+    );
+    expect(settled.rows.every((row) => row.state === "canceled")).toBe(true);
+    expect(
+      await f.catalog.cancelPilotTranscription(f.owner.externalSubject, input),
+    ).toEqual({ outcome: "canceled" });
+    expect(
+      await f.database.query(
+        "SELECT state,version FROM transcription_batch_items WHERE job_id=$1 ORDER BY id",
+        [target.jobId],
+      ),
+    ).toEqual(settled);
+    expect(
+      await f.database.query(
+        "SELECT * FROM pilot_transcription_admission_events",
+      ),
+    ).toEqual(admissionsBefore);
+    const remaining = await f.catalog.pilotTranscriptionQueue(
+      f.owner.externalSubject,
+    );
+    expect(remaining.jobs).toHaveLength(1);
+    await expect(
+      f.catalog.cancelPilotTranscription(f.owner.externalSubject, {
+        ...input,
+        jobId: remaining.jobs[0]!.jobId,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const outside = (
+      await f.database.query<{ id: string }>(
+        "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+        [other.id],
+      )
+    ).rows[0]!;
+    await expect(
+      f.catalog.cancelPilotTranscription(f.owner.externalSubject, {
+        ...input,
+        jobId: outside.id,
+        idempotencyKey: "outside",
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const publicApp = createCloudApi({
+      catalog: f.catalog,
+      authenticate: async () => f.owner,
+    });
+    try {
+      expect(
+        (
+          await publicApp.inject({
+            method: "POST",
+            url: "/__operator/transcription-queue",
+            payload: { action: "list" },
+          })
+        ).statusCode,
+      ).toBe(404);
+    } finally {
+      await publicApp.close();
+    }
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("running cancellation uses the lease, rejects a stale attempt, and does not cancel terminal work", async () => {
+  const f = await fixture();
+  try {
+    await f.submit(f.guest);
+    await f.submit(f.owner);
+    const queued = (
+      await f.catalog.pilotTranscriptionQueue(f.owner.externalSubject)
+    ).jobs[0]!;
+    const claim = (await f.claim())!;
+    expect(claim.job.id).toBe(queued.jobId);
+    const input = {
+      jobId: queued.jobId,
+      expectedAttempt: queued.attempt,
+      expectedGeneration: queued.generation,
+      idempotencyKey: "running",
+    };
+    await expect(
+      f.catalog.cancelPilotTranscription(f.owner.externalSubject, input),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    input.expectedAttempt = claim.lease.attempt;
+    expect(
+      await f.catalog.cancelPilotTranscription(f.owner.externalSubject, input),
+    ).toEqual({ outcome: "canceling" });
+    expect(
+      (await f.catalog.pilotTranscriptionQueue(f.owner.externalSubject)).jobs[0]
+        ?.state,
+    ).toBe("canceling");
+    const result = await f.catalog.heartbeatTranscriptionJob(
+      f.owner,
+      claim.job.id,
+      claim.lease.attempt,
+      120,
+      "acquiring",
+    );
+    expect(result.status).toBe("cancellation_requested");
+    expect(
+      await f.catalog.cancelPilotTranscription(f.owner.externalSubject, input),
+    ).toEqual({ outcome: "canceling" });
+    expect(
+      (await f.catalog.pilotTranscriptionQueue(f.owner.externalSubject)).jobs,
+    ).toHaveLength(1);
+    const next = (await f.claim())!;
+    await f.database.query("UPDATE jobs SET state='complete' WHERE id=$1", [
+      next.job.id,
+    ]);
+    await expect(
+      f.catalog.cancelPilotTranscription(f.owner.externalSubject, {
+        jobId: next.job.id,
+        expectedAttempt: next.lease.attempt,
+        expectedGeneration: 1,
+        idempotencyKey: "completed",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(
+      (
+        await f.database.query("SELECT state FROM jobs WHERE id=$1", [
+          next.job.id,
+        ])
+      ).rows,
+    ).toEqual([{ state: "complete" }]);
   } finally {
     await f.database.close();
   }
