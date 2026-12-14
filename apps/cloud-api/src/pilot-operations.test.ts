@@ -363,6 +363,62 @@ describe("disk-space pause", () => {
     }
   });
 
+  it("refuses writes on an unreadable probe, preserves reads and recovers at the threshold", async () => {
+    const root = await newRoot();
+    let readable = false;
+    const disk = new DiskSpaceMonitor(
+      root,
+      50,
+      Date.now,
+      async () => {
+        if (!readable) throw new Error("fixture failure");
+        return 50;
+      },
+      0,
+    );
+    const createProject = vi.fn(async () => {
+      throw new Error("fixture sentinel");
+    });
+    const app = createCloudApi({
+      catalog: {
+        createProject,
+        listProjects: vi.fn(async () => []),
+      } as unknown as SharedProjectCatalog,
+      authenticate: async () => ({
+        userId: randomUUID(),
+        externalSubject: "test",
+      }),
+      counters: new OperatorCounters(),
+      localArtifacts: {
+        store: new LocalTranscriptObjectStore(root),
+        issuer: new LocalStagedUploadUrlIssuer(
+          "http://127.0.0.1:43111/",
+          "pilot-operations-test-secret-at-least-32-bytes",
+        ),
+        objectRoot: root,
+        gate: new PilotWriteGate(root, disk),
+      },
+    });
+    const write = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/projects",
+        payload: { name: "fixture" },
+      });
+    try {
+      expect((await write()).statusCode).toBe(507);
+      expect(createProject).not.toHaveBeenCalled();
+      expect(
+        (await app.inject({ method: "GET", url: "/api/projects" })).statusCode,
+      ).toBe(200);
+      readable = true;
+      expect((await write()).statusCode).not.toBe(507);
+      expect(createProject).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+    }
+  });
+
   it("fails closed when the volume cannot be measured", async () => {
     const disk = new DiskSpaceMonitor("/nonexistent", 1, Date.now, async () => {
       throw new Error("statfs failed");

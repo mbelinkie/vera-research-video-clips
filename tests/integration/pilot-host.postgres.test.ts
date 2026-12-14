@@ -414,6 +414,194 @@ describe.skipIf(!adminUrl)("Pilot #277 quota serialization", () => {
   );
 });
 
+describe.skipIf(!adminUrl)("Pilot #277 durable fair claim", () => {
+  it("rotates across connections, preserves the lease and excludes ineligible work", async () => {
+    const name = "vera50_test_fair_" + randomBytes(6).toString("hex");
+    const admin = new Pool({ connectionString: adminUrl, max: 1 });
+    const url = new URL(adminUrl!);
+    url.pathname = "/" + name;
+    const db = createPostgresDatabase(url.toString());
+    const db2 = createPostgresDatabase(url.toString());
+    const root = await mkdtemp(join(tmpdir(), "vera277-fair-pg-"));
+    try {
+      await admin.query(`CREATE DATABASE "${name}"`);
+      await runCloudMigrations(db);
+      const actor = (name: string) => ({
+        userId: randomUUID(),
+        externalSubject: "synthetic:" + name,
+      });
+      const owner = actor("producer"),
+        guest = actor("guest"),
+        revoked = actor("revoked"),
+        disabled = actor("disabled"),
+        viewer = actor("viewer"),
+        outsider = actor("outsider");
+      const policy = {
+        producerSubject: owner.externalSubject,
+        limits: {
+          personOutstanding: 10,
+          projectOutstanding: 30,
+          personDaily: 20,
+          projectDaily: 50,
+        },
+      };
+      let tick = Date.parse("2026-12-14T12:00:00Z");
+      const now = () => new Date(tick++);
+      const a = new SharedProjectCatalog(
+        db,
+        new LocalTranscriptObjectStore(root),
+        now,
+        undefined,
+        policy,
+      );
+      const b = new SharedProjectCatalog(
+        db2,
+        new LocalTranscriptObjectStore(root),
+        now,
+        undefined,
+        policy,
+      );
+      for (const person of [owner, guest, revoked, disabled, viewer, outsider])
+        await a.registerUser(person, "Fixture");
+      const project = await a.createProject(owner, { name: "Pilot" });
+      const outside = await a.createProject(outsider, { name: "Outside" });
+      await a.addMember(outsider, outside.id, owner.userId, "researcher");
+      for (const person of [guest, revoked, disabled, viewer])
+        await a.addMember(owner, project.id, person.userId, "researcher");
+      const submit = (
+        person: typeof owner,
+        id: string,
+        projectId = project.id,
+      ) =>
+        a.addVideo(
+          person,
+          projectId,
+          {
+            youtubeVideoId: id,
+            canonicalUrl: "https://www.youtube.com/watch?v=" + id,
+            title: "Fixture",
+            durationMs: 1000,
+            sourceLanguage: "en",
+          },
+          { automaticLocalProcessing: true },
+        );
+      for (let i = 0; i < 5; i++)
+        await submit(owner, "Owner" + String(i).padStart(6, "0"));
+      for (let i = 0; i < 5; i++)
+        await submit(guest, "Guest" + String(i).padStart(6, "0"));
+      await submit(revoked, "Revoked0001");
+      await submit(disabled, "Disable0001");
+      await submit(viewer, "Viewer00001");
+      await submit(outsider, "Outside0001", outside.id);
+      await submit(owner, "Hosted00001");
+      await submit(owner, "Cloud000001");
+      await submit(owner, "Unknown0001");
+      await db.query(
+        "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [project.id, revoked.userId],
+      );
+      await db.query("UPDATE users SET admission_disabled=true WHERE id=$1", [
+        disabled.userId,
+      ]);
+      await db.query(
+        "UPDATE project_members SET role='viewer' WHERE project_id=$1 AND user_id=$2",
+        [project.id, viewer.userId],
+      );
+      await db.query(
+        "UPDATE jobs SET payload=jsonb_set(payload,'{executionLocation}',to_jsonb('hosted'::text)) WHERE payload->>'youtubeVideoId'='Hosted00001'",
+      );
+      await db.query(
+        "UPDATE jobs SET payload=jsonb_set(payload,'{transcriptionExecutionPolicy,execution}',to_jsonb('cloud'::text)) WHERE payload->>'youtubeVideoId'='Cloud000001'",
+      );
+      await db.query(
+        "UPDATE pilot_transcription_admissions SET submitter_id=NULL WHERE job_id IN (SELECT id FROM jobs WHERE payload->>'youtubeVideoId'='Unknown0001')",
+      );
+      const claim = (catalog: SharedProjectCatalog, person = owner) =>
+        catalog.claimTranscriptionJob(person, "local", 120, false, true);
+      expect(await claim(a, guest)).toBeUndefined();
+      expect(await claim(a, outsider)).toBeUndefined();
+      expect(
+        await a.claimTranscriptionJob(owner, "hosted", 120, false, true),
+      ).toBeUndefined();
+      expect(
+        await a.producerTranscriptionCounts(owner.externalSubject),
+      ).toEqual({ queued: 10, running: 0 });
+      const first = await claim(a);
+      expect(first?.job.payload.youtubeVideoId).toBe("Owner000000");
+      const second = await claim(b);
+      expect(second?.job.payload.youtubeVideoId).toBe("Guest000000");
+      expect(second?.job.id).not.toBe(first?.job.id);
+      // A second claim never steals an unexpired attempt. After lease expiry
+      // it may be reclaimed on the owner's next turn without a quota charge.
+      tick += 121000;
+      const reclaimed = await claim(b);
+      expect(reclaimed?.job.id).toBe(first?.job.id);
+      expect(reclaimed?.lease.attempt).toBe(first!.lease.attempt + 1);
+      await expect(
+        a.heartbeatTranscriptionJob(
+          owner,
+          first!.job.id,
+          first!.lease.attempt,
+          120,
+          "acquiring",
+        ),
+      ).rejects.toThrow();
+      const settle = async (
+        catalog: SharedProjectCatalog,
+        job: NonNullable<typeof first>,
+      ) =>
+        catalog.failTranscriptionJob(owner, job.job.id, {
+          attempt: job.lease.attempt,
+          code: "fixture_failure",
+          message: "Fixture",
+          retryable: false,
+        });
+      await settle(b, reclaimed!);
+      const order = [first!.job.payload.youtubeVideoId];
+      for (let i = 1; i < 10; i++) {
+        const catalog = i % 2 === 0 ? a : b;
+        const next = await claim(catalog);
+        expect(next).toBeDefined();
+        order.push(next!.job.payload.youtubeVideoId);
+        await settle(catalog, next!);
+      }
+      expect(order).toEqual(
+        Array.from(
+          { length: 10 },
+          (_, i) =>
+            (i % 2 === 0 ? "Owner" : "Guest") +
+            String(Math.floor(i / 2)).padStart(6, "0"),
+        ),
+      );
+      expect(await claim(a)).toBeUndefined();
+      expect(
+        await a.producerTranscriptionCounts(owner.externalSubject),
+      ).toEqual({ queued: 0, running: 0 });
+      expect(
+        (
+          await db.query(
+            "SELECT service_ordinal::int AS ordinal FROM pilot_transcription_scheduler",
+          )
+        ).rows,
+      ).toEqual([{ ordinal: 12 }]);
+      expect(
+        (await db.query("SELECT * FROM pilot_transcription_admission_events"))
+          .rows,
+      ).toHaveLength(17);
+      // Generic local workers retain their prior membership-based path.
+      expect(
+        await a.claimTranscriptionJob(outsider, "local", 120),
+      ).toBeDefined();
+    } finally {
+      await db.close();
+      await db2.close();
+      await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
 describe.skipIf(!adminUrl || !pgBin)("Mac pilot Producer admission", () => {
   it("leaves an invited researcher's earlier submission untouched in the shared automatic batch", async () => {
     const name = "vera50_test_worker_" + randomBytes(6).toString("hex");

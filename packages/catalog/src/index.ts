@@ -962,6 +962,33 @@ const producerSubmission = `AND pm.role = 'owner'
       AND batch.created_by <> pm.user_id
   )`;
 
+// Shared identity/scope fence for opted-in pilot claims and status. The
+// admission is authoritative for retries as well as original submissions.
+const invitedPilotSubmission = `AND pm.role = 'owner'
+  AND p.local_processing_state = 'automatic'
+  AND j.kind = 'transcription'
+  AND j.payload->>'executionLocation' = 'local'
+  AND split_part(lower(j.payload->>'targetLanguage'), '-', 1) = 'en'
+  AND COALESCE(j.payload->'transcriptionExecutionPolicy'->>'execution', 'local') = 'local'
+  AND NOT (j.payload ? 'transcriptionGrantId' OR j.payload ? 'translationGrantId')
+  AND EXISTS (
+    SELECT 1 FROM users producer
+    WHERE producer.id = pm.user_id AND NOT producer.admission_disabled
+  )
+  AND EXISTS (
+    SELECT 1 FROM pilot_transcription_admissions admission
+    JOIN users submitter ON submitter.id = admission.submitter_id
+    JOIN project_members member ON member.user_id = submitter.id
+      AND member.project_id = admission.project_id
+    JOIN project_videos pv ON pv.project_id = admission.project_id
+      AND pv.video_id::text = j.payload->>'catalogVideoId'
+    JOIN videos v ON v.id = pv.video_id
+    WHERE admission.job_id = j.id AND admission.project_id = j.project_id
+      AND NOT submitter.admission_disabled
+      AND member.role IN ('owner', 'administrator', 'researcher')
+      AND v.source_provider = 'youtube' AND v.youtube_video_id IS NOT NULL
+  )`;
+
 export type PilotTranscriptionAdmissionPolicy = Readonly<{
   producerSubject: string;
   limits: PilotQueueLimits;
@@ -13373,6 +13400,8 @@ export class SharedProjectCatalog {
   }
 
   async producerTranscriptionCounts(subject: string) {
+    if (this.pilotAdmission && subject !== this.pilotAdmission.producerSubject)
+      return { queued: 0, running: 0 };
     const { rows } = await this.database.query<DbRow>(
       `SELECT count(*) FILTER (WHERE j.state='queued') AS queued,
               count(*) FILTER (WHERE j.state IN ('claimed','processing')) AS running
@@ -13381,7 +13410,7 @@ export class SharedProjectCatalog {
        JOIN projects p ON p.id = j.project_id
        WHERE u.external_subject = $1 AND NOT u.admission_disabled
          AND j.kind = 'transcription' AND j.payload->>'executionLocation' = 'local'
-         AND p.local_processing_state = 'automatic' ${producerSubmission}`,
+         AND p.local_processing_state = 'automatic' ${this.pilotAdmission ? invitedPilotSubmission : producerSubmission}`,
       [subject],
     );
     return {
@@ -13398,9 +13427,18 @@ export class SharedProjectCatalog {
     producerOnly = false,
   ): Promise<ClaimedTranscriptionJob | undefined> {
     await this.requireRegistered(actor);
+    const fair = producerOnly && Boolean(this.pilotAdmission);
+    if (
+      fair &&
+      (executionLocation !== "local" ||
+        actor.externalSubject !== this.pilotAdmission!.producerSubject)
+    )
+      return undefined;
+    const submission = fair ? invitedPilotSubmission : producerSubmission;
     const claimedAt = this.now();
     const expiresAt = new Date(claimedAt.getTime() + leaseSeconds * 1_000);
     return this.transaction(async () => {
+      if (fair) await this.lockPilotScheduler();
       const expiredCancellations = await this.database.query<DbRow>(
         `SELECT request.job_id
          FROM transcription_job_cancel_requests request
@@ -13414,8 +13452,9 @@ export class SharedProjectCatalog {
              producerOnly
                ? `AND EXISTS (
              SELECT 1 FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
+             JOIN projects p ON p.id = j.project_id
              WHERE j.id = job.id AND pm.user_id = $2 AND j.payload->>'executionLocation' = 'local'
-             ${producerSubmission})`
+             ${submission})`
                : ""
            }
          FOR UPDATE OF request, job`,
@@ -13457,8 +13496,7 @@ export class SharedProjectCatalog {
         );
       }
       // A running job was already accepted, including pre-SQS claims.
-      const candidate = await this.database.query<DbRow>(
-        `SELECT j.*
+      const eligible = `SELECT j.*
          FROM jobs j
          JOIN project_members pm
            ON pm.project_id = j.project_id AND pm.user_id = $1
@@ -13468,7 +13506,7 @@ export class SharedProjectCatalog {
            AND pm.role IN ('owner', 'administrator', 'researcher')
            AND j.payload->>'executionLocation' = $2
            AND ($2 = 'hosted' OR p.local_processing_state = 'automatic')
-           ${producerOnly ? producerSubmission : ""}
+           ${producerOnly ? submission : ""}
            ${requireQueueDelivery ? "AND (j.state <> 'queued' OR j.payload->>'queueDeliveredAt' IS NOT NULL)" : ""}
            AND EXISTS (
              SELECT 1
@@ -13495,6 +13533,26 @@ export class SharedProjectCatalog {
                AND cancel_request.revoked_at IS NULL
                AND cancel_request.completed_at IS NULL
            )
+         `;
+      // Rank people before jobs. The singleton serializes service ordinals,
+      // even when a different process/connection claims the next job.
+      const candidate = await this.database.query<DbRow>(
+        fair
+          ? `WITH eligible AS (${eligible}), ranked AS (
+               SELECT e.id, a.submitter_id, served.service_ordinal,
+                 min(e.created_at) OVER (PARTITION BY a.submitter_id) AS oldest
+               FROM eligible e
+               JOIN pilot_transcription_admissions a ON a.job_id = e.id
+               LEFT JOIN pilot_transcription_last_served served ON served.submitter_id = a.submitter_id
+             )
+             SELECT j.*, ranked.submitter_id
+             FROM ranked JOIN jobs j ON j.id = ranked.id
+             ORDER BY ranked.service_ordinal NULLS FIRST, ranked.oldest,
+               ranked.submitter_id,
+               CASE j.payload->>'priority' WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
+               j.created_at, j.id
+             LIMIT 1 FOR UPDATE OF j SKIP LOCKED`
+          : `${eligible}
          ORDER BY
            CASE j.payload->>'priority'
              WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2
@@ -13507,6 +13565,44 @@ export class SharedProjectCatalog {
       );
       const row = candidate.rows[0];
       if (!row) return undefined;
+      if (fair) {
+        // A non-pilot claimant can race the ranking snapshot. Recheck the
+        // current lease and dependency under the already acquired job lock.
+        const stillEligible = await this.database.query(
+          `${eligible} AND j.id = $4`,
+          [actor.userId, executionLocation, claimedAt.toISOString(), row.id],
+        );
+        if (!stillEligible.rows.length) return undefined;
+        // Membership/disable changes may race candidate selection. Recheck
+        // against live rows and hold their locks until the claim commits.
+        const scope = await this.database.query(
+          `SELECT j.id FROM jobs j
+           JOIN projects p ON p.id = j.project_id
+           JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
+           JOIN users producer ON producer.id = pm.user_id
+           JOIN pilot_transcription_admissions admission ON admission.job_id = j.id
+           JOIN users submitter ON submitter.id = admission.submitter_id
+           JOIN project_members member ON member.project_id = p.id AND member.user_id = submitter.id
+           WHERE j.id = $1 AND producer.external_subject = $3
+             AND NOT producer.admission_disabled AND NOT submitter.admission_disabled
+             AND member.role IN ('owner', 'administrator', 'researcher')
+             ${invitedPilotSubmission}
+           FOR SHARE OF p, pm, producer, member, submitter NOWAIT`,
+          [row.id, actor.userId, actor.externalSubject],
+        );
+        if (!scope.rows.length) return undefined;
+        await this.database.query(
+          `WITH advanced AS (
+             UPDATE pilot_transcription_scheduler
+             SET service_ordinal = service_ordinal + 1 WHERE singleton
+             RETURNING service_ordinal
+           )
+           INSERT INTO pilot_transcription_last_served(submitter_id, service_ordinal)
+           SELECT $1, service_ordinal FROM advanced
+           ON CONFLICT (submitter_id) DO UPDATE SET service_ordinal = EXCLUDED.service_ordinal`,
+          [row.submitter_id],
+        );
+      }
       const attempt = Number(row.attempt) + 1;
       await this.database.query(
         `UPDATE jobs
@@ -17745,11 +17841,7 @@ export class SharedProjectCatalog {
     projectId: string,
   ) {
     if (!this.pilotAdmission) return;
-    const scheduler = await this.database.query(
-      "SELECT singleton FROM pilot_transcription_scheduler WHERE singleton FOR UPDATE",
-    );
-    if (!scheduler.rows.length)
-      throw new Error("Pilot queue scheduler is missing.");
+    await this.lockPilotScheduler();
     // Membership mutations take the project lock first; preserve that order.
     await this.database.query(
       "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
@@ -17762,6 +17854,14 @@ export class SharedProjectCatalog {
     );
     if (!enabled.rows.length)
       throw new AuthorizationError("Write access is required.");
+  }
+
+  private async lockPilotScheduler() {
+    const scheduler = await this.database.query(
+      "SELECT singleton FROM pilot_transcription_scheduler WHERE singleton FOR UPDATE",
+    );
+    if (!scheduler.rows.length)
+      throw new Error("Pilot queue scheduler is missing.");
   }
 
   // Record only a newly inserted executable YouTube/local job or an actual

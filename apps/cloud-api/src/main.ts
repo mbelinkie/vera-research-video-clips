@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { PlannedDowntime } from "./planned-downtime.ts";
 import { readFileSync } from "node:fs";
 import {
@@ -27,7 +26,7 @@ import {
 } from "@research-video/catalog/local-model-operation-runner";
 import { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
 import { createCognitoSessionProvider } from "@research-video/auth";
-import { loadConfig } from "@research-video/config";
+import { loadConfig, pilotQueuePolicy } from "@research-video/config";
 import {
   asCloudDatabase,
   createPostgresCloudDatabase,
@@ -248,35 +247,22 @@ const localModelRunner = new DurableLocalModelOperationRunner(
     },
   }),
 );
-const pilotAdmissionSubject =
-  pilot && config.pilotInvitedTranscriptionEnabled
-    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
-    : undefined;
-if (
-  pilot &&
-  config.pilotInvitedTranscriptionEnabled &&
-  (!config.cognitoIssuer ||
-    !pilotAdmissionSubject?.startsWith(`cognito:${config.cognitoIssuer}#`) ||
-    !z
-      .uuid()
-      .safeParse(
-        pilotAdmissionSubject.slice(`cognito:${config.cognitoIssuer}#`.length),
-      ).success)
-) {
+let pilotAdmission: ReturnType<typeof pilotQueuePolicy>;
+try {
+  pilotAdmission = pilotQueuePolicy(
+    config,
+    process.env.PILOT_PEOPLE_PRODUCER_SUBJECT,
+  );
+} catch (error) {
   await database.close();
-  throw new Error("Configure the pilot Producer for the current issuer.");
+  throw error;
 }
 const catalog = new SharedProjectCatalog(
   database,
   objectStore,
   () => new Date(),
   uploadUrlIssuer,
-  pilotAdmissionSubject
-    ? {
-        producerSubject: pilotAdmissionSubject,
-        limits: config.pilotQueueLimits,
-      }
-    : undefined,
+  pilotAdmission,
 );
 if (config.runtimeMode === "managed-local") {
   const authorization = process.env.MANAGED_RESEARCH_AUTHORIZATION;

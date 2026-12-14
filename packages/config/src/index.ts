@@ -581,6 +581,23 @@ export const AppConfigSchema = z
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;
 
+/** The same explicit pilot-only policy is used by API, worker and status. */
+export function pilotQueuePolicy(config: AppConfig, subject?: string) {
+  if (
+    config.runtimeMode !== "mac-pilot" ||
+    !config.pilotInvitedTranscriptionEnabled
+  )
+    return undefined;
+  const prefix = `cognito:${config.cognitoIssuer}#`;
+  if (
+    !config.cognitoIssuer ||
+    !subject?.startsWith(prefix) ||
+    !z.uuid().safeParse(subject.slice(prefix.length)).success
+  )
+    throw new Error("Configure the pilot Producer for the current issuer.");
+  return { producerSubject: subject, limits: config.pilotQueueLimits };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return AppConfigSchema.parse({
     nodeEnv: env.NODE_ENV ?? "development",

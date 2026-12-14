@@ -18,7 +18,7 @@ import {
   PilotWriteGate,
 } from "../../apps/cloud-api/src/pilot-operations.ts";
 
-// Fairness and private cancellation become unconditional in phases 3 and 4.
+// Private cancellation becomes unconditional in phase 4.
 // No fixture calls an external provider.
 const red = it.skipIf(process.env.VERA_277_RED !== "1");
 
@@ -172,39 +172,36 @@ it("per-project daily limit counts distinct people's completed admissions", asyn
   }
 });
 
-red(
-  "two people submitting five videos each alternate through the actual claim path",
-  async () => {
-    const f = await fixture();
-    try {
-      for (const actor of [f.owner, f.guest])
-        for (let i = 0; i < 5; i++) await f.submit(actor);
-      const actual: string[] = [];
-      for (let i = 0; i < 10; i++) {
-        const claimed = await f.claim();
-        if (!claimed) break;
-        const rows = await f.database.query<{ added_by: string }>(
-          "SELECT added_by FROM project_videos WHERE project_id=$1 AND video_id=$2",
-          [f.project.id, claimed.job.payload.catalogVideoId],
-        );
-        actual.push(rows.rows[0]!.added_by);
-        await f.catalog.failTranscriptionJob(f.owner, claimed.job.id, {
-          attempt: claimed.lease.attempt,
-          code: "fixture_failure",
-          message: "Fixture",
-          retryable: false,
-        });
-      }
-      expect(actual).toEqual(
-        Array.from({ length: 10 }, (_, i) =>
-          i % 2 === 0 ? f.owner.userId : f.guest.userId,
-        ),
+it("two people submitting five videos each alternate through the actual claim path", async () => {
+  const f = await fixture();
+  try {
+    for (const actor of [f.owner, f.guest])
+      for (let i = 0; i < 5; i++) await f.submit(actor);
+    const actual: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const claimed = await f.claim();
+      if (!claimed) break;
+      const rows = await f.database.query<{ added_by: string }>(
+        "SELECT added_by FROM project_videos WHERE project_id=$1 AND video_id=$2",
+        [f.project.id, claimed.job.payload.catalogVideoId],
       );
-    } finally {
-      await f.database.close();
+      actual.push(rows.rows[0]!.added_by);
+      await f.catalog.failTranscriptionJob(f.owner, claimed.job.id, {
+        attempt: claimed.lease.attempt,
+        code: "fixture_failure",
+        message: "Fixture",
+        retryable: false,
+      });
     }
-  },
-);
+    expect(actual).toEqual(
+      Array.from({ length: 10 }, (_, i) =>
+        i % 2 === 0 ? f.owner.userId : f.guest.userId,
+      ),
+    );
+  } finally {
+    await f.database.close();
+  }
+});
 
 it("existing disk guard refuses real video admission and allows project video reads", async () => {
   const f = await fixture();
