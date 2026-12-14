@@ -3346,18 +3346,24 @@ h1 {
   /* The r14 app frame's background, text colour and font, which the list
      shows through and inherits. */
   background: #0f1116;
-  /* r14's 10px outer frame radius has a 1px border. Sources occupies the
-     inner edge of that frame; preserve the existing content dimensions. */
-  border-radius: 0 0 9px 9px;
   color: #e7e4dd;
   font-family: Inter, system-ui, sans-serif;
 }
 
-/* Clip only the lifted grid, not the sibling Add Source dialog. The list
-   inside the grid retains its own scrolling. */
-.research-sources-view > :first-child {
-  border-radius: inherit;
-  overflow: clip;
+/* The lifted grid can end directly at a source row when no note exists.
+   Round only the footer state, preserving the locked row and list scroll.
+   Keep the reference frame's border outside the measured content box. */
+.research-sources-view:has(> :first-child > :last-child > [role="status"]) {
+  background: transparent;
+}
+
+.research-sources-view > :first-child:has(> :last-child > [role="status"]) {
+  margin: 0 -1px -1px;
+  border: 1px solid #262b33;
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  background: #0f1116;
+  overflow: hidden;
 }
 
 /* The list is the design's: the old frame's control styles

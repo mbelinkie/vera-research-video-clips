@@ -226,18 +226,21 @@ verify(evidence);
 const css = "apps/web/src/styles.css";
 const original = readFileSync(css);
 const source = original.toString("utf8");
-const radius = "  border-radius: 0 0 9px 9px;\n";
-const clip =
-  ".research-sources-view > :first-child {\n  border-radius: inherit;\n  overflow: clip;\n}\n";
-for (const fragment of [radius, clip]) {
-  assert.equal(
-    source.split(fragment).length,
-    2,
-    "expected unique scoped frame declaration",
-  );
+const frame = `.research-sources-view:has(> :first-child > :last-child > [role="status"]) {
+  background: transparent;
 }
+
+.research-sources-view > :first-child:has(> :last-child > [role="status"]) {
+  margin: 0 -1px -1px;
+  border: 1px solid #262b33;
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  background: #0f1116;
+  overflow: hidden;
+}`;
+assert.equal(source.split(frame).length, 2, "expected unique scoped frame");
 try {
-  writeFileSync(css, source.replace(radius, "").replace(clip, ""));
+  writeFileSync(css, source.replace(frame, ""));
   run("npm", "run", "build:web");
   capture(mutantEvidence, [whole]);
   verify(mutantEvidence, true);
