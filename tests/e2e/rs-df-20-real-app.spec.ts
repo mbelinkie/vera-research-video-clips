@@ -89,8 +89,22 @@ for (const viewport of [
       const undo = catalog.getByRole("button", { name: "Undo" });
       await expect(undo).toBeFocused();
       await expect(title).toHaveCount(0);
+      // The bottom-frame clip must not obscure either part of the note or
+      // make the focused Undo unreachable at either supported size.
+      const note = catalog
+        .getByRole("status")
+        .filter({ hasText: "hidden from Sources" });
+      await expect(note).toBeInViewport({ ratio: 1 });
+      await expect(undo).toBeInViewport({ ratio: 1 });
       await undo.click();
       await expect(title).toBeFocused();
+      await expect(undo).toHaveCount(0);
+
+      await hide.click();
+      await expect(undo).toBeFocused();
+      await undo.press("Enter");
+      await expect(title).toBeFocused();
+      await expect(undo).toHaveCount(0);
 
       await hide.click();
       await expect(undo).toBeFocused();
@@ -121,10 +135,16 @@ for (const viewport of [
       await expect(
         catalog.getByText("“Shade: A Civic History” is back in Sources."),
       ).toBeVisible();
-      await expect(
-        catalog.getByRole("button", { name: "+ Add source" }),
-      ).toBeFocused();
+      const add = catalog.getByRole("button", { name: "+ Add source" });
+      await expect(add).toBeFocused();
       await expect(title).toBeVisible();
+      await add.click();
+      const addDialog = catalog.getByRole("dialog", { name: "Add a source" });
+      await expect(addDialog).toBeVisible();
+      await expect(addDialog.getByLabel("Link", { exact: true })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(addDialog).toBeHidden();
+      await expect(add).toBeFocused();
       await catalog.locator('[data-f="skind"]').selectOption("any");
 
       const article = catalog

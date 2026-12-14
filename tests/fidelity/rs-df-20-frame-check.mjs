@@ -1,0 +1,253 @@
+// Ticket-specific evidence and sensitivity check. The pending region in the
+// shared manifest is not a pass; this check requires measured exact corners
+// and only the already approved content-text difference.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import {
+  compareRgba,
+  maskRectangles,
+  exceptionsFor,
+} from "../../scripts/visual-fidelity.mjs";
+
+const { PNG } = createRequire(import.meta.url)(
+  "playwright-core/lib/utilsBundle",
+);
+const whole = "research.sources.hide-status";
+const content = whole + ".content";
+const viewports = ["1280x800", "1024x768"];
+const regions = [
+  whole,
+  content,
+  "research.sources.hidden-row",
+  "research.sources.row",
+];
+const evidence = "out/fidelity/rs-df-20-final-measured";
+const mutantEvidence = "out/fidelity/rs-df-20-frame-mutant";
+const exceptions = JSON.parse(
+  readFileSync("design/fidelity/exceptions.json", "utf8"),
+);
+
+function run(command, ...args) {
+  console.log(JSON.stringify({ command, args }));
+  const result = spawnSync(command, args, { stdio: "inherit" });
+  assert.equal(result.status, 0, result.error?.message ?? `${command} failed`);
+}
+
+function capture(directory, ids) {
+  run(
+    "npm",
+    "run",
+    "fidelity:gate",
+    "--",
+    "--region",
+    ids.join(","),
+    "--viewport",
+    viewports.join(","),
+    "--evidence",
+    directory,
+  );
+}
+
+function png(directory, viewport, region, side) {
+  const bytes = readFileSync(
+    path.join(directory, viewport, region, side + ".png"),
+  );
+  console.log(
+    JSON.stringify({
+      directory,
+      viewport,
+      region,
+      side,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    }),
+  );
+  return PNG.sync.read(bytes);
+}
+
+// Locate the measured content crop in the measured whole note, not by an
+// assumed translation. Refuse an ambiguous or non-identical placement; this
+// must never silently widen the Producer's existing exception.
+function locate(outer, inner) {
+  const matches = [];
+  for (let y = 0; y <= outer.height - inner.height; y++) {
+    for (let x = 0; x <= outer.width - inner.width; x++) {
+      let match = true;
+      for (let row = 0; row < inner.height; row++) {
+        const start = ((y + row) * outer.width + x) * 4;
+        const innerStart = row * inner.width * 4;
+        if (
+          !outer.data
+            .subarray(start, start + inner.width * 4)
+            .equals(
+              inner.data.subarray(innerStart, innerStart + inner.width * 4),
+            )
+        ) {
+          match = false;
+          break;
+        }
+      }
+      if (match) matches.push({ x, y });
+    }
+  }
+  assert.equal(
+    matches.length,
+    1,
+    "content must have one exact placement inside the whole note",
+  );
+  return matches[0];
+}
+
+function metrics(directory, viewport, region) {
+  const result = JSON.parse(
+    readFileSync(
+      path.join(directory, viewport, region, "metrics.json"),
+      "utf8",
+    ),
+  );
+  assert.equal(result.region, region);
+  assert.equal(result.viewport, viewport);
+  assert.equal(result.selfCheck.pass, true);
+  assert.equal(result.app.measured, true, result.app.reason);
+  assert.equal(
+    result.app.structure.differenceCount,
+    0,
+    JSON.stringify(result.app.structure.differences),
+  );
+  console.log(
+    JSON.stringify({
+      directory,
+      viewport,
+      region,
+      pixels: result.app.pixels,
+      structureDifferenceCount: result.app.structure.differenceCount,
+      exceptionsApplied: result.app.exceptionsApplied,
+    }),
+  );
+  return result;
+}
+
+function bottom(image) {
+  const height = 10;
+  assert.ok(image.height > height);
+  return {
+    width: image.width,
+    height,
+    data: image.data.subarray((image.height - height) * image.width * 4),
+  };
+}
+
+function verify(directory, mutation = false) {
+  for (const viewport of viewports) {
+    const result = metrics(directory, viewport, whole);
+    const design = png(directory, viewport, whole, "design");
+    const app = png(directory, viewport, whole, "app");
+    const raw = compareRgba(design, app);
+    const corners = compareRgba(bottom(design), bottom(app));
+    console.log(
+      JSON.stringify({ directory, viewport, raw, bottomTenRows: corners }),
+    );
+    assert.equal(raw.geometryMatch, true);
+    if (mutation) {
+      assert.equal(corners.geometryMatch, true);
+      assert.ok(
+        corners.changedPixels > 0,
+        "removing clipping must produce actual bottom pixel differences",
+      );
+      continue;
+    }
+    assert.equal(
+      corners.pixelIdentical,
+      true,
+      "bottom corners and rows must be exact",
+    );
+    for (const region of regions.slice(1)) {
+      const locked = metrics(directory, viewport, region);
+      assert.equal(locked.status, "locked");
+      assert.equal(locked.app.pass, true);
+    }
+    if (raw.pixelIdentical) continue;
+    const allowed = exceptionsFor(exceptions, content, viewport);
+    assert.deepEqual(allowed.ids, ["hide-status-subpixel-text"]);
+    assert.deepEqual(allowed.rectangles, [
+      { x: 1, y: 6, width: 473, height: 14 },
+    ]);
+    const designOffset = locate(
+      design,
+      png(directory, viewport, content, "design"),
+    );
+    const appOffset = locate(app, png(directory, viewport, content, "app"));
+    assert.deepEqual(designOffset, appOffset, "content placement must agree");
+    const translated = allowed.rectangles.map((rect) => ({
+      ...rect,
+      x: rect.x + designOffset.x,
+      y: rect.y + designOffset.y,
+    }));
+    const unapproved = compareRgba(
+      maskRectangles(design, translated),
+      maskRectangles(app, translated),
+    );
+    console.log(
+      JSON.stringify({
+        directory,
+        viewport,
+        translatedApprovedTextOnly: translated,
+        unapproved,
+        gateWholeStatus: result.status,
+      }),
+    );
+    assert.equal(
+      unapproved.pixelIdentical,
+      true,
+      "only the approved text rows may differ",
+    );
+  }
+}
+
+// Only a disposable, clean Linux checkout may have its source temporarily
+// mutated. The retained pipeline worktree is never a mutation target.
+assert.equal(process.platform, "linux");
+assert.ok(
+  realpathSync(process.cwd()).startsWith("/tmp/"),
+  "use disposable Linux checkout",
+);
+const status = spawnSync("git", ["status", "--porcelain"], {
+  encoding: "utf8",
+});
+assert.equal(status.status, 0);
+assert.equal(status.stdout, "", "require clean exact candidate checkout");
+run("npm", "run", "build:web");
+capture(evidence, regions);
+verify(evidence);
+
+const css = "apps/web/src/styles.css";
+const original = readFileSync(css);
+const source = original.toString("utf8");
+const radius = "  border-radius: 0 0 9px 9px;\n";
+const clip =
+  ".research-sources-view > :first-child {\n  border-radius: inherit;\n  overflow: clip;\n}\n";
+for (const fragment of [radius, clip]) {
+  assert.equal(
+    source.split(fragment).length,
+    2,
+    "expected unique scoped frame declaration",
+  );
+}
+try {
+  writeFileSync(css, source.replace(radius, "").replace(clip, ""));
+  run("npm", "run", "build:web");
+  capture(mutantEvidence, [whole]);
+  verify(mutantEvidence, true);
+} finally {
+  writeFileSync(css, original);
+  assert.deepEqual(readFileSync(css), original);
+  run("git", "diff", "--exit-code");
+  run("npm", "run", "build:web");
+}
+// Re-measure restored bytes, rather than treating the mutant or a stale build
+// as acceptance. The shared region stays pending until reviewed evidence.
+capture(evidence + "-restored", regions);
+verify(evidence + "-restored");
