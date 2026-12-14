@@ -1172,6 +1172,15 @@ export async function resolvePreferredTranscript(input: {
   }
 }
 
+/**
+ * Whitespace normalization for comparing a selection's quoted text with the
+ * text its tokens or segments hold. Clients and the catalog share it so both
+ * sides read the same words as equal.
+ */
+export function normalizeSelectionText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export type TranscriptSelectionBoundary = {
   segmentId: string;
   tokenId?: string;
