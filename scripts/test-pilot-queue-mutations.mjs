@@ -36,6 +36,26 @@ const workerTitle = "rotates ten real fixture publications";
 const operatorTitle = "private transcription operator strictly binds";
 const cases = [
   [
+    "cancel-first publication fence",
+    catalog,
+    "",
+    "",
+    "await this.hasPendingPrivateCancellation(claim.jobId, claim.attempt)",
+    "false",
+    worker,
+    workerTitle,
+  ],
+  [
+    "cancel-first failure settlement",
+    catalog,
+    "async failTranscriptionJob(",
+    "",
+    "await this.hasPendingPrivateCancellation(jobId, failure.attempt)",
+    "false",
+    worker,
+    workerTitle,
+  ],
+  [
     "stale generation",
     catalog,
     "async cancelPilotTranscription(",

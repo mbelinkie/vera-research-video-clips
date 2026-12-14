@@ -362,15 +362,51 @@ describe.skipIf(!adminUrl)("Pilot #277 quota serialization", () => {
             },
             { automaticLocalProcessing: true },
           );
-        const result = await Promise.allSettled([
-          submit(a, guest, p1.id, "QuotaRace01"),
-          submit(
-            b,
-            person ? guest : other,
-            person ? p2.id : p1.id,
-            "QuotaRace02",
-          ),
-        ]);
+        // Hold the actual scheduler row on a third independent connection.
+        // Both submissions must reach that lock before either is admitted,
+        // including the cross-project/person race (not a timing-only test).
+        const blocker = new Pool({ connectionString: url.toString(), max: 1 });
+        const lock = await blocker.connect();
+        let waiting = 0;
+        let finished = false;
+        let pending: Promise<PromiseSettledResult<unknown>[]> | undefined;
+        try {
+          await lock.query("BEGIN");
+          await lock.query(
+            "SELECT singleton FROM pilot_transcription_scheduler WHERE singleton FOR UPDATE",
+          );
+          pending = Promise.allSettled([
+            submit(a, guest, p1.id, "QuotaRace01"),
+            submit(
+              b,
+              person ? guest : other,
+              person ? p2.id : p1.id,
+              "QuotaRace02",
+            ),
+          ]).then((result) => {
+            finished = true;
+            return result;
+          });
+          const deadline = Date.now() + 10000;
+          while (!finished && Date.now() < deadline) {
+            const activity = await admin.query<{ waiting: number }>(
+              "SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE 'SELECT singleton FROM pilot_transcription_scheduler%'",
+              [name],
+            );
+            waiting = activity.rows[0]!.waiting;
+            if (waiting === 2) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        } finally {
+          await lock.query("ROLLBACK");
+          lock.release();
+          await blocker.end();
+        }
+        const result = await pending!;
+        expect(
+          waiting,
+          "both admissions must wait on the durable scheduler row",
+        ).toBe(2);
         expect(result.filter((r) => r.status === "fulfilled")).toHaveLength(1);
         expect(result.filter((r) => r.status === "rejected")).toEqual([
           {
