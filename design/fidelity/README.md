@@ -140,13 +140,16 @@ row 2 (Sources | Library), the account menu and the dark panels. Its
 `tl1104.*` states are the TL state book's own, reached with the design's
 harness and its `select` step. The header is lifted by `design/lift.json`
 (`vera-header`, with the three popovers as slots, and `vera-account-menu`).
-Its regions are all `pending`: `research.frame.row1`, `research.frame.row2`,
-`research.frame.row1.home`, `.role`, `.end` and `research.frame.account-menu`.
-They differ from the design in sample data (project name, counts), in the
-design's 1 px window border (the design's 1280 frame holds 1278 px of app, so
-the app's rows are 2 px wider), in the Authoring switch (gated in Research),
-and by the page's fractional offset (the design's frame sits at
-y = 283.78125). The PR lists each for the Producer.
+Six header and account regions are `locked`: `research.frame.row1`,
+`research.frame.row2`, `research.frame.row1.home`, `.role`, `.end` and
+`research.frame.account-menu`. They retain the five explicit exceptions in
+`exceptions.json` approved in
+[the Producer's #253 comment](https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570).
+The refusal page, Project settings and New project are separate `pending`
+regions. Their sample account, project/member data and corner-background
+differences (A/B/C) are not covered by those approvals. Re-measure both
+viewports and obtain explicit Producer acceptance of any residual before
+locking them; do not substitute the design sample for real app data.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -387,6 +390,11 @@ Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 npm run build:web
 npm run fidelity:gate -- --region research.sources.overview --viewport 1280x800
 ```
+
+`--region` accepts a comma-separated list of exact region IDs, not glob
+patterns. For example, `--region research.frame.row1,research.frame.row2`
+selects both header rows. `--viewport` likewise accepts comma-separated exact
+viewport IDs; omit it to run both sizes.
 
 `--no-app` checks only the designs. The evidence goes to `out/fidelity`
 (`--evidence <dir>` to change it).
