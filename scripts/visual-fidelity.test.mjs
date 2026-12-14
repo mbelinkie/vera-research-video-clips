@@ -7,6 +7,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import {
   FIDELITY_DIRECTORY,
   REPOSITORY_ROOT,
@@ -932,17 +933,32 @@ test("every app state has an opener, and every opener a state", async () => {
 /** A stand-in page that records every locator the opener waits for. */
 function recordingPage() {
   const waited = [];
+  const actions = [];
+  let picked = false;
   const locator = (chain) => ({
     getByRole: (role, options) =>
       locator([...chain, `role=${role} ${JSON.stringify(options ?? {})}`]),
     locator: (selector) => locator([...chain, selector]),
+    getByText: (text, options) =>
+      locator([...chain, `text=${text} ${JSON.stringify(options ?? {})}`]),
     first: () => locator([...chain, "first"]),
-    click: async () => {},
+    click: async () => {
+      actions.push(chain.join(" >> "));
+      if (chain.at(-1).includes("File from this Mac")) picked = true;
+    },
+    isDisabled: async () => !picked,
+    isEnabled: async () => picked,
     waitFor: async () => {
       waited.push(chain.join(" >> "));
     },
   });
-  return { waited, goto: async () => {}, ...locator([]) };
+  return {
+    waited,
+    actions,
+    goto: async () => actions.push("goto"),
+    evaluate: async (fn, origin) => actions.push([fn.name, origin]),
+    ...locator([]),
+  };
 }
 
 test("the add opener waits for the Add a source dialog's Link field", async () => {
@@ -953,6 +969,109 @@ test("the add opener waits for the Add a source dialog's Link field", async () =
     page.waited.at(-1),
     'role=dialog {"name":"Add a source"} >> [data-f="addurl"]',
   );
+});
+
+test("desktop File opener stages a native selection, without confirming Add or affecting Web", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = { origin: "https://127.0.0.1:1234" };
+  const page = recordingPage();
+  await APP_STATE_OPENERS["add-file-desktop"](page, app);
+  assert.deepEqual(page.actions, [
+    "goto",
+    'role=navigation {"name":"Research"} >> [data-restab="library"]',
+    ["installDesktopFileCaptureBridge", app.origin],
+    'role=navigation {"name":"Research"} >> [data-restab="sources"]',
+    'role=region {"name":"Research sources"} >> role=button {"name":"+ Add source"}',
+    'role=region {"name":"Research sources"} >> role=dialog {"name":"Add a source"} >> role=tab {"name":"File","exact":true}',
+    'role=region {"name":"Research sources"} >> role=dialog {"name":"Add a source"} >> role=group {"name":"Choose a file on this Mac","exact":true} >> role=button {"name":"File from this Mac"}',
+  ]);
+  assert.match(page.waited.at(-1), /text=Selected: Fairmount walk\.mov/);
+  const web = recordingPage();
+  await APP_STATE_OPENERS.add(web, app);
+  assert.ok(web.actions.every((action) => typeof action === "string"));
+});
+
+test("desktop capture bridge exposes only a synthetic receipt and authenticated cloud reads", async () => {
+  const { installDesktopFileCaptureBridge } =
+    await import("./visual-fidelity-capture.mjs");
+  const origin = "https://127.0.0.1:1234";
+  const requests = [];
+  const window = {
+    location: { origin },
+    fetch: async (...args) => {
+      requests.push(args);
+      return new Response('{"ok":true}', {
+        headers: { "content-type": "application/json" },
+      });
+    },
+  };
+  // Evaluate the serialized function as Playwright does, with no Node closures.
+  const install = runInNewContext(
+    `(${installDesktopFileCaptureBridge.toString()})`,
+    { window, URL },
+  );
+  assert.throws(
+    () => install("https://elsewhere.test"),
+    /isolated hosted page/,
+  );
+  install(origin);
+  const bridge = window.researchVideoDesktop;
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const receipt = await bridge.pickLocalFile({ projectId });
+  assert.deepEqual(JSON.parse(JSON.stringify(receipt)), {
+    token: "00000000-0000-4000-8000-00000000f264",
+    name: "Fairmount walk.mov",
+  });
+  await bridge.discardLocalFile({ projectId, token: receipt.token });
+  await assert.rejects(
+    bridge.commitLocalFile({ projectId, token: receipt.token }),
+    /must not register/,
+  );
+  for (const input of [
+    { target: "cloud", path: "/api/projects", method: "POST" },
+    { target: "local", path: "/api/projects", method: "GET" },
+    { target: "cloud", path: "/api/../../outside", method: "GET" },
+  ])
+    await assert.rejects(bridge.request(input), /only permits cloud reads/);
+  assert.equal(requests.length, 0);
+  const response = await bridge.request({
+    target: "cloud",
+    path: "/api/projects",
+    method: "GET",
+  });
+  assert.equal(response.body, '{"ok":true}');
+  assert.equal(response.status, 200);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], `${origin}/cloud-api/api/projects`);
+  assert.equal(requests[0][1].credentials, "same-origin");
+  assert.equal(requests[0][1].redirect, "error");
+  assert.throws(() => install(origin), /isolated hosted page/);
+});
+
+test("desktop File region and state book reach the selected panel at both sizes but remain pending", () => {
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.local-files.add",
+  );
+  assert.equal(region.status, "pending");
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  for (const viewport of region.viewports) {
+    const mapped = regionAt(region, viewport);
+    assert.equal(mapped.app.state, "add-file-desktop");
+    assert.equal(
+      mapped.app.selector,
+      '[role="group"][aria-label="Choose a file on this Mac"]',
+    );
+    assert.match(
+      mapped.design.selector,
+      /Choose a file on this Mac \(fixture\)/,
+    );
+    const overview = inputs.regions.regions.find(
+      (entry) => entry.id === `state.research-r14.desktop.add-file.${viewport}`,
+    );
+    assert.equal(overview.status, "pending");
+    assert.equal(overview.app.state, "add-file-desktop");
+    assert.equal(overview.app.selector, null);
+  }
 });
 
 test("the six add regions are measured in the app's add state", () => {

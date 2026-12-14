@@ -1481,7 +1481,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "add-file-desktop",
+        "selector": "[role=\"group\"][aria-label=\"Choose a file on this Mac\"]"
+      }
     },
     {
       "id": "research.local-files.web",

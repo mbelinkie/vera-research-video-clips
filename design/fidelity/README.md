@@ -111,9 +111,17 @@ is `locked` at 0 px at both sizes. It names its review frame
 nearest whole pixel before capturing. Without that, the review page's
 sub-pixel offset above put the second text line and the Open in Desktop
 button on other pixel rows (3,787 px, measured on 2026-12-10).
-`research.local-files.add` is the desktop panel (`local-file-add`) and has no
-app side: the gate's app is the browser, and the design's fixture picker list
-needs a pick-then-add Mac flow the app does not have yet. The ticket's other
+`research.local-files.add` is the desktop panel (`local-file-add`). Its app
+state `add-file-desktop` opens the actual Add dialog in the isolated hosted
+renderer, with a page-scoped synthetic native boundary installed after boot.
+It picks the design's first fixture basename through the real File panel,
+checks that Add by reference is disabled before picking and enabled afterward,
+and never confirms Add. The bridge permits only authenticated reads from the
+fixture host; it cannot register a source or access an original. The Web
+opener does not install it. Desktop remains `pending` until measured at both
+sizes and any differences explicitly approved. The design's simulated radio
+list and the real native picker/selected basename and truthful shared-preview
+note may differ; this is not real Mac acceptance. The ticket's other
 states (original missing, the relink prompt, relink refused for a different
 file, and the shared preview other members see) have no region: neither the
 state book nor any accepted design draws them (r14's map lists them only as
@@ -269,7 +277,8 @@ State-book entries with `alignFrame: true` also align their captured frame
 to the whole-pixel grid (as the named TL1104 regions do). `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
 named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
-`source-video` (the design's video source, "Cooling cities") and `add` (the Add menu, open).
+`source-video` (the design's video source, "Cooling cities"), `add` (the Add menu, open),
+and `add-file-desktop` (File panel after a synthetic native selection).
 `APP_STATE_OPENERS` in `scripts/visual-fidelity-capture.mjs` reaches each one.
 Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
