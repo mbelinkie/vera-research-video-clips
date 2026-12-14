@@ -3346,8 +3346,18 @@ h1 {
   /* The r14 app frame's background, text colour and font, which the list
      shows through and inherits. */
   background: #0f1116;
+  /* r14's 10px outer frame radius has a 1px border. Sources occupies the
+     inner edge of that frame; preserve the existing content dimensions. */
+  border-radius: 0 0 9px 9px;
   color: #e7e4dd;
   font-family: Inter, system-ui, sans-serif;
+}
+
+/* Clip only the lifted grid, not the sibling Add Source dialog. The list
+   inside the grid retains its own scrolling. */
+.research-sources-view > :first-child {
+  border-radius: inherit;
+  overflow: clip;
 }
 
 /* The list is the design's: the old frame's control styles
