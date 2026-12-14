@@ -203,7 +203,7 @@ function readPlist(dir: string, job: PilotJob) {
 }
 
 async function quiesce(launchd: Launchd) {
-  for (const job of ["tunnel", "backup", "drill", "api"] as const)
+  for (const job of ["tunnel", "worker", "backup", "drill", "api"] as const)
     await launchd.unload(job);
 }
 
@@ -240,6 +240,12 @@ async function finishUpdate(options: UpdateOptions, release: PilotRelease) {
   await unlink(path);
   await syncDirectory(dirname(path));
   options.log(`Research release ${release.commit} promoted.`);
+  if (
+    options.settings.transcriptionEnabled &&
+    (await readAccessIntent(options.settings.home)).intent.api
+  )
+    await enableAccessJob(options.launchd, "worker");
+  else await disableAccessJob(options.launchd, "worker");
   await restoreTunnel(options);
 }
 
@@ -276,7 +282,7 @@ async function rollback(options: UpdateOptions, journal: UpdateJournal) {
   }
   for (const job of PILOT_JOBS) {
     const path = plistPath(options.plistDir, job);
-    const { plist } = journal.previous[job];
+    const plist = journal.previous[job]?.plist ?? null;
     if (plist === null) await rm(path, { force: true });
     else await writeAtomicFile(path, plist, 0o644);
   }
@@ -289,6 +295,14 @@ async function rollback(options: UpdateOptions, journal: UpdateJournal) {
     if (journal.previous[job].loaded) await launchd.load(job);
   await unlink(journalPath);
   await syncDirectory(dirname(journalPath));
+  if (
+    intent.api &&
+    settings.transcriptionEnabled &&
+    journal.previous.worker?.loaded &&
+    journal.previous.worker.plist
+  )
+    await enableAccessJob(launchd, "worker");
+  else await disableAccessJob(launchd, "worker");
   await rm(journal.release.root, { recursive: true, force: true });
   options.log("The previous pilot release and LaunchAgents were restored.");
 }
@@ -360,7 +374,7 @@ export async function updatePilot(
       );
       // Install the API plist last. Only this file can start migrations after
       // login, so rollback can distinguish a crash before or after that point.
-      for (const job of ["tunnel", "backup", "drill", "api"] as const)
+      for (const job of ["tunnel", "worker", "backup", "drill", "api"] as const)
         await writeAtomicFile(
           plistPath(options.plistDir, job),
           plists[job]!,

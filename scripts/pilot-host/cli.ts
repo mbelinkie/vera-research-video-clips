@@ -16,6 +16,7 @@ import { loadConfig } from "../../packages/config/src/index.ts";
 import {
   changeAccess,
   disableAccessJob,
+  enableAccessJob,
   initializeAccessIntent,
   readAccessIntent,
   withAccessLock,
@@ -31,6 +32,7 @@ import {
   writeState,
 } from "./files.ts";
 import {
+  PILOT_JOBS,
   hasEnabledOverride,
   labelFor,
   renderPlist,
@@ -454,7 +456,7 @@ async function unload(job: PilotJob) {
   throw new Error(`${labelFor(job)} is still loaded; it may still be running`);
 }
 
-async function setEnabled(job: AccessJob, enabled: boolean) {
+async function setEnabled(job: AccessJob | "worker", enabled: boolean) {
   await launchctl([
     enabled ? "enable" : "disable",
     `${domain()}/${labelFor(job)}`,
@@ -462,15 +464,16 @@ async function setEnabled(job: AccessJob, enabled: boolean) {
 }
 const accessLaunchd = { loaded: isLoaded, load, unload, setEnabled };
 
-async function supervisorPermitted(home: string, job: AccessJob) {
-  if (!(await readAccessIntent(home)).intent[job]) return false;
+async function supervisorPermitted(home: string, job: AccessJob | "worker") {
+  if (!(await readAccessIntent(home)).intent[job === "worker" ? "api" : job])
+    return false;
   try {
     const { stdout } = await run("launchctl", ["print-disabled", domain()], {
       timeout: 2000,
     });
     return (
       hasEnabledOverride(stdout, job) &&
-      (await readAccessIntent(home)).intent[job]
+      (await readAccessIntent(home)).intent[job === "worker" ? "api" : job]
     );
   } catch {
     return false;
@@ -535,13 +538,13 @@ async function install(flags: Set<string>) {
     repoRoot: release?.root ?? repoRoot,
   };
   if (flags.has("--dry-run")) {
-    for (const job of ["api", "tunnel", "backup", "drill"] as const)
+    for (const job of PILOT_JOBS)
       process.stdout.write(
         `--- ${plistPath(job)}\n${renderPlist(job, launchd)}`,
       );
     return;
   }
-  const plists = (["api", "tunnel", "backup", "drill"] as const).map((job) => ({
+  const plists = PILOT_JOBS.map((job) => ({
     job,
     contents: renderPlist(job, launchd),
   }));
@@ -561,12 +564,16 @@ async function install(flags: Set<string>) {
     await ensurePrivateDir(launchd.logDir);
     // Close overrides before writing the new plists, including legacy installs.
     if (!intent.tunnel) await disableAccessJob(accessLaunchd, "tunnel");
+    if (!intent.api || !context.settings.transcriptionEnabled)
+      await disableAccessJob(accessLaunchd, "worker");
     if (!intent.api) await disableAccessJob(accessLaunchd, "api");
     for (const { job, contents } of plists)
       await writeAtomicFile(plistPath(job), contents, 0o644);
     process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
     if (flags.has("--load")) {
       await changeAccess(context.settings.home, accessLaunchd, "start");
+      if (context.settings.transcriptionEnabled)
+        await enableAccessJob(accessLaunchd, "worker");
       for (const job of ["backup", "drill"] as const) await load(job);
     } else if (intent.api) await setEnabled("api", true);
     if (intent.tunnel) await setEnabled("tunnel", true);
@@ -666,6 +673,17 @@ async function check() {
       },
     ],
   ];
+  if (settings.transcriptionEnabled)
+    results.push([
+      "Local transcription identity and tools",
+      async () => {
+        const { checkPilotTools, pilotProducerSubject } =
+          await import("./worker.ts");
+        const config = assertFriendFacing(childEnvFrom(env));
+        pilotProducerSubject(config, settings.producerSubject);
+        await checkPilotTools(config);
+      },
+    ]);
   let failed = 0;
   for (const [label, test] of results) {
     try {
@@ -699,6 +717,43 @@ export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((arg) => arg.startsWith("--")));
   switch (command) {
+    case "run-worker": {
+      const { env, settings } = await loadEnv();
+      if (
+        !settings.transcriptionEnabled ||
+        !(await supervisorPermitted(settings.home, "worker"))
+      )
+        return 1;
+      const config = assertFriendFacing(childEnvFrom(env));
+      const ready = async () => {
+        await assertNoPendingUpdate(settings.home);
+        const release = await activeRelease(settings.home);
+        if (release && release.root !== repoRoot) return false;
+        const pending = await access(pendingReleasePath(repoRoot)).then(
+          () => true,
+          (error: NodeJS.ErrnoException) => error.code !== "ENOENT",
+        );
+        return (
+          !pending &&
+          (await supervisorPermitted(settings.home, "worker")) &&
+          (await exactOrigin(env))
+        );
+      };
+      const { runPilotWorker } = await import("./worker.ts");
+      try {
+        await runPilotWorker(
+          config,
+          settings.producerSubject,
+          settings.home,
+          ready,
+        );
+      } catch {
+        throw new Error(
+          "Pilot worker failed to start. Check the Producer, database and local provider settings.",
+        );
+      }
+      return 0;
+    }
     case "run-api":
       return runApi();
     case "run-tunnel":
@@ -743,6 +798,8 @@ export async function main(argv: string[]): Promise<number> {
     case "backup": {
       const { settings } = await loadEnv();
       await assertNoPendingUpdate(settings.home);
+      if (flags.has("--offline") && (await isLoaded("worker")))
+        throw new Error("Stop the transcription worker before offline backup.");
       const result = await runBackup(settings, new Date(), {
         offline: flags.has("--offline"),
       });
@@ -828,6 +885,11 @@ export async function main(argv: string[]): Promise<number> {
           await changeAccess(settings.home, accessLaunchd, command, () =>
             exactOrigin(env),
           );
+          if (command === "start") {
+            if (settings.transcriptionEnabled)
+              await enableAccessJob(accessLaunchd, "worker");
+            else await disableAccessJob(accessLaunchd, "worker");
+          }
           changed = true;
         } finally {
           const intent = await readAccessIntent(settings.home);
