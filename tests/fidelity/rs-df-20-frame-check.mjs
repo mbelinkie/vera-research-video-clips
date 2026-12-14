@@ -236,15 +236,17 @@ verify(evidence);
 const css = "apps/web/src/styles.css";
 const original = readFileSync(css);
 const source = original.toString("utf8");
-const frame = `/* r14 exposes its light backing outside the rounded Sources frame. */
+const frame = `/* r14 exposes its light backing outside the rounded Sources frame.
+   Its frame starts at the page margin and has a full-width content box
+   plus two 1px borders. Keep that content width, not an inset frame. */
 .research-sources-view:has(> :first-child > :last-child > [role="status"]) {
   background: #fff;
+  margin-inline-end: -2px;
 }
 
 .research-sources-view > :first-child:has(> :last-child > [role="status"]) {
-  margin: 0 -1px -1px;
+  margin: -1px 0;
   border: 1px solid #262b33;
-  border-top: 0;
   border-radius: 0 0 10px 10px;
   background: #0f1116;
   overflow: hidden;
