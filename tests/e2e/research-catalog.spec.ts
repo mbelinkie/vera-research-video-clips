@@ -5032,8 +5032,33 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     page: Page,
     withTranscript: boolean,
     fixture = transcript,
+    signedIn = false,
   ) {
-    await research(page);
+    await research(
+      page,
+      signedIn
+        ? {
+            attribution: {
+              browserSession: true,
+              roster: async (scope) => [
+                {
+                  projectId: scope,
+                  userId,
+                  role: "owner",
+                  version: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  user: {
+                    id: userId,
+                    handle: "fixture",
+                    displayName: "Fixture Owner",
+                  },
+                },
+              ],
+            },
+          }
+        : {},
+    );
     await page.route("https://www.youtube.com/iframe_api", (route) =>
       route.fulfill({
         contentType: "application/javascript",
@@ -5354,9 +5379,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
   ]) {
     test(`Find wraps, seeks and scrolls without changing capture at ${viewport.width}x${viewport.height}`, async ({
       page,
-    }) => {
+    }, testInfo) => {
       await page.setViewportSize(viewport);
-      const column = await openVideo(page, true, longTranscript("word"));
+      const signedIn = testInfo.project.name === "chromium-attribution";
+      const column = await openVideo(
+        page,
+        true,
+        longTranscript("word"),
+        signedIn,
+      );
       const text = column.getByRole("document");
       const search = column.getByRole("textbox", { name: "Search transcript" });
       const tools = page.locator('[data-f="tools"]');
@@ -5371,7 +5402,8 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(excerpt).toHaveText("“We measured”");
       await expect(input).toHaveValue("0:14.0");
       await expect(output).toHaveValue("0:14.55");
-      await expect(log).toBeEnabled();
+      if (signedIn) await expect(log).toBeEnabled();
+      else await expect(log).toBeDisabled();
       await page.keyboard.press("Control+f");
       await search.fill("heat");
       await expect(column.getByText("1 of 3", { exact: true })).toBeVisible();
@@ -5430,7 +5462,8 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(excerpt).toHaveText("“We measured”");
       await expect(input).toHaveValue("0:14.0");
       await expect(output).toHaveValue("0:14.55");
-      await expect(log).toBeEnabled();
+      if (signedIn) await expect(log).toBeEnabled();
+      else await expect(log).toBeDisabled();
       await search.fill("");
       await expect(column.getByText("None", { exact: true })).toHaveCount(0);
       await expect(
@@ -5464,7 +5497,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       // must move the exact occurrence into view.
       await expect(search).toBeFocused();
       await expect(text).toContainText("More ordinary transcript words");
-      await page.getByRole("button", { name: "Back to Sources" }).click();
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
       const source = page.getByRole("button", {
         name: "A fixture video",
         exact: true,
