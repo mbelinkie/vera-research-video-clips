@@ -919,103 +919,501 @@ test("an admin's planned downtime control stays below the VERA header", async ({
   }
 });
 
+const accessListPath = "/cloud-api/api/projects";
+const noAccessHeading = "You don’t have access to this project";
+
+function watchLinkedReads(page: Page, projectId: string) {
+  const prefix = `${accessListPath}/${projectId}`;
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      (path === prefix || path.startsWith(prefix + "/")) &&
+      path !== prefix + "/my-membership"
+    )
+      reads.push(path);
+  });
+  return reads;
+}
+
+async function expectNeutralLink(page: Page, reads: string[], name: string) {
+  await expect(page.locator("[data-product-nav]")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Research" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("heading", { name: "Transcription queue" }),
+  ).toHaveCount(0);
+  await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText("Synthetic browser transcript", { exact: true }),
+  ).toHaveCount(0);
+  expect(reads).toEqual([]);
+}
+
 for (const allowed of [false, true]) {
-  test(`RS-DF-10 linked workspace waits for delayed ${allowed ? "allowed" : "denied"} membership`, async ({
+  for (const delayed of ["membership", "list"] as const) {
+    test(`RS-DF-10 linked workspace waits for delayed ${allowed ? "allowed" : "denied"} ${delayed}`, async ({
+      browser,
+    }) => {
+      const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+      const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        await (await signIn(owner, "alice")).close();
+        const name = `Delayed access ${crypto.randomUUID()}`;
+        const project = await json<{ id: string }>(
+          await api(owner, accessListPath, "POST", { name }),
+        );
+        const { sourceId } = await json<{ sourceId: string }>(
+          await api(
+            owner,
+            `/__fixture/projects/${project.id}/transcript`,
+            "POST",
+          ),
+        );
+        if (!allowed) {
+          await (await signIn(outsider, "bob")).close();
+          await json(
+            await api(outsider, accessListPath, "POST", {
+              name: `Own access project ${crypto.randomUUID()}`,
+            }),
+          );
+        }
+        const page = await (allowed ? owner : outsider).newPage();
+        await page.route("https://www.youtube.com/**", (route) =>
+          route.abort(),
+        );
+        const membershipPath = `${accessListPath}/${project.id}/my-membership`;
+        const targetReads = watchLinkedReads(page, project.id);
+        const delayedPath =
+          delayed === "membership" ? membershipPath : accessListPath;
+        const firstPath =
+          delayed === "membership" ? accessListPath : membershipPath;
+        let intercepted!: () => void;
+        const requested = new Promise<void>((resolve) => {
+          intercepted = resolve;
+        });
+        await page.route(
+          `**${delayedPath}`,
+          async (route) => {
+            const response = await route.fetch();
+            expect(response.status()).toBe(
+              delayed === "membership" && !allowed ? 403 : 200,
+            );
+            intercepted();
+            await held;
+            await route.fulfill({ response });
+          },
+          { times: 1 },
+        );
+        const firstResponse = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === firstPath &&
+            response.request().method() === "GET",
+        );
+        const receipt = `/?projectId=${project.id}&sourceId=${sourceId}`;
+        await page.goto(receipt, { waitUntil: "domcontentloaded" });
+        await requested;
+        const first = await firstResponse;
+        expect(first.status()).toBe(delayed === "list" && !allowed ? 403 : 200);
+        await first.finished();
+        await expect(
+          page.getByText("Checking project access…", { exact: true }),
+        ).toBeVisible();
+        await expectNeutralLink(page, targetReads, name);
+        release();
+        if (allowed) {
+          await expect(page.locator("[data-toptitle]")).toHaveText(name);
+          await expect(
+            page
+              .getByText("Synthetic browser transcript", { exact: true })
+              .first(),
+          ).toBeVisible();
+          await expect(page).toHaveURL(
+            new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+          );
+          expect(
+            targetReads.some((path) => path.endsWith(`/sources/${sourceId}`)),
+          ).toBe(true);
+        } else {
+          await expect(
+            page.getByRole("heading", { name: noAccessHeading }),
+          ).toBeVisible();
+          expect(targetReads).toEqual([]);
+          if (delayed === "list") {
+            const createdName = `Created after delayed list ${crypto.randomUUID()}`;
+            await page.locator("[data-newp-btn]").click();
+            const dialog = page.getByRole("dialog", { name: "New project" });
+            await dialog.locator("[data-np-name]").fill(createdName);
+            await dialog.getByRole("button", { name: "Create" }).click();
+            await expect(page.locator("[data-toptitle]")).toHaveText(
+              createdName,
+            );
+            const own = await json<{ id: string; name: string }[]>(
+              await api(outsider, accessListPath),
+            );
+            expect(own.some((entry) => entry.name === createdName)).toBe(true);
+          } else {
+            const own = await json<{ id: string; name: string }[]>(
+              await api(outsider, accessListPath),
+            );
+            await page
+              .getByRole("button", { name: "Go to your projects" })
+              .click();
+            await expect(page.locator("[data-toptitle]")).toHaveText(
+              own[0]!.name,
+            );
+          }
+          await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+          expect(targetReads).toEqual([]);
+        }
+      } finally {
+        release();
+        await owner.close();
+        await outsider.close();
+      }
+    });
+  }
+}
+
+test("RS-DF-10 linked refusal is identical for existing and nonexistent projects", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(owner, "alice");
+    const name = `Private access ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(owner, accessListPath, "POST", { name }),
+    );
+    await (await signIn(outsider, "bob")).close();
+    const page = await outsider.newPage();
+    const screens: string[] = [];
+    const denials: unknown[] = [];
+    for (const id of [project.id, crypto.randomUUID()]) {
+      const reads = watchLinkedReads(page, id);
+      const response = page.waitForResponse(
+        `**${accessListPath}/${id}/my-membership`,
+      );
+      await page.goto(`/?projectId=${id}&sourceId=${crypto.randomUUID()}`);
+      const result = await response;
+      expect(result.status()).toBe(403);
+      denials.push(await result.json());
+      await expect(
+        page.getByRole("heading", { name: noAccessHeading }),
+      ).toBeVisible();
+      await expect(page.getByText(/You’re signed in as bob \(@/)).toBeVisible();
+      screens.push(await page.locator("main").innerText());
+      await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+      expect(reads).toEqual([]);
+    }
+    expect(screens[0]).toBe(screens[1]);
+    expect(denials[0]).toEqual(denials[1]);
+  } finally {
+    await owner.close();
+    await outsider.close();
+  }
+});
+
+for (const failure of ["membership", "list", "missing list entry"] as const) {
+  test(`RS-DF-10 linked ${failure} failure stays neutral and retries`, async ({
     browser,
   }) => {
-    const owner = await browser.newContext({ ignoreHTTPSErrors: true });
-    const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
-      const ownerPage = await signIn(owner, "alice");
+      await (await signIn(context, "alice")).close();
+      const page = await context.newPage();
+      const name = `Retry access ${crypto.randomUUID()}`;
       const project = await json<{ id: string }>(
-        await api(owner, "/cloud-api/api/projects", "POST", {
-          name: `Delayed membership ${crypto.randomUUID()}`,
-        }),
+        await api(context, accessListPath, "POST", { name }),
       );
       const { sourceId } = await json<{ sourceId: string }>(
         await api(
-          owner,
+          context,
           `/__fixture/projects/${project.id}/transcript`,
           "POST",
         ),
       );
-      const page = allowed ? ownerPage : await signIn(outsider, "bob");
       await page.route("https://www.youtube.com/**", (route) => route.abort());
-      const projectPath = `/cloud-api/api/projects/${project.id}/`;
-      const membershipPath = projectPath + "my-membership";
-      const targetReads: string[] = [];
-      page.on("request", (request) => {
-        const path = new URL(request.url()).pathname;
-        if (path.startsWith(projectPath) && path !== membershipPath)
-          targetReads.push(path);
-      });
-      let intercepted!: () => void;
-      const membershipRequested = new Promise<void>((resolve) => {
-        intercepted = resolve;
-      });
-      await page.route(`**${membershipPath}`, async (route) => {
-        const response = await route.fetch();
-        expect(response.status()).toBe(allowed ? 200 : 403);
-        intercepted();
-        await held;
-        await route.fulfill({ response });
-      });
-      const listResponse = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === "/cloud-api/api/projects" &&
-          response.request().method() === "GET" &&
-          response.ok(),
+      const reads = watchLinkedReads(page, project.id);
+      const path =
+        failure === "membership"
+          ? `${accessListPath}/${project.id}/my-membership`
+          : accessListPath;
+      await page.route(
+        `**${path}`,
+        async (route) => {
+          if (failure === "missing list entry") {
+            const response = await route.fetch();
+            expect(response.ok()).toBeTruthy();
+            const projects = (await response.json()) as { id: string }[];
+            await route.fulfill({
+              response,
+              json: projects.filter((entry) => entry.id !== project.id),
+            });
+          } else {
+            await route.fulfill({
+              status: 503,
+              json: { error: { code: "unavailable" } },
+            });
+          }
+        },
+        { times: 1 },
       );
+      await page.goto(`/?projectId=${project.id}&sourceId=${sourceId}`);
+      await expect(page.getByRole("alert")).toHaveText(
+        "Unable to check project access. Please retry.",
+      );
+      await expect(
+        page.getByRole("heading", { name: noAccessHeading }),
+      ).toHaveCount(0);
+      await expectNeutralLink(page, reads, name);
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.locator("[data-toptitle]")).toHaveText(name);
+      await expect(
+        page.getByText("Synthetic browser transcript", { exact: true }).first(),
+      ).toBeVisible();
+      await expect(page).toHaveURL(
+        new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+      );
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// Hold already-received responses in the browser, not just the network. The
+// application may abort its request, but a transport that has already resolved
+// can still deliver the old result. Exercise that race without replacing real
+// server membership/list data or depending on timers.
+type HeldLinkResponses = {
+  received: { path: string; status: number }[];
+  released: number;
+  release(): void;
+};
+
+async function holdFirstLinkResponses(page: Page, membershipPath: string) {
+  await page.addInitScript(
+    ({ membershipPath, listPath }) => {
+      const realFetch = window.fetch.bind(window);
+      const seen = new Set<string>();
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const held: HeldLinkResponses = { received: [], released: 0, release };
+      Object.assign(window, { heldLinkResponses: held });
+      window.fetch = async (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+          location.href,
+        );
+        const path = url.pathname;
+        if (
+          url.origin !== location.origin ||
+          (path !== membershipPath && path !== listPath) ||
+          seen.has(path) ||
+          (init?.method ?? "GET") !== "GET"
+        )
+          return realFetch(input, init);
+        seen.add(path);
+        // Intentionally detach only these two already-in-flight requests from
+        // AbortSignal, so the scope/abort checks must reject obsolete replies.
+        const response = await realFetch(input, { ...init, signal: undefined });
+        held.received.push({ path, status: response.status });
+        await wait;
+        held.released++;
+        return response;
+      };
+    },
+    { membershipPath, listPath: accessListPath },
+  );
+}
+
+async function releaseOldLinkResponses(page: Page) {
+  await page.evaluate(() => {
+    const held = (window as unknown as { heldLinkResponses: HeldLinkResponses })
+      .heldLinkResponses;
+    held.release();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { heldLinkResponses: HeldLinkResponses })
+            .heldLinkResponses.released,
+      ),
+    )
+    .toBe(2);
+  // Let the response body handlers and React render run before asserting
+  // the new session's screen. This is not a delay used to order network I/O.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
+for (const sameActor of [true, false]) {
+  test(`RS-DF-10 linked late replies cannot replace ${sameActor ? "a renewed session for the same target" : "another member's selected project"}`, async ({
+    browser,
+  }) => {
+    const oldContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const newContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    let releaseCurrent!: () => void;
+    const holdCurrent = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    try {
+      await (await signIn(oldContext, "alice")).close();
+      const page = await oldContext.newPage();
+      const name = `Old linked project ${crypto.randomUUID()}`;
+      const project = await json<{ id: string }>(
+        await api(oldContext, accessListPath, "POST", { name }),
+      );
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(
+          oldContext,
+          `/__fixture/projects/${project.id}/transcript`,
+          "POST",
+        ),
+      );
+      await (await signIn(newContext, sameActor ? "alice" : "bob")).close();
+      if (!sameActor) {
+        await json(
+          await api(newContext, accessListPath, "POST", {
+            name: `New session project ${crypto.randomUUID()}`,
+          }),
+        );
+      }
+      const own = await json<{ id: string; name: string }[]>(
+        await api(newContext, accessListPath),
+      );
+      const oldSession = await session(oldContext);
+      const newSession = await session(newContext);
+      expect(newSession.csrfToken).not.toBe(oldSession.csrfToken);
+      const membershipPath = `${accessListPath}/${project.id}/my-membership`;
+      await page.route("https://www.youtube.com/**", (route) => route.abort());
+      const reads = watchLinkedReads(page, project.id);
+      await holdFirstLinkResponses(page, membershipPath);
+      let secondMembershipRequested!: () => void;
+      const secondMembership = new Promise<void>((resolve) => {
+        secondMembershipRequested = resolve;
+      });
+      if (sameActor) {
+        let membershipReads = 0;
+        await page.route(`**${membershipPath}`, async (route) => {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          if (++membershipReads === 2) {
+            secondMembershipRequested();
+            await holdCurrent;
+          }
+          await route.fulfill({ response });
+        });
+      } else {
+        // A late 401 from the old request must not sign out the new account.
+        // The old list is still a real successful list for the previous user.
+        await page.route(
+          `**${membershipPath}`,
+          (route) =>
+            route.fulfill({
+              status: 401,
+              json: { error: { code: "unauthorized" } },
+            }),
+          { times: 1 },
+        );
+      }
       await page.goto(`/?projectId=${project.id}&sourceId=${sourceId}`, {
         waitUntil: "domcontentloaded",
       });
-      await membershipRequested;
-      await listResponse;
-      await expect(
-        page.getByText("Checking project access…", { exact: true }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("heading", { name: "Transcription queue" }),
-      ).toHaveCount(0);
-      await expect(
-        page.getByRole("navigation", { name: "Research" }),
-      ).toHaveCount(0);
-      await expect(
-        page.getByText("Synthetic browser transcript", { exact: true }),
-      ).toHaveCount(0);
-      expect(targetReads).toEqual([]);
-      release();
-      if (allowed) {
-        await expect(page.locator("[data-toptitle]")).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { heldLinkResponses: HeldLinkResponses })
+                .heldLinkResponses.received.length,
+          ),
+        )
+        .toBe(2);
+      await expect(page.getByText("Checking project access…")).toBeVisible();
+      await expectNeutralLink(page, reads, name);
+      // Replace only synthetic test session cookies; do not navigate/reload
+      // the page. The real focus-triggered session read observes the change.
+      await oldContext.addCookies(await newContext.cookies());
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      if (sameActor) {
+        await secondMembership;
+        await releaseOldLinkResponses(page);
+        await expect(page.getByText("Checking project access…")).toBeVisible();
+        await expectNeutralLink(page, reads, name);
+        releaseCurrent();
+        await expect(page.locator("[data-toptitle]")).toHaveText(name);
         await expect(
           page
             .getByText("Synthetic browser transcript", { exact: true })
             .first(),
         ).toBeVisible();
-        expect(
-          targetReads.some((path) => path.endsWith(`/sources/${sourceId}`)),
-        ).toBe(true);
       } else {
-        await expect(
-          page.getByRole("heading", {
-            name: "You don’t have access to this project",
-          }),
-        ).toBeVisible();
-        expect(targetReads).toEqual([]);
+        await expect(signedInAs(page, "bob")).toBeVisible();
+        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await releaseOldLinkResponses(page);
+        await expect(signedInAs(page, "bob")).toBeVisible();
+        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+        expect(reads).toEqual([]);
       }
     } finally {
-      release();
-      await owner.close();
-      await outsider.close();
+      releaseCurrent();
+      await oldContext.close();
+      await newContext.close();
     }
   });
 }
 
-test("a link to someone else's project shows Not a member, and New project opens a new one (RS-DF-10)", async ({
+test("RS-DF-10 linked current session expiration does not render a refusal", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await (await signIn(context, "alice")).close();
+    const page = await context.newPage();
+    const name = `Expired access ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    const reads = watchLinkedReads(page, project.id);
+    await page.route(
+      `**${accessListPath}/${project.id}/my-membership`,
+      (route) =>
+        route.fulfill({
+          status: 401,
+          json: { error: { code: "unauthorized" } },
+        }),
+      { times: 1 },
+    );
+    await page.goto(
+      `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
+    );
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expectNeutralLink(page, reads, name);
+  } finally {
+    await context.close();
+  }
+});
+
+test("RS-DF-10 linked denial: New project opens a new one", async ({
   browser,
 }) => {
   const owner = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -1027,7 +1425,9 @@ test("a link to someone else's project shows Not a member, and New project opens
         name: "Private to Alice",
       }),
     );
-    const page = await signIn(outsider, "bob");
+    await (await signIn(outsider, "bob")).close();
+    const page = await outsider.newPage();
+    const reads = watchLinkedReads(page, project.id);
     await page.goto(
       `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
     );
@@ -1069,7 +1469,8 @@ test("a link to someone else's project shows Not a member, and New project opens
     await expect(header.locator("[data-toptitle]")).toHaveText(
       "Bob's own project",
     );
-    await expect(page).not.toHaveURL(/projectId=/);
+    await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+    expect(reads).toEqual([]);
     const mine = await json<{ name: string; description: string }[]>(
       await api(outsider, "/cloud-api/api/projects"),
     );
