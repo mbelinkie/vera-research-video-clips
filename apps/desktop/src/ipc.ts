@@ -24,6 +24,9 @@ export const desktopIpcChannels = {
   notificationNavigation: "desktop:notification-navigation",
   request: "desktop:request",
   chooseLocalFile: "desktop:choose-local-file",
+  pickLocalFile: "desktop:pick-local-file",
+  commitLocalFile: "desktop:commit-local-file",
+  discardLocalFile: "desktop:discard-local-file",
 } as const;
 
 export function isPrivateLocalFilePath(path: string) {

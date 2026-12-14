@@ -12,6 +12,8 @@ import {
   session,
   utilityProcess,
   type OpenDialogOptions,
+  type IpcMainInvokeEvent,
+  type WebContents,
   type UtilityProcess,
 } from "electron";
 
@@ -23,6 +25,10 @@ import {
   LibrarySourceSchema,
   LocalFileOriginalPath,
   LocalFilePickerRequestSchema,
+  LocalFilePickRequestSchema,
+  LocalFileSelectionReceiptSchema,
+  LocalFileCommitRequestSchema,
+  LocalFileDiscardRequestSchema,
   LocalFilePreviewPath,
   isDesktopResearchImageRead,
   isDesktopAudioPlaybackPath,
@@ -84,6 +90,10 @@ import {
   shouldRunExportSupervisor,
   shouldRunTranscriptionWorker,
 } from "./desktop-setup-policy.ts";
+import {
+  LocalFileSelections,
+  type SelectionScope,
+} from "./local-file-selection.ts";
 import { LocalAgentEndpointRegistry } from "./local-agent-endpoint.ts";
 import { waitForLocalAgentReady } from "./local-agent-readiness.ts";
 import {
@@ -511,6 +521,163 @@ function installIpcHandlers(options: {
   nativeActionSecret: string;
 }) {
   const timedTranscriptUploadGrants = new TimedTranscriptUploadGrantRegistry();
+  const localFileSelections = new LocalFileSelections();
+  const watchedFileSenders = new WeakSet<WebContents>();
+  let localFileSignOutPending = false;
+  const fileContext = (event: IpcMainInvokeEvent, projectId: string) => {
+    requireTrustedRenderer(event);
+    const broker = options.getBroker();
+    if (
+      localFileSignOutPending ||
+      !broker ||
+      broker.getRendererStatus().state !== "signed_in"
+    )
+      throw new Error("Sign in before registering or relinking a file.");
+    const sender = event.sender;
+    const scope: SelectionScope = {
+      senderId: sender.id,
+      account: broker.getNotificationAccountScope(),
+      session: broker.getOfflineReviewCapability(),
+      projectId,
+    };
+    if (!watchedFileSenders.has(sender)) {
+      watchedFileSenders.add(sender);
+      const senderId = sender.id;
+      sender.on("did-start-navigation", (details) => {
+        if (details.isMainFrame && !details.isSameDocument)
+          localFileSelections.clearSender(senderId);
+      });
+      sender.on("render-process-gone", () =>
+        localFileSelections.clearSender(senderId),
+      );
+      sender.once("destroyed", () => localFileSelections.clearSender(senderId));
+    }
+    const assertCurrent = () => {
+      requireTrustedRenderer(event);
+      if (
+        localFileSignOutPending ||
+        options.getBroker() !== broker ||
+        broker.getRendererStatus().state !== "signed_in" ||
+        broker.getNotificationAccountScope() !== scope.account ||
+        broker.getOfflineReviewCapability() !== scope.session
+      )
+        throw new Error(
+          "The active account changed. Open the file picker again.",
+        );
+    };
+    return { broker, scope, assertCurrent };
+  };
+
+  const chooseNativeFile = async (
+    event: IpcMainInvokeEvent,
+    relink: boolean,
+  ) => {
+    const picker: OpenDialogOptions = {
+      title: relink ? "Relink the original" : "Choose a file to register",
+      properties: ["openFile"],
+      ...(relink
+        ? {}
+        : {
+            filters: [
+              {
+                name: "Media files",
+                extensions: [
+                  "mp4",
+                  "mov",
+                  "mkv",
+                  "webm",
+                  "jpg",
+                  "jpeg",
+                  "png",
+                  "webp",
+                  "mp3",
+                  "wav",
+                  "m4a",
+                  "flac",
+                  "ogg",
+                ],
+              },
+            ],
+          }),
+    };
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const selected = parent
+      ? await dialog.showOpenDialog(parent, picker)
+      : await dialog.showOpenDialog(picker);
+    return selected.canceled ? null : (selected.filePaths[0] ?? null);
+  };
+
+  const authorizeFilePick = async (
+    context: ReturnType<typeof fileContext>,
+    assertReady: () => void,
+  ) => {
+    const origin = options.getPublicApiOrigin();
+    if (!origin) throw new Error("Cloud configuration is required.");
+    const token = await context.broker.getAccessTokenForTrustedProxy();
+    assertReady();
+    const response = await fetch(
+      new URL(
+        `/api/projects/${context.scope.projectId}/source-write-access`,
+        origin,
+      ),
+      {
+        method: "HEAD",
+        headers: { authorization: `Bearer ${token}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      },
+    ).catch(() => {
+      throw new Error("The project service could not be reached. Try again.");
+    });
+    assertReady();
+    if (!response.ok)
+      throw new Error("Sign in with write access to this project.");
+  };
+
+  // Only trusted native actions can reach this path. Registration and relink
+  // retain the agent's existing writer, identity, idempotency and locator guards.
+  const requestNativeSelection = async (
+    context: ReturnType<typeof fileContext>,
+    path: string,
+    assertReady: () => void | Promise<void>,
+    sourceId?: string,
+  ) => {
+    const port = options.getLocalAgentPort();
+    if (!port) throw new Error("The local Research agent is unavailable.");
+    const accessToken = await context.broker.getAccessTokenForTrustedProxy();
+    await assertReady();
+    context.assertCurrent();
+    const projectId = context.scope.projectId;
+    const response = await fetch(
+      `http://127.0.0.1:${port}/api/projects/${projectId}/local-files/native-selection`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          origin: trustedRendererOrigin,
+          "x-research-video-session": options.sessionSecret,
+          "x-research-video-native-action": options.nativeActionSecret,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ path, sourceId }),
+        redirect: "error",
+      },
+    );
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const error = ApiErrorSchema.safeParse(payload);
+      throw new Error(
+        error.success
+          ? error.data.error.message
+          : "Research could not register or relink this file.",
+      );
+    }
+    const saved = LibrarySourceSchema.parse(payload);
+    if (saved.projectId !== projectId || (sourceId && saved.id !== sourceId))
+      throw new Error("Research returned a different source. Try again.");
+    return saved;
+  };
+
   const languageServiceGrantSecrets = new Map<string, string>();
   let activeModelDownload:
     | {
@@ -716,19 +883,28 @@ function installIpcHandlers(options: {
     requireTrustedRenderer(event);
     const broker = options.getBroker();
     if (!broker) return unavailableAuthStatus(options.getStartupAuthIssue());
-    await options.getNotificationCoordinator()?.setSession(undefined);
-    await setLocalExportSupervisorEnabled({
-      port: options.getLocalAgentPort(),
-      sessionSecret: options.sessionSecret,
-      nativeActionSecret: options.nativeActionSecret,
-      enabled: false,
-    });
-    await options.getSupervisor()?.stop("transcription-worker");
-    languageServiceGrantSecrets.clear();
-    await broker.signOut();
-    return DesktopAuthStatusSchema.parse(
-      rendererAuthStatus(broker, options.getStartupAuthIssue()),
-    );
+    if (localFileSignOutPending)
+      throw new Error("Sign-out is already in progress.");
+    localFileSignOutPending = true;
+    localFileSelections.clearAll();
+    try {
+      await options.getNotificationCoordinator()?.setSession(undefined);
+      await setLocalExportSupervisorEnabled({
+        port: options.getLocalAgentPort(),
+        sessionSecret: options.sessionSecret,
+        nativeActionSecret: options.nativeActionSecret,
+        enabled: false,
+      });
+      await options.getSupervisor()?.stop("transcription-worker");
+      languageServiceGrantSecrets.clear();
+      await broker.signOut();
+      return DesktopAuthStatusSchema.parse(
+        rendererAuthStatus(broker, options.getStartupAuthIssue()),
+      );
+    } finally {
+      localFileSelections.clearAll();
+      localFileSignOutPending = false;
+    }
   });
   ipcMain.handle(desktopIpcChannels.getSetup, async (event) => {
     requireTrustedRenderer(event);
@@ -975,80 +1151,60 @@ function installIpcHandlers(options: {
       requireTrustedRenderer(event);
       const { projectId, sourceId } =
         LocalFilePickerRequestSchema.parse(rawInput);
-      const broker = options.getBroker();
-      const account = broker?.getNotificationAccountScope();
-      if (
-        !broker ||
-        !account ||
-        broker.getRendererStatus().state !== "signed_in"
-      )
-        throw new Error("Sign in before registering or relinking a file.");
-      const picker: OpenDialogOptions = {
-        title: sourceId ? "Relink the original" : "Choose a file to register",
-        properties: ["openFile"],
-        ...(sourceId
-          ? {}
-          : {
-              filters: [
-                {
-                  name: "Media files",
-                  extensions: [
-                    "mp4",
-                    "mov",
-                    "mkv",
-                    "webm",
-                    "jpg",
-                    "jpeg",
-                    "png",
-                    "webp",
-                    "mp3",
-                    "wav",
-                    "m4a",
-                    "flac",
-                    "ogg",
-                  ],
-                },
-              ],
-            }),
-      };
-      const parent = BrowserWindow.fromWebContents(event.sender);
-      const selected = parent
-        ? await dialog.showOpenDialog(parent, picker)
-        : await dialog.showOpenDialog(picker);
-      const path = selected.filePaths[0];
-      if (selected.canceled || !path) return null;
-      const port = options.getLocalAgentPort();
-      if (!port) throw new Error("The local Research agent is unavailable.");
-      const accessToken = await broker.getAccessTokenForTrustedProxy();
-      if (broker.getNotificationAccountScope() !== account)
-        throw new Error(
-          "The active account changed. Open the file picker again.",
-        );
-      const response = await fetch(
-        `http://127.0.0.1:${port}/api/projects/${projectId}/local-files/native-selection`,
-        {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${accessToken}`,
-            origin: trustedRendererOrigin,
-            "x-research-video-session": options.sessionSecret,
-            "x-research-video-native-action": options.nativeActionSecret,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ path, sourceId }),
-          redirect: "error",
+      // The legacy channel is relink-only. New registrations must use an
+      // explicitly committed receipt, never the native picker itself.
+      if (!sourceId)
+        throw new Error("Choose a file before adding by reference.");
+      const context = fileContext(event, projectId);
+      return localFileSelections.exclusive(
+        context.scope.senderId,
+        async (assertReady) => {
+          const path = await chooseNativeFile(event, true);
+          assertReady();
+          if (!path) return null;
+          return requestNativeSelection(context, path, assertReady, sourceId);
         },
+        context.assertCurrent,
       );
-      const payload: unknown = await response.json().catch(() => undefined);
-      if (!response.ok) {
-        const error = ApiErrorSchema.safeParse(payload);
-        throw new Error(
-          error.success
-            ? error.data.error.message
-            : "Research could not register or relink this file.",
-        );
-      }
-      return LibrarySourceSchema.parse(payload);
+    },
+  );
+  ipcMain.handle(desktopIpcChannels.pickLocalFile, async (event, rawInput) => {
+    requireTrustedRenderer(event);
+    const { projectId } = LocalFilePickRequestSchema.parse(rawInput);
+    const context = fileContext(event, projectId);
+    const receipt = await localFileSelections.pick(
+      context.scope,
+      async (assertReady) => {
+        await authorizeFilePick(context, assertReady);
+        return chooseNativeFile(event, false);
+      },
+      context.assertCurrent,
+    );
+    return LocalFileSelectionReceiptSchema.nullable().parse(receipt);
+  });
+  ipcMain.handle(
+    desktopIpcChannels.commitLocalFile,
+    async (event, rawInput) => {
+      requireTrustedRenderer(event);
+      const { projectId, token } = LocalFileCommitRequestSchema.parse(rawInput);
+      const context = fileContext(event, projectId);
+      return localFileSelections.commit(
+        context.scope,
+        token,
+        (path, assertReady) =>
+          requestNativeSelection(context, path, assertReady),
+        context.assertCurrent,
+      );
+    },
+  );
+  ipcMain.handle(
+    desktopIpcChannels.discardLocalFile,
+    async (event, rawInput) => {
+      requireTrustedRenderer(event);
+      const { projectId, token } =
+        LocalFileDiscardRequestSchema.parse(rawInput);
+      const context = fileContext(event, projectId);
+      localFileSelections.discard(context.scope, token);
     },
   );
   ipcMain.handle(desktopIpcChannels.request, async (event, rawInput) => {

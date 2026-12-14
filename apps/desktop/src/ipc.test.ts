@@ -55,6 +55,9 @@ describe("desktop IPC channel vocabulary", () => {
       "desktop:notification-navigation",
       "desktop:request",
       "desktop:choose-local-file",
+      "desktop:pick-local-file",
+      "desktop:commit-local-file",
+      "desktop:discard-local-file",
     ]);
   });
 });
