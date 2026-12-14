@@ -1598,12 +1598,29 @@ for (const { width, height } of [
       ).toBeTruthy();
 
       await owner.reload();
+      const membersPath = `${accessListPath}/${project.id}/members`;
+      // The Sources catalog reads this same URL on project selection. Only
+      // ResearchProjectSettings sends an explicit JSON Accept header. Observe
+      // the real catalog read first, then hold only the Settings request,
+      // even if another catalog read happens while the gear is opening.
+      const isSettingsRead = (request: import("@playwright/test").Request) =>
+        request.method() === "GET" &&
+        new URL(request.url()).pathname === membersPath &&
+        request.headers()["accept"] === "application/json";
+      const catalogResponse = owner.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === membersPath &&
+          response.request().method() === "GET" &&
+          !isSettingsRead(response.request()),
+      );
       await owner.getByLabel("Target project").selectOption(project.id);
+      const catalog = await catalogResponse;
+      expect(catalog.status()).toBe(200);
+      expect(await catalog.finished()).toBeNull();
       const gear = owner.locator("[data-gear]");
       const panel = owner.getByRole("dialog", {
         name: `Project settings · Settings on Members ${width}`,
       });
-      const membersPath = `${accessListPath}/${project.id}/members`;
       const originalMembers = await json(await api(ownerContext, membersPath));
       let release!: () => void;
       let intercepted!: () => void;
@@ -1617,22 +1634,22 @@ for (const { width, height } of [
       const finished = new Promise<void>((resolve) => {
         settled = resolve;
       });
-      await owner.route(
-        `**${membersPath}`,
-        async (route) => {
-          try {
-            const response = await route.fetch();
-            expect(response.status()).toBe(200);
-            intercepted();
-            await held;
-            // Chromium may reject the late fulfilment after the intentional abort.
-            await route.fulfill({ response }).catch(() => undefined);
-          } finally {
-            settled();
-          }
-        },
-        { times: 1 },
-      );
+      await owner.route(`**${membersPath}`, async (route) => {
+        if (!isSettingsRead(route.request())) {
+          await route.fallback();
+          return;
+        }
+        try {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          intercepted();
+          await held;
+          // Chromium may reject the late fulfilment after the intentional abort.
+          await route.fulfill({ response }).catch(() => undefined);
+        } finally {
+          settled();
+        }
+      });
       try {
         await gear.click();
         await requested;
@@ -1645,6 +1662,7 @@ for (const { width, height } of [
         release();
       }
       await finished;
+      await owner.unroute(`**${membersPath}`);
       await expect(panel).toHaveCount(0);
       await expect(gear).toBeFocused();
       await gear.click();
