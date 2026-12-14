@@ -17,6 +17,7 @@ const PASSAGE = makePng(4, 2);
 const store = new MemoryTranscriptObjectStore();
 let database: PGlite;
 let cloud: ReturnType<typeof createCloudApi>;
+let catalog: SharedProjectCatalog;
 const publicStillReader = vi.fn(async () => {
   throw new Error("Unexpected public image request");
 });
@@ -24,8 +25,9 @@ const publicStillReader = vi.fn(async () => {
 beforeAll(async () => {
   database = new PGlite();
   await runCloudMigrations(database);
+  catalog = new SharedProjectCatalog(database, store);
   cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(database, store),
+    catalog,
     authenticate: authenticateDevBearer,
     publicStillReader,
   });
@@ -298,6 +300,21 @@ describe("browser extension project capture ingress", () => {
       revisionId: top.revisionId,
       crop,
     };
+    const otherSource = await cloud.inject({
+      method: "POST",
+      url: root + "/sources",
+      headers: auth(owner),
+      payload: {
+        kind: "web_page",
+        bibliography: {
+          url: { value: "https://fixture.example/other", state: "confirmed" },
+        },
+        details: { submittedUrl: "https://fixture.example/other" },
+      },
+    });
+    expect(otherSource.statusCode, otherSource.body).toBe(201);
+    const otherSourceId = otherSource.json<{ id: string }>().id;
+    expect(otherSourceId).not.toBe(receipt.sourceId);
     const readSpy = vi.spyOn(store, "get");
     try {
       for (const [payload, user, project, expected] of [
@@ -305,6 +322,7 @@ describe("browser extension project capture ingress", () => {
         [input, outsider, projectId, 403],
         [input, owner, otherProjectId, 404],
         [{ ...input, sourceId: crypto.randomUUID() }, owner, projectId, 404],
+        [{ ...input, sourceId: otherSourceId }, owner, projectId, 404],
         [{ ...input, revisionId: crypto.randomUUID() }, owner, projectId, 409],
         [{ ...input, role: "passage" }, owner, projectId, 409],
         [
@@ -322,14 +340,124 @@ describe("browser extension project capture ingress", () => {
       readSpy.mockRestore();
     }
 
+    const readPinned = catalog.library.getExtensionCaptureAsset.bind(
+      catalog.library,
+    );
+    const pinSpy = vi.spyOn(catalog.library, "getExtensionCaptureAsset");
+    try {
+      // Independently prove the exact revision is passed to storage and that
+      // changes between receipt discovery and the verified read fail closed.
+      for (const change of [
+        { revisionId: crypto.randomUUID() },
+        { sha256: "0".repeat(64) },
+        { versionId: "different-version" },
+      ]) {
+        pinSpy.mockImplementationOnce(async (...args) => {
+          expect(args.slice(1)).toEqual([
+            projectId,
+            receipt.captureId,
+            top.role,
+            top.revisionId,
+          ]);
+          const kept = await readPinned(...args);
+          return { ...kept, receipt: { ...kept.receipt, ...change } };
+        });
+        const rejected = await post(input);
+        expect(rejected.statusCode, rejected.body).toBe(409);
+      }
+      expect(pinSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      pinSpy.mockRestore();
+    }
+
+    // A wrong source kind must be refused before reading picture bytes,
+    // independently of the final catalog source-kind check.
+    const getSource = catalog.library.getSource.bind(catalog.library);
+    const sourceSpy = vi.spyOn(catalog.library, "getSource");
+    const noRead = vi.spyOn(store, "get");
+    try {
+      sourceSpy.mockImplementationOnce(
+        async (...args) =>
+          ({
+            ...(await getSource(...args)),
+            kind: "image",
+          }) as Awaited<ReturnType<typeof getSource>>,
+      );
+      const rejected = await post(input);
+      expect(rejected.statusCode, rejected.body).toBe(400);
+      expect(noRead).not.toHaveBeenCalled();
+    } finally {
+      sourceSpy.mockRestore();
+      noRead.mockRestore();
+    }
+
+    // Exercise the independent publication boundary even if a caller inside
+    // the API supplied bad lineage. No output may be stored before rejection.
+    const publish = catalog.library.publishStill.bind(catalog.library);
+    const publicationSpy = vi.spyOn(catalog.library, "publishStill");
+    const noPut = vi.spyOn(store, "put");
+    try {
+      for (const override of [
+        { source: { id: otherSourceId } },
+        {
+          capturePicture: {
+            captureId: crypto.randomUUID(),
+            role: top.role,
+            revisionId: top.revisionId,
+          },
+        },
+        {
+          capturePicture: {
+            captureId: receipt.captureId,
+            role: "passage" as const,
+            revisionId: top.revisionId,
+          },
+        },
+        {
+          capturePicture: {
+            captureId: receipt.captureId,
+            role: top.role,
+            revisionId: crypto.randomUUID(),
+          },
+        },
+        { inputSha256: "0".repeat(64) },
+        { pageUrl: "https://fixture.example/spoof" },
+        { kind: "file" as const },
+      ]) {
+        publicationSpy.mockImplementationOnce(
+          async (actor, project, publication) => {
+            if ("source" in override)
+              return publish(actor, project, {
+                ...publication,
+                source: override.source!,
+              });
+            return publish(actor, project, {
+              ...publication,
+              provenance: { ...publication.provenance, ...override },
+            });
+          },
+        );
+        const rejected = await post(input);
+        expect(rejected.statusCode, rejected.body).toBe(409);
+      }
+      expect(noPut).not.toHaveBeenCalled();
+    } finally {
+      publicationSpy.mockRestore();
+      noPut.mockRestore();
+    }
+
     const getObject = store.get.bind(store);
     for (const missing of [true, false]) {
       const bad = vi
         .spyOn(store, "get")
         .mockImplementation(async (key, version) => {
           const object = await getObject(key, version);
-          if (object && key.includes("/top/"))
-            return missing ? undefined : { ...object, bytes: PASSAGE };
+          if (object && key.includes("/top/")) {
+            if (missing) return undefined;
+            const bytes = Buffer.from(object.bytes);
+            bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+            return { ...object, bytes };
+          }
           return object;
         });
       try {
