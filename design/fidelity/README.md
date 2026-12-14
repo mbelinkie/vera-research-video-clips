@@ -148,12 +148,15 @@ always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
 in Show hidden, with "Show in Sources" (Owner and Producers only). It is
 `locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
-the corners of whatever comes last, and the app has no frame yet (RS-DF-10,
-#253). `research.sources.hide-status` is the note after Hide with Undo. It
-matches structurally but stays `pending`: it is always the frame's last
-element, so its two bottom corners differ (57 px at each size, rows 38–46,
-re-measured after the app frame, #372). The Producer did not accept them
-(2026-12-10). `research.sources.hide-status.content` is the same note's text
+the corners of whatever comes last. `research.sources.hide-status` is the
+note after Hide with Undo. The whole note is `locked` at both sizes: the
+Sources-only radius-10 frame
+uses the complete 1px border and r14's content-box origin. Measured raw pairs
+at 1264×47 and 1008×47 have zero structure differences and zero differing
+corner pixels. The only 2,177 raw differences at each size are inside the
+already approved text rectangle, translated to x=21, y=17, width=473,
+height=14; no corner or structure exception was added.
+`research.sources.hide-status.content` is the same note's text
 and Undo, which leave the corners out. It is `locked` with one named
 difference, `hide-status-subpixel-text`: the r14 top bar's fractional height
 puts the text half a pixel away from the app's, masked over the text rows

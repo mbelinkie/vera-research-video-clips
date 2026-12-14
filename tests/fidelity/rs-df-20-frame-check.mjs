@@ -1,6 +1,6 @@
-// Ticket-specific evidence and sensitivity check. The pending region in the
-// shared manifest is not a pass; this check requires measured exact corners
-// and only the already approved content-text difference.
+// Ticket-specific evidence and sensitivity check. Require measured exact
+// corners and only the already approved content-text difference, independent
+// of the masked comparison in the shared gate.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -37,9 +37,8 @@ function run(command, ...args) {
   assert.equal(result.status, 0, result.error?.message ?? `${command} failed`);
 }
 
-function capture(directory, ids) {
-  run(
-    "npm",
+function capture(directory, ids, mutation = false) {
+  const args = [
     "run",
     "fidelity:gate",
     "--",
@@ -49,6 +48,21 @@ function capture(directory, ids) {
     viewports.join(","),
     "--evidence",
     directory,
+  ];
+  if (!mutation) return run("npm", ...args);
+  console.log(JSON.stringify({ command: "npm", args, expectedExit: 1 }));
+  const result = spawnSync("npm", args, { stdio: "inherit" });
+  assert.equal(result.status, 1, "locked corner mutation must fail the gate");
+  const report = JSON.parse(
+    readFileSync(path.join(directory, "report.json"), "utf8"),
+  );
+  assert.equal(report.pass, false);
+  assert.deepEqual(
+    report.failures,
+    viewports.map(
+      (viewport) =>
+        `${whole} at ${viewport}: locked region no longer matches its design`,
+    ),
   );
 }
 
@@ -156,7 +170,9 @@ function verify(directory, mutation = false) {
       JSON.stringify({ directory, viewport, raw, bottomTenRows: corners }),
     );
     assert.equal(raw.geometryMatch, true);
+    assert.equal(result.status, "locked");
     if (mutation) {
+      assert.equal(result.app.pass, false);
       assert.equal(corners.geometryMatch, true);
       assert.ok(
         corners.changedPixels > 0,
@@ -164,6 +180,7 @@ function verify(directory, mutation = false) {
       );
       continue;
     }
+    assert.equal(result.app.pass, true);
     assert.equal(
       corners.pixelIdentical,
       true,
@@ -196,6 +213,9 @@ function verify(directory, mutation = false) {
       x: rect.x + designOffset.x,
       y: rect.y + designOffset.y,
     }));
+    const wholeAllowed = exceptionsFor(exceptions, whole, viewport);
+    assert.deepEqual(wholeAllowed.ids, allowed.ids);
+    assert.deepEqual(wholeAllowed.rectangles, translated);
     const unapproved = compareRgba(
       maskRectangles(design, translated),
       maskRectangles(app, translated),
@@ -255,7 +275,7 @@ assert.equal(source.split(frame).length, 2, "expected unique scoped frame");
 try {
   writeFileSync(css, source.replace(frame, ""));
   run("npm", "run", "build:web");
-  capture(mutantEvidence, [whole]);
+  capture(mutantEvidence, [whole], true);
   verify(mutantEvidence, true);
 } finally {
   writeFileSync(css, original);
@@ -264,6 +284,6 @@ try {
   run("npm", "run", "build:web");
 }
 // Re-measure restored bytes, rather than treating the mutant or a stale build
-// as acceptance. The shared region stays pending until reviewed evidence.
+// as acceptance. The locked region must pass again on restored bytes.
 capture(evidence + "-restored", regions);
 verify(evidence + "-restored");
