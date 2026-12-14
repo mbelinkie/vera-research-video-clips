@@ -1285,7 +1285,13 @@ function LibraryDetail({
                   onOriginalError={original.refresh}
                   originalChecks={original.checks}
                   player={localPlayer}
+                  durationMs={
+                    "durationMs" in source.details
+                      ? source.details.durationMs
+                      : undefined
+                  }
                   range={item.content}
+                  rangeIdentity={item.id}
                 />
               )}
             {item.kind === "audio" && (

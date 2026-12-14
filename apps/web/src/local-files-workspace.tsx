@@ -34,6 +34,7 @@ import {
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { seekLocalSource } from "./local-file-player-values.ts";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
 
 const TranscriptResponse = z.object({
@@ -127,7 +128,12 @@ function LocalVideoWorkspace({
     endMs: number;
     text: string;
   }>();
-  const [range, setRange] = useState<{ startMs: number; endMs: number }>();
+  const [range, setRange] = useState<{
+    sourcePath: string;
+    id: string;
+    startMs: number;
+    endMs: number;
+  }>();
   const transcriptPath = path + "/transcript";
   const loadTranscript = useCallback(
     async (signal: AbortSignal) => {
@@ -187,8 +193,14 @@ function LocalVideoWorkspace({
   }
 
   function seek(ms: number) {
-    if (player.current && ms <= player.current.duration * 1000)
-      player.current.currentTime = ms / 1000;
+    const element = player.current;
+    if (!element) return;
+    const offset = element.dataset.convertedOffsetMs;
+    seekLocalSource(
+      element,
+      ms,
+      offset === undefined ? undefined : Number(offset),
+    );
   }
 
   function selectWords(
@@ -285,7 +297,9 @@ function LocalVideoWorkspace({
         onOriginalError={onOriginalError}
         originalChecks={originalChecks}
         player={player}
-        range={range}
+        durationMs={durationMs}
+        range={range?.sourcePath === path ? range : undefined}
+        rangeIdentity={range?.sourcePath === path ? range.id : undefined}
       />
       <section aria-label="Local video transcript">
         <h3>Transcript</h3>
@@ -417,6 +431,8 @@ function LocalVideoWorkspace({
                       type="button"
                       onClick={() => {
                         setRange({
+                          sourcePath: path,
+                          id: clip.id,
                           startMs: clip.content.startMs,
                           endMs: clip.content.endMs,
                         });
