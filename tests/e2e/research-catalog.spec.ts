@@ -5388,6 +5388,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         longTranscript("word"),
         signedIn,
       );
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname.endsWith(
+            `/projects/${projectId}/items`,
+          )
+        )
+          writes.push(request.url());
+      });
       const text = column.getByRole("document");
       const search = column.getByRole("textbox", { name: "Search transcript" });
       const tools = page.locator('[data-f="tools"]');
@@ -5416,6 +5426,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       ).toHaveCSS("background-color", "rgb(230, 232, 235)");
       expect(await seeks(page)).toEqual([]);
       expect(await matchInViewport(text, 2)).toBe(false);
+      await page.screenshot({ path: testInfo.outputPath("find-focused.png") });
       const pageScroll = await page.evaluate(() => window.scrollY);
       const expected: number[] = [];
       for (const [chord, index, seconds, time] of [
@@ -5437,6 +5448,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await expect.poll(() => matchInViewport(text, index)).toBe(true);
         await expect(search).toBeFocused();
         expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+        if (index === 2 && chord === "Enter")
+          await page.screenshot({
+            path: testInfo.outputPath("find-offscreen-match.png"),
+          });
       }
       await player.getByRole("button", { name: "Pause", exact: true }).click();
       await column.getByRole("button", { name: "Next match" }).click();
@@ -5464,6 +5479,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(output).toHaveValue("0:14.55");
       if (signedIn) await expect(log).toBeEnabled();
       else await expect(log).toBeDisabled();
+      await page.screenshot({
+        path: testInfo.outputPath("find-none-retained-capture.png"),
+      });
+      expect(writes).toEqual([]);
       await search.fill("");
       await expect(column.getByText("None", { exact: true })).toHaveCount(0);
       await expect(
