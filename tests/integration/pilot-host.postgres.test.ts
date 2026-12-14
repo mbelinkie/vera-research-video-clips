@@ -279,6 +279,75 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
+describe.skipIf(!adminUrl || !pgBin)("Mac pilot Producer admission", () => {
+  it("leaves an invited researcher's earlier submission untouched in the shared automatic batch", async () => {
+    const name = "vera50_test_worker_" + randomBytes(6).toString("hex");
+    const admin = new Pool({ connectionString: adminUrl, max: 1 });
+    const url = new URL(adminUrl!);
+    url.pathname = "/" + name;
+    const db = createPostgresDatabase(url.toString());
+    const root = await mkdtemp(join(tmpdir(), "vera270-pg-"));
+    try {
+      await admin.query(`CREATE DATABASE "${name}"`);
+      await runCloudMigrations(db);
+      const catalog = new SharedProjectCatalog(
+        db,
+        new LocalTranscriptObjectStore(root),
+      );
+      const owner = {
+        userId: randomUUID(),
+        externalSubject: "synthetic:producer",
+      };
+      const guest = {
+        userId: randomUUID(),
+        externalSubject: "synthetic:guest",
+      };
+      await catalog.registerUser(owner, "Producer fixture");
+      await catalog.registerUser(guest, "Guest fixture");
+      const project = await catalog.createProject(owner, {
+        name: "Pilot worker",
+      });
+      await catalog.addMember(owner, project.id, guest.userId, "researcher");
+      const submit = (actor: typeof owner, youtubeVideoId: string) =>
+        catalog.addVideo(
+          actor,
+          project.id,
+          {
+            youtubeVideoId,
+            canonicalUrl: "https://www.youtube.com/watch?v=" + youtubeVideoId,
+            title: "Fixture",
+            durationMs: 4000,
+            sourceLanguage: "en",
+          },
+          { automaticLocalProcessing: true },
+        );
+      await submit(guest, "Fixture270G");
+      await submit(owner, "Fixture270P");
+      const counts = () =>
+        catalog.producerTranscriptionCounts(owner.externalSubject);
+      expect(await counts()).toEqual({ queued: 1, running: 0 });
+      const claim = (actor: typeof owner) =>
+        catalog.claimTranscriptionJob(actor, "local", 120, false, true);
+      expect(await claim(guest)).toBeUndefined();
+      expect(await claim(owner)).toBeDefined();
+      expect(await counts()).toEqual({ queued: 0, running: 1 });
+      expect(await claim(owner)).toBeUndefined();
+      expect(
+        (
+          await db.query(
+            "SELECT id FROM jobs WHERE kind='transcription' AND state='queued'",
+          )
+        ).rows,
+      ).toHaveLength(1);
+    } finally {
+      await db.close();
+      await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
 describe.skipIf(!adminUrl || !pgBin)(
   "Mac pilot encrypted backup and restore drill (real PostgreSQL)",
   () => {
