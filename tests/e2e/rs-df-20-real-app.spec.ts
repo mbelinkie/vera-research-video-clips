@@ -69,7 +69,24 @@ for (const viewport of [
       );
       expect(callback.status()).toBe(303);
       await page.setViewportSize(viewport);
-      await page.goto(app.origin);
+      // A cold real PGlite host can still be serving the authenticated
+      // project's initial catalog after navigation completes. Synchronize on
+      // that actual read, then keep the normal UI assertion deadline. A
+      // missing or unsuccessful read must still fail the acceptance test.
+      const [initialSources] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            url.origin === app.origin &&
+            /^\/cloud-api\/api\/projects\/[^/]+\/sources$/.test(url.pathname) &&
+            url.searchParams.get("includeLoggedCounts") === "true" &&
+            response.request().method() === "GET"
+          );
+        }),
+        page.goto(app.origin),
+      ]);
+      expect(initialSources.status()).toBe(200);
+      expect(await initialSources.finished()).toBeNull();
       const catalog = page.getByRole("region", { name: "Research sources" });
       const title = catalog.getByRole("button", {
         name: "Shade: A Civic History",
@@ -89,8 +106,22 @@ for (const viewport of [
       const undo = catalog.getByRole("button", { name: "Undo" });
       await expect(undo).toBeFocused();
       await expect(title).toHaveCount(0);
+      // The bottom-frame clip must not obscure either part of the note or
+      // make the focused Undo unreachable at either supported size.
+      const note = catalog
+        .getByRole("status")
+        .filter({ hasText: "hidden from Sources" });
+      await expect(note).toBeInViewport({ ratio: 1 });
+      await expect(undo).toBeInViewport({ ratio: 1 });
       await undo.click();
       await expect(title).toBeFocused();
+      await expect(undo).toHaveCount(0);
+
+      await hide.click();
+      await expect(undo).toBeFocused();
+      await undo.press("Enter");
+      await expect(title).toBeFocused();
+      await expect(undo).toHaveCount(0);
 
       await hide.click();
       await expect(undo).toBeFocused();
@@ -121,10 +152,16 @@ for (const viewport of [
       await expect(
         catalog.getByText("“Shade: A Civic History” is back in Sources."),
       ).toBeVisible();
-      await expect(
-        catalog.getByRole("button", { name: "+ Add source" }),
-      ).toBeFocused();
+      const add = catalog.getByRole("button", { name: "+ Add source" });
+      await expect(add).toBeFocused();
       await expect(title).toBeVisible();
+      await add.click();
+      const addDialog = catalog.getByRole("dialog", { name: "Add a source" });
+      await expect(addDialog).toBeVisible();
+      await expect(addDialog.getByLabel("Link", { exact: true })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(addDialog).toBeHidden();
+      await expect(add).toBeFocused();
       await catalog.locator('[data-f="skind"]').selectOption("any");
 
       const article = catalog

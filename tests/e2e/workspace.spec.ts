@@ -3,6 +3,10 @@ import {
   CreateClipCandidateRequestSchema,
   CreateClipExportRequestSchema,
   CreateExportOnlyRequestSchema,
+  CreateProjectVideoLanguageDecisionRequestSchema,
+  CreateTranscriptionBatchResponseSchema,
+  LanguageGateSchema,
+  ProjectVideoLanguageDecisionResponseSchema,
 } from "@research-video/contracts";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import captionFixture from "../fixtures/transcripts/auto-word-timed.json" with { type: "json" };
@@ -344,16 +348,31 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   await expect(
     queue.getByRole("button", { name: /^Immediate review/ }),
   ).toContainText("active · 0 ready · 1 active · 0 queued");
-  await expect(queue.getByRole("cell", { name: "transcribing" })).toBeVisible();
-  // A pasted YouTube link goes to the existing YouTube path.
+  const batchRow = queue.locator(".batch-detail tbody tr", {
+    hasText: canonicalUrl,
+  });
+  await expect(batchRow.getByRole("cell").nth(1)).toHaveText("transcribing");
+  await expect(batchRow.getByRole("cell").nth(2)).toHaveText("0");
+  const batchWrites = [
+    `search:${liveProject}`,
+    `preflight:${liveProject}`,
+    `search:${liveProject}`,
+    `preflight:${liveProject}`,
+    `create:${liveProject}`,
+  ];
+  // Typing a YouTube link is read-only; explicit Add starts immediate review.
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add a source" });
   await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+  expect(writes).toEqual(batchWrites);
   await dialog.getByRole("button", { name: "Add source", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByLabel("YouTube URL or video ID")).toHaveValue(
     canonicalUrl,
   );
+  await expect
+    .poll(() => writes)
+    .toEqual([...batchWrites, `create:${liveProject}`]);
 });
 
 for (const delayed of [false, true]) {
@@ -700,10 +719,180 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
   showBatch = true;
   const retry = page.getByRole("button", { name: "Retry failed" });
   await expect(retry).toBeVisible({ timeout: 10_000 });
+  const row = page.locator(".batch-detail tbody tr", { hasText: liveVideo });
+  await expect(row.getByRole("cell").nth(1)).toHaveText("failed");
+  await expect(row.getByRole("cell").nth(2)).toHaveText("1");
   await retry.click();
   await expect.poll(() => retryRequests).toBe(1);
   await expect(retry).toHaveCount(0);
+  await expect(row.getByRole("cell").nth(1)).toHaveText("transcribing");
+  await expect(row.getByRole("cell").nth(2)).toHaveText("2");
   expect(submits).toBe(2);
+});
+
+test("RS-DF-12 hosted batch: confirms an unknown spoken language and refreshes the item", async ({
+  page,
+}) => {
+  const actorId = "019fbb95-cd76-7920-93fa-e23ba755ee36";
+  const evidenceId = "019fbb95-cd76-7920-93fa-e23ba755ee55";
+  const decisionId = "019fbb95-cd76-7920-93fa-e23ba755ee56";
+  const evidence = {
+    id: evidenceId,
+    projectId: liveProject,
+    videoId: catalogVideo,
+    source: "speech_detection" as const,
+    provider: "fixture-speech",
+    createdAt: liveTime,
+  };
+  const gate = LanguageGateSchema.parse({
+    state: "needs_language_confirmation",
+    status: "unknown",
+    providerEvidence: evidence,
+    decision: {
+      id: decisionId,
+      projectId: liveProject,
+      videoId: catalogVideo,
+      decisionVersion: 3,
+      status: "unknown",
+      basis: "speech_detection",
+      evidenceId,
+      actorId,
+      createdAt: liveTime,
+    },
+    remediationReason: "confirm_language",
+  });
+  const confirmation = ProjectVideoLanguageDecisionResponseSchema.parse({
+    decision: {
+      ...gate.decision,
+      id: "019fbb95-cd76-7920-93fa-e23ba755ee57",
+      decisionVersion: 4,
+      status: "confirmed",
+      basis: "user_confirmation",
+      resolvedLanguage: "zh-Hant",
+    },
+    gate: {
+      state: "ready",
+      status: "confirmed",
+      remediationReason: "none",
+    },
+  });
+  const waiting = fakeBatch(liveProject, liveBatch, liveVideo, "transcribing", {
+    title: "Unknown language interview",
+    state: "needs_language_confirmation",
+    attempt: 1,
+    version: 7,
+    languageGate: gate,
+  });
+  waiting.progress.active = 0;
+  waiting.progress.blocked = 1;
+  const resumed = fakeBatch(liveProject, liveBatch, liveVideo, "transcribing", {
+    title: "Unknown language interview",
+    state: "queued",
+    attempt: 1,
+    version: 8,
+    languageGate: confirmation.gate,
+  });
+  resumed.progress.active = 0;
+  resumed.progress.queued = 1;
+  const pendingBatch = CreateTranscriptionBatchResponseSchema.parse(waiting);
+  const resumedBatch = CreateTranscriptionBatchResponseSchema.parse(resumed);
+  const commands: unknown[] = [];
+  let confirmed = false;
+  let refreshed = 0;
+  const projectPath = `/cloud-api/api/projects/${liveProject}`;
+  const batchPath = `${projectPath}/transcription-batches`;
+  const decisionPath = `${projectPath}/videos/${catalogVideo}/language-decisions`;
+  await page.route("**/cloud-api/api/projects/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const current = confirmed ? resumedBatch : pendingBatch;
+    if (path === `${projectPath}/review-inbox`)
+      return route.fulfill({ json: { items: [] } });
+    if (path === batchPath && request.method() === "GET")
+      return route.fulfill({
+        json: {
+          batches: [{ batch: current.batch, progress: current.progress }],
+        },
+      });
+    if (path === `${batchPath}/${liveBatch}` && request.method() === "GET") {
+      if (confirmed) refreshed += 1;
+      return route.fulfill({ json: current });
+    }
+    if (path === decisionPath) {
+      expect(request.method()).toBe("POST");
+      const command = request.postDataJSON();
+      expect(
+        CreateProjectVideoLanguageDecisionRequestSchema.parse(command),
+      ).toEqual(command);
+      commands.push(command);
+      // A retry of the same draft must preserve its idempotency key and versions.
+      if (commands.length === 1)
+        return route.fulfill({
+          status: 503,
+          json: {
+            error: {
+              code: "unavailable",
+              message: "Synthetic confirmation unavailable",
+              retryable: true,
+            },
+          },
+        });
+      confirmed = true;
+      return route.fulfill({ json: confirmation });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await connectFakeProject(page);
+  const row = page.locator(".batch-detail tbody tr", {
+    hasText: "Unknown language interview",
+  });
+  const fieldset = row.getByRole("group", {
+    name: "Language confirmation required",
+  });
+  const language = fieldset.getByLabel(
+    "Confirmed spoken language for Unknown language interview",
+  );
+  const confirm = fieldset.getByRole("button", {
+    name: "Confirm language and retry",
+  });
+  await expect(row.getByRole("cell").nth(1)).toHaveText(
+    "needs_language_confirmation",
+  );
+  await expect(language).toHaveValue("");
+  await expect(confirm).toBeDisabled();
+  await language.fill("not a language!");
+  await expect(fieldset.getByRole("alert")).toContainText(
+    "Enter a valid BCP-47 language tag",
+  );
+  await expect(confirm).toBeDisabled();
+  await language.fill("");
+  await expect(confirm).toBeDisabled();
+  expect(commands).toHaveLength(0);
+  await language.fill("ZH-hant");
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(fieldset.getByRole("alert")).toContainText(
+    "Synthetic confirmation unavailable",
+  );
+  await expect(confirm).toBeEnabled();
+  expect(commands).toEqual([
+    {
+      idempotencyKey: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      ),
+      expectedDecisionVersion: 3,
+      resolvedLanguage: "zh-Hant",
+      basis: "user_confirmation",
+      evidenceId,
+      batchItemId: liveItem,
+      expectedBatchItemVersion: 7,
+    },
+  ]);
+  await confirm.click();
+  await expect(fieldset).toHaveCount(0);
+  await expect(row.getByRole("cell").nth(1)).toHaveText("queued");
+  expect(commands).toEqual([commands[0], commands[0]]);
+  expect(refreshed).toBeGreaterThan(0);
 });
 
 test("switching project and video discards late transcript responses", async ({
@@ -2546,7 +2735,14 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
   await connectFakeProject(page);
   const row = (index: number) =>
     page.locator(".batch-detail tbody tr", { hasText: titles[index]! });
-  await expect(row(1)).toContainText("transcribing");
+  for (const index of [0, 1, 2]) {
+    await expect(row(index).getByRole("cell").nth(1)).toHaveText(
+      index === 2 ? "queued" : "transcribing",
+    );
+    await expect(row(index).getByRole("cell").nth(2)).toHaveText(
+      index === 2 ? "0" : "1",
+    );
+  }
   // The batch-level control is kept as it is.
   await expect(
     page.getByRole("button", { name: "Cancel unstarted" }),
@@ -2587,14 +2783,21 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
     timeout: 10_000,
   });
   await expect(row(1).getByRole("button")).toBeDisabled();
+  await expect(row(1).getByRole("cell").nth(1)).toHaveText("canceled");
+  await expect(row(1).getByRole("cell").nth(2)).toHaveText("1");
   for (const index of [0, 2]) {
-    await expect(row(index)).toContainText("ready_for_review");
+    await expect(row(index).getByRole("cell").nth(1)).toHaveText(
+      "ready_for_review",
+    );
+    await expect(row(index).getByRole("cell").nth(2)).toHaveText("1");
     await expect(
       row(index).getByRole("button", { name: "Cancel", exact: true }),
     ).toHaveCount(0);
   }
   const review = page.locator(".review-list .review-item");
   await expect(review).toHaveCount(2);
+  await expect(review.filter({ hasText: titles[0]! })).toHaveCount(1);
+  await expect(review.filter({ hasText: titles[2]! })).toHaveCount(1);
   await expect(review.filter({ hasText: titles[1]! })).toHaveCount(0);
   expect(cancelBodies).toHaveLength(1);
   expect(controlCalls).toBe(0);

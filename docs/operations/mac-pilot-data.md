@@ -65,8 +65,11 @@ provided here; #53 owns those. Make no backup while editing/migrating data.
 1. Verify the Mac pilot API and worker are the only writers. The API enforces a
    `.vera-backup-writes-blocked` directory barrier at every mutation, including
    local object PUT, and exposes loopback read-only `GET /__maintenance/status`
-   with in-flight write count. The backup script creates the barrier, observes
-   all admitted writes drain, and keeps it until the backup is published.
+   with the API’s in-flight write count. The transcription worker checks the
+   same barrier while holding a shared PostgreSQL advisory lock. After creating
+   the barrier, the backup script waits for API writes to finish and takes the
+   matching exclusive lock to drain worker writes. It keeps the barrier in
+   place until the backup is published.
 2. Supply private `PILOT_PG_URL`, `PILOT_OBJECT_ROOT` and optionally
    `PILOT_CLOUD_API_ORIGIN=http://127.0.0.1:43111`, then run:
 

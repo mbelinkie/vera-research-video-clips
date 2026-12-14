@@ -705,6 +705,22 @@
           "pixels": {
             "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
           }
+        },
+        {
+          "region": "research.sources.hide-status",
+          "viewport": "1280x800",
+          "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
+          "pixels": {
+            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
+          }
+        },
+        {
+          "region": "research.sources.hide-status",
+          "viewport": "1024x768",
+          "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
+          "pixels": {
+            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
+          }
         }
       ]
     }

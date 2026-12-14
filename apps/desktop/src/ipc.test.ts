@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   desktopIpcChannels,
+  desktopLocalMediaTarget,
   isLocalFileProjectRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
@@ -30,6 +31,91 @@ describe("desktop IPC sender policy", () => {
         requireTrustedRenderer({ senderFrame: attacker } as never),
       ).toThrow("Untrusted");
     }
+  });
+});
+
+describe("private local media protocol", () => {
+  const source =
+    "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee42/local-files/019fbb95-cd76-7920-93fa-e23ba755ee43";
+  const url = `rvc://app${source}`;
+
+  it("admits original and converted GETs with the exact validated query", () => {
+    for (const suffix of [
+      "/original",
+      "/playable",
+      "/playable?start=0",
+      "/playable?start=31.25",
+      "/playable?start=1e-7",
+    ]) {
+      expect(desktopLocalMediaTarget(url + suffix, "GET")).toBe(
+        source + suffix,
+      );
+    }
+  });
+
+  it("rejects unsafe origins, methods, paths and queries", () => {
+    for (const suffix of [
+      "/original?start=0",
+      "/playable?start=-1",
+      "/playable?start=NaN",
+      "/playable?start=Infinity",
+      "/playable?start=1e999",
+      "/playable?start=0x10",
+      "/playable?start=",
+      "/playable?start=%20",
+      "/playable?start=1&start=2",
+      "/playable?start=1&extra=2",
+      "/playable?path=/etc/passwd",
+      "/playable?start=1&",
+      "/playable#fragment",
+      "/playable#",
+      "/playable?",
+      "/preview",
+      "/other/../playable",
+      "/%2e%2e/playable",
+      "/playable/other",
+    ]) {
+      expect(
+        desktopLocalMediaTarget(url + suffix, "GET"),
+        suffix,
+      ).toBeUndefined();
+    }
+    for (const origin of [
+      "https://app",
+      "rvc://evil",
+      "rvc://user@app",
+      "rvc://app:1234",
+      "rvc://app.evil",
+    ]) {
+      expect(
+        desktopLocalMediaTarget(origin + source + "/playable", "GET"),
+      ).toBeUndefined();
+    }
+    expect(desktopLocalMediaTarget("not a URL", "GET")).toBeUndefined();
+    expect(desktopLocalMediaTarget(url + "/playable", "POST")).toBeUndefined();
+    expect(desktopLocalMediaTarget(url + "/original", "HEAD")).toBeUndefined();
+    expect(
+      desktopLocalMediaTarget(
+        url.replace(/019fbb95/u, "invalid") + "/playable",
+        "GET",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("denies playable through generic IPC independently of query validity", () => {
+    for (const suffix of [
+      "/playable",
+      "/playable?start=31",
+      "/playable?bad=1",
+      "/other/../playable?start=1",
+    ]) {
+      const path = source + suffix;
+      expect(isPrivateLocalFilePath(path)).toBe(true);
+      expect(
+        isLocalFileProjectRequest({ target: "local", method: "GET", path }),
+      ).toBe(false);
+    }
+    expect(isPrivateLocalFilePath(source + "/preview")).toBe(false);
   });
 });
 

@@ -3350,6 +3350,25 @@ h1 {
   font-family: Inter, system-ui, sans-serif;
 }
 
+/* The lifted grid can end directly at a source row when no note exists.
+   Round only the footer state, preserving the locked row and list scroll.
+   Keep the reference frame's border outside the measured content box. */
+/* r14 exposes its light backing outside the rounded Sources frame.
+   Its frame starts at the page margin and has a full-width content box
+   plus two 1px borders. Keep that content width, not an inset frame. */
+.research-sources-view:has(> :first-child > :last-child > [role="status"]) {
+  background: #fff;
+  margin-inline-end: -2px;
+}
+
+.research-sources-view > :first-child:has(> :last-child > [role="status"]) {
+  margin: -1px 0;
+  border: 1px solid #262b33;
+  border-radius: 0 0 10px 10px;
+  background: #0f1116;
+  overflow: hidden;
+}
+
 /* The list is the design's: the old frame's control styles
    (.research-project button, label, select) must not reach it. */
 .research-sources-view > :first-child :is(button, label, select) {

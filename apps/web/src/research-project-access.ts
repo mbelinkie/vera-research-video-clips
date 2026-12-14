@@ -1,75 +1,114 @@
 /**
- * Whether the signed-in member may open a project the app was linked to
- * (RS-DF-10, #253: TL1104 r2 "Not a member"). The server is the authority:
- * it answers `my-membership` with 403 `project_access_denied` both when the
- * project exists without you and when it doesn't exist, so the page never
- * learns or shows which.
+ * Linked project access is decided by the server, not by absence from a
+ * possibly still-loading project list. Never distinguish missing projects
+ * from projects to which the member has no access.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { ApiErrorSchema } from "@research-video/contracts";
+import { ApiErrorSchema, ProjectMemberSchema } from "@research-video/contracts";
 
 import { cloudFetch } from "./browser-api.ts";
 
-export type ProjectAccess = "member" | "denied" | "unknown";
+export type ProjectAccess = "pending" | "member" | "denied" | "unknown";
 
-/** Read the server's answer. Anything but a clear yes or no is "unknown". */
-export function projectAccessFrom(status: number, payload: unknown) {
-  if (status >= 200 && status < 300) return "member" as const;
+// Object identity distinguishes repeated visits and sessions, even A -> B -> A.
+export type ProjectAccessScope = Readonly<{
+  projectId: string;
+  userId: string;
+}>;
+export type ScopedAccess = {
+  scope: ProjectAccessScope;
+  access: Exclude<ProjectAccess, "pending">;
+};
+
+export function projectAccessFrom(
+  status: number,
+  payload: unknown,
+  scope: ProjectAccessScope,
+): Exclude<ProjectAccess, "pending"> {
+  if (
+    status >= 200 &&
+    status < 300 &&
+    payload &&
+    typeof payload === "object" &&
+    "membership" in payload
+  ) {
+    const parsed = ProjectMemberSchema.safeParse(payload.membership);
+    if (
+      parsed.success &&
+      parsed.data.projectId === scope.projectId &&
+      parsed.data.userId === scope.userId
+    )
+      return "member";
+  }
   if (status === 403) {
     const parsed = ApiErrorSchema.safeParse(payload);
     if (parsed.success && parsed.data.error.code === "project_access_denied")
-      return "denied" as const;
+      return "denied";
   }
-  return "unknown" as const;
+  return "unknown";
 }
 
-/**
- * Ask the server about `projectId` when `check` is true (the app was linked
- * to a project that is not in the member's list). The answer is kept with
- * the project it is for, so a stale answer never applies to another one.
- */
-export function useProjectAccess(
-  projectId: string,
-  check: boolean,
-  auth: {
-    authorization: string;
-    csrfToken?: string | undefined;
-    onUnavailable?: (() => void) | undefined;
-  },
+export function scopedProjectAccess(
+  scope: ProjectAccessScope | undefined,
+  answer: ScopedAccess | undefined,
 ): ProjectAccess {
-  const [answer, setAnswer] = useState<{
-    projectId: string;
-    access: ProjectAccess;
-  }>();
+  if (!scope) return "unknown";
+  return answer?.scope === scope ? answer.access : "pending";
+}
+
+// The list is needed for a safe member header and for the refusal page's
+// own-project navigation. Neither response alone can mount the workspace.
+export function linkedProjectAccess(
+  membership: ProjectAccess,
+  list: "pending" | "loaded" | "unknown",
+  listed: boolean,
+): ProjectAccess {
+  if (membership === "pending" || list === "pending") return "pending";
+  if (list !== "loaded") return "unknown";
+  if (membership === "denied") return "denied";
+  return membership === "member" && listed ? "member" : "unknown";
+}
+
+export function useProjectAccess(
+  scope: ProjectAccessScope | undefined,
+  auth: Parameters<typeof cloudFetch>[2],
+): ProjectAccess {
+  const [answer, setAnswer] = useState<ScopedAccess>();
+  const latest = useRef(scope);
+  latest.current = scope;
   useEffect(() => {
-    if (!check || !projectId) return;
+    if (!scope) return;
     const controller = new AbortController();
+    const active = () => !controller.signal.aborted && latest.current === scope;
     void (async () => {
       try {
         const response = await cloudFetch(
-          `/cloud-api/api/projects/${encodeURIComponent(projectId)}/my-membership`,
+          `/cloud-api/api/projects/${encodeURIComponent(scope.projectId)}/my-membership`,
           {
             signal: controller.signal,
             headers: { accept: "application/json" },
           },
-          auth,
+          {
+            ...auth,
+            onUnavailable: () => {
+              if (active()) auth.onUnavailable?.();
+            },
+          },
         );
         const payload = await response.json().catch(() => undefined);
-        if (!controller.signal.aborted)
+        if (active())
           setAnswer({
-            projectId,
-            access: projectAccessFrom(response.status, payload),
+            scope,
+            access: projectAccessFrom(response.status, payload, scope),
           });
       } catch {
-        if (!controller.signal.aborted)
-          setAnswer({ projectId, access: "unknown" });
+        if (active()) setAnswer({ scope, access: "unknown" });
       }
     })();
     return () => controller.abort();
-    // The auth callbacks change identity every render; the project and the
-    // session's authorization are what the answer depends on.
+    // The caller's scope changes whenever the request identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, check, auth.authorization]);
-  return check && answer?.projectId === projectId ? answer.access : "unknown";
+  }, [scope]);
+  return scopedProjectAccess(scope, answer);
 }

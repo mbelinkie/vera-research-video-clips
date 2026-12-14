@@ -8,7 +8,7 @@ import type { KeyboardEvent } from "react";
 import type { LiftedVeraNewProjectProps } from "./vera-new-project.generated.tsx";
 
 /** Why the dialog is showing an error: the design's `newErr`. */
-export type NewProjectError = "empty" | "taken" | "failed" | null;
+export type NewProjectError = "empty" | "too-long" | "taken" | "failed" | null;
 
 export type NewProjectState = {
   name: string;
@@ -27,7 +27,10 @@ export function newProjectValues(
   state: NewProjectState,
   handlers: NewProjectHandlers,
 ): LiftedVeraNewProjectProps {
-  const nameErr = state.error === "empty" || state.error === "taken";
+  const nameErr =
+    state.error === "empty" ||
+    state.error === "too-long" ||
+    state.error === "taken";
   return {
     newName: state.name,
     setNewName: (event) =>
@@ -46,9 +49,11 @@ export function newProjectValues(
     nameErrText:
       state.error === "empty"
         ? "Enter a name for the project."
-        : "You already have a project called “" +
-          state.name.trim() +
-          "”. Choose a different name.",
+        : state.error === "too-long"
+          ? "Enter a name of 160 characters or fewer."
+          : "You already have a project called “" +
+            state.name.trim() +
+            "”. Choose a different name.",
     nameStyle:
       "height:30px;padding:0 8px;border:1px solid " +
       (nameErr ? "#c98a8a" : "#3a4048") +
@@ -71,6 +76,8 @@ export function newProjectCheck(
 ): NewProjectError {
   const n = name.trim();
   if (!n) return "empty";
+  // Match CreateProjectRequestSchema's trimmed UTF-16 length limit.
+  if (n.length > 160) return "too-long";
   if (ownProjectNames.some((p) => p.trim().toLowerCase() === n.toLowerCase()))
     return "taken";
   return null;
