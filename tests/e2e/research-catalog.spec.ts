@@ -62,6 +62,23 @@ const articleText =
 const now = "2026-11-25T12:00:00.000Z";
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
+// App-only evidence: r14 has a static review card, not these live states.
+async function attachAudioEvidence(page: Page, state: string) {
+  const viewport = page.viewportSize();
+  const name = `audio-${state}-${viewport?.width}x${viewport?.height}`;
+  await test.info().attach(name, {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+  const card = page.locator("#card-audio");
+  if (await card.count()) {
+    await test.info().attach(`${name}-card`, {
+      body: await card.screenshot(),
+      contentType: "image/png",
+    });
+  }
+}
+
 async function research(
   page: Page,
   options: {
@@ -3705,6 +3722,7 @@ for (const edit of ["numeric", "player"] as const) {
     await chooseAlpha();
     await setBounds(1, 5);
     await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+    await attachAudioEvidence(page, "speech-present");
     await save("Padded speech");
     expect(sent[0]).toMatchObject({
       kind: "audio",
@@ -3914,6 +3932,7 @@ for (const viewport of [
       "0:04.125–0:06.875",
     );
     await expect(row("Explicit no role")).toContainText("Room · Evidence");
+    await attachAudioEvidence(page, "saved-role-snapshots");
 
     await row("Explicit no role").getByRole("button").click();
     await expect(form.getByLabel("In (seconds)")).toHaveValue("4.125");
@@ -3963,6 +3982,7 @@ for (const viewport of [
     await expect(card).toContainText("Manual interview");
     await expect(card).toContainText("0:02.0 – 0:05.0");
     await expect(card).toContainText("Transcript pending");
+    await attachAudioEvidence(page, "speech-absent-selected-waveform");
     await form.getByRole("button", { name: "Save selection" }).click();
     await expect(
       workspace.getByText("Audio selection saved.", { exact: true }),
@@ -4098,6 +4118,7 @@ for (const viewport of [
       expect(bounds.right).toBeGreaterThanOrEqual(-1);
       expect(bounds.overflow).toBeLessThanOrEqual(1);
     }
+    await attachAudioEvidence(page, "playback-unavailable");
     const beforeRetry = { ...audioReads };
     expect(beforeRetry.playback).toBeGreaterThan(0);
     audioUnavailable.playback = false;
@@ -4179,6 +4200,7 @@ for (const viewport of [
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
+    await attachAudioEvidence(page, "manifest-unavailable");
     const beforeRetry = { ...audioReads };
     expect(beforeRetry.manifest).toBeGreaterThan(0);
     expect(beforeRetry.playback).toBe(0);
