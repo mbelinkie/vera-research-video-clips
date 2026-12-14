@@ -68,22 +68,27 @@ function png(directory, viewport, region, side) {
   return PNG.sync.read(bytes);
 }
 
-// Locate the measured content crop in the measured whole note, not by an
-// assumed translation. Refuse an ambiguous or non-identical placement; this
-// must never silently widen the Producer's existing exception.
-function locate(outer, inner) {
+// Locate the actual approved text pixels in each whole-note capture. Independent
+// screenshot clips can rasterize the Undo button edge slightly differently;
+// using the entire content box to align them would reject otherwise exact
+// placement. This matches the text bytes exactly, refuses ambiguity, and
+// does not relax the subsequent comparison of ANY pixel outside that text.
+function locate(outer, inner, rect) {
+  assert.ok(rect.x >= 0 && rect.y >= 0);
+  assert.ok(rect.x + rect.width <= inner.width);
+  assert.ok(rect.y + rect.height <= inner.height);
   const matches = [];
   for (let y = 0; y <= outer.height - inner.height; y++) {
     for (let x = 0; x <= outer.width - inner.width; x++) {
       let match = true;
-      for (let row = 0; row < inner.height; row++) {
-        const start = ((y + row) * outer.width + x) * 4;
-        const innerStart = row * inner.width * 4;
+      for (let row = 0; row < rect.height; row++) {
+        const start = ((y + rect.y + row) * outer.width + x + rect.x) * 4;
+        const innerStart = ((rect.y + row) * inner.width + rect.x) * 4;
         if (
           !outer.data
-            .subarray(start, start + inner.width * 4)
+            .subarray(start, start + rect.width * 4)
             .equals(
-              inner.data.subarray(innerStart, innerStart + inner.width * 4),
+              inner.data.subarray(innerStart, innerStart + rect.width * 4),
             )
         ) {
           match = false;
@@ -96,7 +101,7 @@ function locate(outer, inner) {
   assert.equal(
     matches.length,
     1,
-    "content must have one exact placement inside the whole note",
+    "approved text must have one exact placement inside the whole note",
   );
   return matches[0];
 }
@@ -178,8 +183,13 @@ function verify(directory, mutation = false) {
     const designOffset = locate(
       design,
       png(directory, viewport, content, "design"),
+      allowed.rectangles[0],
     );
-    const appOffset = locate(app, png(directory, viewport, content, "app"));
+    const appOffset = locate(
+      app,
+      png(directory, viewport, content, "app"),
+      allowed.rectangles[0],
+    );
     assert.deepEqual(designOffset, appOffset, "content placement must agree");
     const translated = allowed.rectangles.map((rect) => ({
       ...rect,
