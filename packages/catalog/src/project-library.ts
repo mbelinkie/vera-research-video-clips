@@ -50,6 +50,7 @@ import {
   type CreateClipCandidateRequest,
   type ClipCandidate,
   type StillAssetManifest,
+  StillProvenanceUrlSchema,
   type StillAssetRole,
   type StillContent,
   type StillUpload,
@@ -1433,8 +1434,58 @@ export class ProjectLibrary {
     const { idempotencyKey, title, credit, licence, usageNote, topics } =
       input.metadata;
     const content: StillContent = { title, credit, licence, usageNote };
-    const { kind, crop, parentItemId, inputSha256, sourceUrl } =
-      input.provenance;
+    const {
+      kind,
+      crop,
+      parentItemId,
+      inputSha256,
+      sourceUrl,
+      capturePicture,
+      pageUrl,
+    } = input.provenance;
+    // Capture lineage is server-derived; independently bind it to the exact
+    // immutable receipt inside both replay and final publication transactions.
+    const validateCapture = async (tx: Session) => {
+      if (!capturePicture) return;
+      const conflict = () =>
+        new CatalogConflictError(
+          "Saved picture revision changed. Reopen the picture before cropping.",
+        );
+      if (
+        kind !== "page_picture" ||
+        !crop ||
+        parentItemId ||
+        sourceUrl ||
+        input.provenance.resolvedUrl ||
+        !("id" in input.source)
+      )
+        throw conflict();
+      const {
+        rows: [row],
+      } = await tx.query<{ page_url: string | null }>(
+        `SELECT c.page_url FROM extension_captures c
+         JOIN extension_capture_assets a
+           ON a.project_id=c.project_id AND a.capture_id=c.capture_id
+         WHERE c.project_id=$1 AND c.capture_id=$2 AND c.source_id=$3
+           AND a.source_id=$3 AND a.role=$4 AND a.revision_id=$5 AND a.sha256=$6
+         FOR KEY SHARE OF c,a`,
+        [
+          projectId,
+          capturePicture.captureId,
+          input.source.id,
+          capturePicture.role,
+          capturePicture.revisionId,
+          inputSha256,
+        ],
+      );
+      if (!row) throw conflict();
+      const source = await readLibrarySource(tx, projectId, input.source.id);
+      const expectedPageUrl =
+        StillProvenanceUrlSchema.safeParse(row.page_url).data ??
+        StillProvenanceUrlSchema.safeParse(source.bibliography.url?.value).data;
+      if (source.kind !== "web_page" || pageUrl !== expectedPageUrl)
+        throw conflict();
+    };
     const retry = {
       key: idempotencyKey,
       fingerprint: createHash("sha256")
@@ -1447,6 +1498,7 @@ export class ProjectLibrary {
             inputSha256,
             url: kind === "url" ? sourceUrl : undefined,
             sourceId: "id" in input.source ? input.source.id : undefined,
+            ...(capturePicture ? { capturePicture, pageUrl } : {}),
           }),
         )
         .digest("hex"),
@@ -1461,7 +1513,10 @@ export class ProjectLibrary {
       );
       if (id) return (await readLibraryItemRow(tx, projectId, id)).item;
     };
-    const existing = await this.write(actor, projectId, replay);
+    const existing = await this.write(actor, projectId, async (tx) => {
+      await validateCapture(tx);
+      return replay(tx);
+    });
     if (existing) return existing;
 
     const id = randomUUID();
@@ -1476,6 +1531,7 @@ export class ProjectLibrary {
     // transaction may leave unreferenced versions, never a partially saved still.
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
+      await validateCapture(tx);
       const winner = await replay(tx);
       if (winner) return winner;
 

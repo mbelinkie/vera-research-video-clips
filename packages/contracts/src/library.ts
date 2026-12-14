@@ -515,6 +515,16 @@ export const StillCropRequestSchema = StillUploadSchema.omit({
   pageUrl: true,
 }).extend({ crop: StillCropSchema });
 
+export const StillCapturePictureSchema = z.strictObject({
+  captureId: IdSchema,
+  role: z.enum(["top", "passage"]),
+  revisionId: IdSchema,
+});
+export const StillCaptureCropRequestSchema = StillCropRequestSchema.extend({
+  sourceId: IdSchema,
+  ...StillCapturePictureSchema.shape,
+});
+
 export const StillAssetRoleSchema = z.enum([
   "original",
   "display",
@@ -547,6 +557,7 @@ export const StillAssetManifestSchema = z.strictObject({
     pageUrl: StillProvenanceUrlSchema.optional(),
     altText: TextSchema.max(2000).optional(),
     parentItemId: IdSchema.optional(),
+    capturePicture: StillCapturePictureSchema.optional(),
     crop: StillCropSchema.optional(),
     inputSha256: Sha256Schema,
   }),

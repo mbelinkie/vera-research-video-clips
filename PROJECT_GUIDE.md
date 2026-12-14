@@ -1165,6 +1165,7 @@ The authenticated still routes share the base `/api/projects/:projectId/stills`:
 
 - POST `/from-url` accepts JSON with the public image URL, a title and an idempotency key. The server downloads anonymously through the same public URL guard as web-page imports.
 - POST `/from-file` and `/from-page-picture` accept multipart with one `metadata` JSON field and one `image` file. A page picture also supplies the web-page `sourceId` and a crop measured from 0 to 1 on the oriented image.
+- POST `/from-capture-picture` accepts JSON metadata, `sourceId`, `captureId`, `role` (top or passage), the exact `revisionId` and a normalized crop. The service reads the verified pinned capture PNG and publishes a new kept still on the original page source, recording the saved page URL, capture lineage and input checksum. It never alters the capture or quote.
 - POST `/:itemId/crop` crops the saved image into a new item. Each creation uses the project, actor, request and submitted bytes to detect mismatched replays.
 - GET `/:itemId/assets` returns version IDs, checksums, sizes, dimensions, MIME types and provenance. GET `/:itemId/assets/:role` returns the verified bytes for `original`, `display` or `thumbnail`. Build consumers should use `original` and the matching checksum. The original keeps exact source bytes for direct imports and the full cropped raster for crops. The display derivative applies orientation and strips metadata. The thumbnail fits within 320 × 320 pixels.
 
