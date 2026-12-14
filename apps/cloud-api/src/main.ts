@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { PlannedDowntime } from "./planned-downtime.ts";
 import { readFileSync } from "node:fs";
 import {
@@ -247,11 +248,35 @@ const localModelRunner = new DurableLocalModelOperationRunner(
     },
   }),
 );
+const pilotAdmissionSubject =
+  pilot && config.pilotInvitedTranscriptionEnabled
+    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
+    : undefined;
+if (
+  pilot &&
+  config.pilotInvitedTranscriptionEnabled &&
+  (!config.cognitoIssuer ||
+    !pilotAdmissionSubject?.startsWith(`cognito:${config.cognitoIssuer}#`) ||
+    !z
+      .uuid()
+      .safeParse(
+        pilotAdmissionSubject.slice(`cognito:${config.cognitoIssuer}#`.length),
+      ).success)
+) {
+  await database.close();
+  throw new Error("Configure the pilot Producer for the current issuer.");
+}
 const catalog = new SharedProjectCatalog(
   database,
   objectStore,
   () => new Date(),
   uploadUrlIssuer,
+  pilotAdmissionSubject
+    ? {
+        producerSubject: pilotAdmissionSubject,
+        limits: config.pilotQueueLimits,
+      }
+    : undefined,
 );
 if (config.runtimeMode === "managed-local") {
   const authorization = process.env.MANAGED_RESEARCH_AUTHORIZATION;

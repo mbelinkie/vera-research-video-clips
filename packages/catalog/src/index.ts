@@ -6,6 +6,11 @@ export type {
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { ZodError } from "zod";
+import {
+  assertPilotQueueAdmission,
+  utcDayBounds,
+  type PilotQueueLimits,
+} from "./pilot-transcription-policy.ts";
 
 import {
   AuthenticationError,
@@ -957,6 +962,11 @@ const producerSubmission = `AND pm.role = 'owner'
       AND batch.created_by <> pm.user_id
   )`;
 
+export type PilotTranscriptionAdmissionPolicy = Readonly<{
+  producerSubject: string;
+  limits: PilotQueueLimits;
+}>;
+
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
@@ -968,6 +978,7 @@ export class SharedProjectCatalog {
     private readonly store: TranscriptObjectStore,
     private readonly now: () => Date = () => new Date(),
     private readonly uploadUrlIssuer: StagedUploadUrlIssuer = new MemoryStagedUploadUrlIssuer(),
+    private readonly pilotAdmission?: PilotTranscriptionAdmissionPolicy,
   ) {
     this.database = asCloudDatabase(database);
     const cloud = this.database;
@@ -7704,6 +7715,7 @@ export class SharedProjectCatalog {
     await this.authorize(actor, projectId, "write");
     const now = this.now().toISOString();
     const id = await this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
       // Serialize automatic ingest with policy changes before taking video/FK
       // locks; NO KEY UPDATE avoids competing foreign-key lock upgrades.
       const project = await this.database.query<DbRow>(
@@ -7859,6 +7871,7 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
       const membership = await this.database.query<{ role: ProjectRole }>(
         `SELECT role FROM project_members
          WHERE project_id = $1 AND user_id = $2
@@ -11724,6 +11737,7 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
       const replay = await this.database.query<DbRow>(
         `SELECT * FROM project_video_language_decisions
          WHERE project_id = $1 AND video_id = $2 AND actor_id = $3
@@ -12110,6 +12124,7 @@ export class SharedProjectCatalog {
       }
     };
     await this.transaction(async () => {
+      await this.lockPilotAdmission(actor, input.projectId);
       const tx = this.database;
       if (input.chromeRequestId) {
         const member = await tx.query(
@@ -12709,6 +12724,7 @@ export class SharedProjectCatalog {
     const queuedAt = this.now().toISOString();
 
     return this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, response_json
          FROM transcription_batch_item_retry_commands
@@ -12770,6 +12786,11 @@ export class SharedProjectCatalog {
             "The transcription job is no longer failed; reload it before retrying.",
           );
         }
+        await this.recordPilotAdmission(
+          String(item.job_id),
+          projectId,
+          actor.userId,
+        );
         await this.database.query(
           `UPDATE transcription_job_cancel_requests
            SET revoked_at = $1
@@ -12939,6 +12960,7 @@ export class SharedProjectCatalog {
     await this.authorize(actor, projectId, "write");
     const updatedAt = this.now().toISOString();
     await this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
       const result = await this.database.query<DbRow>(
         `SELECT id, dispatch_status, processing_origin, version
          FROM transcription_batches
@@ -13076,6 +13098,16 @@ export class SharedProjectCatalog {
           [batchId],
         );
         for (const row of retryJobs.rows) {
+          const job = await this.database.query<DbRow>(
+            "SELECT state FROM jobs WHERE id = $1 FOR UPDATE",
+            [row.job_id],
+          );
+          if (job.rows[0]?.state !== "failed") continue;
+          await this.recordPilotAdmission(
+            String(row.job_id),
+            projectId,
+            actor.userId,
+          );
           await this.database.query(
             `UPDATE jobs
              SET state = 'queued',
@@ -16981,6 +17013,13 @@ export class SharedProjectCatalog {
         "The confirmed transcription job could not be resolved.",
       );
     }
+    if (inserted.rows[0]) {
+      await this.recordPilotAdmission(
+        jobId,
+        input.projectId,
+        input.actor.userId,
+      );
+    }
     const gate = LanguageGateSchema.parse({
       state: "ready",
       status: "confirmed",
@@ -17698,6 +17737,133 @@ export class SharedProjectCatalog {
     });
   }
 
+  // The queue singleton serializes every enabled admission, including different
+  // projects and API processes. Acquire it before project/membership/job locks.
+  // The same ordering is required by the pilot claim and cancel transactions.
+  private async lockPilotAdmission(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ) {
+    if (!this.pilotAdmission) return;
+    const scheduler = await this.database.query(
+      "SELECT singleton FROM pilot_transcription_scheduler WHERE singleton FOR UPDATE",
+    );
+    if (!scheduler.rows.length)
+      throw new Error("Pilot queue scheduler is missing.");
+    // Membership mutations take the project lock first; preserve that order.
+    await this.database.query(
+      "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+      [projectId],
+    );
+    await this.authorizeLocked(actor, projectId, "write");
+    const enabled = await this.database.query(
+      "SELECT id FROM users WHERE id = $1 AND NOT admission_disabled FOR SHARE",
+      [actor.userId],
+    );
+    if (!enabled.rows.length)
+      throw new AuthorizationError("Write access is required.");
+  }
+
+  // Record only a newly inserted executable YouTube/local job or an actual
+  // failed -> queued retry. In disabled mode maintain history for a later
+  // opt-in, without changing the existing admission behavior.
+  private async recordPilotAdmission(
+    jobId: string,
+    projectId: string,
+    submitterId: string | null,
+  ) {
+    const local = await this.database.query(
+      `SELECT j.id FROM jobs j
+       JOIN videos v ON v.id::text = j.payload->>'catalogVideoId'
+       WHERE j.id = $1 AND j.project_id = $2 AND j.kind = 'transcription'
+         AND j.payload->>'executionLocation' = 'local'
+         AND v.source_provider = 'youtube'`,
+      [jobId, projectId],
+    );
+    if (!local.rows.length) return;
+    const admittedAt = this.now();
+    const policy = this.pilotAdmission;
+    if (policy) {
+      const producer = await this.database.query<DbRow>(
+        `SELECT u.admission_disabled FROM project_members pm
+         JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = $1 AND pm.role = 'owner'
+           AND u.external_subject = $2 FOR SHARE OF u, pm`,
+        [projectId, policy.producerSubject],
+      );
+      // Other projects cannot run on the configured pilot worker; retain
+      // their normal behavior and do not charge against this pilot's quota.
+      if (producer.rows.length) {
+        const submitter = await this.database.query(
+          `SELECT u.id FROM users u JOIN project_members pm ON pm.user_id = u.id
+           WHERE pm.project_id = $1 AND u.id = $2 AND NOT u.admission_disabled
+             AND pm.role IN ('owner', 'administrator', 'researcher')
+           FOR SHARE OF u, pm`,
+          [projectId, submitterId],
+        );
+        if (producer.rows[0]?.admission_disabled || !submitter.rows.length) {
+          throw new AuthorizationError(
+            "Current transcription submitter access is required.",
+          );
+        }
+        const { start, end } = utcDayBounds(admittedAt);
+        const usage = await this.database.query<DbRow>(
+          `WITH owned_projects AS (
+             SELECT pm.project_id FROM project_members pm
+             JOIN users u ON u.id = pm.user_id
+             WHERE pm.role = 'owner' AND u.external_subject = $3
+           ), outstanding AS (
+             SELECT a.project_id, a.submitter_id
+             FROM pilot_transcription_admissions a JOIN jobs j ON j.id = a.job_id
+             WHERE j.state IN ('queued', 'claimed', 'processing')
+               AND a.project_id IN (SELECT project_id FROM owned_projects)
+           ), daily AS (
+             SELECT e.project_id, e.submitter_id
+             FROM pilot_transcription_admission_events e
+             WHERE e.admitted_at >= $4 AND e.admitted_at < $5
+               AND e.project_id IN (SELECT project_id FROM owned_projects)
+           )
+           SELECT
+             (SELECT count(*) FROM outstanding WHERE submitter_id = $1) AS person_outstanding,
+             (SELECT count(*) FROM outstanding WHERE project_id = $2) AS project_outstanding,
+             (SELECT count(*) FROM daily WHERE submitter_id = $1) AS person_daily,
+             (SELECT count(*) FROM daily WHERE project_id = $2) AS project_daily`,
+          [submitterId, projectId, policy.producerSubject, start, end],
+        );
+        const counts = usage.rows[0]!;
+        assertPilotQueueAdmission(policy.limits, {
+          personOutstanding: Number(counts.person_outstanding),
+          projectOutstanding: Number(counts.project_outstanding),
+          personDaily: Number(counts.person_daily),
+          projectDaily: Number(counts.project_daily),
+        });
+      }
+    }
+    const current = await this.database.query<DbRow>(
+      `INSERT INTO pilot_transcription_admissions
+         (job_id, project_id, submitter_id, generation, admitted_at)
+       VALUES ($1, $2, $3, 1, $4)
+       ON CONFLICT (job_id) DO UPDATE SET
+         submitter_id = EXCLUDED.submitter_id,
+         generation = pilot_transcription_admissions.generation + 1,
+         admitted_at = EXCLUDED.admitted_at
+       RETURNING generation`,
+      [jobId, projectId, submitterId, admittedAt.toISOString()],
+    );
+    await this.database.query(
+      `INSERT INTO pilot_transcription_admission_events
+         (job_id, project_id, submitter_id, generation, admitted_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        jobId,
+        projectId,
+        submitterId,
+        current.rows[0]!.generation,
+        admittedAt.toISOString(),
+      ],
+    );
+  }
+
   private async enqueueMissingProjectLocalVideos(
     actor: AuthenticatedActor,
     projectId: string,
@@ -17708,7 +17874,7 @@ export class SharedProjectCatalog {
     const candidates = await this.database.query<DbRow>(
       `SELECT v.id, v.youtube_video_id, v.canonical_url, v.title, v.channel,
               v.duration_ms, v.source_language, v.source_provider,
-              v.provider_media_id
+              v.provider_media_id, pv.added_by
        FROM project_videos pv
        JOIN videos v ON v.id = pv.video_id
        WHERE pv.project_id = $1 AND pv.triage_state = 'active'
@@ -17804,6 +17970,10 @@ export class SharedProjectCatalog {
         },
         createdAt,
         false,
+        false,
+        undefined,
+        undefined,
+        candidate.added_by == null ? null : String(candidate.added_by),
       );
       inputIndex += 1;
     }
@@ -17871,6 +18041,7 @@ export class SharedProjectCatalog {
     trustVerifiedPreflight = false,
     transcriptionGrantId?: string,
     translationGrantId?: string,
+    submitterId: string | null = actor.userId,
   ): Promise<string | undefined> {
     let catalogVideoId = item.catalogVideoId;
     if (
@@ -18059,6 +18230,7 @@ export class SharedProjectCatalog {
           );
           if (insertedJob.rows[0]) {
             jobId = String(insertedJob.rows[0].id);
+            await this.recordPilotAdmission(jobId, projectId, submitterId);
           } else {
             const existingJob = await this.database.query<DbRow>(
               `SELECT id, state, attempt, payload->'lastError' AS last_error

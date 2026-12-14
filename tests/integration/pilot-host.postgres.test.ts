@@ -279,6 +279,141 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
+describe.skipIf(!adminUrl)("Pilot #277 quota serialization", () => {
+  it.each([
+    "personOutstanding",
+    "projectOutstanding",
+    "personDaily",
+    "projectDaily",
+  ] as const)(
+    "admits exactly one remaining %s slot across independent database connections",
+    async (limitKey) => {
+      const name = "vera50_test_quota_" + randomBytes(6).toString("hex");
+      const admin = new Pool({ connectionString: adminUrl, max: 1 });
+      const url = new URL(adminUrl!);
+      url.pathname = "/" + name;
+      const db = createPostgresDatabase(url.toString());
+      const db2 = createPostgresDatabase(url.toString());
+      const root = await mkdtemp(join(tmpdir(), "vera277-pg-"));
+      try {
+        await admin.query(`CREATE DATABASE "${name}"`);
+        await runCloudMigrations(db);
+        const owner = {
+          userId: randomUUID(),
+          externalSubject: "synthetic:quota-producer",
+        };
+        const guest = {
+          userId: randomUUID(),
+          externalSubject: "synthetic:quota-guest",
+        };
+        const other = {
+          userId: randomUUID(),
+          externalSubject: "synthetic:quota-other",
+        };
+        const policy = {
+          producerSubject: owner.externalSubject,
+          limits: {
+            personOutstanding: 10,
+            projectOutstanding: 10,
+            personDaily: 10,
+            projectDaily: 10,
+            [limitKey]: 1,
+          },
+        };
+        const now = () => new Date("2026-12-14T23:59:59Z");
+        const a = new SharedProjectCatalog(
+          db,
+          new LocalTranscriptObjectStore(root),
+          now,
+          undefined,
+          policy,
+        );
+        const b = new SharedProjectCatalog(
+          db2,
+          new LocalTranscriptObjectStore(root),
+          now,
+          undefined,
+          policy,
+        );
+        for (const actor of [owner, guest, other])
+          await a.registerUser(actor, "Fixture");
+        const p1 = await a.createProject(owner, { name: "First" });
+        const p2 = await a.createProject(owner, { name: "Second" });
+        for (const project of [p1, p2]) {
+          await a.addMember(owner, project.id, guest.userId, "researcher");
+          await a.addMember(owner, project.id, other.userId, "researcher");
+        }
+        const person = limitKey.startsWith("person");
+        const submit = (
+          catalog: SharedProjectCatalog,
+          actor: typeof owner,
+          projectId: string,
+          youtubeVideoId: string,
+        ) =>
+          catalog.addVideo(
+            actor,
+            projectId,
+            {
+              youtubeVideoId,
+              canonicalUrl: "https://www.youtube.com/watch?v=" + youtubeVideoId,
+              title: "Synthetic video",
+              durationMs: 1000,
+              sourceLanguage: "en",
+            },
+            { automaticLocalProcessing: true },
+          );
+        const result = await Promise.allSettled([
+          submit(a, guest, p1.id, "QuotaRace01"),
+          submit(
+            b,
+            person ? guest : other,
+            person ? p2.id : p1.id,
+            "QuotaRace02",
+          ),
+        ]);
+        expect(result.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(result.filter((r) => r.status === "rejected")).toEqual([
+          {
+            status: "rejected",
+            reason: expect.objectContaining({
+              statusCode: 429,
+              limitKey,
+              limit: 1,
+            }),
+          },
+        ]);
+        for (const table of [
+          "jobs",
+          "videos",
+          "project_videos",
+          "transcription_batch_items",
+          "pilot_transcription_admissions",
+          "pilot_transcription_admission_events",
+        ]) {
+          expect((await db.query("SELECT * FROM " + table)).rows).toHaveLength(
+            1,
+          );
+        }
+        // Unrelated person or project still has capacity.
+        await expect(
+          submit(b, other, p2.id, "QuotaRace03"),
+        ).resolves.toBeDefined();
+        expect(
+          (await db.query("SELECT * FROM pilot_transcription_admission_events"))
+            .rows,
+        ).toHaveLength(2);
+      } finally {
+        await db.close();
+        await db2.close();
+        await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+        await admin.end();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    60000,
+  );
+});
+
 describe.skipIf(!adminUrl || !pgBin)("Mac pilot Producer admission", () => {
   it("leaves an invited researcher's earlier submission untouched in the shared automatic batch", async () => {
     const name = "vera50_test_worker_" + randomBytes(6).toString("hex");

@@ -18,19 +18,29 @@ import {
   PilotWriteGate,
 } from "../../apps/cloud-api/src/pilot-operations.ts";
 
-// Phase 1: explicitly opt in to reproduce the unmet integration criteria on main.
-// Phase 2/3/4: wire the enabled policy and private operator binding, then enable
-// the corresponding tests unconditionally. No fixture calls an external provider.
+// Fairness and private cancellation become unconditional in phases 3 and 4.
+// No fixture calls an external provider.
 const red = it.skipIf(process.env.VERA_277_RED !== "1");
 
-async function fixture() {
+const defaultLimits = {
+  personOutstanding: 5,
+  projectOutstanding: 20,
+  personDaily: 10,
+  projectDaily: 50,
+};
+
+async function fixture(limits = defaultLimits, enabled = true) {
   const database = await createMigratedCloudTestDatabase();
+  const owner = { userId: randomUUID(), externalSubject: "fixture:owner" };
+  const guest = { userId: randomUUID(), externalSubject: "fixture:guest" };
+  let now = new Date("2026-12-14T23:59:00Z");
   const catalog = new SharedProjectCatalog(
     database,
     new MemoryTranscriptObjectStore(),
+    () => now,
+    undefined,
+    enabled ? { producerSubject: owner.externalSubject, limits } : undefined,
   );
-  const owner = { userId: randomUUID(), externalSubject: "fixture:owner" };
-  const guest = { userId: randomUUID(), externalSubject: "fixture:guest" };
   await catalog.registerUser(owner, "Producer");
   await catalog.registerUser(guest, "Researcher");
   const project = await catalog.createProject(owner, { name: "Queue fixture" });
@@ -46,10 +56,12 @@ async function fixture() {
       durationMs: 60000,
     };
   };
-  const submit = (actor: typeof owner, projectId = project.id) =>
-    catalog.addVideo(actor, projectId, video(), {
+  const submit = (actor: typeof owner, projectId = project.id) => {
+    now = new Date(now.getTime() + 1);
+    return catalog.addVideo(actor, projectId, video(), {
       automaticLocalProcessing: true,
     });
+  };
   const claim = () =>
     catalog.claimTranscriptionJob(owner, "local", 120, false, true);
   const settle = async () => {
@@ -73,31 +85,45 @@ async function fixture() {
     claim,
     settle,
     video,
+    advance: () => {
+      now = new Date("2026-12-15T00:00:00Z");
+    },
   };
 }
 
-red(
-  "per-person outstanding limit refuses a sixth job, not the other person",
-  async () => {
-    const f = await fixture();
-    try {
-      for (let i = 0; i < 5; i++) await f.submit(f.guest);
-      await expect(f.submit(f.guest)).rejects.toMatchObject({
-        statusCode: 429,
-        code: "transcription_queue_limit",
-        message: expect.stringMatching(/per-person outstanding.*5/i),
-      });
-      await expect(f.submit(f.owner)).resolves.toBeDefined();
-    } finally {
-      await f.database.close();
-    }
-  },
-);
-
-red("per-project outstanding limit refuses the next distinct job", async () => {
+it("per-person outstanding limit refuses a sixth job, not the other person", async () => {
   const f = await fixture();
   try {
-    // Phase 2 fixture configuration: personOutstanding=5, projectOutstanding=2.
+    for (let i = 0; i < 5; i++) await f.submit(f.guest);
+    await expect(f.submit(f.guest)).rejects.toMatchObject({
+      statusCode: 429,
+      code: "transcription_queue_limit",
+      message: expect.stringMatching(/per-person outstanding.*5/i),
+    });
+    await expect(f.submit(f.owner)).resolves.toBeDefined();
+    expect((await f.database.query("SELECT id FROM jobs")).rows).toHaveLength(
+      6,
+    );
+    expect((await f.database.query("SELECT id FROM videos")).rows).toHaveLength(
+      6,
+    );
+    const events = await f.database.query<{ submitter_id: string }>(
+      "SELECT submitter_id FROM pilot_transcription_admission_events",
+    );
+    expect(
+      events.rows.filter((row) => row.submitter_id === f.guest.userId),
+    ).toHaveLength(5);
+    expect(
+      events.rows.filter((row) => row.submitter_id === f.owner.userId),
+    ).toHaveLength(1);
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("per-project outstanding limit refuses the next distinct job", async () => {
+  const f = await fixture({ ...defaultLimits, projectOutstanding: 2 });
+  try {
     await f.submit(f.guest);
     await f.submit(f.owner);
     await expect(f.submit(f.owner)).rejects.toMatchObject({
@@ -110,10 +136,9 @@ red("per-project outstanding limit refuses the next distinct job", async () => {
   }
 });
 
-red("per-person daily limit survives terminal jobs", async () => {
-  const f = await fixture();
+it("per-person daily limit survives terminal jobs", async () => {
+  const f = await fixture({ ...defaultLimits, personDaily: 2 });
   try {
-    // Phase 2 fixture configuration: personDaily=2, projectDaily=50.
     for (let i = 0; i < 2; i++) {
       await f.submit(f.owner);
       await f.settle();
@@ -123,31 +148,29 @@ red("per-person daily limit survives terminal jobs", async () => {
       code: "transcription_queue_limit",
       message: expect.stringMatching(/per-person daily.*2/i),
     });
+    f.advance();
+    await expect(f.submit(f.owner)).resolves.toBeDefined();
   } finally {
     await f.database.close();
   }
 });
 
-red(
-  "per-project daily limit counts distinct people's completed admissions",
-  async () => {
-    const f = await fixture();
-    try {
-      // Phase 2 fixture configuration: projectDaily=2, personDaily=10.
-      for (let i = 0; i < 2; i++) {
-        await f.submit(f.owner);
-        await f.settle();
-      }
-      await expect(f.submit(f.guest)).rejects.toMatchObject({
-        statusCode: 429,
-        code: "transcription_queue_limit",
-        message: expect.stringMatching(/per-project daily.*2/i),
-      });
-    } finally {
-      await f.database.close();
+it("per-project daily limit counts distinct people's completed admissions", async () => {
+  const f = await fixture({ ...defaultLimits, projectDaily: 2 });
+  try {
+    for (let i = 0; i < 2; i++) {
+      await f.submit(f.owner);
+      await f.settle();
     }
-  },
-);
+    await expect(f.submit(f.guest)).rejects.toMatchObject({
+      statusCode: 429,
+      code: "transcription_queue_limit",
+      message: expect.stringMatching(/per-project daily.*2/i),
+    });
+  } finally {
+    await f.database.close();
+  }
+});
 
 red(
   "two people submitting five videos each alternate through the actual claim path",
@@ -262,5 +285,512 @@ red("Producer private operator can cancel one queued job", async () => {
     await app.close();
     await f.database.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("API refusal rolls back the video and leaves duplicate admission idempotent", async () => {
+  const f = await fixture({ ...defaultLimits, personOutstanding: 1 });
+  const app = createCloudApi({
+    catalog: f.catalog,
+    authenticate: async () => f.guest,
+  });
+  try {
+    const url = "/api/projects/" + f.project.id + "/videos";
+    const video = f.video();
+    const post = (payload: ReturnType<typeof f.video>) =>
+      app.inject({ method: "POST", url, payload });
+    expect((await post(video)).statusCode).toBe(201);
+    expect((await post(video)).statusCode).toBe(201);
+    const denied = await post(f.video());
+    expect(denied.statusCode, denied.body).toBe(429);
+    expect(denied.json().error).toMatchObject({
+      code: "transcription_queue_limit",
+      message: expect.stringMatching(/per-person outstanding.*1/i),
+    });
+    for (const table of [
+      "videos",
+      "jobs",
+      "transcription_batch_items",
+      "pilot_transcription_admissions",
+      "pilot_transcription_admission_events",
+    ]) {
+      expect(
+        (await f.database.query("SELECT * FROM " + table)).rows,
+      ).toHaveLength(1);
+    }
+  } finally {
+    await app.close();
+    await f.database.close();
+  }
+});
+
+it("manual batch refuses atomically, deduplicates and charges explicit retry initiator only once", async () => {
+  const f = await fixture({
+    ...defaultLimits,
+    projectOutstanding: 1,
+    personDaily: 2,
+  });
+  try {
+    const options = {
+      targetLanguage: "en",
+      transcriptionProfile: "default",
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+    } as const;
+    const first = f.video();
+    const second = f.video();
+    const items = [first, second].map((v, inputIndex) => ({
+      ...v,
+      inputIndex,
+      input: v.canonicalUrl,
+      status: "ready" as const,
+      processingNeed: "transcription" as const,
+    }));
+    const submit = (actor: typeof f.owner, count = 1) =>
+      f.catalog.createTranscriptionBatch(actor, {
+        projectId: f.project.id,
+        name: "Manual fixture",
+        options,
+        items: items.slice(0, count),
+      });
+    await expect(submit(f.guest, 2)).rejects.toMatchObject({
+      limitKey: "projectOutstanding",
+    });
+    for (const table of [
+      "videos",
+      "jobs",
+      "transcription_batches",
+      "transcription_batch_items",
+      "pilot_transcription_admission_events",
+    ]) {
+      expect(
+        (await f.database.query("SELECT * FROM " + table)).rows,
+      ).toHaveLength(0);
+    }
+    const batch = await submit(f.owner);
+    const same = await submit(f.guest);
+    expect(same.items[0]!.jobId).toBe(batch.items[0]!.jobId);
+    const job = await f.catalog.claimTranscriptionJob(f.owner, "local", 120);
+    expect(job?.job.id).toBe(batch.items[0]!.jobId);
+    await f.catalog.failTranscriptionJob(f.owner, job!.job.id, {
+      attempt: job!.lease.attempt,
+      code: "fixture_failure",
+      message: "Fixture",
+      retryable: true,
+    });
+    const failed = await f.catalog.getTranscriptionBatch(
+      f.guest,
+      f.project.id,
+      batch.batch.id,
+    );
+    const retry = () =>
+      f.catalog.retryTranscriptionBatchItem(
+        f.guest,
+        f.project.id,
+        batch.batch.id,
+        failed.items[0]!.id,
+        {
+          idempotencyKey: "retry-277",
+          expectedVersion: failed.items[0]!.version,
+        },
+      );
+    const receipt = await retry();
+    expect(await retry()).toEqual(receipt);
+    expect(
+      (
+        await f.database.query(
+          "SELECT submitter_id, generation FROM pilot_transcription_admission_events ORDER BY generation",
+        )
+      ).rows,
+    ).toEqual([
+      { submitter_id: f.owner.userId, generation: 1 },
+      { submitter_id: f.guest.userId, generation: 2 },
+    ]);
+    await expect(f.submit(f.owner)).rejects.toMatchObject({
+      limitKey: "projectOutstanding",
+    });
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("disabled mode preserves admission behavior and history for later opt-in", async () => {
+  const f = await fixture({ ...defaultLimits, personOutstanding: 1 }, false);
+  try {
+    await f.submit(f.guest);
+    await f.submit(f.guest);
+    expect(
+      (
+        await f.database.query(
+          "SELECT * FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toHaveLength(2);
+    const enabled = new SharedProjectCatalog(
+      f.database,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      {
+        producerSubject: f.owner.externalSubject,
+        limits: { ...defaultLimits, personOutstanding: 1 },
+      },
+    );
+    await expect(
+      enabled.addVideo(f.guest, f.project.id, f.video(), {
+        automaticLocalProcessing: true,
+      }),
+    ).rejects.toMatchObject({ limitKey: "personOutstanding" });
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("automatic backfill attributes the source submitter and rolls back the entire resume on quota refusal", async () => {
+  const f = await fixture({ ...defaultLimits, personOutstanding: 1 });
+  try {
+    await f.catalog.updateProjectLocalProcessing(f.owner, f.project.id, {
+      state: "paused",
+      expectedVersion: 1,
+      idempotencyKey: "pause-backfill",
+    });
+    await f.submit(f.guest);
+    await f.submit(f.guest);
+    const resume = {
+      state: "automatic" as const,
+      expectedVersion: 2,
+      idempotencyKey: "resume-backfill",
+    };
+    await expect(
+      f.catalog.updateProjectLocalProcessing(f.owner, f.project.id, resume),
+    ).rejects.toMatchObject({ limitKey: "personOutstanding" });
+    expect(
+      await f.catalog.getProjectLocalProcessingStatus(f.owner, f.project.id),
+    ).toMatchObject({
+      policy: { state: "paused", version: 2 },
+      workload: { queuedJobs: 0, unprocessedActiveVideoCount: 2 },
+    });
+    for (const table of [
+      "jobs",
+      "transcription_batches",
+      "transcription_batch_items",
+      "pilot_transcription_admission_events",
+    ]) {
+      expect(
+        (await f.database.query("SELECT * FROM " + table)).rows,
+      ).toHaveLength(0);
+    }
+    const higher = new SharedProjectCatalog(
+      f.database,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      {
+        producerSubject: f.owner.externalSubject,
+        limits: { ...defaultLimits, personOutstanding: 2 },
+      },
+    );
+    const response = await higher.updateProjectLocalProcessing(
+      f.owner,
+      f.project.id,
+      resume,
+    );
+    expect(response).toMatchObject({
+      enqueuedCount: 2,
+      remainingUnprocessedCount: 0,
+    });
+    expect(
+      await higher.updateProjectLocalProcessing(f.owner, f.project.id, resume),
+    ).toEqual(response);
+    expect(
+      (
+        await f.database.query(
+          "SELECT submitter_id FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toEqual([
+      { submitter_id: f.guest.userId },
+      { submitter_id: f.guest.userId },
+    ]);
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("language requeue refuses atomically and does not charge an unresolved source or replay", async () => {
+  const f = await fixture({ ...defaultLimits, personOutstanding: 1 });
+  try {
+    await f.submit(f.owner);
+    const { sourceLanguage: _unknown, ...video } = f.video();
+    const batch = await f.catalog.createTranscriptionBatch(f.guest, {
+      projectId: f.project.id,
+      name: "Unknown language fixture",
+      options: {
+        targetLanguage: "en",
+        transcriptionProfile: "default",
+        sourcePolicy: "prefer-existing",
+        executionLocation: "local",
+        priority: "normal",
+      },
+      items: [
+        {
+          ...video,
+          inputIndex: 0,
+          input: video.canonicalUrl,
+          status: "ready",
+          processingNeed: "transcription",
+        },
+      ],
+    });
+    const item = batch.items[0]!;
+    expect(item.state).toBe("needs_language_confirmation");
+    const videoId = item.catalogVideoId!;
+    const command = {
+      idempotencyKey: "confirm-277",
+      expectedDecisionVersion: 0,
+      resolvedLanguage: "en",
+      basis: "user_confirmation" as const,
+      batchItemId: item.id,
+      expectedBatchItemVersion: item.version,
+    };
+    const confirm = () =>
+      f.catalog.confirmProjectVideoLanguageDecision(
+        f.owner,
+        f.project.id,
+        videoId,
+        command,
+      );
+    await expect(confirm()).rejects.toMatchObject({
+      limitKey: "personOutstanding",
+    });
+    expect(
+      await f.catalog.getProjectVideoLanguageGate(
+        f.owner,
+        f.project.id,
+        videoId,
+      ),
+    ).toMatchObject({ state: "needs_language_confirmation" });
+    expect(
+      (
+        await f.database.query(
+          "SELECT * FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toHaveLength(1);
+    await f.settle();
+    const response = await confirm();
+    expect(await confirm()).toEqual(response);
+    expect(
+      (
+        await f.database.query(
+          "SELECT submitter_id FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toEqual([
+      { submitter_id: f.owner.userId },
+      { submitter_id: f.owner.userId },
+    ]);
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("batch retry refuses atomically when multiple failed jobs would exceed daily capacity", async () => {
+  const f = await fixture({ ...defaultLimits, personDaily: 3 });
+  try {
+    const items = [f.video(), f.video()].map((v, inputIndex) => ({
+      ...v,
+      inputIndex,
+      input: v.canonicalUrl,
+      status: "ready" as const,
+      processingNeed: "transcription" as const,
+    }));
+    const batch = await f.catalog.createTranscriptionBatch(f.owner, {
+      projectId: f.project.id,
+      name: "Batch retry fixture",
+      options: {
+        targetLanguage: "en",
+        transcriptionProfile: "default",
+        sourcePolicy: "prefer-existing",
+        executionLocation: "local",
+        priority: "normal",
+      },
+      items,
+    });
+    for (const _item of items) {
+      const job = await f.claim();
+      expect(job).toBeDefined();
+      await f.catalog.failTranscriptionJob(f.owner, job!.job.id, {
+        attempt: job!.lease.attempt,
+        code: "fixture_failure",
+        message: "Fixture",
+        retryable: true,
+      });
+    }
+    const failed = await f.catalog.getTranscriptionBatch(
+      f.owner,
+      f.project.id,
+      batch.batch.id,
+    );
+    const command = {
+      action: "retry_failed" as const,
+      expectedVersion: failed.batch.version,
+    };
+    const retry = () =>
+      f.catalog.controlTranscriptionBatch(
+        f.owner,
+        f.project.id,
+        batch.batch.id,
+        command,
+      );
+    await expect(retry()).rejects.toMatchObject({ limitKey: "personDaily" });
+    expect(
+      await f.catalog.getTranscriptionBatch(
+        f.owner,
+        f.project.id,
+        batch.batch.id,
+      ),
+    ).toEqual(failed);
+    expect(
+      (await f.database.query("SELECT state FROM jobs ORDER BY id")).rows,
+    ).toEqual([{ state: "failed" }, { state: "failed" }]);
+    expect(
+      (
+        await f.database.query(
+          "SELECT generation FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toEqual([{ generation: 1 }, { generation: 1 }]);
+    f.advance();
+    const retried = await retry();
+    expect(retried.items.map((i) => i.state)).toEqual(["queued", "queued"]);
+    expect(
+      (
+        await f.database.query(
+          "SELECT generation FROM pilot_transcription_admission_events ORDER BY generation",
+        )
+      ).rows,
+    ).toEqual([
+      { generation: 1 },
+      { generation: 1 },
+      { generation: 2 },
+      { generation: 2 },
+    ]);
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("pilot quota remains owner-scoped and does not grant viewer or disabled-member writes", async () => {
+  const f = await fixture({ ...defaultLimits, personOutstanding: 1 });
+  try {
+    await f.submit(f.guest);
+    // The unrelated project is not eligible for the configured Producer's pilot.
+    const outside = await f.catalog.createProject(f.guest, {
+      name: "Unrelated",
+    });
+    await f.submit(f.guest, outside.id);
+    await f.submit(f.guest, outside.id);
+    await expect(f.submit(f.guest)).rejects.toMatchObject({
+      limitKey: "personOutstanding",
+    });
+    const viewer = { userId: randomUUID(), externalSubject: "fixture:viewer" };
+    await f.catalog.registerUser(viewer, "Viewer");
+    await f.catalog.addMember(f.owner, f.project.id, viewer.userId, "viewer");
+    await expect(f.submit(viewer)).rejects.toMatchObject({ statusCode: 403 });
+    await f.database.query(
+      "UPDATE users SET admission_disabled=true WHERE id=$1",
+      [f.guest.userId],
+    );
+    await expect(f.submit(f.guest)).rejects.toMatchObject({ statusCode: 404 });
+    expect(
+      (
+        await f.database.query(
+          "SELECT * FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toHaveLength(3);
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("individual retry refuses at daily cap, then admits once at UTC midnight", async () => {
+  const f = await fixture({ ...defaultLimits, personDaily: 1 });
+  try {
+    const v = f.video();
+    const batch = await f.catalog.createTranscriptionBatch(f.owner, {
+      projectId: f.project.id,
+      name: "Individual retry fixture",
+      options: {
+        targetLanguage: "en",
+        transcriptionProfile: "default",
+        sourcePolicy: "prefer-existing",
+        executionLocation: "local",
+        priority: "normal",
+      },
+      items: [
+        {
+          ...v,
+          inputIndex: 0,
+          input: v.canonicalUrl,
+          status: "ready",
+          processingNeed: "transcription",
+        },
+      ],
+    });
+    const job = await f.claim();
+    expect(job).toBeDefined();
+    await f.catalog.failTranscriptionJob(f.owner, job!.job.id, {
+      attempt: job!.lease.attempt,
+      code: "fixture_failure",
+      message: "Fixture",
+      retryable: true,
+    });
+    const failed = await f.catalog.getTranscriptionBatch(
+      f.owner,
+      f.project.id,
+      batch.batch.id,
+    );
+    const item = failed.items[0]!;
+    const retry = () =>
+      f.catalog.retryTranscriptionBatchItem(
+        f.owner,
+        f.project.id,
+        batch.batch.id,
+        item.id,
+        {
+          idempotencyKey: "retry-at-midnight",
+          expectedVersion: item.version,
+        },
+      );
+    await expect(retry()).rejects.toMatchObject({ limitKey: "personDaily" });
+    expect(
+      await f.catalog.getTranscriptionBatch(
+        f.owner,
+        f.project.id,
+        batch.batch.id,
+      ),
+    ).toEqual(failed);
+    expect(
+      (
+        await f.database.query(
+          "SELECT generation FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toEqual([{ generation: 1 }]);
+    f.advance();
+    const receipt = await retry();
+    expect(await retry()).toEqual(receipt);
+    expect(
+      (
+        await f.database.query(
+          "SELECT generation FROM pilot_transcription_admission_events ORDER BY generation",
+        )
+      ).rows,
+    ).toEqual([{ generation: 1 }, { generation: 2 }]);
+  } finally {
+    await f.database.close();
   }
 });

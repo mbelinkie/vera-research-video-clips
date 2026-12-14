@@ -354,8 +354,16 @@ retry consumes a slot, not duplicate attachment, reuse, or lease recovery.
 Canceling or failing work does not refund daily admissions. Historical
 admission backfill records only the known initial creation event, not
 unverifiable retries; unknown historical submitters remain unattributed
-and must not grant invited eligibility. The existing worker enable flag
-and disk/backup fences remain separate.
+and must not grant invited eligibility. New local YouTube admissions
+retain their history even when the opt-in is off. Quotas apply only to
+projects owned by the configured Producer; paused work still occupies
+outstanding capacity. An automatic backlog resume or manual batch that
+exceeds a limit is refused atomically, without changing the existing
+policy or partially queuing the batch. Automatic backfill requires a
+known, currently authorized original submitter when enabled; an unknown
+or revoked submitter cannot be silently charged to the Producer.
+Existing over-limit admissions are not removed. The existing worker
+enable flag and disk/backup fences remain separate.
 
 Existing installations default to disabled. To enable local transcription
 in a reviewed release, first confirm that `PILOT_PEOPLE_PRODUCER_SUBJECT`
