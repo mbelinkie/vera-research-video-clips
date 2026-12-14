@@ -122,8 +122,8 @@ const cases = [
     [
       [
         hosted,
-        "if (latestLinkedScope.current === linkedScope) loseSession();",
-        "loseSession();",
+        "\n      if (latestLinkedScope.current === linkedScope) loseSession();",
+        "\n      loseSession();",
       ],
     ],
   ],
