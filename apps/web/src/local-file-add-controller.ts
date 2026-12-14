@@ -23,7 +23,7 @@ export function stagedFilePicker(
 }
 
 type State = {
-  selection?: LocalFileSelectionReceipt;
+  selection?: LocalFileSelectionReceipt | undefined;
   pending?: "pick" | "commit";
   error: string;
 };
