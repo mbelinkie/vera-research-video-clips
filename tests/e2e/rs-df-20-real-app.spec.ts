@@ -69,7 +69,24 @@ for (const viewport of [
       );
       expect(callback.status()).toBe(303);
       await page.setViewportSize(viewport);
-      await page.goto(app.origin);
+      // A cold real PGlite host can still be serving the authenticated
+      // project's initial catalog after navigation completes. Synchronize on
+      // that actual read, then keep the normal UI assertion deadline. A
+      // missing or unsuccessful read must still fail the acceptance test.
+      const [initialSources] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            url.origin === app.origin &&
+            /^\/cloud-api\/api\/projects\/[^/]+\/sources$/.test(url.pathname) &&
+            url.searchParams.get("includeLoggedCounts") === "true" &&
+            response.request().method() === "GET"
+          );
+        }),
+        page.goto(app.origin),
+      ]);
+      expect(initialSources.status()).toBe(200);
+      expect(await initialSources.finished()).toBeNull();
       const catalog = page.getByRole("region", { name: "Research sources" });
       const title = catalog.getByRole("button", {
         name: "Shade: A Civic History",
