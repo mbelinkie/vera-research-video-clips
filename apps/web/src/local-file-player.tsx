@@ -199,13 +199,26 @@ type LocalVideoPlayerProps = {
 
 // Remount synchronously on source or verified local eligibility change. No
 // old ready state, retry allowance or pending command may cross that boundary.
+const localFallbackMessage =
+  "The original could not be played. Showing the shared preview.";
+
 export function LocalVideoPlayer(props: LocalVideoPlayerProps) {
+  return <PathLocalVideoPlayer key={props.path} {...props} />;
+}
+
+function PathLocalVideoPlayer(props: LocalVideoPlayerProps) {
   const originalUrl = eligibleOriginal(props.path, props.originalUrl);
+  const [terminalFailure, setTerminalFailure] = useState(false);
+  useLayoutEffect(() => {
+    if (originalUrl) setTerminalFailure(false);
+  }, [originalUrl]);
   return (
     <SourceLocalVideoPlayer
-      key={JSON.stringify([props.path, originalUrl])}
+      key={originalUrl ?? "preview"}
       {...props}
       originalUrl={originalUrl}
+      initialError={!originalUrl && terminalFailure ? localFallbackMessage : ""}
+      onTerminalLocalError={() => setTerminalFailure(true)}
     />
   );
 }
@@ -221,7 +234,12 @@ function SourceLocalVideoPlayer({
   durationMs,
   onOriginalError,
   originalChecks = 0,
-}: LocalVideoPlayerProps) {
+  initialError,
+  onTerminalLocalError,
+}: LocalVideoPlayerProps & {
+  initialError: string;
+  onTerminalLocalError: () => void;
+}) {
   const [attempt, setAttempt] = useState(() => initialAttempt(originalUrl));
   const activeAttempt = useRef(attempt);
   const [preview, setPreview] = useState<{
@@ -233,7 +251,7 @@ function SourceLocalVideoPlayer({
     url: string;
     duration: number;
   }>();
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError);
   const command = useRef<RangeCommand | undefined>(undefined);
   const rangeKey = range
     ? JSON.stringify([rangeIdentity, range.startMs, range.endMs])
@@ -387,9 +405,8 @@ function SourceLocalVideoPlayer({
             const next = failLocalAttempt(attempt, originalChecks);
             transition(next);
             if (next.mode === "preview") {
-              setError(
-                "The original could not be played. Showing the shared preview.",
-              );
+              setError(localFallbackMessage);
+              onTerminalLocalError();
               onOriginalError?.();
             } else {
               setError("");

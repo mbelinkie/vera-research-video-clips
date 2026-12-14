@@ -1495,6 +1495,11 @@ test("a failed original request rechecks availability, offers Relink and keeps t
   await expect(
     detail.getByRole("button", { name: "Relink", exact: true }),
   ).toBeVisible();
+  await expect(
+    detail.getByText(
+      "The original could not be played. Showing the shared preview.",
+    ),
+  ).toBeVisible();
   const preview = detail.getByLabel("Shared video preview", { exact: true });
   await expect(preview).toBeVisible();
   await preview.evaluate(async (element: HTMLVideoElement) => {
