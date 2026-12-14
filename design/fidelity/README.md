@@ -102,6 +102,19 @@ that differs comes from outside it, measured on 2026-12-09:
 Each is listed for the Producer in the RS-DF-12 PR; none is in
 `exceptions.json`.
 
+**Add Link remeasurement (2026-12-14, after #372).** The hosted app now
+mounts the shell r2 frame. The preceding 2026-12-09 measurement describes the
+older frame, not today's Link baseline. Against r14, the whole-overlay Link
+regions differ by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
+with four structure differences at each size: the Link field's four focused
+border colors. The 480×387 dialog alone differs by 6,325 pixels at each size,
+with zero structure differences. The focus-Link route has matching focus and
+ARIA but still differs by 6,325 and 6,331 pixels, respectively. The design
+self-captures are identical. Frame/backdrop, review-page pixel-grid and corner
+differences remain pending; the focused-border difference is measured, not
+approved. All three Link regions remain `pending`, with no new exception.
+This measurement does not revise the Typed or File evidence.
+
 Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
 state book gives it. `research.local-files.web` is VERA Web's File panel
 (r14 review, Web, `add-file`; in the app, Add a source on File in any window
