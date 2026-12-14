@@ -82,6 +82,7 @@ async function research(
     speech?: boolean | "absent";
     audioPlaybackUnavailable?: boolean;
     wrongAudioReceipt?: boolean;
+    audioRoleSnapshots?: boolean;
     localAudio?: boolean | "retry";
     sessionUserId?: string;
     localVideo?: boolean;
@@ -651,6 +652,20 @@ async function research(
                 version: source.version + 1,
               },
             });
+        }
+        // Persist source role updates only in the audio snapshot fixture.
+        if (
+          options.audioRoleSnapshots &&
+          source.id === audioId &&
+          body.details
+        ) {
+          const updated = LibrarySourceSchema.parse({
+            ...source,
+            details: body.details,
+            version: source.version + 1,
+          });
+          sources[sources.indexOf(source)] = updated;
+          return route.fulfill({ json: updated });
         }
         Object.assign(source.bibliography, body.bibliography);
         if (typeof body.hidden === "boolean") source.hidden = body.hidden;
@@ -3737,6 +3752,160 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`audio saves inherited and explicit-none role snapshots at ${viewport.width}`, async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize(viewport);
+    const { sent, items, sources, itemQueries } = await research(page, {
+      speech: "absent",
+      audioRoleSnapshots: true,
+      wrongAudioReceipt: true,
+    });
+    const otherAudioId = id(40);
+    sources.push(
+      LibrarySourceSchema.parse({
+        ...sources.find((source) => source.id === audioId)!,
+        id: otherAudioId,
+        bibliography: { title: confirmed("Other audio source") },
+      }),
+    );
+    items.push(
+      LibraryItemSchema.parse({
+        ...items.find((item) => item.sourceId === audioId)!,
+        id: id(340),
+        sourceId: otherAudioId,
+        content: { title: "Other source selection", startMs: 0, endMs: 1000 },
+      }),
+    );
+
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const form = workspace.locator("form.audio-form");
+    const card = workspace.locator("#card-audio");
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    const row = (name: string) =>
+      saved.getByRole("listitem").filter({
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const openAudio = async () => {
+      await page
+        .getByRole("button", { name: "Fixture audio", exact: true })
+        .click();
+      await expect(row("Ambient audio")).toBeVisible();
+    };
+    const draft = async (
+      name: string,
+      start: string,
+      end: string,
+      topics: string,
+    ) => {
+      await form.getByLabel("Selection name").fill(name);
+      await form.getByLabel("In (seconds)").fill(start);
+      await form.getByLabel("Out (seconds)").fill(end);
+      await form.getByLabel("Topics (comma-separated)").fill(topics);
+    };
+    const save = form.getByRole("button", { name: "Save selection" });
+    await openAudio();
+    await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
+    // Leave Selection role untouched to exercise inheritance.
+    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
+    await draft("Inherited speech", "1.25", "3.75", " Evidence, Interview ");
+    await expect(card).toContainText("Speech");
+    await save.click();
+    await expect(workspace.getByRole("alert")).toContainText(
+      "Item does not belong to the selected project or source.",
+    );
+    await expect(row("Inherited speech")).toHaveCount(0);
+    await expect(form.getByLabel("Selection name")).toHaveValue(
+      "Inherited speech",
+    );
+    await save.click();
+    await expect(row("Inherited speech")).toBeVisible();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      idempotencyKey: expect.any(String),
+      content: {
+        title: "Inherited speech",
+        startMs: 1250,
+        endMs: 3750,
+        role: "speech",
+      },
+      topics: ["Evidence", "Interview"],
+    });
+    expect(sent[0]).not.toHaveProperty("content.text");
+    expect(sent[1]).toEqual(sent[0]);
+
+    await draft("Explicit no role", "4.125", "6.875", "Room, Evidence");
+    await form.getByLabel("Selection role").selectOption("");
+    await expect(card).toContainText(
+      "Optional · Sound effect, Ambience, Music or Speech",
+    );
+    await save.click();
+    await expect(row("Explicit no role")).toBeVisible();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      idempotencyKey: expect.any(String),
+      content: {
+        title: "Explicit no role",
+        startMs: 4125,
+        endMs: 6875,
+      },
+      topics: ["Room", "Evidence"],
+    });
+    expect(sent[2]).not.toHaveProperty("content.role");
+    expect(sent[2]).not.toHaveProperty("content.text");
+    expect(sent[2]).not.toHaveProperty(
+      "idempotencyKey",
+      (sent[0] as { idempotencyKey: string }).idempotencyKey,
+    );
+
+    // Changing the source must not rewrite either saved role snapshot.
+    await workspace.getByLabel("Source role").selectOption("music");
+    await expect
+      .poll(() => sources.find((source) => source.id === audioId)?.details)
+      .toMatchObject({ role: "music" });
+    await expect(workspace.getByLabel("Source role")).toHaveValue("music");
+    await expect(workspace.getByLabel("Source role")).toBeEnabled();
+    await page.getByRole("button", { name: "Back to Sources" }).click();
+    const beforeReopen = itemQueries.length;
+    await openAudio();
+    await expect(workspace.getByLabel("Source role")).toHaveValue("music");
+    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    expect(
+      itemQueries
+        .slice(beforeReopen)
+        .some(
+          (query) =>
+            query.get("kind") === "audio" && query.get("sourceId") === audioId,
+        ),
+    ).toBe(true);
+    await expect(saved.getByRole("listitem")).toHaveCount(3);
+    await expect(
+      saved.getByText("Other source selection", { exact: true }),
+    ).toHaveCount(0);
+    await expect(row("Inherited speech")).toContainText(
+      "0:01.250–0:03.750 · Speech",
+    );
+    await expect(row("Inherited speech")).toContainText("Evidence · Interview");
+    await expect(row("Explicit no role").locator("span")).toHaveText(
+      "0:04.125–0:06.875",
+    );
+    await expect(row("Explicit no role")).toContainText("Room · Evidence");
+
+    await row("Explicit no role").getByRole("button").click();
+    await expect(form.getByLabel("In (seconds)")).toHaveValue("4.125");
+    await expect(form.getByLabel("Out (seconds)")).toHaveValue("6.875");
+    await expect(form.getByLabel("Selection name")).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    expect(sent).toHaveLength(3);
+  });
+
   test(`audio draft uses live bounds and saves Speech without a transcript at ${viewport.width}`, async ({
     page,
   }) => {

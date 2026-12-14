@@ -58,6 +58,22 @@ describe("lifted audio selection card values", () => {
     ).toBe("Sound effect");
   });
 
+  it("does not inherit Speech guidance or attribution after explicitly clearing its role", () => {
+    expect(
+      audioSelectionCardValues({
+        ...base,
+        sourceRole: "speech",
+        role: "",
+        speaker: "Recorded speaker",
+        excerpt: "Stale words",
+      }),
+    ).toMatchObject({
+      roleLabel: ROLE_HINT,
+      speakerLabel: SPEAKER_HINT,
+      transcriptLabel: TRANSCRIPT_HINT,
+    });
+  });
+
   it("shows real Speech transcript and optional attribution", () => {
     expect(
       audioSelectionCardValues({
