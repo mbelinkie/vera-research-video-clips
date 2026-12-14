@@ -59,6 +59,8 @@
     "test:project-export:mutations": "node scripts/test-project-export-mutations.mjs",
     "test:page:postgres": "node scripts/test-page-postgres.mjs",
     "test:page:mutations": "node scripts/test-page-mutations.mjs",
+    "test:local-file-selection:mutations": "node scripts/test-local-file-selection-mutations.mjs",
+    "fidelity:local-files:verify": "node scripts/check-local-file-fidelity.mjs",
     "test:paid-service-policy:postgres": "node scripts/test-paid-service-policy-postgres.mjs",
     "test:paid-service-policy:mutations": "node scripts/test-paid-service-policy-mutations.mjs",
     "test:keyword-settings:postgres": "node scripts/test-keyword-settings-postgres.mjs",

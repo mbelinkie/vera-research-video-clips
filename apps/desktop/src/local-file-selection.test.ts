@@ -66,6 +66,27 @@ describe("staged native file selection", () => {
     expect(add).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses cross-scope commit without invoking the writer or losing the receipt", async () => {
+    const selections = controller();
+    const receipt = await pick(selections);
+    const add = vi.fn(async () => "saved");
+    for (const denied of [
+      { ...scope, senderId: 2 },
+      { ...scope, account: "account-b" },
+      { ...scope, session: "session-b" },
+      { ...scope, projectId: "project-b" },
+    ]) {
+      await expect(
+        selections.commit(denied, receipt.token, add, current),
+      ).rejects.toThrow("Choose the file again");
+      selections.discard(denied, receipt.token);
+      expect(add).not.toHaveBeenCalled();
+    }
+    await expect(
+      selections.commit(scope, receipt.token, add, current),
+    ).resolves.toBe("saved");
+  });
+
   it("preserves the old receipt on cancelled replacement; invalidates it on successful replacement", async () => {
     const selections = controller();
     const add = vi.fn(async (path: string) => path);
@@ -134,6 +155,33 @@ describe("staged native file selection", () => {
       selections.commit(scope, receipt.token, retry, current),
     ).resolves.toBe("saved");
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a concurrent commit before invoking a second writer", async () => {
+    const selections = controller();
+    const receipt = await pick(selections);
+    const started = deferred<void>();
+    const finish = deferred<string>();
+    const first = selections.commit(
+      scope,
+      receipt.token,
+      async () => {
+        started.resolve();
+        return finish.promise;
+      },
+      current,
+    );
+    await started.promise;
+    const second = vi.fn(async () => "unexpected");
+    try {
+      await expect(
+        selections.commit(scope, receipt.token, second, current),
+      ).rejects.toThrow("in progress");
+      expect(second).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve("saved");
+      await first;
+    }
   });
 
   it("invalidates a picker on navigation but holds its lock until it settles", async () => {
