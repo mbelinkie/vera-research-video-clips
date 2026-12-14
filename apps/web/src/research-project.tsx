@@ -48,6 +48,7 @@ import {
   registeredFile,
 } from "./local-file-player.tsx";
 import { LocalFilesWorkspace } from "./local-files-workspace.tsx";
+import type { CaptureCropTarget } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
 import { VideoSourceHead } from "./video-source-head.tsx";
@@ -130,6 +131,21 @@ export function ResearchProject({
     closeIntake();
     onOpenSource(id);
   }
+  const [captureCrop, setCaptureCrop] = useState<{
+    target: CaptureCropTarget;
+    request: ResearchRequest;
+    sequence: number;
+  }>();
+  const chooseCaptureCrop = useCallback(
+    (target?: CaptureCropTarget) => {
+      setCaptureCrop((previous) =>
+        target
+          ? { target, request, sequence: (previous?.sequence ?? 0) + 1 }
+          : undefined,
+      );
+    },
+    [request],
+  );
   const [manualQuote, setManualQuote] = useState<{
     sourceId: string;
     quote?: Quote;
@@ -612,6 +628,7 @@ export function ResearchProject({
               refresh={refresh}
               onSourceChange={sourceChanged}
               onLogged={bump}
+              onCaptureCrop={chooseCaptureCrop}
               onManualQuote={(quote) => {
                 if (
                   !canWrite ||
@@ -839,6 +856,15 @@ export function ResearchProject({
                 source={source}
                 canWrite={canWrite}
                 memberId={userId}
+                {...(canWrite &&
+                captureCrop?.request === request &&
+                captureCrop.target.projectId === projectId &&
+                captureCrop.target.sourceId === source.id
+                  ? {
+                      initialCaptureTarget: captureCrop.target,
+                      captureSequence: captureCrop.sequence,
+                    }
+                  : {})}
                 onSaved={bump}
               />
             )}

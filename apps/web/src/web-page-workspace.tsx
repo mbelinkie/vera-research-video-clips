@@ -45,6 +45,11 @@ import {
 } from "./lifted/web-page-failed-values.ts";
 
 import { readSourcePage } from "./page-workspace-data.ts";
+import {
+  captureCropKey,
+  captureCropTarget,
+  type CaptureCropTarget,
+} from "./still-workspace-values.ts";
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 
 const unavailableFailedControls =
@@ -104,6 +109,7 @@ export function WebPageWorkspace({
   onSourceChange,
   onLogged,
   onManualQuote,
+  onCaptureCrop,
   recentQuote,
   comments,
   userId,
@@ -115,6 +121,7 @@ export function WebPageWorkspace({
   onSourceChange(source: LibrarySource): void;
   onLogged(): void;
   onManualQuote(quote?: Quote): void;
+  onCaptureCrop?(target?: CaptureCropTarget): void;
   recentQuote?: Quote | undefined;
   comments?: ReactNode;
   userId?: string | undefined;
@@ -233,6 +240,17 @@ export function WebPageWorkspace({
     capture?.assets.find(
       ({ role }) => role === "passage" && capture.itemId === pictureItemId,
     ) ?? capture?.assets.find(({ role }) => role === "top");
+
+  const cropTarget =
+    canWrite && view === "picture" && picture.loaded && capture && asset
+      ? captureCropTarget(projectId, sourceId, capture, asset.role)
+      : undefined;
+  const cropKey = cropTarget && captureCropKey(cropTarget);
+  // A draft belongs to the selected picture, not to the next quote/view.
+  useLayoutEffect(
+    () => () => onCaptureCrop?.(),
+    [onCaptureCrop, request, cropKey, pictureItemId, topPicture, view],
+  );
 
   const showPageWorkspace =
     view === "picture" &&
@@ -581,6 +599,13 @@ export function WebPageWorkspace({
               )}
               {!showPageWorkspace && picture.loaded && !asset && (
                 <p>No saved picture for this view.</p>
+              )}
+              {cropTarget && onCaptureCrop && (
+                <button type="button" onClick={() => onCaptureCrop(cropTarget)}>
+                  {showPageWorkspace
+                    ? "Crop saved Chrome top picture"
+                    : "Crop picture"}
+                </button>
               )}
               {!showPageWorkspace && asset && capture && (
                 <>

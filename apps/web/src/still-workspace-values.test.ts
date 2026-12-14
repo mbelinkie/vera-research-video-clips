@@ -3,6 +3,10 @@ import type { LibraryItem } from "@research-video/contracts";
 import {
   acceptsStillWrite,
   canCropStill,
+  canCropCapture,
+  captureCropKey,
+  captureCropPath,
+  captureCropTarget,
   verifyStillReceipt,
 } from "./still-workspace-values.ts";
 
@@ -77,5 +81,106 @@ describe("retained crop eligibility", () => {
     expect(canCropStill(true, still.id, { ...asset, displayUrl: "" })).toBe(
       false,
     );
+  });
+});
+
+describe("pinned capture crop", () => {
+  const receipt = {
+    captureId: "capture",
+    sourceId: "source",
+    itemId: "quote",
+    assets: [
+      {
+        role: "top" as const,
+        revisionId: "top-revision",
+        width: 100,
+        height: 300,
+        normalizedRectangles: [],
+      },
+      {
+        role: "passage" as const,
+        revisionId: "passage-revision",
+        width: 100,
+        height: 300,
+        normalizedRectangles: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }],
+      },
+    ],
+  };
+  const target = captureCropTarget("project", "source", receipt, "top")!;
+  const scope = { projectId: "project", sourceId: "source" };
+  const preview = {
+    key: captureCropKey(target),
+    url: "blob:picture",
+    width: 100,
+    height: 300,
+    loading: false,
+    unavailable: false,
+  };
+
+  it("selects only an unambiguous role from the exact source receipt", () => {
+    expect(target).toEqual({
+      ...scope,
+      captureId: "capture",
+      role: "top",
+      revisionId: "top-revision",
+      width: 100,
+      height: 300,
+    });
+    const passage = captureCropTarget("project", "source", receipt, "passage")!;
+    expect(passage.revisionId).toBe("passage-revision");
+    expect(captureCropPath(passage)).toBe(
+      "/cloud-api/api/projects/project/extension-captures/capture/assets/passage?revisionId=passage-revision",
+    );
+    expect(
+      captureCropTarget("project", "other", receipt, "top"),
+    ).toBeUndefined();
+    expect(
+      captureCropTarget("project", "source", { ...receipt, assets: [] }, "top"),
+    ).toBeUndefined();
+    expect(
+      captureCropTarget(
+        "project",
+        "source",
+        { ...receipt, assets: [receipt.assets[0]!, receipt.assets[0]!] },
+        "top",
+      ),
+    ).toBeUndefined();
+    expect(
+      captureCropTarget(
+        "project",
+        "source",
+        { ...receipt, assets: [{ ...receipt.assets[0]!, width: 1.5 }] },
+        "top",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("requires writer, matching scope and exact decoded image identity", () => {
+    expect(canCropCapture(true, target, scope, preview)).toBe(true);
+    expect(canCropCapture(false, target, scope, preview)).toBe(false);
+    expect(
+      canCropCapture(true, target, { ...scope, projectId: "other" }, preview),
+    ).toBe(false);
+    expect(
+      canCropCapture(true, target, { ...scope, sourceId: "other" }, preview),
+    ).toBe(false);
+    for (const different of [
+      { ...target, captureId: "other" },
+      { ...target, role: "passage" as const },
+      { ...target, revisionId: "older" },
+      { ...target, width: 99 },
+      { ...target, height: 299 },
+    ]) {
+      expect(captureCropKey(different)).not.toBe(preview.key);
+      expect(canCropCapture(true, different, scope, preview)).toBe(false);
+    }
+    for (const invalid of [
+      { ...preview, width: 99 },
+      { ...preview, height: 299 },
+      { ...preview, loading: true },
+      { ...preview, unavailable: true },
+      { ...preview, url: "" },
+    ])
+      expect(canCropCapture(true, target, scope, invalid)).toBe(false);
   });
 });
