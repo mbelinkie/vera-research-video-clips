@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { Pool } from "pg";
 import { z } from "zod";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type { AuthenticatedActor } from "@research-video/contracts";
 import { ConnectionAffineDatabase } from "@research-video/db-cloud";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
-import { createMediaAcquisitionProvider } from "@research-video/media";
+import {
+  createMediaAcquisitionProvider,
+  SpawnMediaCommandRunner,
+} from "@research-video/media";
 import { createLocalAlignmentProvider } from "@research-video/providers/alignment-local";
 import { createCaptionProvider } from "@research-video/providers/captions-local";
 import { createSpeechToTextProvider } from "@research-video/providers/speech-whisper-cpp";
@@ -200,10 +203,30 @@ export async function runPilotWorker(
     );
     const scratchRoot = join(home, "transcription-scratch");
     await sweepAbandonedTranscriptionScratch(scratchRoot);
-    const media = createMediaAcquisitionProvider({
-      mode: config.mediaProvider,
-      ytDlpPath: config.ytDlpPath,
-    });
+    // yt-dlp locates ffmpeg and ffprobe by name when extracting audio.
+    // Only its subprocess receives the additional private tool paths.
+    const runner = new SpawnMediaCommandRunner();
+    const media = createMediaAcquisitionProvider(
+      {
+        mode: config.mediaProvider,
+        ytDlpPath: config.ytDlpPath,
+      },
+      {
+        run: (executable, args, options) =>
+          runner.run(executable, args, {
+            ...options,
+            environment: {
+              HOME: process.env.HOME ?? home,
+              LANG: "en_US.UTF-8",
+              PATH: [config.ffmpegPath, config.ffprobePath]
+                .filter((path) => isAbsolute(path))
+                .map((path) => dirname(path))
+                .concat(process.env.PATH ?? "/usr/bin:/bin")
+                .join(":"),
+            },
+          }),
+      },
+    );
     const captions = createCaptionProvider({
       mode: config.captionProvider,
       ytDlpPath: config.ytDlpPath,

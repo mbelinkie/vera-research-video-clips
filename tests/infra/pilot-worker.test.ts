@@ -145,7 +145,36 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       )
     ).rows;
     expect(failed).toHaveLength(1);
-    expect(JSON.stringify(failed)).toContain("pilot_tool_missing");
+    expect(failed[0]).toMatchObject({
+      error_code: "pilot_tool_missing",
+      error_retryable: true,
+    });
+    await submit(owner, "GoneVideo01");
+    const unavailable = new ClaimingTranscriptionWorker(
+      adapter,
+      createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: adapter,
+        captions: {
+          discover: async () => {
+            throw new Error("Private stderr: " + root);
+          },
+          acquire: async () => {
+            throw new Error("Unexpected acquisition");
+          },
+        },
+      }),
+    );
+    expect(await unavailable.runOnce()).toBe("failed");
+    const result = await database.query(
+      "SELECT error_message, error_retryable FROM transcription_batch_items WHERE error_code='worker_execution_failed'",
+    );
+    expect(result.rows).toEqual([
+      {
+        error_message: expect.stringContaining("source availability"),
+        error_retryable: true,
+      },
+    ]);
     expect(JSON.stringify(failed)).not.toContain(root);
     expect(
       (await catalog.claimTranscriptionJob(owner, "local", 120))?.job,
