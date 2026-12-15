@@ -417,6 +417,9 @@ function StillWorkspaceSession({
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<Draft>(() => emptyDraft());
   const [editBusy, setEditBusy] = useState(false);
+  const [editVersion, setEditVersion] = useState<number>();
+  const [editConflict, setEditConflict] = useState(false);
+  const [reviewStill, setReviewStill] = useState<LibraryItem>();
   const [editMessage, setEditMessage] = useState<string>();
   const pendingWrite = useRef<AbortController | null>(null);
   const lastSave = useRef<{
@@ -660,23 +663,18 @@ function StillWorkspaceSession({
 
   useEffect(() => {
     setEditMessage(undefined);
-  }, [selectedItemId]);
+    setEditing(false);
+    setEditConflict(false);
+    setReviewStill(undefined);
+    setEditVersion(undefined);
+  }, [selectedItemId, projectId, authorization]);
 
   useEffect(() => {
-    setEditing(false);
     if (!selectedItem || selectedItem.kind !== "still") {
       setSelectedSource(undefined);
       setAssetState({ loading: false, unavailable: false });
       return;
     }
-    setEditDraft({
-      ...emptyDraft(),
-      title: selectedItem.content.title ?? "",
-      credit: selectedItem.content.credit ?? "",
-      licence: selectedItem.content.licence ?? "",
-      usageNote: selectedItem.content.usageNote ?? "",
-      topics: selectedItem.topics.join(", "),
-    });
     const knownSource =
       (scopedSource?.id === selectedItem.sourceId ? scopedSource : undefined) ??
       loadedSources.find((source) => source.id === selectedItem.sourceId) ??
@@ -1328,6 +1326,8 @@ function StillWorkspaceSession({
       pendingWrite.current ||
       !selectedItem ||
       selectedItem.kind !== "still" ||
+      editVersion === undefined ||
+      editConflict ||
       !canWrite
     )
       return;
@@ -1346,7 +1346,7 @@ function StillWorkspaceSession({
             "content-type": "application/json",
           },
           body: JSON.stringify({
-            expectedVersion: selectedItem.version,
+            expectedVersion: editVersion,
             topics: splitTopics(editDraft.topics),
             content: {
               ...(optionalText(editDraft.title)
@@ -1370,10 +1370,18 @@ function StillWorkspaceSession({
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
         },
       );
-      if (!response.ok)
+      if (!response.ok) {
+        if (
+          response.status === 409 &&
+          acceptsStillWrite(pendingWrite.current, controller)
+        ) {
+          setEditConflict(true);
+          setReviewStill(undefined);
+        }
         throw new Error(
           await responseError(response, "Unable to update this still."),
         );
+      }
       const updated = verifyStillReceipt(
         LibraryItemSchema.parse(await response.json()),
         {
@@ -1382,7 +1390,7 @@ function StillWorkspaceSession({
           itemId: selectedItem.id,
         },
       );
-      if (updated.version <= selectedItem.version)
+      if (updated.version <= editVersion)
         throw new Error("The still response did not advance its version.");
       if (!acceptsStillWrite(pendingWrite.current, controller)) return;
       setItems((current) =>
@@ -1397,6 +1405,50 @@ function StillWorkspaceSession({
           error instanceof Error
             ? error.message
             : "Unable to update this still.",
+        );
+    } finally {
+      if (acceptsStillWrite(pendingWrite.current, controller)) {
+        pendingWrite.current = null;
+        setEditBusy(false);
+      }
+    }
+  }
+
+  async function reloadStill() {
+    if (!selectedItem || pendingWrite.current) return;
+    const controller = new AbortController();
+    pendingWrite.current = controller;
+    setEditBusy(true);
+    try {
+      const response = await cloudFetch(
+        `/cloud-api/api/projects/${projectId}/items/${selectedItem.id}`,
+        { signal: controller.signal, cache: "no-store" },
+        {
+          authorization,
+          csrfToken,
+          onUnavailable: browserSession ? onAuthUnavailable : undefined,
+        },
+      );
+      if (!response.ok)
+        throw new Error(
+          await responseError(response, "Unable to reload this still."),
+        );
+      const latest = LibraryItemSchema.parse(await response.json());
+      if (
+        latest.kind !== "still" ||
+        latest.id !== selectedItem.id ||
+        latest.projectId !== projectId ||
+        latest.sourceId !== selectedItem.sourceId
+      )
+        throw new Error("The reloaded still did not match this project.");
+      if (acceptsStillWrite(pendingWrite.current, controller))
+        setReviewStill(latest);
+    } catch (error) {
+      if (acceptsStillWrite(pendingWrite.current, controller))
+        setEditMessage(
+          error instanceof Error
+            ? error.message
+            : "Unable to reload this still.",
         );
     } finally {
       if (acceptsStillWrite(pendingWrite.current, controller)) {
@@ -1569,7 +1621,23 @@ function StillWorkspaceSession({
                       )}
                       <button
                         type="button"
-                        onClick={() => setEditing((value) => !value)}
+                        onClick={() => {
+                          if (!editing && selectedItem.kind === "still") {
+                            setEditDraft({
+                              ...emptyDraft(),
+                              title: selectedItem.content.title ?? "",
+                              credit: selectedItem.content.credit ?? "",
+                              licence: selectedItem.content.licence ?? "",
+                              usageNote: selectedItem.content.usageNote ?? "",
+                              topics: selectedItem.topics.join(", "),
+                            });
+                            setEditVersion(selectedItem.version);
+                            setEditConflict(false);
+                            setReviewStill(undefined);
+                            setEditMessage(undefined);
+                          }
+                          setEditing(!editing);
+                        }}
                         disabled={!canWrite || formBusy || editBusy}
                       >
                         {editing ? "Cancel edit" : "Edit metadata"}
@@ -1643,11 +1711,71 @@ function StillWorkspaceSession({
                           }
                         />
                       </label>
+                      {editConflict && (
+                        <div aria-label="Still conflict review">
+                          <p>
+                            Your draft is retained. Review saved metadata before
+                            retrying.
+                          </p>
+                          <button
+                            type="button"
+                            disabled={editBusy}
+                            onClick={() => void reloadStill()}
+                          >
+                            Reload latest still
+                          </button>
+                          {reviewStill?.kind === "still" && (
+                            <>
+                              <dl>
+                                <dt>Saved title</dt>
+                                <dd>
+                                  {reviewStill.content.title ?? "(empty)"}
+                                </dd>
+                                <dt>Saved topics</dt>
+                                <dd>
+                                  {reviewStill.topics.join(", ") || "(empty)"}
+                                </dd>
+                                <dt>Saved credit</dt>
+                                <dd>
+                                  {reviewStill.content.credit ?? "(empty)"}
+                                </dd>
+                                <dt>Saved licence</dt>
+                                <dd>
+                                  {reviewStill.content.licence ?? "(empty)"}
+                                </dd>
+                                <dt>Saved usage note</dt>
+                                <dd>
+                                  {reviewStill.content.usageNote ?? "(empty)"}
+                                </dd>
+                              </dl>
+                              <button
+                                type="button"
+                                disabled={editBusy}
+                                onClick={() => {
+                                  setEditVersion(reviewStill.version);
+                                  setItems((current) =>
+                                    current.map((item) =>
+                                      item.id === reviewStill.id
+                                        ? reviewStill
+                                        : item,
+                                    ),
+                                  );
+                                  setEditConflict(false);
+                                  setReviewStill(undefined);
+                                  setEditMessage(undefined);
+                                }}
+                              >
+                                Keep my draft and edit reviewed version
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                       <div className="action-row">
                         <button
                           className="primary-action"
                           type="submit"
-                          disabled={editBusy || !canWrite}
+                          disabled={editBusy || editConflict || !canWrite}
                         >
                           {editBusy ? "Saving…" : "Save metadata"}
                         </button>

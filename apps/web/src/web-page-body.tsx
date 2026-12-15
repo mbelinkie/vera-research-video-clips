@@ -1,0 +1,369 @@
+/**
+ * The web page source's body (RS-DF-15, #258): Capture Frame r13's article
+ * column and rail (web-page-body.generated.tsx) on the page's real clean text
+ * and logged quotes. Selecting text is the browser's own selection, read back
+ * through each run's offset and widened to whole words; the arrow keys move a
+ * word caret and Shift with arrows selects, as the design's `textKey` does.
+ */
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactElement,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
+} from "react";
+import type { LibrarySource } from "@research-video/contracts";
+
+import { LiftedWebPageBody } from "./lifted/web-page-body.generated.tsx";
+import { LiftedWebPageFailedHead } from "./lifted/web-page-failed-head.generated.tsx";
+import { webPageFailedHeadValues } from "./lifted/web-page-failed-values.ts";
+import {
+  initialArticle,
+  snapToWords,
+  webPageBodyValues,
+  type ArticleState,
+  type ArticleWords,
+} from "./lifted/web-page-body-values.ts";
+import type { WebPageQuote } from "./lifted/web-page-article-values.ts";
+import {
+  caretAfter,
+  shiftSelection,
+  wordAt,
+} from "./lifted/video-transcript-values.ts";
+
+/** The clean text offset of a DOM point inside the article's runs. */
+function runOffset(root: Element, node: Node, offset: number) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const run = node.parentElement?.closest<HTMLElement>("[data-c]");
+    return run && root.contains(run)
+      ? Number(run.dataset.c) + offset
+      : undefined;
+  }
+  const element = node as Element;
+  const after = element.childNodes[offset];
+  const run =
+    after instanceof Element
+      ? (after.closest<HTMLElement>("[data-c]") ??
+        after.querySelector<HTMLElement>("[data-c]"))
+      : undefined;
+  if (run && root.contains(run)) return Number(run.dataset.c);
+  const before = element.childNodes[offset - 1];
+  const runs =
+    before instanceof Element
+      ? before.matches("[data-c]")
+        ? [before as HTMLElement]
+        : [...before.querySelectorAll<HTMLElement>("[data-c]")]
+      : [];
+  const last = runs[runs.length - 1];
+  return last && root.contains(last)
+    ? Number(last.dataset.c) + (last.textContent?.length ?? 0)
+    : undefined;
+}
+
+/** The DOM point at clean text offset `c`, inside the run that holds it. */
+function runPoint(root: Element, c: number): [Node, number] | undefined {
+  let run: HTMLElement | undefined;
+  for (const each of root.querySelectorAll<HTMLElement>("[data-c]"))
+    if (Number(each.dataset.c) <= c) run = each;
+  const node =
+    run && document.createTreeWalker(run, NodeFilter.SHOW_TEXT).nextNode();
+  if (!run || !node) return undefined;
+  return [node, Math.min(c - Number(run.dataset.c), node.textContent!.length)];
+}
+
+/** Show `span` of the clean text as the browser's selection. */
+function selectSpan(root: Element, span: { start: number; end: number }) {
+  const start = runPoint(root, span.start);
+  const end = runPoint(root, span.end);
+  if (start && end) window.getSelection()?.setBaseAndExtent(...start, ...end);
+}
+
+/** The clean text offset under a point, if it is in the article's runs. */
+function pointOffset(root: Element, x: number, y: number) {
+  const range = document.caretRangeFromPoint?.(x, y);
+  if (range) return runOffset(root, range.startContainer, range.startOffset);
+  // Firefox has only caretPositionFromPoint.
+  const position = (
+    document as Document & {
+      caretPositionFromPoint?(
+        x: number,
+        y: number,
+      ): { offsetNode: Node; offset: number } | null;
+    }
+  ).caretPositionFromPoint?.(x, y);
+  return position
+    ? runOffset(root, position.offsetNode, position.offset)
+    : undefined;
+}
+
+/** The browser's selection inside the article, as whole words, if any. */
+export function readWordSelection(root: Element, words: ArticleWords) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return undefined;
+  const range = selection.getRangeAt(0);
+  const start = runOffset(root, range.startContainer, range.startOffset);
+  const end = runOffset(root, range.endContainer, range.endOffset);
+  if (start === undefined || end === undefined) return undefined;
+  return snapToWords(words, start, end);
+}
+
+const NOT_WIRED = 'label:has(> [data-f="showimgs"])';
+
+export function WebPageBody({
+  textRoot,
+  keyboardSelection,
+  draft,
+  onSelectWords,
+  onClear,
+  onReleaseKeys,
+  onOpenQuote,
+  tools,
+  ...data
+}: {
+  source: LibrarySource;
+  text: string;
+  words: ArticleWords;
+  quotes: readonly WebPageQuote[];
+  keywords: readonly string[];
+  userId?: string | undefined;
+  memberName(id: string): string;
+  compact: boolean;
+  quotesError?: string | undefined;
+  textRoot: RefObject<HTMLDivElement | null>;
+  /** A selection made with the keyboard, which the runs draw. */
+  keyboardSelection?: { start: number; end: number } | undefined;
+  /** The selection waiting to be logged, however it was made. */
+  draft?: { start: number; end: number } | undefined;
+  onSelectWords(range: [number, number], fromKeys: boolean): void;
+  onClear(): void;
+  /** The keyboard's selection becomes an ordinary one (the form stays). */
+  onReleaseKeys(): void;
+  onOpenQuote(quote: WebPageQuote): void;
+  tools: ReactNode;
+}) {
+  const [s, setS] = useState<ArticleState>(initialArticle);
+  const [said, setSaid] = useState("");
+  // While the button is down the body's markup stays as it was: a redraw
+  // would replace the text nodes holding the browser's selection.
+  const pressing = useRef(false);
+  const shown = useRef<ReactElement>(null);
+  const [released, setReleased] = useState(0);
+  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const root = useRef<HTMLDivElement>(null);
+  const scRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const anchor = useRef<number | undefined>(undefined);
+  const timers = useRef<number[]>([]);
+  const patch = (next: Partial<ArticleState>) =>
+    setS((current) => ({ ...current, ...next }));
+  const say = (message: string) => {
+    setSaid("");
+    window.setTimeout(() => setSaid(message), 20);
+  };
+  useEffect(() => {
+    if (!draft) anchor.current = undefined;
+  }, [draft]);
+  // After a press the body redraws once; show the drafted words (whole
+  // words) as the browser's selection again.
+  useLayoutEffect(() => {
+    const element = textRoot.current;
+    if (released && element && draft && !keyboardSelection)
+      selectSpan(element, draft);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [released]);
+  useEffect(
+    () => () => timers.current.forEach((timer) => window.clearTimeout(timer)),
+    [],
+  );
+
+  // The design's scrollTo (Capture Frame r13 line 276).
+  const scrollTo = (i: number) => {
+    const sc = scRef.current;
+    const c = data.words.WC[i];
+    if (!sc || c === undefined) return;
+    let el: HTMLElement | null = null;
+    sc.querySelectorAll<HTMLElement>("[data-c]").forEach((run) => {
+      if (Number(run.dataset.c) <= c) el = run;
+    });
+    if (!el) return;
+    let top = 0;
+    for (let n: HTMLElement | null = el; n && n !== sc;)
+      [top, n] = [top + n.offsetTop, n.offsetParent as HTMLElement | null];
+    sc.scrollTop = Math.max(0, top - 110);
+  };
+  const jump = (
+    [a, b]: [number, number],
+    next: Partial<ArticleState>,
+    message: string,
+  ) => {
+    patch(next);
+    scrollTo(a);
+    // The design's flash (line 280): amber, then fading out.
+    timers.current.forEach((timer) => window.clearTimeout(timer));
+    patch({ flash: { a, b, ph: 1 } });
+    timers.current = [
+      window.setTimeout(() => patch({ flash: { a, b, ph: 2 } }), 650),
+      window.setTimeout(() => patch({ flash: null }), 1900),
+    ];
+    say(message);
+  };
+
+  const values = webPageBodyValues(
+    { ...data, selection: keyboardSelection },
+    s,
+    {
+      textRef: textRoot,
+      scRef,
+      listRef,
+      tools,
+      setQ: (event) => patch({ q: event.target.value, mi: 0 }),
+      searchKey: (event) => {
+        if (event.key === "Escape") patch({ q: "", mi: 0 });
+      },
+      // The browser selects. As the design's textDown (Capture Frame r13
+      // lines 259–267), a press puts the caret on its word and a drag leaves
+      // the anchor and caret at its ends, so Shift with the arrows goes on
+      // from there. Both are read before the runs can redraw.
+      textDown: (event) => {
+        const element = textRoot.current;
+        if (event.button !== 0 || !element) return;
+        const c = pointOffset(element, event.clientX, event.clientY);
+        const pressed =
+          c === undefined
+            ? undefined
+            : wordAt(data.words.WC, data.words.W, c).i;
+        // The words drawn for a keyboard selection give way to the browser's
+        // own; the form and what is typed in it stay.
+        pressing.current = true;
+        if (keyboardSelection) onReleaseKeys();
+        if (pressed !== undefined) {
+          anchor.current = undefined;
+          patch({ caret: pressed });
+        }
+        const up = () => {
+          window.removeEventListener("mouseup", up);
+          pressing.current = false;
+          setReleased((n) => n + 1);
+          const range = readWordSelection(element, data.words);
+          if (!range) return;
+          // The anchor is where the press was, as in the design.
+          const backwards = pressed !== undefined && pressed >= range[1];
+          anchor.current = backwards ? range[1] : range[0];
+          patch({ caret: backwards ? range[0] : range[1] });
+        };
+        window.addEventListener("mouseup", up);
+      },
+      textKey: (event: KeyboardEvent<HTMLDivElement>) => {
+        const count = data.words.W.length;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          anchor.current = undefined;
+          window.getSelection()?.removeAllRanges();
+          onClear();
+          return;
+        }
+        const shifted = event.shiftKey
+          ? shiftSelection(event.key, s.caret, anchor.current, count)
+          : undefined;
+        const caret = shifted?.caret ?? caretAfter(event.key, s.caret, count);
+        if (caret === undefined) return;
+        event.preventDefault();
+        if (shifted) {
+          // The keyboard's selection replaces the browser's, which the runs
+          // would otherwise move as they redraw.
+          window.getSelection()?.removeAllRanges();
+          anchor.current = shifted.anchor;
+          onSelectWords([shifted.anchor, caret], true);
+        } else anchor.current = undefined;
+        patch({ caret });
+        say(data.words.W[caret]!.t);
+      },
+      textFocus: () => patch({ tf: true }),
+      textBlur: () => patch({ tf: false }),
+      toggleImgs: () => undefined,
+      jump,
+      openQuote: (quote, range) => {
+        onOpenQuote(quote);
+        if (range) jump(range, {}, "Quote shown in the text");
+      },
+      toggle: (id) => patch({ open: { ...s.open, [id]: !s.open[id] } }),
+    },
+  );
+
+  // "Not available yet" shows only while Show images is hovered or focused.
+  const pointTo = (event: SyntheticEvent) => {
+    const control = (event.target as Element).closest?.(NOT_WIRED);
+    const frame = root.current?.getBoundingClientRect();
+    if (!control || !frame) return setTip(undefined);
+    const box = control.getBoundingClientRect();
+    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+  };
+  if (!pressing.current || !shown.current)
+    shown.current = <LiftedWebPageBody {...values} />;
+  const body = shown.current;
+  return (
+    <div
+      ref={root}
+      className="web-page-body-frame"
+      onPointerOver={pointTo}
+      onPointerLeave={() => setTip(undefined)}
+      onFocus={pointTo}
+      onBlur={() => setTip(undefined)}
+    >
+      {body}
+      <p role="status" className="visually-hidden">
+        {said}
+      </p>
+      {tip && (
+        <span role="tooltip" className="not-available-tip" style={tip}>
+          Not available yet
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** r14's head for a web page without clean text (RS-DF-15). */
+export function WebPageFailedHead({
+  title,
+  kind,
+  onBack,
+}: {
+  title: string;
+  kind: string;
+  onBack(): void;
+}) {
+  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const root = useRef<HTMLDivElement>(null);
+  // The Why this? note has no write path for web pages (Not available yet).
+  const pointTo = (event: SyntheticEvent) => {
+    const control = (event.target as Element).closest?.('[data-f="why"]');
+    const frame = root.current?.getBoundingClientRect();
+    if (!control || !frame) return setTip(undefined);
+    const box = control.getBoundingClientRect();
+    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+  };
+  return (
+    <div
+      ref={root}
+      className="video-source-frame"
+      onPointerOver={pointTo}
+      onPointerLeave={() => setTip(undefined)}
+      onFocus={pointTo}
+      onBlur={() => setTip(undefined)}
+    >
+      <LiftedWebPageFailedHead
+        {...webPageFailedHeadValues(title, kind, onBack)}
+      />
+      {tip && (
+        <span role="tooltip" className="not-available-tip" style={tip}>
+          Not available yet
+        </span>
+      )}
+    </div>
+  );
+}

@@ -158,6 +158,8 @@ function App() {
   const [reloadNotice, setReloadNotice] = useState<{
     scope: string;
     message: string;
+    notes?: string;
+    tags?: string;
   }>();
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState("");
@@ -1051,6 +1053,8 @@ function App() {
           scope: videoScope,
           message:
             "Published clip evidence changed. Reselect the range after the transcript reloads.",
+          notes: clipNotes,
+          tags: clipTags,
         });
         setResolvedTranscript(undefined);
         setSelection(undefined);
@@ -1697,7 +1701,13 @@ function App() {
       >
         <article className="panel transcript-panel">
           {reloadNotice?.scope === videoScope ? (
-            <p role="status">{reloadNotice.message}</p>
+            <div role="status">
+              <p>{reloadNotice.message}</p>
+              {reloadNotice.notes && (
+                <p>Retained notes: {reloadNotice.notes}</p>
+              )}
+              {reloadNotice.tags && <p>Retained tags: {reloadNotice.tags}</p>}
+            </div>
           ) : null}
           <div className="panel-heading">
             <div>
@@ -1799,8 +1809,16 @@ function App() {
                     selectedScope.current = transcriptScope;
                     setReloadNotice(undefined);
                     setSelection(nextSelection);
-                    setClipNotes("");
-                    setClipTags("");
+                    setClipNotes(
+                      reloadNotice?.scope === videoScope
+                        ? (reloadNotice.notes ?? "")
+                        : "",
+                    );
+                    setClipTags(
+                      reloadNotice?.scope === videoScope
+                        ? (reloadNotice.tags ?? "")
+                        : "",
+                    );
                     setSelectionCommandId(crypto.randomUUID());
                     setClipActionBusy(false);
                     setClipActionMessage(undefined);
@@ -1975,8 +1993,11 @@ function App() {
                     rows={3}
                     maxLength={20_000}
                     value={clipNotes}
-                    disabled={Boolean(loggedClipId)}
-                    onChange={(event) => setClipNotes(event.target.value)}
+                    disabled={Boolean(loggedClipId) || clipActionBusy}
+                    onChange={(event) => {
+                      setClipNotes(event.target.value);
+                      setSelectionCommandId(crypto.randomUUID());
+                    }}
                     placeholder="How might this clip support the essay?"
                   />
                 </label>
@@ -1984,8 +2005,11 @@ function App() {
                   Clip tags
                   <input
                     value={clipTags}
-                    disabled={Boolean(loggedClipId)}
-                    onChange={(event) => setClipTags(event.target.value)}
+                    disabled={Boolean(loggedClipId) || clipActionBusy}
+                    onChange={(event) => {
+                      setClipTags(event.target.value);
+                      setSelectionCommandId(crypto.randomUUID());
+                    }}
                     placeholder="topic, person, argument"
                   />
                   <span>Separate reusable project tags with commas.</span>

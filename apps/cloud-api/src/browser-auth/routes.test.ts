@@ -51,7 +51,7 @@ function identityProvider(
     async revoke() {},
   };
 }
-async function setup(noticeHome?: string) {
+async function setup(noticeHome?: string, pilotQuota = false) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
     alice: "alice@example.com",
@@ -64,6 +64,18 @@ async function setup(noticeHome?: string) {
     db,
     new MemoryTranscriptObjectStore(),
     () => new Date(now),
+    undefined,
+    pilotQuota
+      ? {
+          producerSubject: `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
+          limits: {
+            personOutstanding: 1,
+            projectOutstanding: 10,
+            personDaily: 10,
+            projectDaily: 10,
+          },
+        }
+      : undefined,
   );
   const auth = createBrowserAuth({
     publicOrigin: origin,
@@ -72,34 +84,44 @@ async function setup(noticeHome?: string) {
     provider: identityProvider(() => now, emails),
     now: () => now,
   });
-  const app = createCloudApi({
-    catalog,
-    authenticate: (request) => auth.authenticate(request),
-    browserAuth: auth,
-    ...(noticeHome
-      ? {
-          plannedDowntime: new PlannedDowntime(
-            noticeHome,
-            `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
-            () => now,
-          ),
-        }
-      : {}),
-    videoMetadataProvider: {
-      resolve: async (videoId) => ({ videoId, title: "Synthetic video" }),
-    },
-  });
-  apps.push(app);
-  const inject = (options: {
-    method: "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
-    url: string;
-    headers?: Record<string, string>;
-    payload?: object;
-  }) =>
-    app.inject({
-      ...options,
-      headers: { host: new URL(origin).host, ...options.headers },
+  function makeGateway() {
+    const app = createCloudApi({
+      catalog,
+      authenticate: (request) => auth.authenticate(request),
+      browserAuth: auth,
+      ...(noticeHome
+        ? {
+            plannedDowntime: new PlannedDowntime(
+              noticeHome,
+              `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
+              () => now,
+            ),
+          }
+        : {}),
+      videoMetadataProvider: {
+        resolve: async (videoId) => ({
+          videoId,
+          title: "Synthetic video",
+          ...(pilotQuota && videoId === "QuotaChrome"
+            ? { sourceLanguage: "en" }
+            : {}),
+        }),
+      },
     });
+    apps.push(app);
+    const inject = (options: {
+      method: "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
+      url: string;
+      headers?: Record<string, string>;
+      payload?: object;
+    }) =>
+      app.inject({
+        ...options,
+        headers: { host: new URL(origin).host, ...options.headers },
+      });
+    return { app, inject };
+  }
+  const { app, inject } = makeGateway();
   async function login(code: "alice" | "bob") {
     const begun = await inject({
       method: "GET",
@@ -150,6 +172,7 @@ async function setup(noticeHome?: string) {
     emails,
     login,
     inject,
+    makeGateway,
     advance: (ms: number) => {
       now += ms;
     },
@@ -662,7 +685,7 @@ describe("browser BFF and catalog authorization", () => {
 });
 
 it("pairs once with same-origin consent, then queues an attributed video from Chrome with no VERA cookie", async () => {
-  const { db, login, inject } = await setup();
+  const { db, login, inject } = await setup(undefined, true);
   const alice = await login("alice");
   const web = { origin, cookie: alice.cookie, "x-vera-csrf": alice.csrf };
   const post = (
@@ -844,6 +867,27 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
       .rows,
   ).toHaveLength(1);
   expect((await db.query("SELECT id FROM jobs")).rows).toHaveLength(1);
+  expect(
+    (await db.query("SELECT * FROM pilot_transcription_admission_events")).rows,
+  ).toHaveLength(1);
+  const refused = await post(path, client, {
+    kind: "youtube",
+    url: "https://www.youtube.com/watch?v=QuotaChrome",
+    requestId: randomUUID(),
+  });
+  expect(refused.statusCode, refused.body).toBe(429);
+  expect(refused.json().error).toMatchObject({
+    code: "transcription_queue_limit",
+    message: expect.stringMatching(/per-person outstanding.*1/i),
+  });
+  expect(
+    (await db.query("SELECT * FROM pilot_transcription_admission_events")).rows,
+  ).toHaveLength(1);
+  expect((await db.query("SELECT id FROM jobs")).rows).toHaveLength(1);
+  expect(
+    (await db.query("SELECT id FROM transcription_batches")).rows,
+  ).toHaveLength(1);
+  expect((await post(path, client, video)).statusCode).toBe(201);
   await db.query(
     "UPDATE transcription_batch_items SET state='ready_for_review' WHERE batch_id=$1",
     [queued.json().batchId],
@@ -872,7 +916,7 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
 }, 60_000);
 
 it("keeps one project reason and independent YouTube moments across replays", async () => {
-  const { db, login, inject } = await setup();
+  const { db, login, inject, makeGateway } = await setup();
   const extOrigin = "chrome-extension://" + "a".repeat(32);
   const projectsPath = "/extension/v1/projects";
   const post = (
@@ -927,12 +971,13 @@ it("keeps one project reason and independent YouTube moments across replays", as
   expect((await post(lookup, alice.client, { url })).json()).toEqual({
     reason: null,
     sourceId: null,
+    reasonVersion: 0,
   });
   expect((await post(lookup, bob.client, { url })).statusCode).toBe(403);
   const blank = await post(
     path,
     alice.client,
-    capture({ kind: "general", reason: "" }),
+    capture({ kind: "general", reason: "", expectedReasonVersion: 0 }),
   );
   expect(blank.statusCode, blank.body).toBe(201);
   const receipt = blank.json<{ sourceId: string; batchId: string }>();
@@ -953,7 +998,11 @@ it("keeps one project reason and independent YouTube moments across replays", as
     reason: null,
     moments: [],
   });
-  const first = capture({ kind: "general", reason: "Look at the opening" });
+  const first = capture({
+    kind: "general",
+    reason: "Look at the opening",
+    expectedReasonVersion: 0,
+  });
   expect((await post(path, alice.client, first)).json()).toEqual(blank.json());
   expect(
     (await post(lookup, alice.client, { url: alias })).json(),
@@ -966,16 +1015,57 @@ it("keeps one project reason and independent YouTube moments across replays", as
     role: "editor",
   });
   expect(grant.statusCode, grant.body).toBe(204);
-  const unchanged = capture({ kind: "general", reason: "Look at the opening" });
+  const unchanged = capture({
+    kind: "general",
+    reason: "Look at the opening",
+    expectedReasonVersion: 1,
+  });
   expect((await post(path, bob.client, unchanged)).statusCode).toBe(201);
   expect((await read(detailsPath)).reason.updatedBy).toBe(alice.userId);
-  const edit = capture({ kind: "general", reason: "Use the interview" });
+  const edit = capture({
+    kind: "general",
+    reason: "Use the interview",
+    expectedReasonVersion: 1,
+  });
   expect(
     (await post(path, bob.client, { ...edit, url: alias })).json(),
   ).toEqual(blank.json());
   expect(
     (await post(path, alice.client, { ...first, url: alias })).json(),
   ).toEqual(blank.json());
+  const receiptsBefore = await db.query(
+    "SELECT id FROM chrome_video_submissions ORDER BY id",
+  );
+  const stale = await post(
+    path,
+    alice.client,
+    capture({
+      kind: "general",
+      reason: "Losing draft",
+      expectedReasonVersion: 1,
+    }),
+  );
+  expect(stale.statusCode, stale.body).toBe(409);
+  expect(stale.body).toContain("Researcher Bob");
+  expect(
+    await db.query("SELECT id FROM chrome_video_submissions ORDER BY id"),
+  ).toEqual(receiptsBefore);
+  expect(
+    (
+      await post(
+        path,
+        alice.client,
+        capture({
+          kind: "general",
+          reason: "Old client without revision",
+        }),
+      )
+    ).statusCode,
+  ).toBe(409);
+  expect((await post(lookup, alice.client, { url })).json()).toMatchObject({
+    reasonVersion: 2,
+    reason: { text: "Use the interview" },
+  });
   const untouched = await post(
     path,
     alice.client,
@@ -993,13 +1083,24 @@ it("keeps one project reason and independent YouTube moments across replays", as
     timecodeMs: 252345,
     note: "Interview",
   });
+  const timeOnly = capture({ kind: "moment", timecodeMs: 0, note: "" });
+  // Each real gateway admits at most two concurrent captures. Keep the mixed
+  // pair on one gateway and replay the alias on another sharing the catalog.
+  const aliasGateway = makeGateway();
   const replies = await Promise.all([
     post(path, alice.client, moment),
-    post(path, alice.client, { ...moment, url: alias }),
+    post(path, bob.client, timeOnly),
+    aliasGateway.inject({
+      method: "POST",
+      url: path,
+      headers: alice.client,
+      payload: { ...moment, url: alias },
+    }),
   ]);
-  for (const reply of replies) expect(reply.json()).toEqual(blank.json());
-  const timeOnly = capture({ kind: "moment", timecodeMs: 0, note: "" });
-  expect((await post(path, bob.client, timeOnly)).json()).toEqual(blank.json());
+  for (const reply of replies) {
+    expect(reply.statusCode, reply.body).toBe(201);
+    expect(reply.json()).toEqual(blank.json());
+  }
   expect(
     (
       await post(path, alice.client, {
@@ -1012,7 +1113,8 @@ it("keeps one project reason and independent YouTube moments across replays", as
       })
     ).statusCode,
   ).toBe(409);
-  expect(await read(detailsPath)).toMatchObject({
+  const savedDetails = await read(detailsPath);
+  expect(savedDetails).toMatchObject({
     reason,
     moments: [
       {
@@ -1029,6 +1131,10 @@ it("keeps one project reason and independent YouTube moments across replays", as
       },
     ],
   });
+  expect(savedDetails.moments).toHaveLength(2);
+  expect(
+    new Set(savedDetails.moments.map((entry: { id: string }) => entry.id)).size,
+  ).toBe(2);
   expect(await read(sourcePath + "/comments")).toEqual([]);
   expect((await db.query("SELECT id FROM library_items")).rows).toHaveLength(0);
   expect(
@@ -1046,6 +1152,7 @@ it("keeps one project reason and independent YouTube moments across replays", as
   ).toEqual({
     reason: null,
     sourceId: null,
+    reasonVersion: 0,
   });
   expect(
     (
@@ -1074,11 +1181,13 @@ it("keeps one project reason and independent YouTube moments across replays", as
   );
   expect((await read(detailsPath, bob.cookie)).reason).toEqual(reason);
   expect((await post(lookup, bob.client, { url })).statusCode).toBe(403);
-  expect((await post(path, bob.client, edit)).statusCode).toBe(403);
+  const denied = await post(path, bob.client, edit);
+  expect(denied.statusCode).toBe(403);
+  expect(denied.body).not.toContain("Researcher Alice");
   const cleared = await post(
     path,
     alice.client,
-    capture({ kind: "general", reason: "" }),
+    capture({ kind: "general", reason: "", expectedReasonVersion: 2 }),
   );
   expect(cleared.statusCode, cleared.body).toBe(201);
   expect((await read(detailsPath)).reason).toBeNull();
