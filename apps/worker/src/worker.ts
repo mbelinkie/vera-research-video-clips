@@ -20,6 +20,8 @@ import {
 } from "@research-video/contracts";
 import type { JobQueue } from "@research-video/sync";
 
+import { budgetDenialMessage, isBudgetDenialCode } from "./budget-denial.ts";
+
 export type JobExecutor = (job: Job) => Promise<void>;
 
 export type QueueWorkerOptions = {
@@ -479,6 +481,14 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
   // Provider errors may embed private URLs, file paths, credentials and stderr.
   // Durable batch status is user-readable: persist only approved messages.
   const code = error instanceof Error && "code" in error ? error.code : null;
+  if (isBudgetDenialCode(code)) {
+    return WorkerFailureRequestSchema.parse({
+      attempt,
+      code,
+      message: budgetDenialMessage(code),
+      retryable: false,
+    });
+  }
   const known =
     code === "pilot_tool_missing"
       ? {
