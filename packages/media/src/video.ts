@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, parse } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 
 import type { TranscriptAlignmentProvenance } from "@research-video/contracts";
 
@@ -19,29 +28,61 @@ import {
 } from "./video-clock.ts";
 export type { SourceAudioClock, VerifiedVideoClock } from "./video-clock.ts";
 
-/** Follow no symlink at any component of an owned local media path. */
-export async function assertSafeDirectory(directory: string): Promise<void> {
-  if (!isAbsolute(directory) || directory.includes("\0")) {
+function checkedDirectoryPath(directory: string): string {
+  if (
+    !isAbsolute(directory) ||
+    directory.includes("\0") ||
+    directory.split(sep).includes("..")
+  ) {
     throw new MediaAcquisitionError(
-      "Media directory must be an absolute local path.",
+      "Media directory must be an absolute local path without parent traversal.",
     );
   }
-  let current = directory;
+  // A trailing slash makes lstat follow the final symlink. Resolve only after
+  // rejecting parent traversal, so normalization cannot hide an alias/../ hop.
+  return resolve(directory);
+}
+
+/** Follow no symlink at any component; enforce the owned root when supplied. */
+export async function assertSafeDirectory(
+  directory: string,
+  allowedRoot?: string,
+): Promise<void> {
+  let current = checkedDirectoryPath(directory);
+  if (allowedRoot !== undefined) {
+    const fromRoot = relative(checkedDirectoryPath(allowedRoot), current);
+    if (
+      fromRoot === ".." ||
+      fromRoot.startsWith(`..${sep}`) ||
+      isAbsolute(fromRoot)
+    ) {
+      throw new MediaAcquisitionError(
+        "Media directory is outside its allowed root.",
+      );
+    }
+  }
+  const ancestors: string[] = [];
   for (;;) {
-    const info = await lstat(current);
+    ancestors.push(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  for (const component of ancestors.reverse()) {
+    const info = await lstat(component);
     if (!info.isDirectory() || info.isSymbolicLink()) {
       throw new MediaAcquisitionError(
         "Media directory is not a real directory.",
       );
     }
-    const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
   }
 }
 
-export async function assertRegularMediaFile(path: string): Promise<number> {
-  await assertSafeDirectory(dirname(path));
+export async function assertRegularMediaFile(
+  path: string,
+  allowedRoot?: string,
+): Promise<number> {
+  await assertSafeDirectory(dirname(path), allowedRoot);
   const info = await lstat(path);
   if (
     !info.isFile() ||
@@ -178,7 +219,10 @@ export class YtDlpFullVideoAcquirer implements FullSourceAcquirer {
       );
     }
     const scratchPath = join(input.scratchDirectory, filename);
-    const byteSize = await assertRegularMediaFile(scratchPath);
+    const byteSize = await assertRegularMediaFile(
+      scratchPath,
+      input.scratchDirectory,
+    );
     return {
       scratchPath,
       videoId,
