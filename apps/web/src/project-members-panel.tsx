@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   ApiErrorSchema,
-  GrantProjectMemberByEmailSchema,
+  CreateProjectInvitationByEmailRequestSchema,
   ProjectMemberDetailsSchema,
   ProjectMemberSchema,
+  ProjectInvitationSchema,
+  type AssignableProjectRole,
   type ProjectMember,
+  type ProjectInvitation,
 } from "@research-video/contracts";
 
 import { cloudFetch } from "./browser-api.ts";
@@ -34,14 +37,14 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Membership request failed.";
 }
 
-function isEditorRole(role: ProjectMember["role"]) {
-  return role === "editor" || role === "researcher";
+function isProducer(role: ProjectMember["role"] | undefined) {
+  return role === "owner" || role === "administrator";
 }
 
 function roleLabel(role: ProjectMember["role"]) {
-  // The membership store keeps the hosted Editor write role as Researcher.
-  if (role === "researcher") return "Editor";
-  return role.slice(0, 1).toUpperCase() + role.slice(1);
+  return isProducer(role)
+    ? "Producer"
+    : role.slice(0, 1).toUpperCase() + role.slice(1);
 }
 
 export function ProjectMembersPanel({
@@ -53,8 +56,9 @@ export function ProjectMembersPanel({
 }: ProjectMembersPanelProps) {
   const [membership, setMembership] = useState<ProjectMember>();
   const [members, setMembers] = useState<ProjectMemberDetails[]>([]);
+  const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [email, setEmail] = useState("");
-  const [grantRole, setGrantRole] = useState<"editor" | "viewer">("editor");
+  const [grantRole, setGrantRole] = useState<AssignableProjectRole>("editor");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -110,19 +114,25 @@ export function ProjectMembersPanel({
       );
       const ownMembership = ProjectMemberSchema.parse(ownPayload.membership);
       setMembership(ownMembership);
-      if (ownMembership.role === "owner") {
-        const listed = await request(`/api/projects/${projectId}/members`, {
+      const [listed, pending] = await Promise.all([
+        request(`/api/projects/${projectId}/members`, {
           signal: controller.signal,
-        });
-        setMembers(ProjectMemberDetailsSchema.array().parse(listed));
-      } else {
-        setMembers([]);
-      }
+        }),
+        isProducer(ownMembership.role)
+          ? request(`/api/projects/${projectId}/invitations`, {
+              signal: controller.signal,
+            })
+          : Promise.resolve([]),
+      ]);
+      if (controller.signal.aborted) return;
+      setMembers(ProjectMemberDetailsSchema.array().parse(listed));
+      setInvitations(ProjectInvitationSchema.array().parse(pending));
     } catch (requestError) {
       if (requestError instanceof Error && requestError.name === "AbortError")
         return;
       setMembership(undefined);
       setMembers([]);
+      setInvitations([]);
       setError(errorMessage(requestError));
     } finally {
       if (requestController.current === controller) {
@@ -144,6 +154,7 @@ export function ProjectMembersPanel({
   useEffect(() => {
     setMembership(undefined);
     setMembers([]);
+    setInvitations([]);
     setMessage("");
     setError("");
     void loadMembers();
@@ -185,26 +196,45 @@ export function ProjectMembersPanel({
   }
 
   async function grantMember() {
-    const parsed = GrantProjectMemberByEmailSchema.safeParse({
+    const parsed = CreateProjectInvitationByEmailRequestSchema.safeParse({
       email: email.trim(),
       role: grantRole,
+      idempotencyKey: crypto.randomUUID(),
+      expiresInDays: 7,
     });
     if (!parsed.success) {
       setError("Enter a valid registered email address.");
       return;
     }
+    await perform(
+      async () => {
+        ProjectInvitationSchema.parse(
+          await request(`/api/projects/${projectId}/members/by-email`, {
+            method: "POST",
+            body: JSON.stringify(parsed.data),
+          }),
+        );
+        setEmail("");
+      },
+      `Invitation sent for ${roleLabel(grantRole)}; access begins only after acceptance.`,
+    );
+  }
+
+  async function withdraw(invitation: ProjectInvitation) {
     await perform(async () => {
-      await request(`/api/projects/${projectId}/members/by-email`, {
-        method: "POST",
-        body: JSON.stringify(parsed.data),
+      await request(`/api/projects/${projectId}/invitations/${invitation.id}`, {
+        method: "DELETE",
+        body: JSON.stringify({
+          expectedVersion: invitation.version,
+          idempotencyKey: crypto.randomUUID(),
+        }),
       });
-      setEmail("");
-    }, `Granted ${grantRole} access to the existing account.`);
+    }, `Invitation for @${invitation.invitee.handle} withdrawn.`);
   }
 
   async function changeRole(
     member: ProjectMemberDetails,
-    role: "editor" | "viewer",
+    role: AssignableProjectRole,
   ) {
     if (member.role === role) return;
     await perform(
@@ -214,7 +244,7 @@ export function ProjectMembersPanel({
           body: JSON.stringify({ role, expectedVersion: member.version }),
         });
       },
-      `Changed ${displayName(member)} to ${role}.`,
+      `Changed ${displayName(member)} to ${roleLabel(role)}.`,
     );
   }
 
@@ -239,7 +269,7 @@ export function ProjectMembersPanel({
   async function transfer(member: ProjectMemberDetails) {
     if (
       !window.confirm(
-        `Transfer ownership of “${projectName}” to ${displayName(member)}? You will become an Editor and lose member-management access.`,
+        `Transfer ownership of “${projectName}” to ${displayName(member)}? You will remain a Producer and retain member-management access.`,
       )
     )
       return;
@@ -290,14 +320,14 @@ export function ProjectMembersPanel({
         </p>
       ) : null}
 
-      {membership && membership.role !== "owner" ? (
+      {membership && !isProducer(membership.role) ? (
         <p className="members-own-role">
-          Your access is <strong>{roleLabel(membership.role)}</strong>. Only the
-          Project Owner can manage members.
+          Your access is <strong>{roleLabel(membership.role)}</strong>. Only
+          Producers can manage members.
         </p>
       ) : null}
 
-      {membership?.role === "owner" ? (
+      {membership && isProducer(membership.role) ? (
         <>
           <form
             className="members-grant-form"
@@ -322,11 +352,13 @@ export function ProjectMembersPanel({
                 aria-label="New member role"
                 value={grantRole}
                 onChange={(event) =>
-                  setGrantRole(event.target.value as "editor" | "viewer")
+                  setGrantRole(event.target.value as AssignableProjectRole)
                 }
                 disabled={busy}
               >
+                <option value="administrator">Producer</option>
                 <option value="editor">Editor</option>
+                <option value="researcher">Researcher</option>
                 <option value="viewer">Viewer</option>
               </select>
               <button
@@ -334,15 +366,35 @@ export function ProjectMembersPanel({
                 className="primary-action"
                 disabled={busy || !email.trim()}
               >
-                Grant access
+                Invite
               </button>
             </div>
             <p className="members-help">
-              This grants an existing registered account. It does not create an
-              account or send an invitation.
+              This creates a pending invitation for an existing registered
+              account.
             </p>
           </form>
-
+          {invitations
+            .filter((invitation) => invitation.state === "pending")
+            .map((invitation) => (
+              <div key={invitation.id} className="action-row">
+                <span>
+                  Pending @{invitation.invitee.handle} ·{" "}
+                  {roleLabel(invitation.role)}
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void withdraw(invitation)}
+                >
+                  Withdraw invitation
+                </button>
+              </div>
+            ))}
+        </>
+      ) : null}
+      {membership ? (
+        <>
           {members.length ? (
             <div className="members-list" aria-live="polite">
               {members.map((member) => {
@@ -354,38 +406,43 @@ export function ProjectMembersPanel({
                       <strong>
                         {displayName(member)} {isCurrent ? "(you)" : ""}
                       </strong>
-                      <span>{memberContact(member)}</span>
+                      {isProducer(membership.role) ? (
+                        <span>{memberContact(member)}</span>
+                      ) : null}
                     </div>
                     <div className="member-role">
                       <span className="member-role-label">
                         {roleLabel(member.role)}
+                        {isOwner ? " · Owner" : ""}
                       </span>
-                      {!isOwner ? (
+                      {isProducer(membership.role) && !isOwner ? (
                         <div className="member-actions">
-                          {member.role !== "administrator" ? (
+                          <select
+                            aria-label={`Role for ${displayName(member)}`}
+                            value={member.role}
+                            disabled={busy}
+                            onChange={(event) =>
+                              void changeRole(
+                                member,
+                                event.target.value as AssignableProjectRole,
+                              )
+                            }
+                          >
+                            <option value="administrator">Producer</option>
+                            <option value="editor">Editor</option>
+                            <option value="researcher">Researcher</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                          {membership.role === "owner" &&
+                          member.role === "administrator" ? (
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() =>
-                                void changeRole(
-                                  member,
-                                  isEditorRole(member.role)
-                                    ? "viewer"
-                                    : "editor",
-                                )
-                              }
+                              onClick={() => void transfer(member)}
                             >
-                              Make{" "}
-                              {isEditorRole(member.role) ? "Viewer" : "Editor"}
+                              Transfer ownership
                             </button>
                           ) : null}
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void transfer(member)}
-                          >
-                            Transfer ownership
-                          </button>
                           <button
                             type="button"
                             className="danger-action"

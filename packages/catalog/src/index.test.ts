@@ -1666,16 +1666,14 @@ describe("safe project membership", () => {
       role: "researcher",
       version: 1,
     });
-    await expect(
-      f.catalog.listMembers(f.owner, f.project.id),
-    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await f.catalog.listMembers(f.owner, f.project.id)).toHaveLength(3);
     expect(await f.catalog.listMembers(target, f.project.id)).toHaveLength(3);
     await expect(
       f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
     ).rejects.toMatchObject({ statusCode: 403 });
-    await expect(
-      f.catalog.listMembers(researcher, f.project.id),
-    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await f.catalog.listMembers(researcher, f.project.id)).toHaveLength(
+      3,
+    );
     await expect(
       f.catalog.getProject(researcher, f.project.id),
     ).resolves.toMatchObject({ id: f.project.id });
@@ -1843,9 +1841,17 @@ describe("safe project membership", () => {
       "researcher",
     );
     for (const actor of [editor, viewer, researcher, outsider]) {
-      await expect(
-        f.catalog.listMembers(actor, f.project.id),
-      ).rejects.toMatchObject({ statusCode: 403 });
+      if (actor === outsider) {
+        await expect(
+          f.catalog.listMembers(actor, f.project.id),
+        ).rejects.toMatchObject({ statusCode: 403 });
+      } else {
+        expect(
+          (await f.catalog.listMembers(actor, f.project.id)).every(
+            (member) => member.verifiedEmail === null,
+          ),
+        ).toBe(true);
+      }
       await expect(
         f.catalog.removeMember(actor, f.project.id, f.owner.userId, 1),
       ).rejects.toMatchObject({ statusCode: 403 });
@@ -5051,449 +5057,476 @@ describe("project local processing policy", () => {
     ).resolves.toEqual(approved);
   });
 
-  it("runs an authorized lease-safe keyword scan lifecycle with exact finalize replay", async () => {
-    const { database, catalog, store } = await authorityCatalog();
-    const owner = authorityActor("keyword-scan-owner");
-    const worker = authorityActor("keyword-scan-worker");
-    const outsider = authorityActor("keyword-scan-outsider");
-    await Promise.all([
-      catalog.registerUser(owner, "Keyword Scan Owner", "keyword_scan_owner"),
-      catalog.registerUser(
-        worker,
-        "Keyword Scan Worker",
-        "keyword_scan_worker",
-      ),
-      catalog.registerUser(
-        outsider,
-        "Keyword Scan Outsider",
-        "keyword_scan_outsider",
-      ),
-    ]);
-    const project = await catalog.createProject(owner, {
-      name: "Keyword scan lifecycle",
-    });
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      owner,
-      project.id,
-      worker.userId,
-      "researcher",
-    );
-    const video = await catalog.addVideo(
-      owner,
-      project.id,
-      {
-        youtubeVideoId: "KeywordScan01",
-        canonicalUrl: "https://www.youtube.com/watch?v=KeywordScan01",
-        title: "Keyword scan fixture",
-        durationMs: 60_000,
-        sourceLanguage: "en",
-      },
-      { automaticLocalProcessing: false },
-    );
-    const transcriptVersionId = randomUUID();
-    await database.query(
-      `INSERT INTO transcript_versions
+  it.each(["researcher", "editor"] as const)(
+    "runs an authorized lease-safe keyword scan lifecycle with exact finalize replay (%s)",
+    async (memberRole) => {
+      const { database, catalog, store } = await authorityCatalog();
+      const owner = authorityActor("keyword-scan-owner");
+      const worker = authorityActor("keyword-scan-worker");
+      const outsider = authorityActor("keyword-scan-outsider");
+      await Promise.all([
+        catalog.registerUser(owner, "Keyword Scan Owner", "keyword_scan_owner"),
+        catalog.registerUser(
+          worker,
+          "Keyword Scan Worker",
+          "keyword_scan_worker",
+        ),
+        catalog.registerUser(
+          outsider,
+          "Keyword Scan Outsider",
+          "keyword_scan_outsider",
+        ),
+      ]);
+      const project = await catalog.createProject(owner, {
+        name: "Keyword scan lifecycle",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        worker.userId,
+        memberRole,
+      );
+      const video = await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId: "KeywordScan01",
+          canonicalUrl: "https://www.youtube.com/watch?v=KeywordScan01",
+          title: "Keyword scan fixture",
+          durationMs: 60_000,
+          sourceLanguage: "en",
+        },
+        { automaticLocalProcessing: false },
+      );
+      const transcriptVersionId = randomUUID();
+      await database.query(
+        `INSERT INTO transcript_versions
          (id, project_id, video_id, lineage_id, version, schema_version,
           source_language, target_language, timing_precision,
           manifest_object_key, manifest_object_version_id, manifest_sha256,
           finalized_at)
        VALUES ($1, $2, $3, $4, 1, 1, 'en', 'en', 'word',
                'fixtures/keyword-scan.json', 'fixture-version', $5, now())`,
-      [transcriptVersionId, project.id, video.id, randomUUID(), "c".repeat(64)],
-    );
-    await database.query(
-      `UPDATE project_videos SET active_transcript_version_id = $1
+        [
+          transcriptVersionId,
+          project.id,
+          video.id,
+          randomUUID(),
+          "c".repeat(64),
+        ],
+      );
+      await database.query(
+        `UPDATE project_videos SET active_transcript_version_id = $1
        WHERE project_id = $2 AND video_id = $3`,
-      [transcriptVersionId, project.id, video.id],
-    );
-    const suggestion = await catalog.suggestProjectKeyword(owner, project.id, {
-      proposedLabel: "Climate",
-      language: "en",
-      phrase: "climate change",
-      idempotencyKey: "suggest-keyword-scan-climate",
-    });
-    if (suggestion.resolution === "already_approved") {
-      throw new Error("Expected a pending scan keyword.");
-    }
-    const approvedKeyword = await catalog.reviewProjectKeywordSuggestion(
-      owner,
-      project.id,
-      suggestion.suggestion.id,
-      {
-        action: "approve",
-        expectedSuggestionVersion: 1,
-        expectedKeywordSetVersion: 1,
-        idempotencyKey: "approve-keyword-scan-climate",
-      },
-    );
+        [transcriptVersionId, project.id, video.id],
+      );
+      const suggestion = await catalog.suggestProjectKeyword(
+        owner,
+        project.id,
+        {
+          proposedLabel: "Climate",
+          language: "en",
+          phrase: "climate change",
+          idempotencyKey: "suggest-keyword-scan-climate",
+        },
+      );
+      if (suggestion.resolution === "already_approved") {
+        throw new Error("Expected a pending scan keyword.");
+      }
+      const approvedKeyword = await catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        suggestion.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 1,
+          idempotencyKey: "approve-keyword-scan-climate",
+        },
+      );
 
-    expect(
-      await catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
-    ).toMatchObject({ status: "queued", keywordSetVersion: 2 });
-    const queued = await catalog.scheduleProjectKeywordScan(
-      worker,
-      project.id,
-      video.id,
-    );
-    expect(queued).toMatchObject({
-      status: "queued",
-      transcriptVersionId,
-      keywordSetVersion: 2,
-      approvedKeywordCount: 1,
-    });
-    await expect(
-      catalog.scheduleProjectKeywordScan(worker, project.id, video.id),
-    ).resolves.toEqual(queued);
-    const claim = await catalog.claimProjectKeywordScan(worker, project.id, {
-      leaseSeconds: 60,
-    });
-    expect(claim).toMatchObject({
-      job: { state: "scanning", transcriptVersionId, attempt: 1 },
-      workerId: worker.userId,
-      attempt: 1,
-    });
-    if (!claim) throw new Error("Expected a keyword scan claim.");
-    await expect(
-      catalog.heartbeatProjectKeywordScan(outsider, project.id, claim.job.id, {
-        attempt: 1,
+      expect(
+        await catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
+      ).toMatchObject({ status: "queued", keywordSetVersion: 2 });
+      const queued = await catalog.scheduleProjectKeywordScan(
+        worker,
+        project.id,
+        video.id,
+      );
+      expect(queued).toMatchObject({
+        status: "queued",
+        transcriptVersionId,
+        keywordSetVersion: 2,
+        approvedKeywordCount: 1,
+      });
+      await expect(
+        catalog.scheduleProjectKeywordScan(worker, project.id, video.id),
+      ).resolves.toEqual(queued);
+      const claim = await catalog.claimProjectKeywordScan(worker, project.id, {
         leaseSeconds: 60,
-      }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    await database.query(
-      `UPDATE project_keyword_scans
+      });
+      expect(claim).toMatchObject({
+        job: { state: "scanning", transcriptVersionId, attempt: 1 },
+        workerId: worker.userId,
+        attempt: 1,
+      });
+      if (!claim) throw new Error("Expected a keyword scan claim.");
+      await expect(
+        catalog.heartbeatProjectKeywordScan(
+          outsider,
+          project.id,
+          claim.job.id,
+          {
+            attempt: 1,
+            leaseSeconds: 60,
+          },
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await database.query(
+        `UPDATE project_keyword_scans
        SET heartbeat_at = now() - interval '2 minutes',
            expires_at = now() - interval '1 minute'
        WHERE id = $1`,
-      [claim.job.id],
-    );
-    await expect(
-      catalog.createProjectKeywordScanArtifactUpload(
+        [claim.job.id],
+      );
+      await expect(
+        catalog.createProjectKeywordScanArtifactUpload(
+          worker,
+          project.id,
+          claim.job.id,
+          { attempt: 1 },
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const activeClaim = await catalog.claimProjectKeywordScan(
         worker,
         project.id,
-        claim.job.id,
-        { attempt: 1 },
-      ),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    const activeClaim = await catalog.claimProjectKeywordScan(
-      worker,
-      project.id,
-      { leaseSeconds: 60 },
-    );
-    expect(activeClaim).toMatchObject({
-      job: { id: claim.job.id, attempt: 2 },
-      attempt: 2,
-    });
-    if (!activeClaim) throw new Error("Expected an expired scan reclaim.");
-    const artifactObject = {
-      schemaVersion: 1 as const,
-      projectId: project.id,
-      projectVideoId: video.id,
-      transcriptVersionId,
-      keywordSetVersion: 2,
-      scannerSchemaVersion: 1 as const,
-      occurrences: [],
-    };
-    const upload = await catalog.createProjectKeywordScanArtifactUpload(
-      worker,
-      project.id,
-      activeClaim.job.id,
-      { attempt: 2 },
-    );
-    expect(upload).toMatchObject({
-      scanId: activeClaim.job.id,
-      objectKey: `keyword-scans/${project.id}/${video.id}/${activeClaim.job.id}/matches.json`,
-    });
-    const artifactBytes = new TextEncoder().encode(
-      JSON.stringify(artifactObject),
-    );
-    const artifactKey = upload.objectKey;
-    const storedArtifact = await store.put({
-      key: artifactKey,
-      bytes: artifactBytes,
-      contentType: "application/json",
-      sha256: digest(artifactBytes),
-    });
-    const artifact = {
-      objectKey: artifactKey,
-      objectVersionId: storedArtifact.versionId,
-      sha256: digest(artifactBytes),
-      sizeBytes: artifactBytes.byteLength,
-      schemaVersion: 1 as const,
-    };
-    await expect(
-      catalog.finalizeProjectKeywordScan(
+        { leaseSeconds: 60 },
+      );
+      expect(activeClaim).toMatchObject({
+        job: { id: claim.job.id, attempt: 2 },
+        attempt: 2,
+      });
+      if (!activeClaim) throw new Error("Expected an expired scan reclaim.");
+      const artifactObject = {
+        schemaVersion: 1 as const,
+        projectId: project.id,
+        projectVideoId: video.id,
+        transcriptVersionId,
+        keywordSetVersion: 2,
+        scannerSchemaVersion: 1 as const,
+        occurrences: [],
+      };
+      const upload = await catalog.createProjectKeywordScanArtifactUpload(
         worker,
         project.id,
         activeClaim.job.id,
-        {
-          attempt: 2,
-          artifact: {
-            ...artifact,
-            objectKey: `${artifact.objectKey}.alternate`,
+        { attempt: 2 },
+      );
+      expect(upload).toMatchObject({
+        scanId: activeClaim.job.id,
+        objectKey: `keyword-scans/${project.id}/${video.id}/${activeClaim.job.id}/matches.json`,
+      });
+      const artifactBytes = new TextEncoder().encode(
+        JSON.stringify(artifactObject),
+      );
+      const artifactKey = upload.objectKey;
+      const storedArtifact = await store.put({
+        key: artifactKey,
+        bytes: artifactBytes,
+        contentType: "application/json",
+        sha256: digest(artifactBytes),
+      });
+      const artifact = {
+        objectKey: artifactKey,
+        objectVersionId: storedArtifact.versionId,
+        sha256: digest(artifactBytes),
+        sizeBytes: artifactBytes.byteLength,
+        schemaVersion: 1 as const,
+      };
+      await expect(
+        catalog.finalizeProjectKeywordScan(
+          worker,
+          project.id,
+          activeClaim.job.id,
+          {
+            attempt: 2,
+            artifact: {
+              ...artifact,
+              objectKey: `${artifact.objectKey}.alternate`,
+            },
+            occurrenceCount: 0,
+            matchedKeywordCount: 0,
+            keywordCounts: [],
+            durationMs: 60_000,
           },
-          occurrenceCount: 0,
-          matchedKeywordCount: 0,
-          keywordCounts: [],
-          durationMs: 60_000,
-        },
-      ),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.finalizeProjectKeywordScan(worker, project.id, claim.job.id, {
-        attempt: 1,
-        artifact,
-        occurrenceCount: 0,
-        matchedKeywordCount: 0,
-        keywordCounts: [],
-        durationMs: 60_000,
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
-    await expect(
-      catalog.failProjectKeywordScan(worker, project.id, claim.job.id, {
-        attempt: 1,
-        error: { code: "stale_attempt", message: "Stale worker failure" },
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
-    const finalizeCommand = {
-      attempt: 2,
-      artifact,
-      occurrenceCount: 0,
-      matchedKeywordCount: 0,
-      keywordCounts: [],
-      durationMs: 60_000,
-    };
-    const [finalized, concurrentReplay] = await Promise.all([
-      catalog.finalizeProjectKeywordScan(
-        worker,
-        project.id,
-        activeClaim.job.id,
-        finalizeCommand,
-      ),
-      catalog.finalizeProjectKeywordScan(
-        worker,
-        project.id,
-        activeClaim.job.id,
-        finalizeCommand,
-      ),
-    ]);
-    expect(concurrentReplay).toEqual(finalized);
-    expect(finalized).toMatchObject({
-      status: "current",
-      occurrenceCount: 0,
-      matchedKeywordCount: 0,
-      matchesPerMinute: 0,
-      artifact,
-    });
-    await expect(
-      catalog.getProjectKeywordScanArtifactDownload(
-        owner,
-        project.id,
-        activeClaim.job.id,
-      ),
-    ).resolves.toMatchObject({
-      scanId: activeClaim.job.id,
-      artifact,
-      downloadUrl: expect.stringContaining("memory-download://"),
-    });
-    await expect(
-      catalog.finalizeProjectKeywordScan(
-        worker,
-        project.id,
-        activeClaim.job.id,
-        {
-          attempt: 2,
+        ),
+      ).rejects.toMatchObject({ statusCode: 422 });
+      await expect(
+        catalog.finalizeProjectKeywordScan(worker, project.id, claim.job.id, {
+          attempt: 1,
           artifact,
           occurrenceCount: 0,
           matchedKeywordCount: 0,
           keywordCounts: [],
           durationMs: 60_000,
-        },
-      ),
-    ).resolves.toEqual(finalized);
-    await expect(
-      catalog.finalizeProjectKeywordScan(
-        worker,
-        project.id,
-        activeClaim.job.id,
-        {
-          attempt: 2,
-          artifact: { ...artifact, sha256: "e".repeat(64) },
-          occurrenceCount: 0,
-          matchedKeywordCount: 0,
-          keywordCounts: [],
-          durationMs: 60_000,
-        },
-      ),
-    ).rejects.toMatchObject({ statusCode: 409 });
-    const ownerActivity = await catalog.listProjectVideoActivity(
-      owner,
-      project.id,
-      { limit: 25, state: "unread" },
-    );
-    expect(ownerActivity).toMatchObject({ unreadCount: 1 });
-    expect(ownerActivity.items[0]).toMatchObject({
-      videoId: video.id,
-      eventType: "keyword_scan_completed",
-      state: "unread",
-      actor: { userId: worker.userId },
-    });
-    expect(
-      (
-        await database.query<{ count: string }>(
-          `SELECT count(*)::text AS count
-           FROM project_video_activity_events
-           WHERE project_id = $1 AND event_type = 'keyword_scan_completed'`,
-          [project.id],
-        )
-      ).rows[0]!.count,
-    ).toBe("1");
-    const seen = await catalog.markProjectVideoActivitySeen(owner, project.id, {
-      items: [
-        {
-          eventId: ownerActivity.items[0]!.eventId,
-          expectedVersion: ownerActivity.items[0]!.version,
-        },
-      ],
-    });
-    await expect(
-      catalog.markProjectVideoActivitySeen(owner, project.id, {
-        items: [
-          {
-            eventId: ownerActivity.items[0]!.eventId,
-            expectedVersion: ownerActivity.items[0]!.version,
-          },
-        ],
-      }),
-    ).resolves.toEqual(seen);
-    await expect(
-      catalog.getProjectKeywordScanSummary(outsider, project.id, video.id),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    await expect(
-      catalog.getProjectKeywordScanArtifactDownload(
-        outsider,
-        project.id,
-        activeClaim.job.id,
-      ),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    const aliasSuggestion = await catalog.suggestProjectKeyword(
-      worker,
-      project.id,
-      {
-        keywordId: approvedKeyword.keyword!.id,
-        language: "es",
-        phrase: "cambio climático",
-        idempotencyKey: "suggest-scan-rescan-alias",
-      },
-    );
-    if (aliasSuggestion.resolution === "already_approved") {
-      throw new Error("Expected a pending rescan alias.");
-    }
-    await catalog.reviewProjectKeywordSuggestion(
-      owner,
-      project.id,
-      aliasSuggestion.suggestion.id,
-      {
-        action: "approve",
-        expectedSuggestionVersion: 1,
-        expectedKeywordSetVersion: 2,
-        idempotencyKey: "approve-scan-rescan-alias",
-      },
-    );
-    await expect(
-      catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
-    ).resolves.toMatchObject({
-      status: "queued",
-      keywordSetVersion: 3,
-      priorResult: {
-        scanId: activeClaim.job.id,
-        keywordSetVersion: 2,
-        occurrenceCount: 0,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      await expect(
+        catalog.failProjectKeywordScan(worker, project.id, claim.job.id, {
+          attempt: 1,
+          error: { code: "stale_attempt", message: "Stale worker failure" },
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      const finalizeCommand = {
+        attempt: 2,
         artifact,
-      },
-    });
-    const replacementClaim = await catalog.claimProjectKeywordScan(
-      worker,
-      project.id,
-      { leaseSeconds: 60 },
-    );
-    if (!replacementClaim)
-      throw new Error("Expected a replacement scan claim.");
-    await expect(
-      catalog.failProjectKeywordScan(
-        worker,
-        project.id,
-        replacementClaim.job.id,
-        {
-          attempt: replacementClaim.attempt,
-          error: {
-            code: "scan_input_unavailable",
-            message: "Keyword scan input is temporarily unavailable.",
+        occurrenceCount: 0,
+        matchedKeywordCount: 0,
+        keywordCounts: [],
+        durationMs: 60_000,
+      };
+      const [finalized, concurrentReplay] = await Promise.all([
+        catalog.finalizeProjectKeywordScan(
+          worker,
+          project.id,
+          activeClaim.job.id,
+          finalizeCommand,
+        ),
+        catalog.finalizeProjectKeywordScan(
+          worker,
+          project.id,
+          activeClaim.job.id,
+          finalizeCommand,
+        ),
+      ]);
+      expect(concurrentReplay).toEqual(finalized);
+      expect(finalized).toMatchObject({
+        status: "current",
+        occurrenceCount: 0,
+        matchedKeywordCount: 0,
+        matchesPerMinute: 0,
+        artifact,
+      });
+      await expect(
+        catalog.getProjectKeywordScanArtifactDownload(
+          owner,
+          project.id,
+          activeClaim.job.id,
+        ),
+      ).resolves.toMatchObject({
+        scanId: activeClaim.job.id,
+        artifact,
+        downloadUrl: expect.stringContaining("memory-download://"),
+      });
+      await expect(
+        catalog.finalizeProjectKeywordScan(
+          worker,
+          project.id,
+          activeClaim.job.id,
+          {
+            attempt: 2,
+            artifact,
+            occurrenceCount: 0,
+            matchedKeywordCount: 0,
+            keywordCounts: [],
+            durationMs: 60_000,
           },
-        },
-      ),
-    ).resolves.toMatchObject({
-      status: "failed",
-      priorResult: { scanId: activeClaim.job.id, artifact },
-    });
-    const rescheduled = await catalog.scheduleProjectKeywordScan(
-      owner,
-      project.id,
-      video.id,
-    );
-    expect(rescheduled).toMatchObject({
-      status: "queued",
-      scanId: replacementClaim.job.id,
-    });
-    expect(rescheduled.error).toBeUndefined();
-    const retryClaim = await catalog.claimProjectKeywordScan(
-      worker,
-      project.id,
-      { leaseSeconds: 60 },
-    );
-    if (!retryClaim) throw new Error("Expected a retry scan claim.");
-    expect(retryClaim.job.id).toBe(replacementClaim.job.id);
-    expect(retryClaim.attempt).toBe(replacementClaim.attempt + 1);
-    await expect(
-      catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
-    ).resolves.toMatchObject({
-      status: "scanning",
-      scanId: replacementClaim.job.id,
-    });
-    expect(
-      (await catalog.getProjectKeywordScanSummary(owner, project.id, video.id))
-        .error,
-    ).toBeUndefined();
-    await expect(
-      catalog.getProjectKeywordScanArtifactDownload(
+        ),
+      ).resolves.toEqual(finalized);
+      await expect(
+        catalog.finalizeProjectKeywordScan(
+          worker,
+          project.id,
+          activeClaim.job.id,
+          {
+            attempt: 2,
+            artifact: { ...artifact, sha256: "e".repeat(64) },
+            occurrenceCount: 0,
+            matchedKeywordCount: 0,
+            keywordCounts: [],
+            durationMs: 60_000,
+          },
+        ),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      const ownerActivity = await catalog.listProjectVideoActivity(
         owner,
         project.id,
-        claim.job.id,
-      ),
-    ).resolves.toMatchObject({ artifact });
-    expect(
-      (
-        await database.query<{ count: string }>(
-          "SELECT count(*)::text AS count FROM project_keyword_scans WHERE project_id = $1",
-          [project.id],
-        )
-      ).rows[0]!.count,
-    ).toBe("2");
-    await database.query(
-      "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [project.id, worker.userId],
-    );
-    await expect(
-      catalog.getProjectKeywordScanSummary(worker, project.id, video.id),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    await expect(
-      catalog.getProjectKeywordScanArtifactDownload(
+        { limit: 25, state: "unread" },
+      );
+      expect(ownerActivity).toMatchObject({ unreadCount: 1 });
+      expect(ownerActivity.items[0]).toMatchObject({
+        videoId: video.id,
+        eventType: "keyword_scan_completed",
+        state: "unread",
+        actor: { userId: worker.userId },
+      });
+      expect(
+        (
+          await database.query<{ count: string }>(
+            `SELECT count(*)::text AS count
+           FROM project_video_activity_events
+           WHERE project_id = $1 AND event_type = 'keyword_scan_completed'`,
+            [project.id],
+          )
+        ).rows[0]!.count,
+      ).toBe("1");
+      const seen = await catalog.markProjectVideoActivitySeen(
+        owner,
+        project.id,
+        {
+          items: [
+            {
+              eventId: ownerActivity.items[0]!.eventId,
+              expectedVersion: ownerActivity.items[0]!.version,
+            },
+          ],
+        },
+      );
+      await expect(
+        catalog.markProjectVideoActivitySeen(owner, project.id, {
+          items: [
+            {
+              eventId: ownerActivity.items[0]!.eventId,
+              expectedVersion: ownerActivity.items[0]!.version,
+            },
+          ],
+        }),
+      ).resolves.toEqual(seen);
+      await expect(
+        catalog.getProjectKeywordScanSummary(outsider, project.id, video.id),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.getProjectKeywordScanArtifactDownload(
+          outsider,
+          project.id,
+          activeClaim.job.id,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      const aliasSuggestion = await catalog.suggestProjectKeyword(
         worker,
         project.id,
-        activeClaim.job.id,
-      ),
-    ).rejects.toMatchObject({ statusCode: 403 });
-  });
+        {
+          keywordId: approvedKeyword.keyword!.id,
+          language: "es",
+          phrase: "cambio climático",
+          idempotencyKey: "suggest-scan-rescan-alias",
+        },
+      );
+      if (aliasSuggestion.resolution === "already_approved") {
+        throw new Error("Expected a pending rescan alias.");
+      }
+      await catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        aliasSuggestion.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 2,
+          idempotencyKey: "approve-scan-rescan-alias",
+        },
+      );
+      await expect(
+        catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
+      ).resolves.toMatchObject({
+        status: "queued",
+        keywordSetVersion: 3,
+        priorResult: {
+          scanId: activeClaim.job.id,
+          keywordSetVersion: 2,
+          occurrenceCount: 0,
+          artifact,
+        },
+      });
+      const replacementClaim = await catalog.claimProjectKeywordScan(
+        worker,
+        project.id,
+        { leaseSeconds: 60 },
+      );
+      if (!replacementClaim)
+        throw new Error("Expected a replacement scan claim.");
+      await expect(
+        catalog.failProjectKeywordScan(
+          worker,
+          project.id,
+          replacementClaim.job.id,
+          {
+            attempt: replacementClaim.attempt,
+            error: {
+              code: "scan_input_unavailable",
+              message: "Keyword scan input is temporarily unavailable.",
+            },
+          },
+        ),
+      ).resolves.toMatchObject({
+        status: "failed",
+        priorResult: { scanId: activeClaim.job.id, artifact },
+      });
+      const rescheduled = await catalog.scheduleProjectKeywordScan(
+        owner,
+        project.id,
+        video.id,
+      );
+      expect(rescheduled).toMatchObject({
+        status: "queued",
+        scanId: replacementClaim.job.id,
+      });
+      expect(rescheduled.error).toBeUndefined();
+      const retryClaim = await catalog.claimProjectKeywordScan(
+        worker,
+        project.id,
+        { leaseSeconds: 60 },
+      );
+      if (!retryClaim) throw new Error("Expected a retry scan claim.");
+      expect(retryClaim.job.id).toBe(replacementClaim.job.id);
+      expect(retryClaim.attempt).toBe(replacementClaim.attempt + 1);
+      await expect(
+        catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
+      ).resolves.toMatchObject({
+        status: "scanning",
+        scanId: replacementClaim.job.id,
+      });
+      expect(
+        (
+          await catalog.getProjectKeywordScanSummary(
+            owner,
+            project.id,
+            video.id,
+          )
+        ).error,
+      ).toBeUndefined();
+      await expect(
+        catalog.getProjectKeywordScanArtifactDownload(
+          owner,
+          project.id,
+          claim.job.id,
+        ),
+      ).resolves.toMatchObject({ artifact });
+      expect(
+        (
+          await database.query<{ count: string }>(
+            "SELECT count(*)::text AS count FROM project_keyword_scans WHERE project_id = $1",
+            [project.id],
+          )
+        ).rows[0]!.count,
+      ).toBe("2");
+      await database.query(
+        "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+        [project.id, worker.userId],
+      );
+      await expect(
+        catalog.getProjectKeywordScanSummary(worker, project.id, video.id),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.getProjectKeywordScanArtifactDownload(
+          worker,
+          project.id,
+          activeClaim.job.id,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    },
+  );
 });
 
 describe("canonical project-video worklist flags", () => {
@@ -7619,579 +7652,611 @@ describe("project-video review coordination", () => {
     });
   });
 
-  it("renews, explicitly takes over, expires, releases, and replays soft claims", async () => {
-    const database = await createCatalogTestDatabase();
-    const clock = { now: new Date("2026-08-24T12:00:00.000Z") };
-    const catalog = new SharedProjectCatalog(
-      database,
-      new MemoryTranscriptObjectStore(),
-      () => clock.now,
-    );
-    const owner = authorityActor("claim-owner");
-    const researcher = authorityActor("claim-researcher");
-    const viewer = authorityActor("claim-viewer");
-    const outsider = authorityActor("claim-outsider");
-    await Promise.all([
-      catalog.registerUser(owner, "Claim Owner", "claim_owner"),
-      catalog.registerUser(researcher, "Claim Researcher", "claim_researcher"),
-      catalog.registerUser(viewer, "Claim Viewer", "claim_viewer"),
-      catalog.registerUser(outsider, "Claim Outsider", "claim_outsider"),
-    ]);
-    const project = await catalog.createProject(owner, {
-      name: "Claim coordination",
-    });
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      owner,
-      project.id,
-      researcher.userId,
-      "researcher",
-    );
-    await database.query(
-      `INSERT INTO project_members
+  it.each(["researcher", "editor"] as const)(
+    "renews, explicitly takes over, expires, releases, and replays soft claims (%s)",
+    async (memberRole) => {
+      const database = await createCatalogTestDatabase();
+      const clock = { now: new Date("2026-08-24T12:00:00.000Z") };
+      const catalog = new SharedProjectCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+        () => clock.now,
+      );
+      const owner = authorityActor("claim-owner");
+      const researcher = authorityActor("claim-researcher");
+      const viewer = authorityActor("claim-viewer");
+      const outsider = authorityActor("claim-outsider");
+      await Promise.all([
+        catalog.registerUser(owner, "Claim Owner", "claim_owner"),
+        catalog.registerUser(
+          researcher,
+          "Claim Researcher",
+          "claim_researcher",
+        ),
+        catalog.registerUser(viewer, "Claim Viewer", "claim_viewer"),
+        catalog.registerUser(outsider, "Claim Outsider", "claim_outsider"),
+      ]);
+      const project = await catalog.createProject(owner, {
+        name: "Claim coordination",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        researcher.userId,
+        memberRole,
+      );
+      await database.query(
+        `INSERT INTO project_members
          (project_id, user_id, role, created_at, updated_at)
        VALUES ($1, $2, 'viewer', now(), now())`,
-      [project.id, viewer.userId],
-    );
-    const video = await catalog.addVideo(owner, project.id, {
-      youtubeVideoId: "ClaimCoordination1",
-      canonicalUrl: "https://www.youtube.com/watch?v=ClaimCoordination1",
-      title: "Claim coordination fixture",
-    });
-    const firstCommand = {
-      action: "claim" as const,
-      idempotencyKey: "researcher-claim-1",
-      expectedClaimVersion: 0,
-      leaseSeconds: 300,
-      takeoverConfirmed: false,
-    };
-    const first = await catalog.updateProjectVideoClaim(
-      researcher,
-      project.id,
-      video.id,
-      firstCommand,
-    );
-    expect(first.claim).toMatchObject({
-      claimant: { userId: researcher.userId, handle: "claim_researcher" },
-      generation: 1,
-      version: 1,
-      expiresAt: "2026-08-24T12:05:00.000Z",
-    });
-    await expect(
-      catalog.updateProjectVideoClaim(
+        [project.id, viewer.userId],
+      );
+      const video = await catalog.addVideo(owner, project.id, {
+        youtubeVideoId: "ClaimCoordination1",
+        canonicalUrl: "https://www.youtube.com/watch?v=ClaimCoordination1",
+        title: "Claim coordination fixture",
+      });
+      const firstCommand = {
+        action: "claim" as const,
+        idempotencyKey: "researcher-claim-1",
+        expectedClaimVersion: 0,
+        leaseSeconds: 300,
+        takeoverConfirmed: false,
+      };
+      const first = await catalog.updateProjectVideoClaim(
         researcher,
         project.id,
         video.id,
         firstCommand,
-      ),
-    ).resolves.toEqual(first);
-    await expect(
-      catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
-        ...firstCommand,
-        leaseSeconds: 301,
-      }),
-    ).rejects.toMatchObject({ statusCode: 409, code: "idempotency_conflict" });
-    await expect(
-      catalog.updateProjectVideoClaim(owner, project.id, video.id, {
-        action: "claim",
-        idempotencyKey: "owner-unconfirmed-takeover",
-        expectedClaimVersion: 1,
-        leaseSeconds: 300,
-        takeoverConfirmed: false,
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
+      );
+      expect(first.claim).toMatchObject({
+        claimant: { userId: researcher.userId, handle: "claim_researcher" },
+        generation: 1,
+        version: 1,
+        expiresAt: "2026-08-24T12:05:00.000Z",
+      });
+      await expect(
+        catalog.updateProjectVideoClaim(
+          researcher,
+          project.id,
+          video.id,
+          firstCommand,
+        ),
+      ).resolves.toEqual(first);
+      await expect(
+        catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
+          ...firstCommand,
+          leaseSeconds: 301,
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        code: "idempotency_conflict",
+      });
+      await expect(
+        catalog.updateProjectVideoClaim(owner, project.id, video.id, {
+          action: "claim",
+          idempotencyKey: "owner-unconfirmed-takeover",
+          expectedClaimVersion: 1,
+          leaseSeconds: 300,
+          takeoverConfirmed: false,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
 
-    clock.now = new Date("2026-08-24T12:01:00.000Z");
-    const renewed = await catalog.updateProjectVideoClaim(
-      researcher,
-      project.id,
-      video.id,
-      {
-        action: "renew",
-        idempotencyKey: "researcher-renew-1",
-        expectedClaimVersion: 1,
-        leaseSeconds: 600,
-      },
-    );
-    expect(renewed.claim).toMatchObject({
-      generation: 1,
-      version: 2,
-      expiresAt: "2026-08-24T12:11:00.000Z",
-    });
-    const takeover = await catalog.updateProjectVideoClaim(
-      owner,
-      project.id,
-      video.id,
-      {
-        action: "claim",
-        idempotencyKey: "owner-confirmed-takeover",
-        expectedClaimVersion: 2,
-        leaseSeconds: 120,
-        takeoverConfirmed: true,
-      },
-    );
-    expect(takeover.claim).toMatchObject({
-      claimant: { userId: owner.userId },
-      generation: 2,
-      version: 3,
-    });
-    await expect(
-      catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
-        action: "release",
-        idempotencyKey: "researcher-cannot-release-owner",
-        expectedClaimVersion: 3,
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
+      clock.now = new Date("2026-08-24T12:01:00.000Z");
+      const renewed = await catalog.updateProjectVideoClaim(
+        researcher,
+        project.id,
+        video.id,
+        {
+          action: "renew",
+          idempotencyKey: "researcher-renew-1",
+          expectedClaimVersion: 1,
+          leaseSeconds: 600,
+        },
+      );
+      expect(renewed.claim).toMatchObject({
+        generation: 1,
+        version: 2,
+        expiresAt: "2026-08-24T12:11:00.000Z",
+      });
+      const takeover = await catalog.updateProjectVideoClaim(
+        owner,
+        project.id,
+        video.id,
+        {
+          action: "claim",
+          idempotencyKey: "owner-confirmed-takeover",
+          expectedClaimVersion: 2,
+          leaseSeconds: 120,
+          takeoverConfirmed: true,
+        },
+      );
+      expect(takeover.claim).toMatchObject({
+        claimant: { userId: owner.userId },
+        generation: 2,
+        version: 3,
+      });
+      await expect(
+        catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
+          action: "release",
+          idempotencyKey: "researcher-cannot-release-owner",
+          expectedClaimVersion: 3,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
 
-    clock.now = new Date("2026-08-24T12:04:00.000Z");
-    expect(
-      (await catalog.listProjectVideoWorklist(owner, project.id, { limit: 25 }))
-        .items[0]!.claim,
-    ).toMatchObject({
-      claimant: { userId: owner.userId },
-      version: 3,
-      active: false,
-    });
-    await expect(
-      catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
-        action: "claim",
-        idempotencyKey: "expired-unconfirmed-takeover",
-        expectedClaimVersion: 0,
-        leaseSeconds: 300,
-        takeoverConfirmed: false,
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
-    const expiredTakeover = await catalog.updateProjectVideoClaim(
-      researcher,
-      project.id,
-      video.id,
-      {
-        action: "claim",
-        idempotencyKey: "expired-confirmed-takeover",
-        expectedClaimVersion: 0,
-        leaseSeconds: 300,
-        takeoverConfirmed: true,
-      },
-    );
-    expect(expiredTakeover.claim).toMatchObject({ generation: 3, version: 4 });
-    const released = await catalog.updateProjectVideoClaim(
-      researcher,
-      project.id,
-      video.id,
-      {
-        action: "release",
-        idempotencyKey: "researcher-release",
-        expectedClaimVersion: 4,
-      },
-    );
-    expect(released.claim).toBeUndefined();
-    await expect(
-      catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
-        action: "release",
-        idempotencyKey: "researcher-release",
-        expectedClaimVersion: 4,
-      }),
-    ).resolves.toEqual(released);
-    const concurrentFirstClaims = await Promise.allSettled([
-      catalog.updateProjectVideoClaim(owner, project.id, video.id, {
-        action: "claim",
-        idempotencyKey: "owner-claim-after-release",
-        expectedClaimVersion: 0,
-        leaseSeconds: 300,
-        takeoverConfirmed: false,
-      }),
-      catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
-        action: "claim",
-        idempotencyKey: "researcher-claim-after-release",
-        expectedClaimVersion: 0,
-        leaseSeconds: 300,
-        takeoverConfirmed: false,
-      }),
-    ]);
-    expect(
-      concurrentFirstClaims.filter((result) => result.status === "fulfilled"),
-    ).toHaveLength(1);
-    expect(
-      concurrentFirstClaims.filter((result) => result.status === "rejected"),
-    ).toHaveLength(1);
-    const afterRelease = (
-      concurrentFirstClaims.find(
-        (result) => result.status === "fulfilled",
-      ) as PromiseFulfilledResult<
-        Awaited<ReturnType<typeof catalog.updateProjectVideoClaim>>
-      >
-    ).value;
-    expect(afterRelease.claim).toMatchObject({ generation: 4, version: 5 });
-    expect(
-      (
-        await database.query<{ event_type: string }>(
-          `SELECT event_type FROM project_video_claim_events
+      clock.now = new Date("2026-08-24T12:04:00.000Z");
+      expect(
+        (
+          await catalog.listProjectVideoWorklist(owner, project.id, {
+            limit: 25,
+          })
+        ).items[0]!.claim,
+      ).toMatchObject({
+        claimant: { userId: owner.userId },
+        version: 3,
+        active: false,
+      });
+      await expect(
+        catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
+          action: "claim",
+          idempotencyKey: "expired-unconfirmed-takeover",
+          expectedClaimVersion: 0,
+          leaseSeconds: 300,
+          takeoverConfirmed: false,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      const expiredTakeover = await catalog.updateProjectVideoClaim(
+        researcher,
+        project.id,
+        video.id,
+        {
+          action: "claim",
+          idempotencyKey: "expired-confirmed-takeover",
+          expectedClaimVersion: 0,
+          leaseSeconds: 300,
+          takeoverConfirmed: true,
+        },
+      );
+      expect(expiredTakeover.claim).toMatchObject({
+        generation: 3,
+        version: 4,
+      });
+      const released = await catalog.updateProjectVideoClaim(
+        researcher,
+        project.id,
+        video.id,
+        {
+          action: "release",
+          idempotencyKey: "researcher-release",
+          expectedClaimVersion: 4,
+        },
+      );
+      expect(released.claim).toBeUndefined();
+      await expect(
+        catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
+          action: "release",
+          idempotencyKey: "researcher-release",
+          expectedClaimVersion: 4,
+        }),
+      ).resolves.toEqual(released);
+      const concurrentFirstClaims = await Promise.allSettled([
+        catalog.updateProjectVideoClaim(owner, project.id, video.id, {
+          action: "claim",
+          idempotencyKey: "owner-claim-after-release",
+          expectedClaimVersion: 0,
+          leaseSeconds: 300,
+          takeoverConfirmed: false,
+        }),
+        catalog.updateProjectVideoClaim(researcher, project.id, video.id, {
+          action: "claim",
+          idempotencyKey: "researcher-claim-after-release",
+          expectedClaimVersion: 0,
+          leaseSeconds: 300,
+          takeoverConfirmed: false,
+        }),
+      ]);
+      expect(
+        concurrentFirstClaims.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      expect(
+        concurrentFirstClaims.filter((result) => result.status === "rejected"),
+      ).toHaveLength(1);
+      const afterRelease = (
+        concurrentFirstClaims.find(
+          (result) => result.status === "fulfilled",
+        ) as PromiseFulfilledResult<
+          Awaited<ReturnType<typeof catalog.updateProjectVideoClaim>>
+        >
+      ).value;
+      expect(afterRelease.claim).toMatchObject({ generation: 4, version: 5 });
+      expect(
+        (
+          await database.query<{ event_type: string }>(
+            `SELECT event_type FROM project_video_claim_events
            WHERE project_id = $1 AND video_id = $2
            ORDER BY created_at, id`,
-          [project.id, video.id],
-        )
-      ).rows.map((row) => row.event_type),
-    ).toEqual(
-      expect.arrayContaining(["claimed", "renewed", "taken_over", "released"]),
-    );
-    await expect(
-      catalog.updateProjectVideoClaim(viewer, project.id, video.id, {
-        action: "claim",
-        idempotencyKey: "viewer-claim",
-        expectedClaimVersion: 5,
-        leaseSeconds: 300,
-      }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    await expect(
-      catalog.updateProjectVideoClaim(outsider, project.id, video.id, {
-        action: "claim",
-        idempotencyKey: "outsider-claim",
-        expectedClaimVersion: 5,
-        leaseSeconds: 300,
-      }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-  });
+            [project.id, video.id],
+          )
+        ).rows.map((row) => row.event_type),
+      ).toEqual(
+        expect.arrayContaining([
+          "claimed",
+          "renewed",
+          "taken_over",
+          "released",
+        ]),
+      );
+      await expect(
+        catalog.updateProjectVideoClaim(viewer, project.id, video.id, {
+          action: "claim",
+          idempotencyKey: "viewer-claim",
+          expectedClaimVersion: 5,
+          leaseSeconds: 300,
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.updateProjectVideoClaim(outsider, project.id, video.id, {
+          action: "claim",
+          idempotencyKey: "outsider-claim",
+          expectedClaimVersion: 5,
+          leaseSeconds: 300,
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    },
+  );
 
-  it("keeps governance and append-only review cycles independent from processing", async () => {
-    const { database, catalog } = await authorityCatalog();
-    const owner = authorityActor("review-owner");
-    const administrator = authorityActor("review-administrator");
-    const researcher = authorityActor("review-researcher");
-    const viewer = authorityActor("review-viewer");
-    await Promise.all([
-      catalog.registerUser(owner, "Review Owner", "review_owner"),
-      catalog.registerUser(
-        administrator,
-        "Review Administrator",
-        "review_administrator",
-      ),
-      catalog.registerUser(
-        researcher,
-        "Review Researcher",
-        "review_researcher",
-      ),
-      catalog.registerUser(viewer, "Review Viewer", "review_viewer"),
-    ]);
-    const project = await catalog.createProject(owner, {
-      name: "Review coordination",
-    });
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      owner,
-      project.id,
-      administrator.userId,
-      "administrator",
-    );
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      owner,
-      project.id,
-      researcher.userId,
-      "researcher",
-    );
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      owner,
-      project.id,
-      viewer.userId,
-      "viewer",
-    );
-    const video = await catalog.addVideo(owner, project.id, {
-      youtubeVideoId: "ReviewCoordination1",
-      canonicalUrl: "https://www.youtube.com/watch?v=ReviewCoordination1",
-      title: "Review coordination fixture",
-    });
-    const initial = (
-      await catalog.listProjectVideoWorklist(owner, project.id, { limit: 25 })
-    ).items[0]!;
-    expect(initial).toMatchObject({
-      priority: "normal",
-      completionPolicy: "researcher_or_administrator",
-      review: { cycleNumber: 1, status: "open", version: 1 },
-      processing: { state: "not_requested" },
-      activeFlagCount: 1,
-    });
-    const governanceCommand = {
-      idempotencyKey: "administrator-only-high",
-      expectedProjectVideoVersion: initial.projectVideoVersion,
-      priority: "high" as const,
-      completionPolicy: "administrator_only" as const,
-    };
-    const governed = await catalog.updateProjectVideoGovernance(
-      administrator,
-      project.id,
-      video.id,
-      governanceCommand,
-    );
-    expect(governed).toMatchObject({
-      priority: "high",
-      completionPolicy: "administrator_only",
-      projectVideoVersion: initial.projectVideoVersion + 1,
-    });
-    await expect(
-      catalog.updateProjectVideoGovernance(
+  it.each(["researcher", "editor"] as const)(
+    "keeps governance and append-only review cycles independent from processing (%s)",
+    async (memberRole) => {
+      const { database, catalog } = await authorityCatalog();
+      const owner = authorityActor("review-owner");
+      const administrator = authorityActor("review-administrator");
+      const researcher = authorityActor("review-researcher");
+      const viewer = authorityActor("review-viewer");
+      await Promise.all([
+        catalog.registerUser(owner, "Review Owner", "review_owner"),
+        catalog.registerUser(
+          administrator,
+          "Review Administrator",
+          "review_administrator",
+        ),
+        catalog.registerUser(
+          researcher,
+          "Review Researcher",
+          "review_researcher",
+        ),
+        catalog.registerUser(viewer, "Review Viewer", "review_viewer"),
+      ]);
+      const project = await catalog.createProject(owner, {
+        name: "Review coordination",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        administrator.userId,
+        "administrator",
+      );
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        researcher.userId,
+        memberRole,
+      );
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        viewer.userId,
+        "viewer",
+      );
+      const video = await catalog.addVideo(owner, project.id, {
+        youtubeVideoId: "ReviewCoordination1",
+        canonicalUrl: "https://www.youtube.com/watch?v=ReviewCoordination1",
+        title: "Review coordination fixture",
+      });
+      const initial = (
+        await catalog.listProjectVideoWorklist(owner, project.id, { limit: 25 })
+      ).items[0]!;
+      expect(initial).toMatchObject({
+        priority: "normal",
+        completionPolicy: "researcher_or_administrator",
+        review: { cycleNumber: 1, status: "open", version: 1 },
+        processing: { state: "not_requested" },
+        activeFlagCount: 1,
+      });
+      const governanceCommand = {
+        idempotencyKey: "administrator-only-high",
+        expectedProjectVideoVersion: initial.projectVideoVersion,
+        priority: "high" as const,
+        completionPolicy: "administrator_only" as const,
+      };
+      const governed = await catalog.updateProjectVideoGovernance(
         administrator,
         project.id,
         video.id,
         governanceCommand,
-      ),
-    ).resolves.toEqual(governed);
-    await expect(
-      catalog.updateProjectVideoGovernance(
-        administrator,
-        project.id,
-        video.id,
-        {
-          ...governanceCommand,
+      );
+      expect(governed).toMatchObject({
+        priority: "high",
+        completionPolicy: "administrator_only",
+        projectVideoVersion: initial.projectVideoVersion + 1,
+      });
+      await expect(
+        catalog.updateProjectVideoGovernance(
+          administrator,
+          project.id,
+          video.id,
+          governanceCommand,
+        ),
+      ).resolves.toEqual(governed);
+      await expect(
+        catalog.updateProjectVideoGovernance(
+          administrator,
+          project.id,
+          video.id,
+          {
+            ...governanceCommand,
+            priority: "low",
+          },
+        ),
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        code: "idempotency_conflict",
+      });
+      await expect(
+        catalog.updateProjectVideoGovernance(researcher, project.id, video.id, {
+          idempotencyKey: "researcher-governance",
+          expectedProjectVideoVersion: governed.projectVideoVersion,
           priority: "low",
-        },
-      ),
-    ).rejects.toMatchObject({ statusCode: 409, code: "idempotency_conflict" });
-    await expect(
-      catalog.updateProjectVideoGovernance(researcher, project.id, video.id, {
-        idempotencyKey: "researcher-governance",
-        expectedProjectVideoVersion: governed.projectVideoVersion,
-        priority: "low",
-      }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    await expect(
-      catalog.updateProjectVideoGovernance(owner, project.id, video.id, {
-        idempotencyKey: "stale-governance",
-        expectedProjectVideoVersion: initial.projectVideoVersion,
-        priority: "normal",
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.updateProjectVideoGovernance(owner, project.id, video.id, {
+          idempotencyKey: "stale-governance",
+          expectedProjectVideoVersion: initial.projectVideoVersion,
+          priority: "normal",
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
 
-    await expect(
-      catalog.updateProjectVideoReview(researcher, project.id, video.id, {
-        action: "complete",
-        idempotencyKey: "researcher-blocked-complete",
+      await expect(
+        catalog.updateProjectVideoReview(researcher, project.id, video.id, {
+          action: "complete",
+          idempotencyKey: "researcher-blocked-complete",
+          expectedCycleId: initial.review.id,
+          expectedCycleVersion: initial.review.version,
+          acknowledgeTranscriptUnavailable: true,
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.updateProjectVideoReview(administrator, project.id, video.id, {
+          action: "complete",
+          idempotencyKey: "administrator-missing-ack",
+          expectedCycleId: initial.review.id,
+          expectedCycleVersion: initial.review.version,
+          acknowledgeTranscriptUnavailable: false,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      const completeWithoutTranscriptCommand = {
+        action: "complete" as const,
+        idempotencyKey: "administrator-complete-without-transcript",
         expectedCycleId: initial.review.id,
         expectedCycleVersion: initial.review.version,
         acknowledgeTranscriptUnavailable: true,
-      }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    await expect(
-      catalog.updateProjectVideoReview(administrator, project.id, video.id, {
-        action: "complete",
-        idempotencyKey: "administrator-missing-ack",
-        expectedCycleId: initial.review.id,
-        expectedCycleVersion: initial.review.version,
-        acknowledgeTranscriptUnavailable: false,
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
-    const completeWithoutTranscriptCommand = {
-      action: "complete" as const,
-      idempotencyKey: "administrator-complete-without-transcript",
-      expectedCycleId: initial.review.id,
-      expectedCycleVersion: initial.review.version,
-      acknowledgeTranscriptUnavailable: true,
-    };
-    const completedFirst = await catalog.updateProjectVideoReview(
-      administrator,
-      project.id,
-      video.id,
-      completeWithoutTranscriptCommand,
-    );
-    expect(completedFirst.review).toMatchObject({
-      id: initial.review.id,
-      status: "completed",
-      version: 2,
-      completionPolicy: "administrator_only",
-      completedBy: { userId: administrator.userId },
-      completionBasis: "without_ready_transcript_acknowledged",
-    });
-    await expect(
-      catalog.updateProjectVideoReview(
+      };
+      const completedFirst = await catalog.updateProjectVideoReview(
         administrator,
         project.id,
         video.id,
         completeWithoutTranscriptCommand,
-      ),
-    ).resolves.toEqual(completedFirst);
-    const reopened = await catalog.updateProjectVideoReview(
-      researcher,
-      project.id,
-      video.id,
-      {
-        action: "reopen",
-        idempotencyKey: "reopen-for-new-evidence",
-        expectedCycleId: completedFirst.review.id,
-        expectedCycleVersion: completedFirst.review.version,
-        reason: "A second source needs review.",
-      },
-    );
-    expect(reopened.review).toMatchObject({
-      cycleNumber: 2,
-      status: "open",
-      version: 1,
-      openedBy: { userId: researcher.userId },
-      reopenReason: "A second source needs review.",
-    });
-    const ordinaryPolicy = await catalog.updateProjectVideoGovernance(
-      owner,
-      project.id,
-      video.id,
-      {
-        idempotencyKey: "ordinary-completion-policy",
-        expectedProjectVideoVersion: governed.projectVideoVersion,
-        completionPolicy: "researcher_or_administrator",
-      },
-    );
-    const transcriptVersionId = randomUUID();
-    await database.query(
-      `INSERT INTO transcript_versions
+      );
+      expect(completedFirst.review).toMatchObject({
+        id: initial.review.id,
+        status: "completed",
+        version: 2,
+        completionPolicy: "administrator_only",
+        completedBy: { userId: administrator.userId },
+        completionBasis: "without_ready_transcript_acknowledged",
+      });
+      await expect(
+        catalog.updateProjectVideoReview(
+          administrator,
+          project.id,
+          video.id,
+          completeWithoutTranscriptCommand,
+        ),
+      ).resolves.toEqual(completedFirst);
+      const reopened = await catalog.updateProjectVideoReview(
+        researcher,
+        project.id,
+        video.id,
+        {
+          action: "reopen",
+          idempotencyKey: "reopen-for-new-evidence",
+          expectedCycleId: completedFirst.review.id,
+          expectedCycleVersion: completedFirst.review.version,
+          reason: "A second source needs review.",
+        },
+      );
+      expect(reopened.review).toMatchObject({
+        cycleNumber: 2,
+        status: "open",
+        version: 1,
+        openedBy: { userId: researcher.userId },
+        reopenReason: "A second source needs review.",
+      });
+      const ordinaryPolicy = await catalog.updateProjectVideoGovernance(
+        owner,
+        project.id,
+        video.id,
+        {
+          idempotencyKey: "ordinary-completion-policy",
+          expectedProjectVideoVersion: governed.projectVideoVersion,
+          completionPolicy: "researcher_or_administrator",
+        },
+      );
+      const transcriptVersionId = randomUUID();
+      await database.query(
+        `INSERT INTO transcript_versions
          (id, project_id, video_id, lineage_id, version, schema_version,
           source_language, target_language, timing_precision,
           manifest_object_key, manifest_object_version_id, manifest_sha256,
           finalized_at)
        VALUES ($1, $2, $3, $4, 1, 1, 'en', 'en', 'cue', $5, 'review-v1',
                $6, now())`,
-      [
-        transcriptVersionId,
+        [
+          transcriptVersionId,
+          project.id,
+          video.id,
+          randomUUID(),
+          "fixtures/review-manifest.json",
+          "b".repeat(64),
+        ],
+      );
+      await database.query(
+        `UPDATE project_videos SET active_transcript_version_id = $1
+       WHERE project_id = $2 AND video_id = $3`,
+        [transcriptVersionId, project.id, video.id],
+      );
+      const completedSecond = await catalog.updateProjectVideoReview(
+        researcher,
         project.id,
         video.id,
-        randomUUID(),
-        "fixtures/review-manifest.json",
-        "b".repeat(64),
-      ],
-    );
-    await database.query(
-      `UPDATE project_videos SET active_transcript_version_id = $1
-       WHERE project_id = $2 AND video_id = $3`,
-      [transcriptVersionId, project.id, video.id],
-    );
-    const completedSecond = await catalog.updateProjectVideoReview(
-      researcher,
-      project.id,
-      video.id,
-      {
-        action: "complete",
-        idempotencyKey: "researcher-complete-ready-transcript",
-        expectedCycleId: reopened.review.id,
-        expectedCycleVersion: reopened.review.version,
-        acknowledgeTranscriptUnavailable: false,
-      },
-    );
-    expect(completedSecond.review).toMatchObject({
-      status: "completed",
-      completionPolicy: "researcher_or_administrator",
-      completionBasis: "ready_transcript",
-      transcriptVersionId,
-      completedBy: { userId: researcher.userId },
-    });
-    expect(
-      (
-        await database.query<{ count: string }>(
-          `SELECT count(*)::text AS count
-           FROM project_video_review_cycles
-           WHERE project_id = $1 AND video_id = $2`,
-          [project.id, video.id],
-        )
-      ).rows[0]!.count,
-    ).toBe("2");
-    expect(
-      (
-        await database.query<{
-          status: string;
-          completion_basis: string;
-        }>(
-          `SELECT status, completion_basis
-           FROM project_video_review_cycles
-           WHERE id = $1`,
-          [initial.review.id],
-        )
-      ).rows[0],
-    ).toEqual({
-      status: "completed",
-      completion_basis: "without_ready_transcript_acknowledged",
-    });
-    const final = (
-      await catalog.listProjectVideoWorklist(owner, project.id, { limit: 25 })
-    ).items[0]!;
-    expect(final).toMatchObject({
-      priority: "high",
-      completionPolicy: "researcher_or_administrator",
-      projectVideoVersion: ordinaryPolicy.projectVideoVersion,
-      activeTranscriptVersionId: transcriptVersionId,
-      activeFlagCount: 1,
-      processing: { state: "not_requested" },
-      review: {
-        id: completedSecond.review.id,
-        cycleNumber: 2,
-        status: "completed",
-      },
-    });
-    expect(
-      await catalog.listProjectVideoActivity(owner, project.id, {
-        limit: 25,
-        state: "unread",
-      }),
-    ).toMatchObject({ unreadCount: 3 });
-    expect(
-      await catalog.listProjectVideoActivity(administrator, project.id, {
-        limit: 25,
-        state: "unread",
-      }),
-    ).toMatchObject({
-      unreadCount: 1,
-      items: [{ eventType: "review_reopened" }],
-    });
-    const concurrentVideo = await catalog.addVideo(owner, project.id, {
-      youtubeVideoId: "ConcurrentReviewCoordination1",
-      canonicalUrl:
-        "https://www.youtube.com/watch?v=ConcurrentReviewCoordination1",
-      title: "Concurrent review coordination fixture",
-    });
-    const concurrentItem = (
-      await catalog.listProjectVideoWorklist(owner, project.id, { limit: 25 })
-    ).items.find((item) => item.video.id === concurrentVideo.id)!;
-    const concurrentCompletions = await Promise.allSettled([
-      catalog.updateProjectVideoReview(owner, project.id, concurrentVideo.id, {
-        action: "complete",
-        idempotencyKey: "concurrent-owner-complete",
-        expectedCycleId: concurrentItem.review.id,
-        expectedCycleVersion: concurrentItem.review.version,
-        acknowledgeTranscriptUnavailable: true,
-      }),
-      catalog.updateProjectVideoReview(
-        administrator,
-        project.id,
-        concurrentVideo.id,
         {
           action: "complete",
-          idempotencyKey: "concurrent-administrator-complete",
-          expectedCycleId: concurrentItem.review.id,
-          expectedCycleVersion: concurrentItem.review.version,
-          acknowledgeTranscriptUnavailable: true,
+          idempotencyKey: "researcher-complete-ready-transcript",
+          expectedCycleId: reopened.review.id,
+          expectedCycleVersion: reopened.review.version,
+          acknowledgeTranscriptUnavailable: false,
         },
-      ),
-    ]);
-    expect(
-      concurrentCompletions.filter((result) => result.status === "fulfilled"),
-    ).toHaveLength(1);
-    expect(
-      concurrentCompletions.filter((result) => result.status === "rejected"),
-    ).toHaveLength(1);
-    expect(
-      (
-        await database.query<{ count: string }>(
-          `SELECT count(*)::text AS count FROM project_video_review_events
+      );
+      expect(completedSecond.review).toMatchObject({
+        status: "completed",
+        completionPolicy: "researcher_or_administrator",
+        completionBasis: "ready_transcript",
+        transcriptVersionId,
+        completedBy: { userId: researcher.userId },
+      });
+      expect(
+        (
+          await database.query<{ count: string }>(
+            `SELECT count(*)::text AS count
+           FROM project_video_review_cycles
            WHERE project_id = $1 AND video_id = $2`,
-          [project.id, concurrentVideo.id],
-        )
-      ).rows[0]!.count,
-    ).toBe("1");
-    await expect(
-      catalog.updateProjectVideoReview(viewer, project.id, video.id, {
-        action: "reopen",
-        idempotencyKey: "viewer-reopen",
-        expectedCycleId: completedSecond.review.id,
-        expectedCycleVersion: completedSecond.review.version,
-        reason: "Viewer must not reopen.",
-      }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-  });
+            [project.id, video.id],
+          )
+        ).rows[0]!.count,
+      ).toBe("2");
+      expect(
+        (
+          await database.query<{
+            status: string;
+            completion_basis: string;
+          }>(
+            `SELECT status, completion_basis
+           FROM project_video_review_cycles
+           WHERE id = $1`,
+            [initial.review.id],
+          )
+        ).rows[0],
+      ).toEqual({
+        status: "completed",
+        completion_basis: "without_ready_transcript_acknowledged",
+      });
+      const final = (
+        await catalog.listProjectVideoWorklist(owner, project.id, { limit: 25 })
+      ).items[0]!;
+      expect(final).toMatchObject({
+        priority: "high",
+        completionPolicy: "researcher_or_administrator",
+        projectVideoVersion: ordinaryPolicy.projectVideoVersion,
+        activeTranscriptVersionId: transcriptVersionId,
+        activeFlagCount: 1,
+        processing: { state: "not_requested" },
+        review: {
+          id: completedSecond.review.id,
+          cycleNumber: 2,
+          status: "completed",
+        },
+      });
+      expect(
+        await catalog.listProjectVideoActivity(owner, project.id, {
+          limit: 25,
+          state: "unread",
+        }),
+      ).toMatchObject({ unreadCount: 3 });
+      expect(
+        await catalog.listProjectVideoActivity(administrator, project.id, {
+          limit: 25,
+          state: "unread",
+        }),
+      ).toMatchObject({
+        unreadCount: 1,
+        items: [{ eventType: "review_reopened" }],
+      });
+      const concurrentVideo = await catalog.addVideo(owner, project.id, {
+        youtubeVideoId: "ConcurrentReviewCoordination1",
+        canonicalUrl:
+          "https://www.youtube.com/watch?v=ConcurrentReviewCoordination1",
+        title: "Concurrent review coordination fixture",
+      });
+      const concurrentItem = (
+        await catalog.listProjectVideoWorklist(owner, project.id, { limit: 25 })
+      ).items.find((item) => item.video.id === concurrentVideo.id)!;
+      const concurrentCompletions = await Promise.allSettled([
+        catalog.updateProjectVideoReview(
+          owner,
+          project.id,
+          concurrentVideo.id,
+          {
+            action: "complete",
+            idempotencyKey: "concurrent-owner-complete",
+            expectedCycleId: concurrentItem.review.id,
+            expectedCycleVersion: concurrentItem.review.version,
+            acknowledgeTranscriptUnavailable: true,
+          },
+        ),
+        catalog.updateProjectVideoReview(
+          administrator,
+          project.id,
+          concurrentVideo.id,
+          {
+            action: "complete",
+            idempotencyKey: "concurrent-administrator-complete",
+            expectedCycleId: concurrentItem.review.id,
+            expectedCycleVersion: concurrentItem.review.version,
+            acknowledgeTranscriptUnavailable: true,
+          },
+        ),
+      ]);
+      expect(
+        concurrentCompletions.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      expect(
+        concurrentCompletions.filter((result) => result.status === "rejected"),
+      ).toHaveLength(1);
+      expect(
+        (
+          await database.query<{ count: string }>(
+            `SELECT count(*)::text AS count FROM project_video_review_events
+           WHERE project_id = $1 AND video_id = $2`,
+            [project.id, concurrentVideo.id],
+          )
+        ).rows[0]!.count,
+      ).toBe("1");
+      await expect(
+        catalog.updateProjectVideoReview(viewer, project.id, video.id, {
+          action: "reopen",
+          idempotencyKey: "viewer-reopen",
+          expectedCycleId: completedSecond.review.id,
+          expectedCycleVersion: completedSecond.review.version,
+          reason: "Viewer must not reopen.",
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    },
+  );
 
   it("updates selected priorities atomically with administrator authority and exact replay", async () => {
     const { catalog } = await authorityCatalog();

@@ -6,7 +6,14 @@ import {
   type BatchInputsRequest,
 } from "./source-batch-handoff.ts";
 import { z } from "zod";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   ApiErrorSchema,
@@ -44,6 +51,7 @@ import { cancelBatchItem } from "./batch-item-cancel.ts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
 import { cloudFetch } from "./browser-api.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
+import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ProjectMembersPanel } from "./project-members-panel.tsx";
 import {
   normalizeSpokenLanguageChoice,
@@ -183,8 +191,9 @@ export function BatchWorkspace({
     projects.some(
       (project) =>
         project.id === projectId &&
-        (!("currentUserRole" in project) ||
-          project.currentUserRole !== "viewer"),
+        "currentUserRole" in project &&
+        ProjectRoleSchema.safeParse(project.currentUserRole).success &&
+        project.currentUserRole !== "viewer",
     ),
   );
   useEffect(() => {
@@ -236,47 +245,50 @@ export function BatchWorkspace({
       ),
     );
   }
-  async function request(path: string, init: RequestInit = {}) {
-    const response = isDesktopRuntime()
-      ? await apiFetch(
-          "cloud",
-          path,
-          {
-            ...(init.method ? { method: init.method } : {}),
-            ...(init.body === undefined
-              ? {}
-              : typeof init.body === "string"
-                ? { body: init.body }
-                : (() => {
-                    throw new TypeError(
-                      "Desktop API requests require a JSON string body.",
-                    );
-                  })()),
-            ...(init.signal ? { signal: init.signal } : {}),
-          },
-          authorization,
-        )
-      : await cloudFetch(
-          `${apiRoot}${path}`,
-          {
-            ...init,
-            headers: {
-              accept: "application/json",
-              ...(init.body ? { "content-type": "application/json" } : {}),
-              ...init.headers,
+  const request = useCallback(
+    async (path: string, init: RequestInit = {}) => {
+      const response = isDesktopRuntime()
+        ? await apiFetch(
+            "cloud",
+            path,
+            {
+              ...(init.method ? { method: init.method } : {}),
+              ...(init.body === undefined
+                ? {}
+                : typeof init.body === "string"
+                  ? { body: init.body }
+                  : (() => {
+                      throw new TypeError(
+                        "Desktop API requests require a JSON string body.",
+                      );
+                    })()),
+              ...(init.signal ? { signal: init.signal } : {}),
             },
-          },
-          { authorization, csrfToken, onUnavailable: onAuthUnavailable },
+            authorization,
+          )
+        : await cloudFetch(
+            `${apiRoot}${path}`,
+            {
+              ...init,
+              headers: {
+                accept: "application/json",
+                ...(init.body ? { "content-type": "application/json" } : {}),
+                ...init.headers,
+              },
+            },
+            { authorization, csrfToken, onUnavailable: onAuthUnavailable },
+          );
+      const payload = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        const parsed = ApiErrorSchema.safeParse(payload);
+        throw new Error(
+          parsed.success ? parsed.data.error.message : "Cloud request failed.",
         );
-    const payload = await response.json().catch(() => undefined);
-    if (!response.ok) {
-      const parsed = ApiErrorSchema.safeParse(payload);
-      throw new Error(
-        parsed.success ? parsed.data.error.message : "Cloud request failed.",
-      );
-    }
-    return payload;
-  }
+      }
+      return payload;
+    },
+    [authorization, csrfToken, onAuthUnavailable],
+  );
 
   useEffect(() => {
     if (autoConnect && browserSession && authorization) void connect();
@@ -286,12 +298,15 @@ export function BatchWorkspace({
     if (!authorization || !newProject.trim()) return;
     setBusy(true);
     try {
-      const created = ProjectSchema.parse(
-        await request("/api/projects", {
-          method: "POST",
-          body: JSON.stringify({ name: newProject.trim() }),
-        }),
-      );
+      const created = {
+        ...ProjectSchema.parse(
+          await request("/api/projects", {
+            method: "POST",
+            body: JSON.stringify({ name: newProject.trim() }),
+          }),
+        ),
+        currentUserRole: "owner" as const,
+      };
       onProjectsChange([
         ...projects.filter((project) => project.id !== created.id),
         created,
@@ -748,6 +763,13 @@ export function BatchWorkspace({
           </div>
         </div>
       )}
+      {authorization && browserSession ? (
+        <CollaborationAccessPanel
+          key={authorization}
+          request={request}
+          onProjectsChanged={connect}
+        />
+      ) : null}
       {projects.length ? (
         <>
           {!hideProjectPicker && (

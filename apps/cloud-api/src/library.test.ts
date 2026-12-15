@@ -1057,11 +1057,14 @@ describe("project Library API", () => {
     expect(await ids(owner, "hidden=only")).toEqual([]);
   }, 120_000);
 
-  it("lets producers hide a Library item for the whole project; everyone can list hidden items", async () => {
+  it("lets all Research writers hide a Library item for the whole project; everyone can list hidden items", async () => {
     const { register } = await createMigratedFixture();
     const owner = await register("item-hide-owner");
     const researcher = await register("item-hide-researcher");
     const producer = await register("item-hide-producer");
+    const editor = await register("item-hide-editor");
+    const viewer = await register("item-hide-viewer");
+    const outsider = await register("item-hide-outsider");
     const project = await owner.read("POST", "/api/projects", {
       name: "Item hide fixture",
     });
@@ -1069,6 +1072,8 @@ describe("project Library API", () => {
     for (const [member, role] of [
       [researcher, "researcher"],
       [producer, "administrator"],
+      [editor, "editor"],
+      [viewer, "viewer"],
     ] as const)
       await inviteAndAcceptHttpFixtureMember(
         owner.request,
@@ -1104,11 +1109,12 @@ describe("project Library API", () => {
 
     const put = (member: typeof owner, id: string, on: boolean) =>
       member.request("PUT", `${base}/items/${id}/hidden`, { hidden: on });
-    // Researchers log and edit items, but hiding one is the Owner's or a Producer's call.
-    expect((await put(researcher, hidden.id, true)).statusCode).toBe(403);
+    for (const member of [viewer, outsider]) {
+      expect((await put(member, hidden.id, true)).statusCode).toBe(403);
+    }
     expect(await ids(researcher, "hidden=exclude")).toEqual(all);
 
-    const saved = await owner.read<Item>(
+    const saved = await researcher.read<Item>(
       "PUT",
       `${base}/items/${hidden.id}/hidden`,
       { hidden: true },
@@ -1142,7 +1148,8 @@ describe("project Library API", () => {
     );
     expect(edited.hidden).toBe(true);
 
-    expect((await put(researcher, hidden.id, false)).statusCode).toBe(403);
+    expect((await put(viewer, hidden.id, false)).statusCode).toBe(403);
+    expect((await put(editor, hidden.id, false)).statusCode).toBe(200);
     expect(
       (await put(owner, "00000000-0000-4000-8000-000000000000", true))
         .statusCode,

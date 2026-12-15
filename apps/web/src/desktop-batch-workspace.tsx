@@ -2570,6 +2570,12 @@ export function BatchWorkspace({
 
             <LocalProcessingControls
               status={localProcessing}
+              canManage={projects.some(
+                (project) =>
+                  project.id === projectId &&
+                  (project.currentUserRole === "owner" ||
+                    project.currentUserRole === "administrator"),
+              )}
               busy={busy}
               onChange={(state) => void updateLocalProcessing(state)}
             />
@@ -3362,10 +3368,12 @@ function ProjectKeywordControls({
 
 function LocalProcessingControls({
   status,
+  canManage,
   busy,
   onChange,
 }: {
   status: ProjectLocalProcessingStatus | undefined;
+  canManage: boolean;
   busy: boolean;
   onChange(state: ProjectLocalProcessingStatus["policy"]["state"]): void;
 }) {
@@ -3408,35 +3416,37 @@ function LocalProcessingControls({
           ) : null}
         </div>
       ) : null}
-      <div className="action-row">
-        {status?.policy.state === "paused" ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onChange("automatic")}
-          >
-            Resume and queue up to 50
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={busy || !status}
-            onClick={() => onChange("paused")}
-          >
-            Pause new local starts
-          </button>
-        )}
-        {status?.policy.state === "automatic" &&
-        workload?.unprocessedActiveVideoCount ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onChange("automatic")}
-          >
-            Queue next 50
-          </button>
-        ) : null}
-      </div>
+      {canManage ? (
+        <div className="action-row">
+          {status?.policy.state === "paused" ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onChange("automatic")}
+            >
+              Resume and queue up to 50
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy || !status}
+              onClick={() => onChange("paused")}
+            >
+              Pause new local starts
+            </button>
+          )}
+          {status?.policy.state === "automatic" &&
+          workload?.unprocessedActiveVideoCount ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onChange("automatic")}
+            >
+              Queue next 50
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   );
 }

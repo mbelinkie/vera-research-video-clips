@@ -204,9 +204,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         role: "administrator",
         version: 2,
       });
-      await expect(left.listMembers(owner, project.id)).rejects.toMatchObject({
-        statusCode: 403,
-      });
+      expect(await left.listMembers(owner, project.id)).toHaveLength(3);
       await expect(
         right.changeMemberRole(
           survivingOwner,
@@ -250,11 +248,9 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       const finalTarget = await membership(transferProject.id, target.userId);
       if (finalTarget) {
         expect(finalTarget).toMatchObject({ role: "owner", version: 2 });
-        await expect(
-          left.listMembers(owner, transferProject.id),
-        ).rejects.toMatchObject({
-          statusCode: 403,
-        });
+        expect(await left.listMembers(owner, transferProject.id)).toHaveLength(
+          2,
+        );
         await expect(
           right.transferOwnership(
             owner,

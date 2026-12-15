@@ -3067,7 +3067,7 @@ export class SharedProjectCatalog {
     projectId: string,
     input: CreateExportPresetRequest,
   ): Promise<ExportPresetCatalogEntry> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "manage_project");
     return this.createExportPreset(actor, "project", projectId, input);
   }
 
@@ -3084,7 +3084,7 @@ export class SharedProjectCatalog {
     projectId: string,
     input: ReviseExportPresetRequest,
   ): Promise<ExportPresetCatalogEntry> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "manage_project");
     return this.reviseExportPreset(actor, "project", projectId, input);
   }
 
@@ -3101,7 +3101,7 @@ export class SharedProjectCatalog {
     projectId: string,
     input: SetExportPresetDefaultRequest,
   ): Promise<ExportPresetDefault> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "manage_project");
     return this.setExportPresetDefault(actor, "project", projectId, input);
   }
 
@@ -6693,36 +6693,33 @@ export class SharedProjectCatalog {
       }
     >
   > {
-    await this.authorize(actor, projectId, "read");
-    const requester = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
-    );
+    // Bind the roster and contact disclosure to the same live membership query.
     const result = await this.database.query<DbRow>(
       `SELECT pm.project_id, pm.user_id, pm.role, pm.version,
               pm.created_at, pm.updated_at, u.handle,
               COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS display_name,
-              e.email
+              CASE WHEN requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
-       LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id
-         AND e.observed_at > $2
+       JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = $3
+       JOIN users account ON account.id = requester.user_id AND account.external_subject = $4 AND NOT account.admission_disabled
+       LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id AND e.observed_at > $2
        WHERE pm.project_id = $1
        ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'administrator' THEN 1 ELSE 2 END,
                 u.normalized_handle, u.id`,
-      [projectId, this.memberEmailCutoff()],
+      [
+        projectId,
+        this.memberEmailCutoff(),
+        actor.userId,
+        actor.externalSubject,
+      ],
     );
-    // Owners additionally see the flat roster details used to manage sharing,
-    // including a recently verified email address.
-    const ownerDetails = requester.rows[0]?.role === "owner";
+    if (!result.rows.length)
+      throw new AuthorizationError("You do not have access to this project.");
     return result.rows.map((row) => ({
       ...mapProjectMemberSummary(row),
-      ...(ownerDetails
-        ? {
-            displayName: String(row.display_name),
-            verifiedEmail: row.email ? String(row.email) : null,
-          }
-        : {}),
+      displayName: String(row.display_name),
+      verifiedEmail: row.email ? String(row.email) : null,
     }));
   }
 
@@ -7413,34 +7410,8 @@ export class SharedProjectCatalog {
   }
 
   async listMembers(actor: AuthenticatedActor, projectId: string) {
-    const found = await this.database.query<DbRow>(
-      `SELECT pm.*, COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS display_name, e.email
-       FROM project_members pm
-       JOIN users u ON u.id = pm.user_id
-       LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id
-         AND e.observed_at > $4
-       WHERE pm.project_id = $1 AND EXISTS (
-         SELECT 1 FROM project_members owner
-         JOIN users account ON account.id = owner.user_id
-         WHERE owner.project_id = $1 AND owner.user_id = $2
-           AND owner.role = 'owner' AND account.external_subject = $3
-       )
-       ORDER BY pm.created_at, pm.user_id`,
-      [
-        projectId,
-        actor.userId,
-        actor.externalSubject,
-        this.memberEmailCutoff(),
-      ],
-    );
-    if (!found.rows.length)
-      throw new AuthorizationError("You do not have access to this project.");
-    return found.rows.map((row) =>
-      ProjectMemberDetailsSchema.parse({
-        ...memberFields(row),
-        displayName: row.display_name,
-        verifiedEmail: row.email,
-      }),
+    return (await this.listProjectMembers(actor, projectId)).map((member) =>
+      ProjectMemberDetailsSchema.parse(member),
     );
   }
 
@@ -8080,7 +8051,7 @@ export class SharedProjectCatalog {
          JOIN project_videos pv
            ON pv.project_id = s.project_id AND pv.video_id = s.video_id
          WHERE ($2::uuid IS NULL OR s.project_id = $2)
-           AND pm.role IN ('owner', 'administrator', 'researcher')
+           AND pm.role IN ('owner', 'administrator', 'editor', 'researcher')
            AND pv.active_transcript_version_id = s.transcript_version_id
            AND p.keyword_set_version = s.keyword_set_version
            AND s.scanner_schema_version = $3
@@ -8150,7 +8121,7 @@ export class SharedProjectCatalog {
            JOIN videos v ON v.id = s.video_id
            WHERE s.id = $2 AND s.project_id = $3 AND s.state = 'scanning'
              AND s.worker_id = $1 AND s.attempt = $4 AND s.expires_at > $5
-             AND pm.role IN ('owner', 'administrator', 'researcher')
+             AND pm.role IN ('owner', 'administrator', 'editor', 'researcher')
              AND p.keyword_set_version = s.keyword_set_version
              AND pv.active_transcript_version_id = s.transcript_version_id`,
           [actor.userId, scanId, projectId, command.attempt, now],
@@ -8259,7 +8230,7 @@ export class SharedProjectCatalog {
          ON pm.project_id = s.project_id AND pm.user_id = $1
        WHERE s.id = $2 AND s.project_id = $3 AND s.state = 'scanning'
          AND s.worker_id = $1 AND s.attempt = $4 AND s.expires_at > $5
-         AND pm.role IN ('owner', 'administrator', 'researcher')`,
+         AND pm.role IN ('owner', 'administrator', 'editor', 'researcher')`,
       [actor.userId, scanId, projectId, command.attempt, now.toISOString()],
     );
     const row = selected.rows[0];
@@ -10583,9 +10554,12 @@ export class SharedProjectCatalog {
       );
       if (
         !membership.rows[0] ||
-        !new Set<ProjectRole>(["owner", "administrator", "researcher"]).has(
-          membership.rows[0].role,
-        )
+        !new Set<ProjectRole>([
+          "owner",
+          "administrator",
+          "editor",
+          "researcher",
+        ]).has(membership.rows[0].role)
       ) {
         throw new AuthorizationError(
           "Your project role cannot coordinate review claims.",
@@ -11115,7 +11089,12 @@ export class SharedProjectCatalog {
         const allowedRoles =
           policy === "administrator_only"
             ? new Set<ProjectRole>(["owner", "administrator"])
-            : new Set<ProjectRole>(["owner", "administrator", "researcher"]);
+            : new Set<ProjectRole>([
+                "owner",
+                "administrator",
+                "editor",
+                "researcher",
+              ]);
         if (!roleValue || !allowedRoles.has(roleValue)) {
           throw new AuthorizationError(
             "Your project role cannot complete this review cycle.",
@@ -11159,9 +11138,12 @@ export class SharedProjectCatalog {
         }
         if (
           !roleValue ||
-          !new Set<ProjectRole>(["owner", "administrator", "researcher"]).has(
-            roleValue,
-          )
+          !new Set<ProjectRole>([
+            "owner",
+            "administrator",
+            "editor",
+            "researcher",
+          ]).has(roleValue)
         ) {
           throw new AuthorizationError(
             "Your project role cannot reopen this review cycle.",
@@ -13450,7 +13432,7 @@ export class SharedProjectCatalog {
          JOIN projects p ON p.id = j.project_id
          LEFT JOIN worker_leases wl ON wl.job_id = j.id
          WHERE j.kind = 'transcription'
-           AND pm.role IN ('owner', 'administrator', 'researcher')
+           AND pm.role IN ('owner', 'administrator', 'editor', 'researcher')
            AND j.payload->>'executionLocation' = $2
            AND ($2 = 'hosted' OR p.local_processing_state = 'automatic')
            ${producerOnly ? producerSubmission : ""}
@@ -18407,17 +18389,7 @@ export class SharedProjectCatalog {
     ownerId: string,
     input: CreateExportPresetRequest,
   ): Promise<ExportPresetCatalogEntry> {
-    const replay = await this.readExportPresetReceipt(
-      actor,
-      scope,
-      ownerId,
-      "create",
-      input.idempotencyKey,
-      input,
-    );
-    if (replay) return ExportPresetCatalogEntrySchema.parse(replay);
     const normalizedName = normalizePresetName(input.name);
-    await this.assertExportPresetNameAvailable(scope, ownerId, normalizedName);
     const presetId = randomUUID();
     const now = this.now().toISOString();
     const response = ExportPresetCatalogEntrySchema.parse({
@@ -18440,6 +18412,8 @@ export class SharedProjectCatalog {
       updatedAt: now,
     });
     return this.transaction(async () => {
+      if (scope === "project")
+        await this.authorizeLocked(actor, ownerId, "manage_project");
       const concurrentReplay = await this.readExportPresetReceipt(
         actor,
         scope,
@@ -18450,6 +18424,11 @@ export class SharedProjectCatalog {
       );
       if (concurrentReplay)
         return ExportPresetCatalogEntrySchema.parse(concurrentReplay);
+      await this.assertExportPresetNameAvailable(
+        scope,
+        ownerId,
+        normalizedName,
+      );
       await this.database.query(
         `INSERT INTO export_presets
            (id, scope, owner_user_id, project_id, normalized_name,
@@ -18509,18 +18488,11 @@ export class SharedProjectCatalog {
     ownerId: string,
     input: ReviseExportPresetRequest,
   ): Promise<ExportPresetCatalogEntry> {
-    const replay = await this.readExportPresetReceipt(
-      actor,
-      scope,
-      ownerId,
-      "revise",
-      input.idempotencyKey,
-      input,
-    );
-    if (replay) return ExportPresetCatalogEntrySchema.parse(replay);
     const normalizedName = normalizePresetName(input.name);
     const now = this.now().toISOString();
     return this.transaction(async () => {
+      if (scope === "project")
+        await this.authorizeLocked(actor, ownerId, "manage_project");
       const concurrentReplay = await this.readExportPresetReceipt(
         actor,
         scope,
@@ -18634,17 +18606,10 @@ export class SharedProjectCatalog {
     ownerId: string,
     input: SetExportPresetDefaultRequest,
   ): Promise<ExportPresetDefault> {
-    const replay = await this.readExportPresetReceipt(
-      actor,
-      scope,
-      ownerId,
-      "set_default",
-      input.idempotencyKey,
-      input,
-    );
-    if (replay) return ExportPresetDefaultSchema.parse(replay);
     const now = this.now().toISOString();
     return this.transaction(async () => {
+      if (scope === "project")
+        await this.authorizeLocked(actor, ownerId, "manage_project");
       const concurrentReplay = await this.readExportPresetReceipt(
         actor,
         scope,
@@ -19641,7 +19606,7 @@ export class SharedProjectCatalog {
   private async authorize(
     actor: AuthenticatedActor,
     projectId: string,
-    permission: "read" | "write" | "manage_members",
+    permission: "read" | "write" | "manage_project" | "manage_members",
   ) {
     await this.requireRegistered(actor);
     const result = await this.database.query<{ role: ProjectRole }>(
@@ -19659,7 +19624,7 @@ export class SharedProjectCatalog {
   private async authorizeLocked(
     actor: AuthenticatedActor,
     projectId: string,
-    permission: "read" | "write" | "manage_members",
+    permission: "read" | "write" | "manage_project" | "manage_members",
   ) {
     await this.requireRegistered(actor);
     const result = await this.database.query<{ role: ProjectRole }>(

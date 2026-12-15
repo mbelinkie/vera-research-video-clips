@@ -470,7 +470,7 @@ export function ResearchCatalog({
   }
   const notWired = [
     ...notAvailableControls({ userId }),
-    ...detailNotAvailable(canHide),
+    ...detailNotAvailable(canWrite),
   ].join(", ");
   const [tip, setTip] = useState<{ left: number; top: number }>();
   // "Not available yet" shows only while a control that is not wired yet is
@@ -555,6 +555,14 @@ export function ResearchCatalog({
     setItemNote(researchError(caught, `Could not ${verb} the item.`));
   }
   async function hideItem(item: LibraryItem, hide: boolean) {
+    if (
+      !canWrite ||
+      !active ||
+      !visible ||
+      sources ||
+      item.projectId !== projectId
+    )
+      return;
     const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
     try {
       await setItemHidden(request, item, hide);
@@ -584,7 +592,15 @@ export function ResearchCatalog({
   }
   async function undoHide() {
     const item = undoItem;
-    if (!item) return;
+    if (
+      !item ||
+      !canWrite ||
+      !active ||
+      !visible ||
+      sources ||
+      item.projectId !== projectId
+    )
+      return;
     try {
       await setItemHidden(request, item, false);
     } catch (caught) {
@@ -803,7 +819,7 @@ export function ResearchCatalog({
       {!sources && (
         <div
           ref={viewRef}
-          className={`research-library-view${canHide ? "" : " research-library-view--no-hide"}`}
+          className={`research-library-view${canWrite ? "" : " research-library-view--no-hide"}`}
           onPointerOver={pointTo}
           onPointerLeave={() => setTip(undefined)}
           onFocus={pointTo}
@@ -821,7 +837,7 @@ export function ResearchCatalog({
               showHidden: libHidden,
               onShowHidden: showHiddenItems,
               note: itemNote,
-              onUndo: undoItem ? () => void undoHide() : undefined,
+              onUndo: canWrite && undoItem ? () => void undoHide() : undefined,
               onSearch: (text) => setQuery(text.slice(0, 500)),
               onFilter: filterLibrary,
               onClearSearch: () => {
@@ -925,7 +941,7 @@ export function ResearchCatalog({
                         count={itemRows.length}
                         docked={!compact}
                         canWrite={canWrite}
-                        canHide={canHide}
+                        canHide={canWrite}
                         onHide={(hide) => void hideItem(selectedItem, hide)}
                         audioFile={
                           localAudio?.sourceId === selectedItem.sourceId
