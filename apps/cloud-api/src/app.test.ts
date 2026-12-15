@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
+  ClipCandidateSchema,
+  ClipRangeRevisionListSchema,
   HealthResponseSchema,
   SessionProfileSchema,
   UserHandleValidationMessage,
@@ -15,6 +17,20 @@ import {
   type TranscriptManifest,
   type NormalizedTranscript,
 } from "@research-video/contracts";
+import {
+  FfmpegVideoRangeRenderer,
+  FfprobeVideoInspector,
+  hashMediaFile,
+  SpawnMediaCommandRunner,
+} from "@research-video/media";
+import { createLocalAgent } from "../../local-agent/src/app.ts";
+import {
+  cutLoggedClips,
+  locatePinnedClipCut,
+  type CutClipResult,
+} from "../../local-agent/src/clip-cutter.ts";
+import { HttpProjectClipCatalog } from "../../local-agent/src/clip-cut-runtime.ts";
+import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
 import { currentExportWorkerAdvertisement } from "@research-video/export-settings";
 import type {
   SourceSearchProvider,
@@ -561,6 +577,392 @@ describe("cloud API", () => {
     });
     expect(invalid.statusCode).toBe(400);
     expect(updateProjectGovernance).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a frozen earlier pin through real authenticated HTTP and synthetic cuts", async () => {
+    const database = await createApiTestDatabase();
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
+    const cloud = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(cloud);
+    const root = await mkdtemp(join(tmpdir(), "vera121-http-cut-"));
+    let local: ReturnType<typeof createLocalAgent> | undefined;
+    try {
+      const cloudUrl = await cloud.listen({ host: "127.0.0.1", port: 0 });
+      const owner = {
+        userId: randomUUID(),
+        externalSubject: "fixture:range-owner",
+      };
+      const outsider = {
+        userId: randomUUID(),
+        externalSubject: "fixture:range-outsider",
+      };
+      const token = (actor: typeof owner) =>
+        `Bearer ${actor.userId}|${actor.externalSubject}`;
+      const call = (
+        base: string,
+        path: string,
+        body?: unknown,
+        actor = owner,
+      ) =>
+        fetch(base + path, {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            authorization: token(actor),
+            ...(body === undefined
+              ? {}
+              : { "content-type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+      await catalog.registerUser(owner, "Range owner", "range_http_owner");
+      await catalog.registerUser(
+        outsider,
+        "Outside user",
+        "range_http_outsider",
+      );
+      const project = await catalog.createProject(owner, {
+        name: "Synthetic HTTP range acceptance",
+      });
+      const transcript = normalizeTranscriptFixture(wordFixture);
+      const video = {
+        youtubeVideoId: transcript.track.videoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${transcript.track.videoId}`,
+        title: "Synthetic clip",
+        sourceLanguage: "en",
+        durationMs: 6000,
+      };
+      const projectVideo = await catalog.addVideo(owner, project.id, video, {
+        automaticLocalProcessing: false,
+      });
+      await publishReadFixture(
+        catalog,
+        store,
+        owner,
+        project.id,
+        projectVideo.id,
+        transcript,
+        "en",
+      );
+      const range = (index: number) => {
+        const segment = transcript.segments[index]!;
+        const tokens = transcript.tokens.filter(
+          (t) => t.segmentId === segment.id,
+        );
+        const selection = deriveTranscriptSelection({
+          transcript,
+          anchor: { segmentId: segment.id, tokenId: tokens[0]!.id },
+          focus: { segmentId: segment.id, tokenId: tokens.at(-1)!.id },
+          sourceDurationMs: 6000,
+        });
+        return {
+          selection,
+          languageEvidence: buildClipLanguageEvidence({
+            original: transcript,
+            english: transcript,
+            startMs: selection.transcriptStartMs,
+            endMs: selection.transcriptEndMs,
+          }),
+        };
+      };
+      const clipsPath = `/api/projects/${project.id}/clips`;
+      const created = await call(cloudUrl, clipsPath, {
+        idempotencyKey: "synthetic-http-range",
+        video,
+        ...range(0),
+        notes: "Synthetic fixture",
+        tags: [],
+      });
+      expect(created.status).toBe(201);
+      const first = ClipCandidateSchema.parse(await created.json());
+      const clipPath = `${clipsPath}/${first.id}`;
+      const historyPath = `${clipPath}/range-revisions`;
+      const snapshotRequest = {
+        idempotencyKey: "synthetic-http-pin",
+        clips: [
+          {
+            clipId: first.id,
+            expectedClipVersion: first.version,
+            promotedComments: [],
+          },
+        ],
+      };
+      const snapshotPath = `/api/authoring/projects/${project.id}/build-snapshots`;
+      const snap = await call(cloudUrl, snapshotPath, snapshotRequest);
+      expect(snap.status).toBe(201);
+      const frozen = await snap.json();
+      const runner = new SpawnMediaCommandRunner();
+      const source = join(root, "source.mp4");
+      await runner.run(
+        "ffmpeg",
+        [
+          "-hide_banner",
+          "-nostdin",
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "testsrc2=s=160x90:r=25:d=6",
+          "-f",
+          "lavfi",
+          "-i",
+          "anoisesrc=color=white:amplitude=0.4:sample_rate=48000:duration=6:seed=121",
+          "-c:v",
+          "libx264",
+          "-pix_fmt",
+          "yuv420p",
+          "-c:a",
+          "aac",
+          "-n",
+          source,
+        ],
+        { timeoutMs: 30000 },
+      );
+      const reader = new HttpProjectClipCatalog(cloudUrl);
+      const exportDirectory = join(root, "exports");
+      local = createLocalAgent({
+        cutLoggedClips: (input) =>
+          cutLoggedClips(input, {
+            catalog: reader,
+            exportDirectory,
+            inspector: new FfprobeVideoInspector(),
+            renderer: new FfmpegVideoRangeRenderer(),
+            transcripts: {
+              getVerifiedTracks: async ({ clip, authorization }) => {
+                const response = await fetch(
+                  `${cloudUrl}/api/projects/${clip.projectId}/transcripts/clip-evidence/${clip.video.youtubeVideoId}`,
+                  { headers: { authorization } },
+                );
+                expect(response.status).toBe(200);
+                const tracks = PublishedClipEvidenceTracksSchema.parse(
+                  await response.json(),
+                );
+                return {
+                  english: tracks.english,
+                  transcriptVersionId: tracks.transcriptVersionId,
+                  ...(tracks.original ? { original: tracks.original } : {}),
+                };
+              },
+            },
+            acquirer: {
+              acquireAuthorizedVideo: async ({ videoId, scratchDirectory }) => {
+                const scratchPath = join(
+                  scratchDirectory,
+                  `video-${videoId}.mp4`,
+                );
+                await copyFile(source, scratchPath);
+                return {
+                  videoId,
+                  scratchPath,
+                  format: "mp4",
+                  byteSize: (await stat(scratchPath)).size,
+                  contentSha256: await hashMediaFile(scratchPath),
+                };
+              },
+            },
+          }),
+        locatePinnedClipCut: (input) =>
+          locatePinnedClipCut(input, { revisions: reader, exportDirectory }),
+      });
+      const localUrl = await local.listen({ host: "127.0.0.1", port: 0 });
+      const cut = async (version: number) => {
+        const response = await call(localUrl, `${clipsPath}/cut`, {
+          clipIds: [first.id],
+          expectedClipVersion: version,
+          authorizationConfirmed: true,
+        });
+        expect(response.status, await response.clone().text()).toBe(200);
+        return ((await response.json()) as { clips: CutClipResult[] })
+          .clips[0]!;
+      };
+      const lookup = (version: number, actor = owner) =>
+        call(
+          localUrl,
+          `${clipPath}/pinned-cut`,
+          { clipVersion: version },
+          actor,
+        );
+      const prior = await cut(first.version);
+      const priorHash = await hashMediaFile(prior.mediaPath);
+      const input = { expectedVersion: first.version, ...range(1) };
+      const invalid = await call(cloudUrl, historyPath, {
+        ...input,
+        selection: { ...input.selection, text: "Forged quote" },
+      });
+      expect(invalid.status).toBe(422);
+      const denied = await call(cloudUrl, historyPath, input, outsider);
+      expect([403, 404]).toContain(denied.status);
+      const afterDenied = ClipCandidateSchema.parse(
+        await (await call(cloudUrl, clipPath)).json(),
+      );
+      expect(afterDenied).toEqual(first);
+      const saved = await call(cloudUrl, historyPath, input);
+      expect(saved.status, await saved.clone().text()).toBe(200);
+      const revised = ClipCandidateSchema.parse(await saved.json());
+      expect(revised).toMatchObject({
+        id: first.id,
+        video: first.video,
+        version: first.version + 1,
+        rangeRevision: 2,
+        ...range(1),
+      });
+      expect((await call(cloudUrl, historyPath, input)).status).toBe(409);
+      expect(
+        ClipCandidateSchema.parse(
+          await (await call(cloudUrl, clipPath)).json(),
+        ),
+      ).toEqual(revised);
+      const history = ClipRangeRevisionListSchema.parse(
+        await (await call(cloudUrl, historyPath)).json(),
+      );
+      expect(history.currentClipVersion).toBe(revised.version);
+      expect(history.revisions.map((r) => r.selection)).toEqual([
+        first.selection,
+        revised.selection,
+      ]);
+      expect(history.revisions.map((r) => r.languageEvidence)).toEqual([
+        first.languageEvidence,
+        revised.languageEvidence,
+      ]);
+      expect(
+        await (await call(cloudUrl, snapshotPath, snapshotRequest)).json(),
+      ).toEqual(frozen);
+      expect(await (await lookup(first.version)).json()).toMatchObject({
+        state: "available",
+        cut: { mediaPath: prior.mediaPath },
+      });
+      expect(await (await lookup(revised.version)).json()).toEqual({
+        state: "unavailable",
+        reason: "not_cut",
+      });
+      const next = await cut(revised.version);
+      expect(next.folder).not.toBe(prior.folder);
+      expect(await hashMediaFile(prior.mediaPath)).toBe(priorHash);
+      expect(await (await lookup(revised.version)).json()).toMatchObject({
+        state: "available",
+        cut: { mediaPath: next.mediaPath },
+      });
+      expect(await (await lookup(first.version)).json()).toMatchObject({
+        state: "available",
+        cut: { mediaPath: prior.mediaPath },
+      });
+      expect(await (await lookup(revised.version + 1)).json()).toEqual({
+        state: "unavailable",
+        reason: "unknown_version",
+      });
+      expect([403, 404]).toContain(
+        (await lookup(first.version, outsider)).status,
+      );
+      await writeFile(prior.mediaPath, "tampered");
+      expect(await (await lookup(first.version)).json()).toEqual({
+        state: "unavailable",
+        reason: "bytes_unverifiable",
+      });
+    } finally {
+      await local?.close();
+      await cloud.close();
+      apps.delete(cloud);
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("routes strict clip range revisions and history", async () => {
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:range-revision-routes",
+    };
+    const projectId = randomUUID();
+    const clipId = randomUUID();
+    const trackId = randomUUID();
+    const revision = {
+      expectedVersion: 3,
+      selection: {
+        trackId,
+        transcriptVersion: 1,
+        firstSegmentId: randomUUID(),
+        lastSegmentId: randomUUID(),
+        transcriptStartMs: 2_000,
+        transcriptEndMs: 4_000,
+        exportStartMs: 1_500,
+        exportEndMs: 4_500,
+        text: "Revised quote",
+        timingPrecision: "cue" as const,
+      },
+      languageEvidence: {
+        schemaVersion: 2 as const,
+        native: {
+          role: "native" as const,
+          language: "en",
+          text: "Revised quote",
+          trackId,
+          trackVersion: 1,
+          timingPrecision: "cue" as const,
+        },
+        english: {
+          role: "english" as const,
+          language: "en",
+          text: "Revised quote",
+          trackId,
+          trackVersion: 1,
+          timingPrecision: "cue" as const,
+        },
+      },
+    };
+    const reviseClipRange = vi.fn(async () => ({ id: clipId, version: 4 }));
+    const listClipRangeRevisions = vi.fn(async () => ({ clipId }));
+    const app = createCloudApi({
+      catalog: {
+        reviseClipRange,
+        listClipRangeRevisions,
+      } as unknown as SharedProjectCatalog,
+      authenticate: async () => actor,
+    });
+    apps.add(app);
+
+    const saved = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/clips/${clipId}/range-revisions`,
+      payload: revision,
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toEqual({ id: clipId, version: 4 });
+    expect(reviseClipRange).toHaveBeenCalledWith(
+      actor,
+      projectId,
+      clipId,
+      revision,
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/projects/${projectId}/clips/${clipId}/range-revisions`,
+        })
+      ).json(),
+    ).toEqual({ clipId });
+    expect(listClipRangeRevisions).toHaveBeenCalledWith(
+      actor,
+      projectId,
+      clipId,
+    );
+
+    for (const payload of [
+      { ...revision, unexpected: true },
+      { ...revision, expectedVersion: 0 },
+      { selection: revision.selection, expectedVersion: 3 },
+    ]) {
+      const invalid = await app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/clips/${clipId}/range-revisions`,
+        payload,
+      });
+      expect(invalid.statusCode).toBe(400);
+    }
+    expect(reviseClipRange).toHaveBeenCalledTimes(1);
   });
 
   it("reports provider capabilities and searches without mutating project state", async () => {

@@ -1,0 +1,460 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+import { SharedProjectCatalog } from "@research-video/catalog";
+import { runCloudMigrations } from "@research-video/db-cloud";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+
+import { authenticateDevBearer, createCloudApi } from "./app.ts";
+
+const origin = "chrome-extension://" + "a".repeat(32);
+const otherOrigin = "chrome-extension://" + "b".repeat(32);
+const gateway = "/extension/v1";
+const consent = "/api/extension-connections";
+const startAgain = "Start a new connection from the extension.";
+const expiredConnection = "This connection has expired or was disconnected.";
+const extensionOnly =
+  "Only the paired Chrome extension can use this connection.";
+const projectDenied = "You do not have access to this project.";
+
+let db: PGlite;
+let app: ReturnType<typeof createCloudApi>;
+const resolveVideo = vi.fn(async (videoId: string) => ({
+  videoId,
+  title: "Synthetic video",
+}));
+
+beforeAll(async () => {
+  db = new PGlite();
+  await runCloudMigrations(db);
+}, 30_000);
+
+beforeEach(() => {
+  resolveVideo.mockClear();
+  app = createCloudApi({
+    catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+    authenticate: authenticateDevBearer,
+    videoMetadataProvider: { resolve: resolveVideo },
+  });
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await app?.close();
+});
+
+afterAll(async () => {
+  await db?.close();
+});
+
+type Headers = Record<string, string>;
+type Pair = { requestId: string; code: string };
+type Response = Awaited<
+  ReturnType<ReturnType<typeof createCloudApi>["inject"]>
+>;
+
+function post(url: string, headers: Headers, payload: object = {}) {
+  return app.inject({ method: "POST", url, headers, payload });
+}
+
+function error(
+  response: Response,
+  status: number,
+  message: string,
+  code = "chrome_capture_refused",
+) {
+  expect(response.statusCode, response.body).toBe(status);
+  expect(response.json()).toEqual({
+    error: { code, message, retryable: false },
+  });
+}
+
+function gatewayError(
+  response: Response,
+  status: number,
+  message: string,
+  code?: string,
+) {
+  error(response, status, message, code);
+  expect(response.headers["cache-control"]).toBe("no-store");
+}
+
+async function user(name: string) {
+  const id = randomUUID();
+  const headers = { authorization: `Bearer ${id}|fixture:${id}` };
+  const response = await post("/api/session/register", headers, {
+    displayName: name,
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  return { id, headers };
+}
+
+async function project(headers: Headers, name: string) {
+  const response = await post("/api/projects", headers, { name });
+  expect(response.statusCode, response.body).toBe(201);
+  return { id: response.json<{ id: string }>().id, name };
+}
+
+async function begin(extensionOrigin = origin) {
+  const key = randomBytes(32);
+  const digest = createHash("sha256").update(key).digest("hex");
+  const client = {
+    origin: extensionOrigin,
+    "x-vera-capture-key": key.toString("hex"),
+  };
+  const response = await post(
+    gateway + "/pair",
+    { origin: extensionOrigin },
+    { digest },
+  );
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.headers["cache-control"]).toBe("no-store");
+  const pair = response.json<Pair>();
+  expect(pair).toEqual({
+    requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+    code: expect.stringMatching(/^\d{8}$/u),
+  });
+  return { pair, client, digest };
+}
+
+async function connect(headers: Headers, extensionOrigin = origin) {
+  const connection = await begin(extensionOrigin);
+  const approved = await post(consent, headers, connection.pair);
+  expect(approved.statusCode, approved.body).toBe(200);
+  expect(approved.json()).toEqual({ connected: true });
+  return connection;
+}
+
+async function projects(
+  headers: Headers,
+  expected: { id: string; name: string }[],
+) {
+  const response = await post(gateway + "/projects", headers);
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.headers["cache-control"]).toBe("no-store");
+  expect(response.json()).toEqual(expected);
+}
+
+async function rowsFor(...ids: string[]) {
+  return (
+    await db.query(
+      "SELECT id, user_id, extension_origin, key_digest FROM chrome_capture_connections WHERE id = ANY($1::uuid[]) ORDER BY id",
+      [ids],
+    )
+  ).rows;
+}
+
+it("consumes one pending pairing before competing accounts can approve it", async () => {
+  const alice = await user("Race Alice");
+  const bob = await user("Race Bob");
+  const aliceProject = await project(alice.headers, "Alice race project");
+  const bobProject = await project(bob.headers, "Bob race project");
+  const { pair, client, digest } = await begin();
+  gatewayError(
+    await post(gateway + "/projects", client),
+    401,
+    expiredConnection,
+  );
+
+  const responses = await Promise.all([
+    post(consent, alice.headers, pair),
+    post(consent, bob.headers, pair),
+  ]);
+  expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 403]);
+  const winner = responses[0]!.statusCode === 200 ? 0 : 1;
+  expect(responses[winner]!.json()).toEqual({ connected: true });
+  error(responses[1 - winner]!, 403, startAgain);
+  const owner = winner === 0 ? alice : bob;
+  expect(await rowsFor(pair.requestId)).toEqual([
+    {
+      id: pair.requestId,
+      user_id: owner.id,
+      extension_origin: origin,
+      key_digest: digest,
+    },
+  ]);
+  await projects(client, [winner === 0 ? aliceProject : bobProject]);
+  error(await post(consent, owner.headers, pair), 403, startAgain);
+});
+
+it("allows a correct code before the attempt limit, but consumes a pairing on the fifth wrong code", async () => {
+  const alice = await user("Attempts");
+  const wrongCode = (code: string) =>
+    code === "00000000" ? "11111111" : "00000000";
+  const first = await begin();
+  for (let i = 0; i < 4; i++) {
+    error(
+      await post(consent, alice.headers, {
+        ...first.pair,
+        code: wrongCode(first.pair.code),
+      }),
+      403,
+      "Check the code or start a new connection.",
+    );
+  }
+  expect(await rowsFor(first.pair.requestId)).toEqual([]);
+  const approved = await post(consent, alice.headers, first.pair);
+  expect(approved.statusCode).toBe(200);
+  expect(approved.json()).toEqual({ connected: true });
+  await projects(first.client, []);
+
+  const exhausted = await begin();
+  for (let i = 0; i < 5; i++) {
+    error(
+      await post(consent, alice.headers, {
+        ...exhausted.pair,
+        code: wrongCode(exhausted.pair.code),
+      }),
+      403,
+      "Check the code or start a new connection.",
+    );
+  }
+  error(await post(consent, alice.headers, exhausted.pair), 403, startAgain);
+  expect(await rowsFor(exhausted.pair.requestId)).toEqual([]);
+  gatewayError(
+    await post(gateway + "/projects", exhausted.client),
+    401,
+    expiredConnection,
+  );
+  await projects(first.client, []);
+  const fresh = await connect(alice.headers);
+  await projects(fresh.client, []);
+});
+
+it("expires pending codes at five minutes and persisted keys independently, then permits reconnect", async () => {
+  const alice = await user("Expiry");
+  const owned = await project(alice.headers, "Expiry project");
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const stale = await begin();
+  clock.mockReturnValue(now + 5 * 60_000);
+  try {
+    error(await post(consent, alice.headers, stale.pair), 403, startAgain);
+  } finally {
+    clock.mockRestore();
+  }
+  expect(await rowsFor(stale.pair.requestId)).toEqual([]);
+  gatewayError(
+    await post(gateway + "/projects", stale.client),
+    401,
+    expiredConnection,
+  );
+
+  const original = await connect(alice.headers);
+  await projects(original.client, [owned]);
+  const { rows } = await db.query<{ expires_at: Date }>(
+    "SELECT expires_at FROM chrome_capture_connections WHERE id=$1",
+    [original.pair.requestId],
+  );
+  const expiry = new Date(rows[0]!.expires_at).getTime();
+  expect(expiry).toBeGreaterThanOrEqual(now + 30 * 24 * 60 * 60_000);
+  expect(expiry).toBeLessThanOrEqual(Date.now() + 30 * 24 * 60 * 60_000);
+  await db.query(
+    "UPDATE chrome_capture_connections SET expires_at='2000-01-01T00:00:00Z' WHERE id=$1",
+    [original.pair.requestId],
+  );
+  gatewayError(
+    await post(gateway + "/projects", original.client),
+    401,
+    expiredConnection,
+  );
+  const fresh = await connect(alice.headers);
+  await projects(fresh.client, [owned]);
+  gatewayError(
+    await post(gateway + "/projects", original.client),
+    401,
+    expiredConnection,
+  );
+});
+
+it("restricts keys to the originating extension and writable projects, refusing captures before provider work", async () => {
+  const alice = await user("Scope Alice");
+  const bob = await user("Scope Bob");
+  const owned = await project(alice.headers, "Alice project");
+  const viewer = await project(bob.headers, "Viewer project");
+  const foreign = await project(bob.headers, "Foreign project");
+  // Use the same persisted role used by the existing browser-auth regression.
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'viewer',1,now(),now())",
+    [viewer.id, alice.id],
+  );
+  const { client } = await connect(alice.headers);
+  await projects(client, [owned]);
+  gatewayError(
+    await post(gateway + "/projects", { origin }),
+    401,
+    "Connect the extension to VERA.",
+  );
+  gatewayError(
+    await post(gateway + "/projects", {
+      ...client,
+      "x-vera-capture-key": "invalid",
+    }),
+    401,
+    "Connect the extension to VERA.",
+  );
+  gatewayError(
+    await post(gateway + "/projects", {
+      ...client,
+      "x-vera-capture-key": randomBytes(32).toString("hex"),
+    }),
+    401,
+    expiredConnection,
+  );
+  gatewayError(
+    await post(gateway + "/projects", { ...client, origin: otherOrigin }),
+    401,
+    expiredConnection,
+  );
+  for (const headers of [
+    { "x-vera-capture-key": client["x-vera-capture-key"] },
+    { ...client, origin: "https://fixture.example" },
+    { ...client, cookie: "fixture=not-a-session" },
+    { ...client, ...alice.headers },
+  ]) {
+    gatewayError(
+      await post(gateway + "/projects", headers),
+      403,
+      extensionOnly,
+    );
+  }
+
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const lookup = await post(
+    gateway + "/projects/" + owned.id + "/youtube-source",
+    client,
+    { url },
+  );
+  expect(lookup.statusCode, lookup.body).toBe(200);
+  expect(lookup.headers["cache-control"]).toBe("no-store");
+  expect(lookup.json()).toEqual({
+    sourceId: null,
+    reasonVersion: 0,
+    reason: null,
+  });
+  for (const { id } of [viewer, foreign]) {
+    gatewayError(
+      await post(gateway + "/projects/" + id + "/youtube-source", client, {
+        url,
+      }),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+    gatewayError(
+      await post(gateway + "/projects/" + id + "/captures", client, {
+        kind: "youtube",
+        requestId: randomUUID(),
+        url,
+      }),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+  }
+  gatewayError(
+    await post(
+      gateway + "/projects/" + owned.id + "/captures",
+      { origin },
+      {
+        kind: "youtube",
+        requestId: randomUUID(),
+        url,
+      },
+    ),
+    401,
+    "Connect the extension to VERA.",
+  );
+  expect(resolveVideo).not.toHaveBeenCalled();
+  for (const table of [
+    "library_sources",
+    "transcription_batches",
+    "chrome_video_submissions",
+  ]) {
+    const result = await db.query(
+      `SELECT id FROM ${table} WHERE project_id = ANY($1::uuid[])`,
+      [[owned.id, viewer.id, foreign.id]],
+    );
+    expect(result.rows).toEqual([]);
+  }
+  await projects(client, [owned]);
+});
+
+it("revokes only the current key on extension disconnect, then all of one account on browser revoke", async () => {
+  const alice = await user("Revoke Alice");
+  const bob = await user("Revoke Bob");
+  const aliceProject = await project(alice.headers, "Alice revoke project");
+  const bobProject = await project(bob.headers, "Bob revoke project");
+  const first = await connect(alice.headers);
+  const second = await connect(alice.headers);
+  const other = await connect(bob.headers);
+  await projects(first.client, [aliceProject]);
+  await projects(second.client, [aliceProject]);
+  await projects(other.client, [bobProject]);
+
+  const disconnected = await post(gateway + "/disconnect", first.client);
+  expect(disconnected.statusCode, disconnected.body).toBe(200);
+  expect(disconnected.json()).toEqual({ disconnected: true });
+  expect(disconnected.headers["cache-control"]).toBe("no-store");
+  gatewayError(
+    await post(gateway + "/disconnect", first.client),
+    401,
+    expiredConnection,
+  );
+  gatewayError(
+    await post(gateway + "/projects", first.client),
+    401,
+    expiredConnection,
+  );
+  expect(await rowsFor(first.pair.requestId)).toEqual([]);
+  await projects(second.client, [aliceProject]);
+  await projects(other.client, [bobProject]);
+
+  const third = await connect(alice.headers, otherOrigin);
+  const revoke = await app.inject({
+    method: "DELETE",
+    url: consent,
+    headers: alice.headers,
+  });
+  expect(revoke.statusCode, revoke.body).toBe(200);
+  expect(revoke.json()).toEqual({ disconnected: true });
+  for (const connection of [second, third]) {
+    gatewayError(
+      await post(gateway + "/projects", connection.client),
+      401,
+      expiredConnection,
+    );
+  }
+  expect(
+    await rowsFor(
+      first.pair.requestId,
+      second.pair.requestId,
+      third.pair.requestId,
+      other.pair.requestId,
+    ),
+  ).toEqual([
+    {
+      id: other.pair.requestId,
+      user_id: bob.id,
+      extension_origin: origin,
+      key_digest: other.digest,
+    },
+  ]);
+  await projects(other.client, [bobProject]);
+  const reconnected = await connect(alice.headers);
+  await projects(reconnected.client, [aliceProject]);
+  gatewayError(
+    await post(gateway + "/projects", second.client),
+    401,
+    expiredConnection,
+  );
+});

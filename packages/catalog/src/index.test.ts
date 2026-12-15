@@ -18,6 +18,7 @@ import {
   type ArtifactCompatibilityRequirements,
   type ArtifactVersionSummary,
   type AuthenticatedActor,
+  type ClipCandidate,
   type ExportRequest,
   type LoggedExportFailureResult,
   type LoggedExportSuccessResult,
@@ -36,6 +37,7 @@ import {
   derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
+  normalizeGeneratedTranscript,
 } from "@research-video/transcript";
 import {
   MemoryTranscriptObjectStore,
@@ -6637,7 +6639,35 @@ describe("player-range clip authority and export eligibility", () => {
           attestedAt: "2026-08-24T12:00:01.000Z",
         },
       }),
-    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "idempotency_conflict",
+    });
+    // A new command still validates against the logged speech evidence.
+    await expect(
+      catalog.createClipExport(owner, project.id, created.id, {
+        ...exportCommand,
+        idempotencyKey: "player-no-speech-export-invalid-new",
+        noSpeechAttestation: {
+          ...noSpeechAttestation,
+          attestedAt: "2026-08-24T12:00:01.000Z",
+        },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 422,
+      code: "invalid_language_evidence",
+    });
+    await expect(
+      catalog.createClipExport(owner, project.id, created.id, exportCommand),
+    ).resolves.toEqual(requested);
+    expect(
+      (
+        await database.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM export_requests WHERE clip_id = $1",
+          [created.id],
+        )
+      ).rows[0]!.count,
+    ).toBe("1");
 
     const advertisement = currentExportWorkerAdvertisement({
       ffmpegVersion: "8.1.2",
@@ -13396,6 +13426,32 @@ describe("logged export batches", () => {
       reservationToken: accepted.reservationToken,
       result: loggedExportFailureFixture(accepted.request),
     });
+    const failedClip = await catalog.getClipCandidate(
+      owner,
+      project.id,
+      accepted.request.clipId!,
+    );
+    expect(failedClip.exportStatus).toBe("failed");
+    await expect(
+      catalog.reviseClipRange(owner, project.id, failedClip.id, {
+        expectedVersion: failedClip.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+          origin: "manual_player",
+          speechStatus: "speech",
+        },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("failed batch export"),
+    });
+    expect(
+      await catalog.getClipCandidate(owner, project.id, failedClip.id),
+    ).toEqual(failedClip);
     const retried = await catalog.retryLoggedExport(
       owner,
       project.id,
@@ -13731,7 +13787,10 @@ async function createBatchCommand(
   catalog: SharedProjectCatalog,
   actor: AuthenticatedActor,
   projectId: string,
-  clips: Awaited<ReturnType<typeof createBatchClips>>,
+  clips: Pick<
+    Awaited<ReturnType<typeof createBatchClips>>[number],
+    "id" | "video"
+  >[],
 ) {
   const selection = {
     base: "application_default" as const,
@@ -14748,6 +14807,1800 @@ describe("local video transcript excerpt authority", () => {
   });
 });
 
+function racingCatalog(
+  database: PGlite,
+  store: TranscriptObjectStore,
+  hooks: {
+    /** Runs once before the next write transaction opens. */
+    beforeWriteTransaction?: (() => Promise<void>) | undefined;
+    /** Runs once after the next query whose text contains the fragment. */
+    afterQuery?: { sqlFragment: string; run: () => Promise<void> } | undefined;
+  },
+  now?: () => Date,
+) {
+  const inner = asCloudDatabase(database);
+  const racing: CloudDatabase = {
+    ...inner,
+    query: (async (sql: string, values?: readonly unknown[]) => {
+      const result = await inner.query(sql, values);
+      const pending = hooks.afterQuery;
+      if (pending && sql.includes(pending.sqlFragment)) {
+        hooks.afterQuery = undefined;
+        await pending.run();
+      }
+      return result;
+    }) as CloudDatabase["query"],
+    transaction: async (action, options) => {
+      const pending = hooks.beforeWriteTransaction;
+      if (pending && !options?.repeatableRead) {
+        hooks.beforeWriteTransaction = undefined;
+        await pending();
+      }
+      return inner.transaction(action, options);
+    },
+  };
+  return new SharedProjectCatalog(racing, store, now);
+}
+
+describe("revision-aware export", () => {
+  async function publishedSourceFixture(
+    options: {
+      cue?: boolean;
+      englishOriginal?: boolean;
+      generatedEnglish?: boolean;
+      untimedSecondSegment?: boolean;
+    } = {},
+  ) {
+    const precision = options.generatedEnglish
+      ? ("cue" as const)
+      : options.untimedSecondSegment
+        ? ("estimated" as const)
+        : options.cue
+          ? ("cue" as const)
+          : ("word" as const);
+    const database = await createCatalogTestDatabase();
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
+    const owner = fixtureActor("published-owner");
+    await catalog.registerUser(owner, "Published owner", "published_owner");
+    if (!options.englishOriginal) {
+      await catalog.updateSessionProfile(owner, { preferredLanguage: "fr" });
+    }
+    const project = await catalog.createProject(owner, {
+      name: "Published source fixture",
+    });
+    const youtubeVideoId = "RangeRevise01";
+    const video = await catalog.addVideo(
+      owner,
+      project.id,
+      {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+        durationMs: 60_000,
+        sourceLanguage: options.englishOriginal ? "en" : "es",
+      },
+      { automaticLocalProcessing: false },
+    );
+    const lines = {
+      es: ["Hola amigos", "Esto es una prueba", "Adios por ahora"],
+      en: ["Hello friends", "This is a test", "Goodbye for now"],
+      fr: ["Bonjour les amis", "Ceci est un test", "Au revoir pour l'instant"],
+    };
+    const track = (
+      language: "es" | "en" | "fr",
+      overrides: Partial<NormalizedTranscript["track"]> = {},
+    ): NormalizedTranscript => {
+      const trackId = randomUUID();
+      const segments = lines[language].map((text, ordinal) => ({
+        id: randomUUID(),
+        trackId,
+        ordinal,
+        startMs: ordinal * 2_000,
+        endMs: ordinal * 2_000 + 2_000,
+        text,
+      }));
+      const tokens = options.cue
+        ? []
+        : segments.flatMap((segment) => {
+            const words = segment.text.split(" ");
+            const step = Math.floor(2_000 / words.length);
+            return words.map((word, ordinal) => ({
+              id: randomUUID(),
+              segmentId: segment.id,
+              ordinal,
+              text: word,
+              ...(options.untimedSecondSegment && segment.ordinal === 1
+                ? { alignmentStatus: "unaligned" as const }
+                : {
+                    startMs: segment.startMs + ordinal * step,
+                    endMs:
+                      ordinal === words.length - 1
+                        ? segment.endMs
+                        : segment.startMs + (ordinal + 1) * step,
+                  }),
+            }));
+          });
+      return {
+        track: {
+          id: trackId,
+          videoId: youtubeVideoId,
+          language,
+          kind: language === "es" ? "original" : "english",
+          source: language === "es" ? "generated" : "translated",
+          provider: "fixture",
+          timingPrecision: precision,
+          schemaVersion: 1,
+          contentSha256: createHash("sha256").update(trackId).digest("hex"),
+          version: 1,
+          ...overrides,
+        },
+        segments,
+        tokens,
+      };
+    };
+    const englishTrack = options.englishOriginal
+      ? options.generatedEnglish
+        ? await normalizeGeneratedTranscript({
+            videoId: youtubeVideoId,
+            language: "en",
+            provider: "fixture",
+            model: "fixture",
+            segments: lines.en.map((text, ordinal) => ({
+              text,
+              startMs: ordinal * 2000,
+              endMs: (ordinal + 1) * 2000,
+            })),
+          })
+        : track("en", { kind: "english", source: "generated" })
+      : undefined;
+    const original = englishTrack ?? track("es");
+    const english =
+      englishTrack ?? track("en", { sourceTrackId: original.track.id });
+    const french = track("fr", {
+      kind: "translation",
+      sourceTrackId: original.track.id,
+    });
+    const put = async (key: string, value: unknown) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const stored = await store.put({
+        key,
+        bytes,
+        contentType: "application/json",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      return {
+        objectKey: stored.key,
+        objectVersionId: stored.versionId,
+        byteSize: bytes.byteLength,
+        sha256: stored.sha256,
+      };
+    };
+    const prefix = `projects/${project.id}/videos/${video.id}/fixture`;
+    const originalArtifact = {
+      type: "original-normalized" as const,
+      ...(await put(`${prefix}/original.json`, original)),
+    };
+    const englishArtifact = {
+      type: "english-normalized" as const,
+      ...(await put(`${prefix}/english.json`, english)),
+    };
+    const transcriptVersionId = randomUUID();
+    const manifest: TranscriptManifest = {
+      schemaVersion: 1,
+      id: transcriptVersionId,
+      projectId: project.id,
+      catalogVideoId: video.id,
+      videoId: youtubeVideoId,
+      lineageId: randomUUID(),
+      version: 1,
+      sourceLanguage: options.englishOriginal ? "en" : "es",
+      targetLanguage: "en",
+      timingPrecision: precision,
+      provider: "fixture",
+      normalizationSchemaVersion: 1,
+      jobId: randomUUID(),
+      createdBy: owner.userId,
+      createdAt: new Date().toISOString(),
+      artifacts: options.englishOriginal
+        ? [englishArtifact]
+        : [originalArtifact, englishArtifact],
+    };
+    const manifestArtifact = await put(`${prefix}/manifest.json`, manifest);
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_object_version_id, manifest_sha256,
+          finalized_at)
+       VALUES ($1, $2, $3, $4, 1, 1, $9, 'en', $8, $5, $6, $7, now())`,
+      [
+        transcriptVersionId,
+        project.id,
+        video.id,
+        manifest.lineageId,
+        manifestArtifact.objectKey,
+        manifestArtifact.objectVersionId,
+        manifestArtifact.sha256,
+        precision,
+        options.englishOriginal ? "en" : "es",
+      ],
+    );
+    for (const [type, artifact] of [
+      ["manifest", manifestArtifact],
+      ...(options.englishOriginal
+        ? []
+        : ([["original-normalized", originalArtifact]] as const)),
+      ["english-normalized", englishArtifact],
+    ] as const) {
+      await database.query(
+        `INSERT INTO transcript_artifacts
+           (transcript_version_id, artifact_type, object_key,
+            object_version_id, byte_size, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          transcriptVersionId,
+          type,
+          artifact.objectKey,
+          artifact.objectVersionId,
+          artifact.byteSize,
+          artifact.sha256,
+        ],
+      );
+    }
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id = $1
+       WHERE project_id = $2 AND video_id = $3`,
+      [transcriptVersionId, project.id, video.id],
+    );
+    if (!options.englishOriginal) {
+      await catalog.publishDerivedTranslation(owner, project.id, {
+        identity: {
+          projectId: project.id,
+          catalogVideoId: video.id,
+          baseTranscriptVersionId: transcriptVersionId,
+          originalTrackId: original.track.id,
+          originalContentSha256: original.track.contentSha256,
+          targetLanguage: "fr",
+          provider: "fixture",
+          normalizationSchemaVersion: 1,
+        },
+        idempotencyKey: "published-source-fr",
+        transcript: french,
+      });
+    }
+
+    const tracks = { original, english, french };
+    /** A range over whole segments of `display`, with its exact evidence. */
+    const rangeOver = (
+      display: NormalizedTranscript,
+      firstIndex: number,
+      lastIndex: number,
+      withPreferred = true,
+    ) => {
+      const boundary = (segmentIndex: number, last: boolean) => {
+        const segment = display.segments[segmentIndex]!;
+        const tokens = display.tokens.filter(
+          (token) =>
+            token.segmentId === segment.id && !options.generatedEnglish,
+        );
+        return {
+          segmentId: segment.id,
+          ...(tokens.length
+            ? { tokenId: (last ? tokens.at(-1)! : tokens[0]!).id }
+            : {}),
+        };
+      };
+      const selection = deriveTranscriptSelection({
+        transcript: display,
+        anchor: boundary(firstIndex, false),
+        focus: boundary(lastIndex, true),
+        paddingAfterMs: 300,
+        sourceDurationMs: 60_000,
+      });
+      const languageEvidence = buildClipLanguageEvidence({
+        original,
+        english,
+        ...(withPreferred && !options.englishOriginal
+          ? { preferred: french }
+          : {}),
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      });
+      return { selection, languageEvidence };
+    };
+    const first = options.englishOriginal
+      ? rangeOver(english, 0, 0, false)
+      : rangeOver(french, 0, 0);
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: "published-source-clip",
+      video: {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+      },
+      ...first,
+      notes: "",
+      tags: [],
+    });
+    return {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      video,
+      clip,
+      tracks,
+      rangeOver,
+      first,
+    };
+  }
+
+  it.each([
+    "batch",
+    "library",
+    "legacy",
+    "ambiguous",
+    "repeat",
+    "failed-b",
+    "active",
+  ] as const)(
+    "corrects a completed %s export without rewriting its history",
+    async (kind) => {
+      const {
+        database,
+        catalog,
+        owner,
+        project,
+        clip,
+        tracks,
+        rangeOver,
+        first: originalRange,
+      } = await publishedSourceFixture({ englishOriginal: true });
+      const fresh = (
+        key: string,
+        origin:
+          | "clip_library"
+          | "selection_action"
+          | "authoring_build" = "clip_library",
+      ) =>
+        createLoggedExportFromClip(
+          catalog,
+          owner,
+          project.id,
+          clip.id,
+          key,
+          "h264",
+          "confirmed_english",
+          origin,
+        );
+      const siblings =
+        kind === "batch" || kind === "failed-b"
+          ? await createBatchClips(catalog, owner, project.id, 1)
+          : [];
+      const batchCommand = await createBatchCommand(
+        catalog,
+        owner,
+        project.id,
+        [clip, ...siblings],
+      );
+      const batch =
+        kind === "batch" || kind === "failed-b"
+          ? await catalog.createLoggedExportBatch(
+              owner,
+              project.id,
+              batchCommand,
+            )
+          : undefined;
+      const a = batch
+        ? await catalog.getLoggedExportRequest(
+            owner,
+            project.id,
+            batch.items[0]!.currentRequest.id,
+          )
+        : await fresh("completed-a");
+      const worker = {
+        workerId: randomUUID(),
+        epoch: 1,
+        ...currentExportWorkerAdvertisement({
+          ffmpegVersion: "8.1.2",
+          encoders: ["libx264", "mov_text"],
+          muxers: ["mp4"],
+          filters: ["scale", "fps"],
+        }),
+      };
+      await catalog.registerExportWorker(owner, worker);
+      const accept = async (requests: ExportRequest[]) => {
+        const reserved = (
+          await catalog.claimLoggedExportDelivery(owner, {
+            workerId: worker.workerId,
+            workerEpoch: worker.epoch,
+          })
+        ).delivery!;
+        const request = requests.find(
+          (candidate) => candidate.id === reserved.request.id,
+        );
+        expect(request).toBeDefined();
+        const accepted = await catalog.acceptLoggedExportDelivery(owner, {
+          workerId: worker.workerId,
+          workerEpoch: worker.epoch,
+          deliveryId: reserved.deliveryId,
+          generation: reserved.generation,
+          reservationToken: reserved.reservationToken,
+        });
+        return { accepted, request: request! };
+      };
+      const complete = async (requests: ExportRequest[]) => {
+        const { accepted, request } = await accept(requests);
+        return catalog.reconcileLoggedExportSuccess(owner, {
+          workerId: accepted.workerId,
+          workerEpoch: accepted.workerEpoch,
+          deliveryId: accepted.deliveryId,
+          generation: accepted.generation,
+          reservationToken: accepted.reservationToken,
+          result: loggedExportSuccessFixture(
+            request!,
+            new Date().toISOString(),
+          ),
+        });
+      };
+      const pending = batch
+        ? await Promise.all(
+            batch.items.map((item) =>
+              catalog.getLoggedExportRequest(
+                owner,
+                project.id,
+                item.currentRequest.id,
+              ),
+            ),
+          )
+        : [a];
+      const first = await complete(pending);
+      const completedA =
+        first.result.requestId === a.id ? first : await complete([a]);
+      if (batch && first.result.requestId === a.id) {
+        await complete(pending.filter((request) => request.id !== a.id));
+      }
+      const completedRequestA = await catalog.getLoggedExportRequest(
+        owner,
+        project.id,
+        a.id,
+      );
+      const current = () =>
+        catalog.getClipCandidate(owner, project.id, clip.id);
+      const before = await current();
+      expect(before.exportStatus).toBe("complete");
+      const artifactA = await catalog.getArtifactVersion(
+        owner,
+        project.id,
+        clip.id,
+        completedA.id,
+      );
+      const tables = [
+        "export_requests",
+        "jobs",
+        "logged_export_deliveries",
+        "logged_export_success_results",
+        "logged_export_batches",
+        "logged_export_batch_items",
+      ];
+      const snapshot = async () =>
+        Promise.all(
+          tables.map(
+            async (table) =>
+              (await database.query(`SELECT * FROM ${table} ORDER BY id`)).rows,
+          ),
+        );
+      if (kind === "legacy" || kind === "ambiguous") {
+        // Simulate a pre-event request with historical normalized JSON.
+        await database.exec("SET session_replication_role = replica");
+        try {
+          await database.query(
+            `UPDATE export_requests SET selection_snapshot = (selection_snapshot - 'selectionType') || '{"endTiming":null}'::jsonb WHERE id = $1`,
+            [a.id],
+          );
+          await database.query(
+            "DELETE FROM sync_events WHERE entity_id = $1 AND payload->>'exportRequestId' = $2 AND event_type = 'clip_candidate.export_queued'",
+            [clip.id, a.id],
+          );
+        } finally {
+          await database.exec("SET session_replication_role = origin");
+        }
+      }
+      if (kind === "active") {
+        const pendingA = await fresh("other-active-a", "selection_action");
+        // Legacy independent requests could coexist; one terminal result can
+        // leave a misleading denormalized complete status.
+        await database.query(
+          "UPDATE clip_candidates SET export_status = 'complete' WHERE id = $1",
+          [clip.id],
+        );
+        const misleading = await current();
+        const prior = await retryState(database);
+        await expect(
+          catalog.reviseClipRange(owner, project.id, clip.id, {
+            expectedVersion: misleading.version,
+            ...rangeOver(tracks.english, 1, 1, false),
+          }),
+        ).rejects.toMatchObject({
+          statusCode: 409,
+          message: expect.stringContaining("export in progress"),
+        });
+        expect(await retryState(database)).toEqual(prior);
+        await database.query(
+          "UPDATE clip_candidates SET export_status = 'queued' WHERE id = $1",
+          [clip.id],
+        );
+        await complete([pendingA]);
+      }
+      const beforeSave = await current();
+      const historyA = await snapshot();
+      const revised = await catalog.reviseClipRange(
+        owner,
+        project.id,
+        clip.id,
+        {
+          expectedVersion: beforeSave.version,
+          ...rangeOver(tracks.english, 1, 1, false),
+        },
+      );
+      expect(revised).toMatchObject({
+        version: beforeSave.version + 1,
+        rangeRevision: before.rangeRevision! + 1,
+        exportStatus: "not_requested",
+      });
+      expect(revised.selection).not.toEqual(a.selection);
+      expect(await snapshot()).toEqual(historyA);
+      const settingsSelection = {
+        base: "application_default" as const,
+        overrides: {},
+      };
+      const preview = await catalog.previewProjectExportSettings(
+        owner,
+        project.id,
+        {
+          sourceLanguageClass: "confirmed_english",
+          selection: settingsSelection,
+        },
+      );
+      await expect(
+        catalog.reexportArtifactVersion(
+          owner,
+          project.id,
+          clip.id,
+          completedA.id,
+          {
+            idempotencyKey: "old-artifact",
+            requestOrigin: "clip_library",
+            sourceLanguageClass: "confirmed_english",
+            settingsSelection,
+            expectedResolutionFingerprint:
+              preview.snapshot.resolutionFingerprint!,
+            sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+          },
+        ),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      if (kind === "repeat" || kind === "ambiguous") {
+        const repeated = await catalog.reviseClipRange(
+          owner,
+          project.id,
+          clip.id,
+          {
+            expectedVersion: revised.version,
+            ...originalRange,
+          },
+        );
+        expect(repeated.selection).toEqual(a.selection);
+        const beforeRefusal = await retryState(database);
+        await expect(
+          catalog.reexportArtifactVersion(
+            owner,
+            project.id,
+            clip.id,
+            completedA.id,
+            {
+              idempotencyKey: "same-selection-old-artifact",
+              requestOrigin: "clip_library",
+              sourceLanguageClass: "confirmed_english",
+              settingsSelection,
+              expectedResolutionFingerprint:
+                preview.snapshot.resolutionFingerprint!,
+              sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+            },
+          ),
+        ).rejects.toMatchObject({ statusCode: 409 });
+        if (kind === "ambiguous") {
+          await expect(fresh("ambiguous-fresh")).rejects.toMatchObject({
+            statusCode: 409,
+          });
+          expect(await retryState(database)).toEqual(beforeRefusal);
+          expect((await fresh("completed-a")).id).toBe(a.id);
+          return;
+        }
+        expect(await retryState(database)).toEqual(beforeRefusal);
+      }
+      if (kind === "legacy") {
+        // Previously saved rows could retain complete from historical A.
+        await database.query(
+          "UPDATE clip_candidates SET export_status = 'complete' WHERE id = $1",
+          [clip.id],
+        );
+      }
+      const newSibling = await catalog.createClipCandidate(
+        owner,
+        project.id,
+        clipCandidateFixtureInput("new-batch-sibling"),
+      );
+      const reBatch = await createBatchCommand(catalog, owner, project.id, [
+        await current(),
+        newSibling,
+      ]);
+      const beforeBatch = await retryState(database);
+      await expect(
+        catalog.createLoggedExportBatch(owner, project.id, {
+          ...reBatch,
+          idempotencyKey: "new-batch",
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(await retryState(database)).toEqual(beforeBatch);
+      if (kind === "active") {
+        // Fixture-only corrupt legacy denormalization: an old job remains
+        // active while the corrected clip advertises not_requested.
+        await database.query("UPDATE jobs SET state = 'queued' WHERE id = $1", [
+          a.jobId,
+        ]);
+        const prior = await retryState(database);
+        await expect(fresh("old-active")).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(await retryState(database)).toEqual(prior);
+        await database.query(
+          "UPDATE jobs SET state = 'complete' WHERE id = $1",
+          [a.jobId],
+        );
+      }
+      if (kind === "library") {
+        const event = (
+          await database.query<{
+            sequence: number;
+            server_version: number;
+            payload: Record<string, unknown>;
+          }>(
+            "SELECT sequence, server_version, payload FROM sync_events WHERE entity_id = $1 AND event_type = 'clip_candidate.export_queued' AND payload->>'exportRequestId' = $2",
+            [clip.id, a.id],
+          )
+        ).rows[0]!;
+        await database.query(
+          "UPDATE sync_events SET payload = $1 WHERE sequence = $2",
+          [
+            JSON.stringify({ ...event.payload, jobId: randomUUID() }),
+            event.sequence,
+          ],
+        );
+        const prior = await retryState(database);
+        await expect(fresh("contradictory-proof")).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(await retryState(database)).toEqual(prior);
+        await database.query(
+          "UPDATE sync_events SET payload = $1 WHERE sequence = $2",
+          [JSON.stringify(event.payload), event.sequence],
+        );
+        // A request cannot have been enqueued at the first version of its range.
+        await database.query(
+          "UPDATE sync_events SET server_version = 1 WHERE sequence = $1",
+          [event.sequence],
+        );
+        const invalidWindow = await retryState(database);
+        await expect(fresh("invalid-window")).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(await retryState(database)).toEqual(invalidWindow);
+        await database.query(
+          "UPDATE sync_events SET server_version = $1 WHERE sequence = $2",
+          [event.server_version, event.sequence],
+        );
+      }
+      const expectedSelection = (await current()).selection;
+      const race = await Promise.allSettled(
+        kind === "repeat"
+          ? [fresh("completed-b"), fresh("distinct-b", "authoring_build")]
+          : [fresh("completed-b"), fresh("completed-b")],
+      );
+      const successes = race.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      const b = successes[0]!;
+      expect(b).toBeDefined();
+      expect(new Set(successes.map((request) => request.id)).size).toBe(1);
+      expect(successes).toHaveLength(kind === "repeat" ? 1 : 2);
+      expect(
+        race
+          .filter((result) => result.status === "rejected")
+          .map((result) => result.reason.statusCode),
+      ).toEqual(kind === "repeat" ? [409] : []);
+      const winningKey =
+        race[0]!.status === "fulfilled" ? "completed-b" : "distinct-b";
+      expect(b.id).not.toBe(a.id);
+      expect(b.selection).toEqual(expectedSelection);
+      expect(b.batchItemId).toBeUndefined();
+      expect(await fresh(winningKey)).toEqual(b);
+      for (const origin of [
+        "clip_library",
+        "selection_action",
+        "authoring_build",
+      ] as const) {
+        await expect(fresh("duplicate-b", origin)).rejects.toMatchObject({
+          statusCode: 409,
+        });
+      }
+      if (!batch) expect(await fresh("completed-a")).toEqual(completedRequestA);
+      if (kind === "failed-b") {
+        const { accepted } = await accept([b]);
+        await catalog.reconcileLoggedExportFailure(owner, {
+          workerId: accepted.workerId,
+          workerEpoch: accepted.workerEpoch,
+          deliveryId: accepted.deliveryId,
+          generation: accepted.generation,
+          reservationToken: accepted.reservationToken,
+          result: loggedExportFailureFixture(b),
+        });
+        const failed = await current();
+        expect(failed.exportStatus).toBe("failed");
+        const saved = await catalog.reviseClipRange(
+          owner,
+          project.id,
+          clip.id,
+          {
+            expectedVersion: failed.version,
+            ...rangeOver(tracks.english, 2, 2, false),
+          },
+        );
+        expect(saved.exportStatus).toBe("not_requested");
+      } else {
+        await complete([b]);
+        expect((await current()).exportStatus).toBe("complete");
+        const completedHistory = await snapshot();
+        for (const origin of [
+          "clip_library",
+          "selection_action",
+          "authoring_build",
+        ] as const) {
+          await expect(
+            fresh("duplicate-completed-b", origin),
+          ).rejects.toMatchObject({
+            statusCode: 409,
+          });
+        }
+        expect(await snapshot()).toEqual(completedHistory);
+      }
+      expect(
+        await catalog.getArtifactVersion(
+          owner,
+          project.id,
+          clip.id,
+          completedA.id,
+        ),
+      ).toEqual(artifactA);
+      const after = await snapshot();
+      for (const [i, rows] of historyA.entries()) {
+        expect(after[i]).toEqual(expect.arrayContaining(rows));
+      }
+      expect(after[0]).toHaveLength(historyA[0]!.length + 1);
+      expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+      if (batch) {
+        const old = await catalog.getLoggedExportBatch(
+          owner,
+          project.id,
+          batch.id,
+        );
+        expect(old.items[0]!.currentRequest.id).toBe(a.id);
+        expect(old.summary.complete).toBe(2);
+        expect(
+          await catalog.createLoggedExportBatch(
+            owner,
+            project.id,
+            batchCommand,
+          ),
+        ).toEqual(old);
+      }
+    },
+  );
+
+  it("failed export range correction preserves A and only permits a fresh Library export and retry of B", async () => {
+    const {
+      database,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+      first: originalRange,
+    } = await publishedSourceFixture({ englishOriginal: true });
+    const a = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      project.id,
+      clip.id,
+      "range-a",
+      "h264",
+    );
+    const worker = {
+      workerId: randomUUID(),
+      epoch: 1,
+      ...currentExportWorkerAdvertisement({
+        ffmpegVersion: "8.1.2",
+        encoders: ["libx264", "mov_text"],
+        muxers: ["mp4"],
+        filters: ["scale", "fps"],
+      }),
+    };
+    await catalog.registerExportWorker(owner, worker);
+    const accept = async (request: ExportRequest) => {
+      const reserved = (
+        await catalog.claimLoggedExportDelivery(owner, {
+          workerId: worker.workerId,
+          workerEpoch: worker.epoch,
+        })
+      ).delivery!;
+      expect(reserved.request.id).toBe(request.id);
+      return catalog.acceptLoggedExportDelivery(owner, {
+        workerId: worker.workerId,
+        workerEpoch: worker.epoch,
+        deliveryId: reserved.deliveryId,
+        generation: reserved.generation,
+        reservationToken: reserved.reservationToken,
+      });
+    };
+    const acceptedA = await accept(a);
+    const failureA = {
+      workerId: acceptedA.workerId,
+      workerEpoch: acceptedA.workerEpoch,
+      deliveryId: acceptedA.deliveryId,
+      generation: acceptedA.generation,
+      reservationToken: acceptedA.reservationToken,
+      result: loggedExportFailureFixture(a),
+    };
+    const failedA = await catalog.reconcileLoggedExportFailure(owner, failureA);
+    const current = () => catalog.getClipCandidate(owner, project.id, clip.id);
+    const rows = async (sql: string, params: string[] = []) =>
+      (await database.query(sql, params)).rows;
+    const exports = async () => ({
+      requests: await rows("SELECT * FROM export_requests ORDER BY id"),
+      jobs: await rows("SELECT * FROM jobs WHERE kind = 'export' ORDER BY id"),
+      deliveries: await rows(
+        "SELECT * FROM logged_export_deliveries ORDER BY id",
+      ),
+      failures: await rows(
+        "SELECT * FROM logged_export_failure_results ORDER BY id",
+      ),
+      successes: await rows(
+        "SELECT * FROM logged_export_success_results ORDER BY id",
+      ),
+    });
+    const evidenceA = await exports();
+    expect(evidenceA.requests).toHaveLength(1);
+    expect(evidenceA.jobs).toHaveLength(1);
+    expect(evidenceA.deliveries).toHaveLength(1);
+    expect(evidenceA.failures).toHaveLength(1);
+    expect(evidenceA.successes).toHaveLength(0);
+    const before = await current();
+    expect(before.exportStatus).toBe("failed");
+    expect(before.selection).toEqual(a.selection);
+    const bRange = rangeOver(tracks.english, 1, 1, false);
+    const revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
+      expectedVersion: before.version,
+      ...bRange,
+    });
+    expect(revised).toMatchObject({
+      id: clip.id,
+      video: before.video,
+      version: before.version + 1,
+      rangeRevision: before.rangeRevision! + 1,
+      exportStatus: "not_requested",
+      selection: bRange.selection,
+    });
+    expect(revised.selection).not.toEqual(a.selection);
+    expect(await current()).toEqual(revised);
+    const history = await catalog.listClipRangeRevisions(
+      owner,
+      project.id,
+      clip.id,
+    );
+    expect(history.currentClipVersion).toBe(revised.version);
+    expect(history.revisions.map((r) => [r.rangeRevision, r.current])).toEqual([
+      [before.rangeRevision, false],
+      [revised.rangeRevision, true],
+    ]);
+    expect(history.revisions[0]).toMatchObject({
+      selection: a.selection,
+      languageEvidence: before.languageEvidence,
+      lastClipVersion: before.version,
+    });
+    expect(history.revisions[1]).toMatchObject({
+      selection: revised.selection,
+      firstClipVersion: revised.version,
+    });
+    expect(
+      await rows(
+        "SELECT range_revision FROM clip_range_revisions WHERE clip_id = $1",
+        [clip.id],
+      ),
+    ).toEqual([{ range_revision: before.rangeRevision }]);
+    expect(await exports()).toEqual(evidenceA);
+
+    const state = async () => ({
+      ...(await exports()),
+      clip: await current(),
+      revisions: await rows(
+        "SELECT * FROM clip_range_revisions WHERE clip_id = $1 ORDER BY range_revision",
+        [clip.id],
+      ),
+      events: await rows(
+        "SELECT * FROM sync_events WHERE entity_id = $1 ORDER BY sequence",
+        [clip.id],
+      ),
+    });
+    const staleRetry = async () => {
+      const prior = await state();
+      await expect(
+        catalog.retryLoggedExport(owner, project.id, a.id, {
+          idempotencyKey: "stale-a-retry",
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(await state()).toEqual(prior);
+      expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+    };
+    await staleRetry();
+    const savedState = await state();
+    await expect(
+      catalog.reconcileLoggedExportFailure(owner, failureA),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await state()).toEqual(savedState);
+
+    const b = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      project.id,
+      clip.id,
+      "range-b",
+      "h264",
+      "confirmed_english",
+      "clip_library",
+    );
+    expect(b.selection).toEqual(revised.selection);
+    expect(b.selection).not.toEqual(a.selection);
+    expect(
+      await rows("SELECT payload FROM jobs WHERE id = $1", [b.jobId]),
+    ).toEqual([
+      { payload: expect.objectContaining({ selection: revised.selection }) },
+    ]);
+    const acceptedB = await accept(b);
+    await catalog.reconcileLoggedExportFailure(owner, {
+      workerId: acceptedB.workerId,
+      workerEpoch: acceptedB.workerEpoch,
+      deliveryId: acceptedB.deliveryId,
+      generation: acceptedB.generation,
+      reservationToken: acceptedB.reservationToken,
+      result: loggedExportFailureFixture(b),
+    });
+    expect((await current()).exportStatus).toBe("failed");
+    expect(
+      await rows(
+        "SELECT id FROM export_requests WHERE retry_of_request_id = $1",
+        [a.id],
+      ),
+    ).toEqual([]);
+    await staleRetry();
+    const failedBState = await state();
+    expect(await catalog.reconcileLoggedExportFailure(owner, failureA)).toEqual(
+      failedA,
+    );
+    expect(await state()).toEqual(failedBState);
+
+    const child = (
+      await catalog.retryLoggedExport(owner, project.id, b.id, {
+        idempotencyKey: "stale-a-retry",
+      })
+    ).request;
+    expect(child.retryOfRequestId).toBe(b.id);
+    expect(child.selection).toEqual(b.selection);
+    const acceptedChild = await accept(child);
+    const result = loggedExportSuccessFixture(child, new Date().toISOString());
+    const success = await catalog.reconcileLoggedExportSuccess(owner, {
+      workerId: acceptedChild.workerId,
+      workerEpoch: acceptedChild.workerEpoch,
+      deliveryId: acceptedChild.deliveryId,
+      generation: acceptedChild.generation,
+      reservationToken: acceptedChild.reservationToken,
+      result,
+    });
+    expect(success.result).toMatchObject({
+      requestId: child.id,
+      resolvedExportBounds: {
+        startMs: revised.selection.exportStartMs,
+        endMs: revised.selection.exportEndMs,
+      },
+    });
+    expect(await current()).toMatchObject({
+      selection: revised.selection,
+      rangeRevision: revised.rangeRevision,
+      exportStatus: "complete",
+    });
+    const final = await exports();
+    for (const original of evidenceA.requests)
+      expect(final.requests).toContainEqual(original);
+    for (const original of evidenceA.jobs)
+      expect(final.jobs).toContainEqual(original);
+    for (const original of evidenceA.deliveries)
+      expect(final.deliveries).toContainEqual(original);
+    for (const original of evidenceA.failures)
+      expect(final.failures).toContainEqual(original);
+    expect(final.requests).toHaveLength(3);
+    expect(final.jobs).toHaveLength(3);
+    expect(final.failures).toHaveLength(2);
+    expect(final.successes).toHaveLength(1);
+    expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+
+    // Returning to A's exact selection does not return to A's revision.
+    const completed = await current();
+    const repeated = await catalog.reviseClipRange(owner, project.id, clip.id, {
+      expectedVersion: completed.version,
+      ...originalRange,
+    });
+    expect(repeated.selection).toEqual(a.selection);
+    const repeatedExport = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      project.id,
+      clip.id,
+      "range-a-again",
+      "h264",
+      "confirmed_english",
+      "clip_library",
+    );
+    const acceptedAgain = await accept(repeatedExport);
+    await catalog.reconcileLoggedExportFailure(owner, {
+      workerId: acceptedAgain.workerId,
+      workerEpoch: acceptedAgain.workerEpoch,
+      deliveryId: acceptedAgain.deliveryId,
+      generation: acceptedAgain.generation,
+      reservationToken: acceptedAgain.reservationToken,
+      result: loggedExportFailureFixture(repeatedExport),
+    });
+    const priorRepeated = await state();
+    await expect(
+      catalog.retryLoggedExport(owner, project.id, a.id, {
+        idempotencyKey: "old-a-again",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await state()).toEqual(priorRepeated);
+    const repeatedRetry = await catalog.retryLoggedExport(
+      owner,
+      project.id,
+      repeatedExport.id,
+      { idempotencyKey: "current-a-again" },
+    );
+    expect(repeatedRetry.request.retryOfRequestId).toBe(repeatedExport.id);
+    expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+  });
+
+  async function retryState(database: PGlite) {
+    const tables = [
+      "export_requests",
+      "jobs",
+      "logged_export_deliveries",
+      "logged_export_failure_results",
+      "logged_export_success_results",
+      "clip_candidates",
+      "clip_range_revisions",
+      "sync_events",
+    ];
+    return Promise.all(
+      tables.map(
+        async (table) =>
+          (
+            await database.query(
+              `SELECT * FROM ${table} ORDER BY ${table === "sync_events" ? "sequence" : table === "clip_range_revisions" ? "clip_id, range_revision" : "id"}`,
+            )
+          ).rows,
+      ),
+    );
+  }
+
+  const correctedRange = {
+    selectionType: "player_time_range" as const,
+    sourceStartMs: 500,
+    sourceEndMs: 2500,
+    exportStartMs: 100,
+    exportEndMs: 3000,
+    origin: "manual_player" as const,
+    speechStatus: "speech" as const,
+  };
+
+  it("replays an admitted historical retry after correction without crediting its old range", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { database, catalog, owner, worker, accepted } = fixture;
+    const parent = accepted.request;
+    const projectId = parent.projectId!;
+    const clipId = parent.clipId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    const command = { idempotencyKey: "historical-retry" };
+    const retry = (id = parent.id, input = command) =>
+      catalog.retryLoggedExport(owner, projectId, id, input);
+    const child = (await retry()).request;
+    const reserved = (
+      await catalog.claimLoggedExportDelivery(owner, {
+        workerId: worker.workerId,
+        workerEpoch: worker.epoch,
+      })
+    ).delivery!;
+    expect(reserved.request.id).toBe(child.id);
+    const delivery = await catalog.acceptLoggedExportDelivery(owner, {
+      workerId: worker.workerId,
+      workerEpoch: worker.epoch,
+      deliveryId: reserved.deliveryId,
+      generation: reserved.generation,
+      reservationToken: reserved.reservationToken,
+    });
+    await catalog.reconcileLoggedExportFailure(owner, {
+      workerId: delivery.workerId,
+      workerEpoch: delivery.workerEpoch,
+      deliveryId: delivery.deliveryId,
+      generation: delivery.generation,
+      reservationToken: delivery.reservationToken,
+      result: loggedExportFailureFixture(child),
+    });
+    const terminalReplay = await retry();
+    expect(terminalReplay.request).toMatchObject({
+      id: child.id,
+      state: "failed",
+      selection: parent.selection,
+    });
+    const before = await catalog.getClipCandidate(owner, projectId, clipId);
+    const corrected = await catalog.reviseClipRange(owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: correctedRange,
+    });
+    expect(corrected).toMatchObject({
+      exportStatus: "not_requested",
+      version: before.version + 1,
+      selection: correctedRange,
+    });
+    const snapshot = await retryState(database);
+    await expect(retry()).resolves.toEqual(terminalReplay);
+    await expect(
+      retry(parent.id, { idempotencyKey: "branch-old-parent" }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("already has a retry child"),
+    });
+    await expect(retry(child.id)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining(
+        "already belongs to another export request",
+      ),
+    });
+    await expect(
+      retry(child.id, { idempotencyKey: "fresh-stale-child" }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await retryState(database)).toEqual(snapshot);
+    expect(await catalog.getClipCandidate(owner, projectId, clipId)).toEqual(
+      corrected,
+    );
+    expect(await countOrphanExportJobs(database, projectId)).toBe(0);
+  });
+
+  it("normalizes only a legacy retry parent job selection and preserves strict payload integrity", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { database, catalog, owner, accepted } = fixture;
+    const parent = accepted.request;
+    const projectId = parent.projectId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    // Fixture-only simulation of pre-0037 immutable request and job bytes.
+    await database.exec("SET session_replication_role = replica");
+    try {
+      await database.query(
+        `UPDATE export_requests SET selection_snapshot = (selection_snapshot - 'selectionType') || '{"endTiming":null}'::jsonb WHERE id = $1`,
+        [parent.id],
+      );
+      await database.query(
+        `UPDATE jobs SET payload = jsonb_set(payload, '{selection}', ((payload->'selection') - 'selectionType') || '{"endTiming":null}'::jsonb) WHERE id = $1`,
+        [parent.jobId],
+      );
+    } finally {
+      await database.exec("SET session_replication_role = origin");
+    }
+    const legacy = (
+      await database.query<{ payload: Record<string, unknown> }>(
+        "SELECT payload FROM jobs WHERE id = $1",
+        [parent.jobId],
+      )
+    ).rows[0]!.payload;
+    expect(legacy.selection).not.toHaveProperty("selectionType");
+    expect(legacy.selection).toHaveProperty("endTiming", null);
+    const command = { idempotencyKey: "legacy-retry" };
+    const retry = () =>
+      catalog.retryLoggedExport(owner, projectId, parent.id, command);
+    for (const payload of [
+      { ...legacy, unexpected: null },
+      { ...legacy, clipId: randomUUID() },
+      {
+        ...legacy,
+        selection: {
+          ...(legacy.selection as object),
+          exportEndMs: parent.selection.exportEndMs + 1,
+        },
+      },
+      { ...legacy, selection: null },
+    ]) {
+      await database.query("UPDATE jobs SET payload = $1 WHERE id = $2", [
+        JSON.stringify(payload),
+        parent.jobId,
+      ]);
+      const tampered = await retryState(database);
+      await expect(retry()).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringContaining("job payload does not match"),
+      });
+      expect(await retryState(database)).toEqual(tampered);
+    }
+    await database.query("UPDATE jobs SET payload = $1 WHERE id = $2", [
+      JSON.stringify(legacy),
+      parent.jobId,
+    ]);
+    const before = await retryState(database);
+    const response = retry();
+    await expect(response).resolves.toMatchObject({
+      request: { retryOfRequestId: parent.id },
+    });
+    const child = (await response).request;
+    expect(retrySnapshot(child)).toEqual(retrySnapshot(parent));
+    expect(await retry()).toMatchObject({ request: child });
+    const snapshots = (
+      await database.query<{
+        selection_snapshot: unknown;
+        payload: Record<string, unknown>;
+      }>(
+        `SELECT er.selection_snapshot, j.payload FROM export_requests er JOIN jobs j ON j.id = er.job_id WHERE er.id = $1`,
+        [child.id],
+      )
+    ).rows[0]!;
+    expect(snapshots.selection_snapshot).toEqual(legacy.selection);
+    expect(snapshots.payload.selection).toEqual(parent.selection);
+    const after = await retryState(database);
+    for (const index of [0, 1, 2, 3, 4]) {
+      for (const row of before[index]!)
+        expect(after[index]).toContainEqual(row);
+    }
+    expect(await countOrphanExportJobs(database, projectId)).toBe(0);
+    // Integrity checks also precede exact command replay.
+    await database.query("UPDATE jobs SET payload = $1 WHERE id = $2", [
+      JSON.stringify({ ...legacy, unexpected: true }),
+      parent.jobId,
+    ]);
+    const tampered = await retryState(database);
+    await expect(retry()).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("job payload does not match"),
+    });
+    expect(await retryState(database)).toEqual(tampered);
+  });
+
+  it.each(["save", "retry"] as const)(
+    "serializes a %s winner before the competing write transaction",
+    async (winner) => {
+      const fixture = await createAcceptedLoggedExportResultFixture();
+      const { database, catalog, owner, accepted } = fixture;
+      const parent = accepted.request;
+      const projectId = parent.projectId!;
+      const clipId = parent.clipId!;
+      await catalog.reconcileLoggedExportFailure(
+        owner,
+        reconcileFailureCommand(fixture),
+      );
+      const before = await catalog.getClipCandidate(owner, projectId, clipId);
+      const save = (
+        target: SharedProjectCatalog,
+        expectedVersion = before.version,
+      ) =>
+        target.reviseClipRange(owner, projectId, clipId, {
+          expectedVersion,
+          selection: correctedRange,
+        });
+      const retry = (target: SharedProjectCatalog) =>
+        target.retryLoggedExport(owner, projectId, parent.id, {
+          idempotencyKey: "retry-save-race",
+        });
+      const hooks: Parameters<typeof racingCatalog>[2] = {};
+      const racing = racingCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+        hooks,
+      );
+      let winningState: Awaited<ReturnType<typeof retryState>> | undefined;
+      hooks.beforeWriteTransaction = async () => {
+        if (winner === "save") await save(catalog);
+        else await retry(catalog);
+        winningState = await retryState(database);
+      };
+      await expect(
+        winner === "save" ? retry(racing) : save(racing),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(hooks.beforeWriteTransaction).toBeUndefined();
+      expect(winningState).toBeDefined();
+      expect(await retryState(database)).toEqual(winningState);
+      const after = await catalog.getClipCandidate(owner, projectId, clipId);
+      expect(after.version).toBe(before.version + 1);
+      if (winner === "save") {
+        expect(after).toMatchObject({
+          selection: correctedRange,
+          exportStatus: "not_requested",
+          rangeRevision: before.rangeRevision! + 1,
+        });
+        expect(
+          (
+            await database.query(
+              "SELECT id FROM export_requests WHERE retry_of_request_id = $1",
+              [parent.id],
+            )
+          ).rows,
+        ).toEqual([]);
+      } else {
+        expect(after).toMatchObject({
+          selection: before.selection,
+          exportStatus: "queued",
+          rangeRevision: before.rangeRevision,
+        });
+        expect(
+          (
+            await database.query(
+              "SELECT selection_snapshot FROM export_requests WHERE retry_of_request_id = $1",
+              [parent.id],
+            )
+          ).rows,
+        ).toEqual([{ selection_snapshot: parent.selection }]);
+        await expect(save(catalog, after.version)).rejects.toMatchObject({
+          statusCode: 409,
+          message: expect.stringContaining("export in progress"),
+        });
+        expect(await retryState(database)).toEqual(winningState);
+      }
+      expect(await countOrphanExportJobs(database, projectId)).toBe(0);
+    },
+  );
+
+  it("builds a new export from the range under the clip lock, not an earlier read", async () => {
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture();
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(database, store, hooks);
+    let revised: ClipCandidate | undefined;
+    hooks.beforeWriteTransaction = async () => {
+      revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...rangeOver(tracks.french, 1, 2),
+      });
+    };
+    const exported = await racing.createClipExport(owner, project.id, clip.id, {
+      idempotencyKey: "export-while-revising",
+      sourceLanguageClass: "foreign",
+      subtitleTracks: {
+        original: { trackId: tracks.original.track.id, trackVersion: 1 },
+        english: { trackId: tracks.english.track.id, trackVersion: 1 },
+      },
+      sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+      preset: {
+        presetVersion: 1,
+        name: "MP4",
+        settings: {
+          container: "mp4",
+          videoCodec: "h264",
+          videoRateControl: { mode: "crf", value: 20 },
+          maxWidth: 1_920,
+          frameRate: "source",
+          audioCodec: "aac",
+          audioKilobitsPerSecond: 192,
+          omitSubtitleFilesForConfirmedEnglish: false,
+          embedEnglishSubtitleTrack: false,
+        },
+      },
+    });
+    expect(revised).toBeDefined();
+    expect(exported.selection).toEqual(revised!.selection);
+    expect(exported.selection).not.toEqual(clip.selection);
+    const queuedJob = await database.query<{ payload: { selection: unknown } }>(
+      `SELECT j.payload FROM export_requests er JOIN jobs j ON j.id = er.job_id
+       WHERE er.id = $1`,
+      [exported.id],
+    );
+    expect(queuedJob.rows[0]!.payload.selection).toEqual(revised!.selection);
+  });
+
+  it("does not re-export an earlier version under a range saved after the guard", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(
+      fixture.database,
+      new MemoryTranscriptObjectStore(),
+      hooks,
+      () => clock.now,
+    );
+    hooks.beforeWriteTransaction = async () => {
+      await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+        expectedVersion: before.version,
+        selection: {
+          selectionType: "player_time_range" as const,
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+          origin: "manual_player" as const,
+          speechStatus: "speech" as const,
+        },
+      });
+    };
+    await expect(
+      racing.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: "reexport-racing-revision",
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      ),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    expect(hooks.beforeWriteTransaction).toBeUndefined();
+    const requests = await fixture.database.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM export_requests WHERE clip_id = $1",
+      [clipId],
+    );
+    expect(requests.rows[0]!.n).toBe("1");
+    const stored = await fixture.database.query<{ export_status: string }>(
+      "SELECT export_status FROM clip_candidates WHERE id = $1",
+      [clipId],
+    );
+    expect(stored.rows[0]!.export_status).toBe("not_requested");
+  });
+
+  it("adopts an export queued after the initial key lookup missed", async () => {
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture({ englishOriginal: true });
+    const unexportable = await catalog.reviseClipRange(
+      owner,
+      project.id,
+      clip.id,
+      {
+        expectedVersion: clip.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+          origin: "manual_player",
+          speechStatus: "speech",
+        },
+      },
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const sourceLanguageClass = "confirmed_english" as const;
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      project.id,
+      {
+        sourceLanguageClass,
+        selection: settingsSelection,
+      },
+    );
+    const command = {
+      idempotencyKey: "raced-range-export",
+      sourceLanguageClass,
+      settingsSelection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+    };
+    let persisted: ExportRequest | undefined;
+    const revised = rangeOver(tracks.english, 1, 1, false);
+    const racing = racingCatalog(database, store, {
+      afterQuery: {
+        sqlFragment: "WHERE j.idempotency_key = $1 AND er.project_id = $2",
+        run: async () => {
+          await catalog.reviseClipRange(owner, project.id, clip.id, {
+            expectedVersion: unexportable.version,
+            ...revised,
+          });
+          persisted = await catalog.createClipExport(
+            owner,
+            project.id,
+            clip.id,
+            command,
+          );
+        },
+      },
+    });
+
+    const replay = racing.createClipExport(owner, project.id, clip.id, command);
+    await expect(replay).resolves.toBeDefined();
+    const replayed = await replay;
+    expect(persisted).toBeDefined();
+    expect(replayed).toEqual(persisted);
+    expect(replayed.selection).toEqual(revised.selection);
+  });
+
+  it("replays a completed export's request after the clip's range changed", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const stored = await fixture.database.query<{ idempotency_key: string }>(
+      `SELECT j.idempotency_key FROM export_requests er
+       JOIN jobs j ON j.id = er.job_id WHERE er.id = $1`,
+      [fixture.accepted.request.id],
+    );
+    const idempotencyKey = stored.rows[0]!.idempotency_key.replace(
+      `clip-export:${clipId}:`,
+      "",
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const command = {
+      idempotencyKey,
+      sourceLanguageClass: "confirmed_english" as const,
+      settingsSelection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+    };
+    // The clip moves to a speech range with no attached transcript, which is
+    // not exportable.
+    await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 500,
+        sourceEndMs: 2_500,
+        exportStartMs: 100,
+        exportEndMs: 3_000,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+    });
+    await expect(
+      fixture.catalog.createClipExport(
+        fixture.owner,
+        projectId,
+        clipId,
+        command,
+      ),
+    ).resolves.toMatchObject({
+      id: fixture.accepted.request.id,
+      selection: before.selection,
+    });
+    // A divergent replay is still a conflict, and a new key still has to
+    // export the current range.
+    await expect(
+      fixture.catalog.createClipExport(fixture.owner, projectId, clipId, {
+        ...command,
+        expectedResolutionFingerprint: "0".repeat(64),
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      fixture.catalog.createClipExport(fixture.owner, projectId, clipId, {
+        ...command,
+        idempotencyKey: "a-new-key",
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    const requests = await fixture.database.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM export_requests WHERE clip_id = $1",
+      [clipId],
+    );
+    expect(requests.rows[0]!.n).toBe("1");
+  });
+
+  it("compares a pre-0037 export's selection after normalizing both sides", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    // History from before 0037: no selectionType, nulls where a field was
+    // unset, keys in no particular order.
+    await fixture.database.exec("SET session_replication_role = replica");
+    await fixture.database.query(
+      `UPDATE export_requests
+       SET selection_snapshot =
+         (SELECT jsonb_object_agg(key, value ORDER BY key DESC)
+            FROM jsonb_each(selection_snapshot) WHERE key <> 'selectionType')
+         || '{"endTiming": null}'::jsonb
+       WHERE id = $1`,
+      [fixture.accepted.request.id],
+    );
+    await fixture.database.exec("SET session_replication_role = origin");
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const reexport = (key: string) =>
+      fixture.catalog.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: key,
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      );
+    // Unchanged range: the old artifact still re-exports.
+    await expect(reexport("legacy-reexport")).resolves.toMatchObject({
+      clipId,
+    });
+  });
+
+  it("answers 409 for a pre-0037 export after the range was saved", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    await fixture.database.exec("SET session_replication_role = replica");
+    await fixture.database.query(
+      `UPDATE export_requests
+       SET selection_snapshot = selection_snapshot - 'selectionType'
+       WHERE id = $1`,
+      [fixture.accepted.request.id],
+    );
+    await fixture.database.exec("SET session_replication_role = origin");
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 500,
+        sourceEndMs: 2_500,
+        exportStartMs: 100,
+        exportEndMs: 3_000,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+    });
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    await expect(
+      fixture.catalog.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: "legacy-reexport-after-save",
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+});
+
 describe("clip range revisions", () => {
   async function revisionFixture(name: string) {
     const clock = { now: new Date("2026-12-01T12:00:00.000Z") };
@@ -15172,13 +17025,13 @@ describe("clip range revisions", () => {
     ).toHaveLength(1);
   });
 
-  it("refuses a range save while an export is queued, running or awaiting retry", async () => {
+  it("refuses a range save while an export is queued or running", async () => {
     const f = await revisionFixture("revise-export-state");
     const request = {
       expectedVersion: f.clip.version,
       selection: f.playerSelection(40_000, 41_000),
     };
-    for (const status of ["queued", "processing", "failed"]) {
+    for (const status of ["queued", "processing"]) {
       await f.database.query(
         "UPDATE clip_candidates SET export_status = $2 WHERE id = $1",
         [f.clip.id, status],

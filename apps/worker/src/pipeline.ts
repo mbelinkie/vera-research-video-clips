@@ -2,6 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import {
+  isBudgetDenialCode,
+  WorkerBudgetDeniedError,
+} from "./budget-denial.ts";
 import { flacDurationSeconds } from "./flac-duration.ts";
 
 import {
@@ -597,37 +601,55 @@ async function resolveSourceTranscript(
     context.signal,
   );
   await context.setStage("transcribing");
-  const selectedSpeechToText = await speechToTextForPolicy(
-    options,
-    claimed,
-    payload,
-    true,
-    await flacDurationSeconds(media.scratchPath).catch(() => undefined),
-  );
+  const policy = payload.transcriptionExecutionPolicy;
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
     inputPath: media.scratchPath,
     ...(confirmedLanguage ? { language: confirmedLanguage } : {}),
     signal: context.signal,
   };
+  let selectedSpeechToText: SpeechToTextProvider;
+  let startedCloud = false;
+  // Admission can refuse before any paid operation exists. Only a successful
+  // start can be settled; a denied start can select the free route once.
+  try {
+    context.signal.throwIfAborted();
+    const audioSeconds = await flacDurationSeconds(media.scratchPath).catch(
+      () => undefined,
+    );
+    context.signal.throwIfAborted();
+    selectedSpeechToText = await speechToTextForPolicy(
+      options,
+      claimed,
+      payload,
+      true,
+      audioSeconds,
+    );
+    startedCloud = policy?.execution === "cloud";
+  } catch (error) {
+    context.signal.throwIfAborted();
+    const code =
+      error instanceof Error && "code" in error ? error.code : undefined;
+    if (!isBudgetDenialCode(code) || policy?.execution !== "cloud") throw error;
+    if (
+      policy.fallback !== "local" ||
+      !options.speechToText ||
+      speechCapabilityFor(options.speechToText, confirmedLanguage).state !==
+        "supported"
+    ) {
+      throw new WorkerBudgetDeniedError(code);
+    }
+    selectedSpeechToText = options.speechToText;
+  }
   let transcript: NormalizedTranscript;
   try {
+    if (!startedCloud) context.signal.throwIfAborted();
     transcript = await selectedSpeechToText.transcribe(transcriptionInput);
-    if (payload.transcriptionExecutionPolicy?.execution === "cloud") {
-      await options.finishCloudSpeechToText?.({
-        operationId: claimed.job.id,
-        attempt: claimed.lease.attempt,
-        state: "succeeded",
-        quantity:
-          Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
-          1_000,
-      });
-    }
   } catch (error) {
     if (
+      !startedCloud ||
       !(error instanceof ProviderExecutionError) ||
-      payload.transcriptionExecutionPolicy?.execution !== "cloud" ||
-      payload.transcriptionExecutionPolicy.fallback !== "local"
+      policy?.fallback !== "local"
     ) {
       throw error;
     }
@@ -637,10 +659,22 @@ async function resolveSourceTranscript(
       state: "failed",
       sanitizedFailureCode: error.code,
     });
+    startedCloud = false;
     // A cloud failure restarts transcription for the whole locally acquired
     // source; partial provider output is never merged into the canonical track.
+    context.signal.throwIfAborted();
     if (!options.speechToText) throw new LocalRecognizerUnavailableError();
     transcript = await options.speechToText.transcribe(transcriptionInput);
+  }
+  if (startedCloud) {
+    await options.finishCloudSpeechToText?.({
+      operationId: claimed.job.id,
+      attempt: claimed.lease.attempt,
+      state: "succeeded",
+      quantity:
+        Math.max(...transcript.segments.map((segment) => segment.endMs), 0) /
+        1_000,
+    });
   }
   const translationCapability = translationCapabilityFor(
     options,
@@ -804,14 +838,22 @@ async function resolveEnglishTranscript(
         ],
       };
     } catch (error) {
-      if (
-        (error instanceof Error &&
-          "code" in error &&
-          error.code === "paid_service_not_allowed") ||
-        context.signal?.aborted ||
-        !options.translation
-      )
-        throw error;
+      const code =
+        error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "paid_service_not_allowed") throw error;
+      if (isBudgetDenialCode(code)) {
+        context.signal.throwIfAborted();
+        if (
+          !options.translation ||
+          options.translation.checkLanguagePair?.(
+            source.track.language,
+            payload.targetLanguage,
+          ).state === "unsupported"
+        ) {
+          throw new WorkerBudgetDeniedError(code);
+        }
+      }
+      if (context.signal.aborted || !options.translation) throw error;
       // A cloud failure discards all remote partial output and makes exactly one
       // local attempt. It never selects a second cloud provider.
       return {

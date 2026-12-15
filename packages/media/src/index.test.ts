@@ -914,7 +914,19 @@ describe("FFprobe/FFmpeg guarded cut adapters", () => {
     const source = join(scratch, "source.mp4");
     const output = join(scratch, "cut.mp4");
     await writeFile(source, "source");
-    const runner = vi.fn<MediaCommandRunner["run"]>(async (_bin, args) => {
+    const runner = vi.fn<MediaCommandRunner["run"]>(async (bin, args) => {
+      if (bin === "ffprobe") {
+        return {
+          stdout: JSON.stringify({
+            format: { duration: "4" },
+            streams: [
+              { codec_type: "video", codec_name: "h264" },
+              { codec_type: "audio", codec_name: "aac" },
+            ],
+          }),
+          stderr: "",
+        };
+      }
       await writeFile(args.at(-1)!, "rendered");
       return { stdout: "", stderr: "" };
     });
@@ -935,7 +947,9 @@ describe("FFprobe/FFmpeg guarded cut adapters", () => {
         startMs: 1_125,
         endMs: 3_475,
       });
-      const args = runner.mock.calls[0]![1];
+      expect(runner.mock.calls[0]![0]).toBe("ffprobe");
+      expect(runner.mock.calls[1]![0]).toBe("ffmpeg");
+      const args = runner.mock.calls[1]![1];
       expect(args.slice(args.indexOf("-ss"), args.indexOf("-ss") + 4)).toEqual([
         "-ss",
         "1.125",
@@ -959,7 +973,7 @@ describe("FFprobe/FFmpeg guarded cut adapters", () => {
           endMs: 1_000,
         }),
       ).rejects.toThrow(/already exists/u);
-      expect(runner).toHaveBeenCalledTimes(1);
+      expect(runner).toHaveBeenCalledTimes(2);
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }

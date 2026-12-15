@@ -13,7 +13,10 @@ import {
   type AcquiredCaption,
   type CaptionProvider,
 } from "./index.ts";
-import { normalizeWebVttCaption } from "@research-video/transcript";
+import {
+  normalizeSrtCaption,
+  normalizeWebVttCaption,
+} from "@research-video/transcript";
 
 export type CommandResult = { stdout: string; stderr: string };
 
@@ -55,13 +58,19 @@ export class SpawnCommandRunner implements CommandRunner {
       child.stderr?.on("data", (chunk: Buffer) => {
         stderr = append(stderr, chunk);
       });
-      const timeout = setTimeout(
-        () => child.kill("SIGTERM"),
-        options.timeoutMs ?? 120_000,
-      );
+      let timedOut = false;
+      let forceKill: ReturnType<typeof setTimeout> | undefined;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        // A child can ignore SIGTERM; do not let that defeat the deadline.
+        forceKill = setTimeout(() => child.kill("SIGKILL"), 1_000);
+        forceKill.unref?.();
+        child.kill("SIGTERM");
+      }, options.timeoutMs ?? 120_000);
       timeout.unref?.();
       child.once("error", (error) => {
         clearTimeout(timeout);
+        clearTimeout(forceKill);
         reject(
           new ProviderExecutionError(
             `Could not run the configured local provider: ${error.message}`,
@@ -70,7 +79,10 @@ export class SpawnCommandRunner implements CommandRunner {
       });
       child.once("close", (code, signal) => {
         clearTimeout(timeout);
-        if (code === 0) resolve({ stdout, stderr });
+        clearTimeout(forceKill);
+        if (timedOut) {
+          reject(new ProviderExecutionError("Local provider timed out."));
+        } else if (code === 0) resolve({ stdout, stderr });
         else {
           const detail = sanitizeProviderDetail(stderr);
           reject(
@@ -207,7 +219,9 @@ export class YtDlpCaptionProvider implements CaptionProvider {
 
 export async function normalizeAcquiredCaption(caption: AcquiredCaption) {
   const contents = await readFile(caption.path);
-  return normalizeWebVttCaption({
+  const normalize =
+    caption.format === "srt" ? normalizeSrtCaption : normalizeWebVttCaption;
+  return normalize({
     contents,
     videoId: caption.videoId,
     language: caption.track.language,
@@ -232,11 +246,7 @@ function captionCandidates(
         : entries.filter((language) => sameLanguage(language, sourceLanguage));
   }
   return entries
-    .filter(
-      (providerLanguage) =>
-        /^[a-z]{2,8}(?:[-_][a-z0-9]{1,8})*$/iu.test(providerLanguage) &&
-        normalizedProviderLanguage(providerLanguage).length <= 35,
-    )
+    .filter((providerLanguage) => isProviderLanguage(providerLanguage))
     .map((providerLanguage) => {
       const language = normalizedProviderLanguage(providerLanguage);
       return CaptionTrackCandidateSchema.parse({
@@ -271,6 +281,15 @@ function normalizedProviderLanguage(providerLanguage: string) {
     : providerLanguage;
 }
 
+function isProviderLanguage(providerLanguage: string) {
+  // yt-dlp interprets "all" and regex expressions as selectors, not one track.
+  return (
+    /^[a-z]{2,8}(?:[-_][a-z0-9]{1,8})*$/iu.test(providerLanguage) &&
+    providerLanguage.toLowerCase() !== "all" &&
+    normalizedProviderLanguage(providerLanguage).length <= 35
+  );
+}
+
 function ytDlpProviderLanguage(track: CaptionTrackCandidate) {
   const prefix = `yt-dlp:${track.kind}:`;
   if (!track.id.startsWith(prefix)) {
@@ -279,7 +298,7 @@ function ytDlpProviderLanguage(track: CaptionTrackCandidate) {
     );
   }
   const providerLanguage = track.id.slice(prefix.length);
-  if (!providerLanguage || providerLanguage.includes(",")) {
+  if (!isProviderLanguage(providerLanguage)) {
     throw new ProviderExecutionError(
       "The selected caption track has an invalid provider language.",
     );

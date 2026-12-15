@@ -81,6 +81,7 @@ describe("browser captures", () => {
       { kind: "general" },
       { kind: "general", reason: "" },
       { kind: "general", reason: "x".repeat(200) },
+      { kind: "general", reason: "", expectedReasonVersion: 0 },
       { kind: "moment", timecodeMs: 0, note: "" },
       { kind: "moment", timecodeMs: 0 },
     ])
@@ -89,6 +90,8 @@ describe("browser captures", () => {
       ).toBe(true);
     for (const youtubeDetails of [
       { kind: "general", reason: "x".repeat(201) },
+      { kind: "general", reason: "", expectedReasonVersion: -1 },
+      { kind: "moment", timecodeMs: 0, expectedReasonVersion: 1 },
       { kind: "general", reason: "", timecodeMs: 0 },
       { kind: "moment", note: "" },
       { kind: "moment", timecodeMs: -1, note: "" },

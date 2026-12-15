@@ -15,7 +15,7 @@ import {
 import { createLocalAlignmentProvider } from "@research-video/providers/alignment-local";
 import { createCaptionProvider } from "@research-video/providers/captions-local";
 import { createSpeechToTextProvider } from "@research-video/providers/speech-whisper-cpp";
-import type { loadConfig } from "@research-video/config";
+import { pilotQueuePolicy, type loadConfig } from "@research-video/config";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import {
   createTranscriptPipelineExecutor,
@@ -162,6 +162,18 @@ export async function checkPilotTools(config: Config) {
   }
 }
 
+/** Probe inside the existing backup fence, before any catalog write. */
+export function pilotWorkerDiskWrite(
+  disk: Pick<DiskSpaceMonitor, "paused">,
+  fencedWrite: <T>(action: () => Promise<T>) => Promise<T>,
+) {
+  return <T>(action: () => Promise<T>) =>
+    fencedWrite(async () => {
+      if (await disk.paused()) throw new Error("Pilot storage unavailable.");
+      return action();
+    });
+}
+
 export async function runPilotWorker(
   config: Config,
   subject: string | undefined,
@@ -182,6 +194,9 @@ export async function runPilotWorker(
     const catalog = new SharedProjectCatalog(
       new ConnectionAffineDatabase(pool),
       new LocalTranscriptObjectStore(root),
+      undefined,
+      undefined,
+      pilotQueuePolicy(config, identity),
     );
     const user = await catalog.findUserByVerifiedSubject(identity);
     if (!user)
@@ -193,12 +208,9 @@ export async function runPilotWorker(
     const adapter = createPilotWorkerAdapter(
       catalog,
       { userId: user.id, externalSubject: identity },
-      (action) =>
-        withPilotWorkerWrite(pool, root, async () => {
-          if (await disk.paused())
-            throw new Error("Pilot storage unavailable.");
-          return action();
-        }),
+      pilotWorkerDiskWrite(disk, (action) =>
+        withPilotWorkerWrite(pool, root, action),
+      ),
       config.workerLeaseSeconds,
     );
     const scratchRoot = join(home, "transcription-scratch");

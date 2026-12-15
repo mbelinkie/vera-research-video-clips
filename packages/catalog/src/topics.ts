@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { ClipTagNameSchema } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 
 export function normalizeTagName(value: string) {
-  return value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+  return ClipTagNameSchema.parse(value)
+    .normalize("NFKC")
+    .toLocaleLowerCase("en-US");
 }
 
 export async function addTopics(

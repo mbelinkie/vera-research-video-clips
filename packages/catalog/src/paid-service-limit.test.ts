@@ -402,6 +402,106 @@ describe("monthly project spending", () => {
           .rows[0]?.n,
       ),
     ).toBe("6");
+
+    // Multiple current-month records and services; all active states reserve
+    // money irrespective of creation month, and terminal states release holds.
+    await db.query(
+      "INSERT INTO language_service_providers (id,service,display_name,adapter_contract_version,configuration_revision,capability_revision,disclosure,pricing) VALUES ('fixture-translate','translation','Fixture',1,'v1','v1','{}','{}')",
+    );
+    const translation = async (
+      projectId: string,
+      hold: number,
+      state: "staging" | "submitted" | "running" | "succeeded",
+    ) => {
+      const id = randomUUID();
+      await db.query(
+        "INSERT INTO cloud_provider_operations (id,provider_id,service,account_id,project_id,policy_snapshot,configuration_revision,capability_revision,input_mode,state,hold_micros,terminal_at,created_at) VALUES ($1,'fixture-translate','translation',$2,$3,'{}','v1','v1','text_segments',$4,$5,$6,$7)",
+        [
+          id,
+          user,
+          projectId,
+          state,
+          hold,
+          state === "succeeded" ? dec : null,
+          nov,
+        ],
+      );
+      return id;
+    };
+    const translatedUsage = async (id: string, cost: number) => {
+      await db.query(
+        "INSERT INTO cloud_provider_usage (id,provider_id,service,account_id,operation_id,pricing_snapshot,quantity,estimated_cost_micros,recorded_at) VALUES ($1,'fixture-translate','translation',$2,$3,$4,1,$5,$6)",
+        [
+          randomUUID(),
+          user,
+          id,
+          JSON.stringify({ currency: "USD" }),
+          cost,
+          dec,
+        ],
+      );
+    };
+    await usage(await operation(project, 71, true), 30, dec);
+    await usage(await operation(project, 72, true), 40, dec);
+    await translatedUsage(await translation(project, 90, "succeeded"), 12);
+    await translatedUsage(await translation(project, 91, "succeeded"), 13);
+    const staging = await translation(project, 5, "staging");
+    const submitted = await translation(project, 7, "submitted");
+    await translation(project, 11, "running");
+    await translation(other, 101, "running");
+    await translatedUsage(await translation(other, 102, "succeeded"), 103);
+    const otherHold = await operation(other, 19, false);
+    const otherBefore = await readSpending(db, other, new Date(dec));
+    expect(otherBefore).toMatchObject({
+      spentMicros: 1102,
+      heldMicros: 120,
+      uncertainOutstanding: false,
+      byService: {
+        transcription: { spentMicros: 999, heldMicros: 19 },
+        translation: { spentMicros: 103, heldMicros: 101 },
+        narration: { spentMicros: 0, heldMicros: 0 },
+      },
+    });
+    expect(await readSpending(db, project, new Date(dec))).toMatchObject({
+      spentMicros: 105,
+      heldMicros: 23,
+      uncertainOutstanding: true,
+      byService: {
+        transcription: { spentMicros: 80, heldMicros: 0 },
+        translation: { spentMicros: 25, heldMicros: 23 },
+        narration: { spentMicros: 0, heldMicros: 0 },
+      },
+    });
+    await db.query(
+      "UPDATE cloud_provider_operations SET state='failed',terminal_at=$2 WHERE id=$1",
+      [staging, dec],
+    );
+    expect(await readSpending(db, project, new Date(dec))).toMatchObject({
+      spentMicros: 105,
+      heldMicros: 18,
+    });
+    await db.query(
+      "UPDATE cloud_provider_operations SET state='canceled',terminal_at=$2 WHERE id=$1",
+      [submitted, dec],
+    );
+    const projectAfter = await readSpending(db, project, new Date(dec));
+    expect(projectAfter).toMatchObject({
+      spentMicros: 105,
+      heldMicros: 11,
+      byService: { translation: { spentMicros: 25, heldMicros: 11 } },
+    });
+    expect(await readSpending(db, other, new Date(dec))).toEqual(otherBefore);
+    await db.query(
+      "UPDATE cloud_provider_operations SET state='canceled',terminal_at=$2 WHERE id=$1",
+      [otherHold, dec],
+    );
+    expect(await readSpending(db, other, new Date(dec))).toMatchObject({
+      spentMicros: 1102,
+      heldMicros: 101,
+    });
+    expect(await readSpending(db, project, new Date(dec))).toEqual(
+      projectAfter,
+    );
   });
 });
 
