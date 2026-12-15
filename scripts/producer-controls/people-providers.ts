@@ -8,7 +8,15 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { MemberEmailSchema } from "../../packages/contracts/src/index.ts";
+import {
+  PilotQueueCancelSchema,
+  PilotQueueListSchema,
+  PilotQueueCancelResultSchema,
+  type PilotQueueCancel,
+  type PilotQueueList,
+  type PilotQueueCancelResult,
+  MemberEmailSchema,
+} from "../../packages/contracts/src/index.ts";
 import {
   PeoplePortRefusal,
   parsePeopleTarget,
@@ -304,6 +312,9 @@ export async function requestPeopleCatalog(
   port: number,
   operatorToken: string,
   input: JsonObject,
+  path:
+    | "/__operator/people"
+    | "/__operator/transcription-queue" = "/__operator/people",
 ): Promise<unknown> {
   try {
     const body = JSON.stringify(input);
@@ -312,7 +323,7 @@ export async function requestPeopleCatalog(
         {
           hostname: "127.0.0.1",
           port,
-          path: "/__operator/people",
+          path,
           method: "POST",
           signal: AbortSignal.timeout(15000),
           headers: {
@@ -352,6 +363,54 @@ export async function requestPeopleCatalog(
     return refusal();
   }
 }
+export interface QueueProvider {
+  list(): Promise<PilotQueueList>;
+  cancel(input: PilotQueueCancel): Promise<PilotQueueCancelResult>;
+}
+
+export async function localQueueProvider(
+  env: Record<string, string>,
+): Promise<QueueProvider> {
+  if (env.PILOT_INVITED_TRANSCRIPTION_ENABLED !== "true") return refusal();
+  const binding = peopleBinding(env);
+  const path = z.string().parse(env.PILOT_PEOPLE_TOKEN_FILE);
+  if (!isAbsolute(path)) return refusal();
+  const token = (await privateText(path, 256)).trim();
+  if (!/^[A-Za-z0-9_-]{43,128}$/u.test(token)) return refusal();
+  const port = z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .max(65535)
+    .parse(env.OPERATOR_PORT ?? "43114");
+  const send = (input: JsonObject) =>
+    requestPeopleCatalog(
+      port,
+      token,
+      {
+        ...input,
+        issuer: binding.issuer,
+        publicOrigin: binding.publicOrigin,
+        audience: binding.audience,
+        producerSubject: binding.producerSubject,
+      },
+      "/__operator/transcription-queue",
+    );
+  return {
+    async list() {
+      return PilotQueueListSchema.parse(await send({ action: "list" }));
+    },
+    async cancel(input) {
+      return PilotQueueCancelResultSchema.parse(
+        await send({
+          action: "cancel",
+          ...PilotQueueCancelSchema.parse(input),
+        }),
+      );
+    },
+  };
+}
+
 /** Only explicitly configured private credentials, never tunnel credentials or
  * browser cookies. AWS CLI reads an existing named profile. Its JSON input is
  * in an owner-private ephemeral file, not process arguments or stderr. */

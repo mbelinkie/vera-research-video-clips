@@ -335,7 +335,7 @@ export function frameShift(box) {
  * no transform, so nothing inside gains a containing block or a new layer).
  * Inline styles are not compared, and the frame's contents keep their layout.
  */
-async function alignFrame(page, selector) {
+async function alignFrame(page, selector, expectAligned) {
   const box = await page
     .locator(selector)
     .first()
@@ -345,6 +345,10 @@ async function alignFrame(page, selector) {
     });
   const shift = frameShift(box);
   if (shift.x === 0 && shift.y === 0) return;
+  invariant(
+    !expectAligned,
+    `TL1104 frame starts off the pixel grid at ${box.x}, ${box.y}`,
+  );
   await page
     .locator(selector)
     .first()
@@ -663,6 +667,23 @@ export async function openDesign(
     `${repositoryUrl(server.baseUrl, path.join(REPOSITORY_ROOT, design.source.root, entry))}${region.design.query ?? ""}`,
     { waitUntil: "load" },
   );
+  const shell = design.id === "tl1104-shell-r2";
+  if (shell) {
+    // The review controls above the frame can end on a fractional row.
+    // Moving an already painted frame (y = 283.78125 at 1024) can leave
+    // Chromium reusing text and edges snapped one row away. Round the
+    // controls' height during layout, before switching sizes or states.
+    // Keep the relative positioning previously applied by alignFrame.
+    await page.addStyleTag({
+      content: `
+        [data-harness] {
+          min-height: 0;
+          height: calc-size(max-content, round(nearest, size, 1px));
+        }
+        [data-frame] { position: relative; }
+      `,
+    });
+  }
   if (region.design.waitFor)
     await page
       .locator(region.design.waitFor)
@@ -675,7 +696,7 @@ export async function openDesign(
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
-  if (region.design.frame) await alignFrame(page, region.design.frame);
+  if (region.design.frame) await alignFrame(page, region.design.frame, shell);
   return { context, page, log };
 }
 

@@ -30,6 +30,9 @@ let peopleEmail = "";
 let peopleRole = "researcher";
 let peopleLoading = false;
 let peopleError = "";
+let queueView = null;
+let queueBusy = false;
+let queueMessage = "";
 
 function readPref(key, fallback) {
   try {
@@ -405,6 +408,142 @@ function renderOp() {
 
 // ---------------------------------------------------------------- overview
 
+async function loadQueue() {
+  queueBusy = true;
+  queueMessage = "";
+  render();
+  try {
+    queueView = (await api("/api/transcription-queue")).payload;
+  } catch {
+    queueView = null;
+    queueMessage = "Queue unavailable. Check private configuration.";
+  } finally {
+    queueBusy = false;
+    render();
+  }
+}
+
+async function cancelQueueJob(job) {
+  if (queueBusy) return;
+  queueBusy = true;
+  render();
+  try {
+    if (
+      !(await ask({
+        title: "Cancel transcription?",
+        text:
+          "Stop transcription for " +
+          job.title +
+          " and all requests sharing this job. Saved sources and completed transcripts remain.",
+        yes: "Cancel transcription",
+      }))
+    )
+      return;
+    const { status, payload } = await api("/api/transcription-queue", {
+      jobId: job.jobId,
+      expectedAttempt: job.attempt,
+      expectedGeneration: job.generation,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    if (status === 409) throw new Error(payload.message);
+    queueMessage =
+      payload.outcome === "canceling"
+        ? "Cancellation requested; the worker will settle it."
+        : "Transcription canceled.";
+    queueView = (await api("/api/transcription-queue")).payload;
+  } catch {
+    queueView = null;
+    queueMessage =
+      "Cancellation unavailable or job changed. Refresh the queue before retrying.";
+  } finally {
+    queueBusy = false;
+    render();
+  }
+}
+
+function renderTranscriptionQueue() {
+  const states = {
+    queued: "Queued",
+    running: "Running",
+    canceling: "Canceling",
+    ineligible: "Not eligible to run",
+  };
+  return h(
+    "section",
+    { class: "card", "aria-labelledby": "transcription-queue-title" },
+    h("h3", { id: "transcription-queue-title" }, "Transcription queue"),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        {
+          class: "btn",
+          type: "button",
+          disabled: queueBusy,
+          "data-key": "refresh-queue",
+          onclick: loadQueue,
+        },
+        queueBusy ? "Working…" : "Refresh queue",
+      ),
+    ),
+    h(
+      "p",
+      { class: "hint", role: "status" },
+      queueMessage ||
+        (queueView
+          ? queueView.truncated
+            ? "Showing the first 100 outstanding jobs."
+            : queueView.jobs.length
+              ? "Outstanding jobs at last refresh."
+              : "No outstanding jobs."
+          : "Check the private queue when invited transcription is enabled."),
+    ),
+    queueView?.jobs.length
+      ? h(
+          "ul",
+          { class: "areas" },
+          queueView.jobs.map((job) =>
+            h(
+              "li",
+              { class: "area" },
+              h("span", { class: "label" }, job.title),
+              h("span", {}, h("span", { class: "pill" }, states[job.state])),
+              h(
+                "span",
+                { class: "text" },
+                job.project + " · " + (job.submitter ?? "Unknown submitter"),
+                " · Accepted ",
+                h(
+                  "time",
+                  { datetime: job.admittedAt },
+                  new Date(job.admittedAt).toLocaleString(),
+                ),
+                job.state !== "canceling"
+                  ? h(
+                      "button",
+                      {
+                        class: "btn quiet",
+                        type: "button",
+                        disabled:
+                          queueBusy ||
+                          data.peopleBusy ||
+                          data.operation?.state === "running",
+                        "aria-label": "Cancel transcription for " + job.title,
+                        "data-key": "cancel-queue-" + job.jobId,
+                        onclick: () => cancelQueueJob(job),
+                      },
+                      "Cancel",
+                    )
+                  : null,
+              ),
+            ),
+          ),
+        )
+      : null,
+  );
+}
+
 function renderOverview() {
   const o = data.overview;
   const primary = o.primary;
@@ -474,6 +613,7 @@ function renderOverview() {
       ),
     ),
   );
+  wrap.append(renderTranscriptionQueue());
   if (!o.openGate.allowed && !data.snapshot.service.remoteLoaded)
     wrap.append(
       h(
