@@ -72,7 +72,8 @@
     "test:keyword-settings:mutations": "node scripts/test-keyword-settings-mutations.mjs",
     "test:batch-cancel:mutations": "node scripts/test-batch-cancel-mutations.mjs",
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
-    "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs"
+    "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
+    "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1101.0",
