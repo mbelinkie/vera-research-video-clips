@@ -1,0 +1,317 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProviderExecutionError, type AcquiredCaption } from "./index.ts";
+import {
+  createCaptionProvider,
+  normalizeAcquiredCaption,
+  SpawnCommandRunner,
+  YtDlpCaptionProvider,
+  type CommandRunner,
+} from "./captions-local.ts";
+import { WebVttNormalizationError } from "@research-video/transcript";
+
+const spawn = vi.hoisted(() => vi.fn());
+vi.mock("node:child_process", () => ({ spawn }));
+const videoId = "-abcdefghij";
+const track = {
+  id: "yt-dlp:manual:en",
+  language: "en",
+  kind: "manual",
+  translatable: false,
+  downloadAccess: "available",
+} as const;
+const result = { stdout: "", stderr: "" };
+let scratch: string;
+
+beforeEach(async () => {
+  spawn.mockReset();
+  spawn.mockImplementation(() => {
+    throw new Error("Unexpected spawn");
+  });
+  scratch = await mkdtemp(join(tmpdir(), "caption-local-test-"));
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  await rm(scratch, { recursive: true, force: true });
+});
+
+function fakeChild() {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: null,
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    kill: vi.fn(),
+  });
+  spawn.mockReturnValue(child);
+  return child;
+}
+
+async function executionFailure(pending: Promise<unknown>, message: RegExp) {
+  await expect(pending).rejects.toBeInstanceOf(ProviderExecutionError);
+  await expect(pending).rejects.toMatchObject({
+    code: "provider_execution_failed",
+    retryable: true,
+    message: expect.stringMatching(message),
+  });
+}
+
+describe("local caption adapter", () => {
+  it("does not invoke a disabled provider", () => {
+    const run = vi.fn<CommandRunner["run"]>();
+    expect(
+      createCaptionProvider({ mode: "disabled", ytDlpPath: "unused" }, { run }),
+    ).toBeUndefined();
+    expect(run).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("keeps an option-looking valid video ID behind the URL operand boundary", async () => {
+    const run = vi
+      .fn<CommandRunner["run"]>()
+      .mockResolvedValue({ stdout: "en\ten\t-\n", stderr: "" });
+    const provider = new YtDlpCaptionProvider({
+      runner: { run },
+      timeoutMs: 123,
+    });
+    const signal = new AbortController().signal;
+    await expect(provider.discover(videoId, signal)).resolves.toEqual([track]);
+    expect(run.mock.calls[0]?.[1].slice(-2)).toEqual([
+      "--",
+      "https://www.youtube.com/watch?v=" + videoId,
+    ]);
+    expect(run.mock.calls[0]?.[2]).toEqual({ signal, timeoutMs: 123 });
+    await executionFailure(
+      provider.acquire(videoId, track, scratch, signal),
+      /without producing/,
+    );
+    expect(run.mock.calls[1]?.[1].slice(-2)).toEqual([
+      "--",
+      "https://www.youtube.com/watch?v=" + videoId,
+    ]);
+    expect(run.mock.calls[1]?.[2]).toEqual({ signal, timeoutMs: 123 });
+  });
+
+  it.each(["--help", "--output=/tmp/file", "https://example.com/"])(
+    "rejects raw input %s before invoking the runner",
+    async (raw) => {
+      const run = vi.fn<CommandRunner["run"]>();
+      const provider = new YtDlpCaptionProvider({ runner: { run } });
+      await executionFailure(
+        provider.discover(raw),
+        /Invalid YouTube video ID/,
+      );
+      await executionFailure(
+        provider.acquire(raw, track, scratch),
+        /Invalid YouTube video ID/,
+      );
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["--help", "all", ".*", "en,es", "en|es", "-en"])(
+    "rejects a forged provider language %s before invocation",
+    async (language) => {
+      const run = vi.fn<CommandRunner["run"]>().mockResolvedValue(result);
+      const provider = new YtDlpCaptionProvider({ runner: { run } });
+      await executionFailure(
+        provider.acquire(
+          videoId,
+          { ...track, id: "yt-dlp:manual:" + language },
+          scratch,
+        ),
+        /invalid provider language/,
+      );
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["missing", "empty", "wrong basename"])(
+    "rejects %s output from a successful command",
+    async (kind) => {
+      const run = vi.fn<CommandRunner["run"]>(async (_exe, args) => {
+        const template = args[args.indexOf("--output") + 1]!;
+        if (kind === "empty")
+          await writeFile(template.replace("%(ext)s", "en.vtt"), "");
+        if (kind === "wrong basename")
+          await writeFile(join(scratch, "unrelated.en.vtt"), "WEBVTT");
+        return result;
+      });
+      const provider = new YtDlpCaptionProvider({ runner: { run } });
+      await executionFailure(
+        provider.acquire(videoId, track, scratch),
+        /without producing/,
+      );
+      expect(run).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["en\ten", "en\ten\t-\nextra", "en\ten\t-\textra"])(
+    "rejects malformed discovery output %s",
+    async (stdout) => {
+      const run = vi
+        .fn<CommandRunner["run"]>()
+        .mockResolvedValue({ stdout, stderr: "" });
+      await executionFailure(
+        new YtDlpCaptionProvider({ runner: { run } }).discover(videoId),
+        /invalid track list/,
+      );
+    },
+  );
+
+  it("reports nonzero subprocess exit and redacts URLs without a real process", async () => {
+    const child = fakeChild();
+    const pending = new YtDlpCaptionProvider().acquire(videoId, track, scratch);
+    // Wait for asynchronous scratch-directory inspection before emitting close.
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+    expect(spawn.mock.calls[0]?.[2]).toMatchObject({
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr.emit(
+      "data",
+      Buffer.from("failed https://example.com/?secret=synthetic"),
+    );
+    child.emit("close", 2, null);
+    await executionFailure(pending, /code 2: failed \[URL redacted\]/);
+    await expect(pending).rejects.not.toThrow("synthetic");
+  });
+
+  it("reports spawn errors as typed provider failures", async () => {
+    const child = fakeChild();
+    const pending = new SpawnCommandRunner().run("yt-dlp", []);
+    child.emit("error", new Error("not found"));
+    await executionFailure(pending, /not found/);
+  });
+
+  it("cannot report success after its deadline even if SIGTERM produces exit zero", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild();
+    child.kill.mockImplementation(() => {
+      child.emit("close", 0, null);
+      return true;
+    });
+    const pending = new SpawnCommandRunner().run("yt-dlp", [], {
+      timeoutMs: 25,
+    });
+    const asserted = executionFailure(pending, /timed out/i);
+    await Promise.all([asserted, vi.advanceTimersByTimeAsync(25)]);
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reports a timeout when the child closes with SIGTERM", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild();
+    child.kill.mockImplementation(() => {
+      child.emit("close", null, "SIGTERM");
+      return true;
+    });
+    const pending = new SpawnCommandRunner().run("yt-dlp", [], {
+      timeoutMs: 25,
+    });
+    await Promise.all([
+      executionFailure(pending, /timed out/i),
+      vi.advanceTimersByTimeAsync(25),
+    ]);
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("terminates a child which ignores SIGTERM before reporting the timeout", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild();
+    child.kill.mockImplementation((signal: string) => {
+      if (signal === "SIGKILL") child.emit("close", null, signal);
+      return true;
+    });
+    const pending = new SpawnCommandRunner().run("yt-dlp", [], {
+      timeoutMs: 25,
+    });
+    const assertion = executionFailure(pending, /timed out/i);
+    // Attach a rejection observer immediately, including on a regression.
+    const observed = assertion.catch((error) => error);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    await vi.advanceTimersByTimeAsync(1_000);
+    try {
+      expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+    } finally {
+      // Avoid leaving a pending mock runner when the escalation regresses.
+      child.emit("close", null, "SIGKILL");
+    }
+    expect(await observed).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("returns stdout on ordinary success and cancels the deadline", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild();
+    const pending = new SpawnCommandRunner().run("yt-dlp", [], {
+      timeoutMs: 25,
+    });
+    child.stdout.emit("data", Buffer.from("ok"));
+    child.emit("close", 0, null);
+    await expect(pending).resolves.toEqual({ stdout: "ok", stderr: "" });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+});
+
+describe("acquired caption normalization", () => {
+  async function acquired(
+    format: AcquiredCaption["format"],
+    contents: string | Uint8Array,
+  ): Promise<AcquiredCaption> {
+    const path = join(scratch, "caption." + format);
+    await writeFile(path, contents);
+    return {
+      format,
+      path,
+      track,
+      videoId,
+      byteSize: Buffer.byteLength(contents),
+      provider: "yt-dlp",
+    };
+  }
+  it("normalizes explicit VTT and SRT identically for equivalent overlapping cues", async () => {
+    const vtt =
+      "\uFEFFWEBVTT\r\n\r\n00:01.000 --> 00:03.000 align:start\r\n<b>Hello</b> &amp; world\r\n\r\n00:02.000 --> 00:04.000\r\n<i>Again</i>\r\n\r\n00:05.000 --> 00:06.000\r\n";
+    const srt =
+      "\uFEFF1\r\n00:00:01,000 --> 00:00:03,000 X1:10\r\n<b>Hello</b> &amp; world\r\n\r\n2\r\n00:00:02,000 --> 00:00:04,000\r\n<i>Again</i>\r\n\r\n3\r\n00:00:05,000 --> 00:00:06,000\r\n";
+    const expected = await normalizeAcquiredCaption(await acquired("vtt", vtt));
+    expect(expected.segments).toMatchObject([
+      { startMs: 1000, endMs: 3000, text: "Hello & world" },
+      { startMs: 2000, endMs: 4000, text: "Again" },
+    ]);
+    expect(expected.track).toMatchObject({
+      source: "youtube-manual",
+      timingPrecision: "cue",
+      provider: "yt-dlp",
+      language: "en",
+    });
+    await expect(
+      normalizeAcquiredCaption(await acquired("srt", srt)),
+    ).resolves.toEqual(expected);
+  });
+  it("rejects a malformed VTT with a typed nonretryable error", async () => {
+    const pending = normalizeAcquiredCaption(
+      await acquired("vtt", "not a caption"),
+    );
+    await expect(pending).rejects.toBeInstanceOf(WebVttNormalizationError);
+    await expect(pending).rejects.toMatchObject({
+      code: "invalid_webvtt",
+      retryable: false,
+    });
+  });
+  it("rejects malformed SRT without sniffing VTT content", async () => {
+    const pending = normalizeAcquiredCaption(
+      await acquired("srt", "WEBVTT\n\n00:00.000 --> 00:01.000\nwrong format"),
+    );
+    await expect(pending).rejects.toMatchObject({
+      code: "invalid_srt",
+      retryable: false,
+    });
+  });
+});

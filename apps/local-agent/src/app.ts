@@ -183,7 +183,11 @@ const DesktopExportSupervisorActionSchema = z
   .object({ enabled: z.boolean() })
   .strict();
 
-import type { CutClipResult, CutLoggedClipsRequest } from "./clip-cutter.ts";
+import type {
+  CutClipResult,
+  CutLoggedClipsRequest,
+  PinnedClipCutLookup,
+} from "./clip-cutter.ts";
 import {
   WebPageImportError,
   type createWebPageImporter,
@@ -410,6 +414,13 @@ export interface LocalAgentDependencies {
   ): ExportRequest | undefined;
   listExportRequests?(): ExportRequest[];
   cutLoggedClips?(input: CutLoggedClipsRequest): Promise<CutClipResult[]>;
+  /** Looks up the verified cut for the saved range a clip-version pin names; never cuts. */
+  locatePinnedClipCut?(input: {
+    projectId: string;
+    clipId: string;
+    clipVersion: number;
+    authorization: string;
+  }): Promise<PinnedClipCutLookup>;
   listLocalNotificationFeed?(
     accountScopeSha256: string,
     query: NotificationFeedQuery,
@@ -520,6 +531,9 @@ const ClipCutBodySchema = z
       body.expectedClipVersion === undefined || body.clipIds.length === 1,
     { message: "An expected clip revision requires exactly one clip ID." },
   );
+const PinnedClipCutBodySchema = z
+  .object({ clipVersion: z.number().int().positive() })
+  .strict();
 const TranscriptQuerySchema = z
   .object({ preferredLanguage: LanguageTagSchema.optional() })
   .strict();
@@ -1626,6 +1640,35 @@ export function createLocalAgent(
         throw new LocalClipCutError(safeClipCutMessage(error));
       }
     });
+  }
+
+  if (dependencies?.locatePinnedClipCut) {
+    app.post(
+      "/api/projects/:projectId/clips/:clipId/pinned-cut",
+      async (request) => {
+        const { projectId, clipId } = LocalClipParamsSchema.parse(
+          request.params,
+        );
+        const authorization = request.headers.authorization;
+        if (!authorization || !/^Bearer\s+[^\s]+$/u.test(authorization)) {
+          throw new LocalAuthenticationError(
+            "A project bearer credential is required to look up a pinned clip cut.",
+          );
+        }
+        const body = PinnedClipCutBodySchema.parse(request.body);
+        try {
+          return await dependencies.locatePinnedClipCut!({
+            projectId,
+            clipId,
+            clipVersion: body.clipVersion,
+            authorization,
+          });
+        } catch (error) {
+          if (error instanceof Error && "statusCode" in error) throw error;
+          throw new LocalClipCutError(safeClipCutMessage(error));
+        }
+      },
+    );
   }
 
   if (dependencies?.createExportOnly) {

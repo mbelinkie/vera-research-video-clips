@@ -7,6 +7,7 @@ import {
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
+import { assetKeyDigest, assetKeyId } from "./library-asset-key.ts";
 import type { StillImages } from "./library-still-assets.ts";
 import {
   CatalogConflictError,
@@ -40,7 +41,9 @@ export function referencePictureKey(
   role: StillAssetRole,
   sha256: string,
 ) {
-  return `projects/${projectId.toLowerCase()}/library/reference-pictures/${kind}/${ownerId.toLowerCase()}/${revisionId.toLowerCase()}/${role}/${sha256}`;
+  if (kind !== "source" && kind !== "quote")
+    throw new Error("Invalid reference picture owner kind.");
+  return `projects/${assetKeyId(projectId)}/library/reference-pictures/${kind}/${assetKeyId(ownerId)}/${assetKeyId(revisionId)}/${StillAssetRoleSchema.parse(role)}/${assetKeyDigest(sha256)}`;
 }
 
 export async function assertReferencePictureOwner(

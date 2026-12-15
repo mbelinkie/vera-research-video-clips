@@ -5,6 +5,7 @@ import {
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
+import { assetKeyDigest, assetKeyId } from "./library-asset-key.ts";
 import { CatalogNotFoundError } from "./catalog-errors.ts";
 
 type Session = Pick<SqlDatabase, "query">;
@@ -25,8 +26,11 @@ export const libraryLocalFileObjectKey = (
   sourceId: string,
   role: LocalFileAssetRole,
   sha256: string,
-) =>
-  `projects/${projectId.toLowerCase()}/library/local-files/${sourceId.toLowerCase()}/${role}/${sha256}`;
+) => {
+  if (role !== "thumbnail" && role !== "preview")
+    throw new Error("Invalid library asset role.");
+  return `projects/${assetKeyId(projectId)}/library/local-files/${assetKeyId(sourceId)}/${role}/${assetKeyDigest(sha256)}`;
+};
 
 function unavailable() {
   return Object.assign(

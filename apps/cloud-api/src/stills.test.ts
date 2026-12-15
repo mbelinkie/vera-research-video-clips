@@ -405,6 +405,20 @@ describe("retained Library still HTTP API", () => {
     const crop = { x: 0.25, y: 0.5, width: 0.5, height: 0.5 };
     const payload = { ...metadata("pixel-child", "Exact retained crop"), crop };
     const cropPath = `/api/projects/${projectId}/stills/${parent.id}/crop`;
+    const spoofed = await cloud.inject({
+      method: "POST",
+      url: cropPath,
+      headers: auth(owner),
+      payload: {
+        ...payload,
+        capturePicture: {
+          captureId: randomUUID(),
+          role: "top",
+          revisionId: randomUUID(),
+        },
+      },
+    });
+    expect(spoofed.statusCode, spoofed.body).toBe(400);
     const childResponse = await cloud.inject({
       method: "POST",
       url: cropPath,
