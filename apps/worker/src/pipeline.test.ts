@@ -40,6 +40,7 @@ import {
   type ClaimedTranslationClient,
   type TranscriptPublicationClient,
 } from "./pipeline.ts";
+import { HttpClaimedTranslationClient } from "./translation-cloud.ts";
 import {
   ActionableLanguageGateError,
   type TranscriptionExecutionContext,
@@ -961,13 +962,38 @@ describe("transcript pipeline", () => {
       const abortReason = new Error("lease lost");
       const localFailure = new Error("local translation failed");
       const upload = vi.spyOn(publication.client, "upload");
-      const cloudTranslate = vi.fn(async () => {
-        if (mode === "policy") throw new PaidServiceDeniedError();
-        if (mode === "execution")
-          throw new ProviderExecutionError("fixture cloud failure");
-        if (local === "aborted") abort.abort(abortReason);
-        throw new WorkerBudgetDeniedError(mode);
+      const http = new HttpClaimedTranslationClient({
+        baseUrl: "https://api.example.test",
+        authorization: "Bearer fixture",
+        fetcher: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                code: mode,
+                message: "private budget detail",
+                retryable: true,
+                details: {
+                  freeRoute: "local",
+                  estimateMicros:
+                    mode === "paid_estimate_unavailable" ? null : 100,
+                  fits: false,
+                },
+              },
+            }),
+            { status: 409 },
+          ),
       });
+      const cloudTranslate = vi.fn<ClaimedTranslationClient["translate"]>(
+        async (input) => {
+          if (mode === "policy") throw new PaidServiceDeniedError();
+          if (mode === "execution")
+            throw new ProviderExecutionError("fixture cloud failure");
+          if (local === "aborted") abort.abort(abortReason);
+          if (local === "available" || local === "missing")
+            return http.translate(input);
+          throw new WorkerBudgetDeniedError(mode);
+        },
+      );
       const localTranslate = vi.fn(async (request) => {
         if (local === "fails") throw localFailure;
         return {
