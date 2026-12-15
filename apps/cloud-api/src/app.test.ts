@@ -710,7 +710,7 @@ describe("cloud API", () => {
           "-f",
           "lavfi",
           "-i",
-          "sine=frequency=440:sample_rate=48000:duration=6",
+          "anoisesrc=color=white:amplitude=0.4:sample_rate=48000:duration=6:seed=121",
           "-c:v",
           "libx264",
           "-pix_fmt",

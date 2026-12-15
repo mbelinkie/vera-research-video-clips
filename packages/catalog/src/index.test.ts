@@ -15347,14 +15347,17 @@ describe("revision-aware export", () => {
         speechStatus: "speech",
       },
     });
-    const replayed = await fixture.catalog.createClipExport(
-      fixture.owner,
-      projectId,
-      clipId,
-      command,
-    );
-    expect(replayed.id).toBe(fixture.accepted.request.id);
-    expect(replayed.selection).toEqual(before.selection);
+    await expect(
+      fixture.catalog.createClipExport(
+        fixture.owner,
+        projectId,
+        clipId,
+        command,
+      ),
+    ).resolves.toMatchObject({
+      id: fixture.accepted.request.id,
+      selection: before.selection,
+    });
     // A divergent replay is still a conflict, and a new key still has to
     // export the current range.
     await expect(

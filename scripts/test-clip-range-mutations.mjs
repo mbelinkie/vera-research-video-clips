@@ -1,0 +1,242 @@
+// Exercise fail-closed range guards only in disposable Linux checkouts.
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const light = process.argv.includes("--light");
+const root = realpathSync(".");
+const managed = root.startsWith("/tmp/vera-validation-managed-");
+if (
+  process.platform !== "linux" ||
+  process.getuid?.() === 0 ||
+  !process.env.VERA_GATE_EXECUTION ||
+  (!managed && !(light && root.startsWith("/tmp/vera121-final.")))
+) {
+  throw Error("Use an unprivileged disposable validation checkout.");
+}
+const status = () =>
+  managed
+    ? execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" })
+    : "";
+if (status()) throw Error("Mutation checks require a clean checkout");
+const cutter = "apps/local-agent/src/clip-cutter.ts";
+const catalog = "packages/catalog/src/index.ts";
+const migration = "packages/db-cloud/migrations/0074_clip_range_revisions.sql";
+const cutterTest = "apps/local-agent/src/clip-cutter.test.ts";
+const catalogTest = "packages/catalog/src/index.test.ts";
+const cases = [
+  [
+    "new revision-one digest marker",
+    cutter,
+    cutterTest,
+    "refuses to adopt a new revision one package with a missing or malformed digest",
+    [["cutDigestRequired: true,", "// intentionally removed for mutation"]],
+  ],
+  [
+    "revision-two digest bootstrap",
+    cutter,
+    cutterTest,
+    "refuses to adopt a revision two cut whose trusted digest is missing",
+    [
+      [
+        "!missing ||\n      (input.rangeRevision ?? 1) !== 1 ||\n      manifest.cutDigestRequired !== undefined",
+        "!missing",
+      ],
+      [
+        "record.clipId !== input.clipId ||\n    (record.legacyAdopted &&\n      ((input.rangeRevision ?? 1) !== 1 ||\n        manifest.cutDigestRequired !== undefined))",
+        "record.clipId !== input.clipId",
+      ],
+    ],
+  ],
+  [
+    "pin version upper bound",
+    cutter,
+    cutterTest,
+    "never resolves a pin to current media unless the version exists",
+    [
+      [
+        "input.clipVersion < 1 ||\n    input.clipVersion > history.currentClipVersion",
+        "input.clipVersion < 1",
+      ],
+    ],
+  ],
+  [
+    "independent artifact digests",
+    cutter,
+    cutterTest,
+    "detects a replaced MP4 whose manifest entry was rewritten to match",
+    [
+      [
+        '  if (\n    createHash("sha256").update(manifestBytes).digest("hex") !==\n    record.manifestSha256\n  )',
+        '  record = {...record, manifestSha256: createHash("sha256").update(manifestBytes).digest("hex"), artifacts: manifest.artifacts};\n  if (\n    createHash("sha256").update(manifestBytes).digest("hex") !==\n    record.manifestSha256\n  )',
+      ],
+    ],
+  ],
+  [
+    "snapshot transaction authorization",
+    catalog,
+    catalogTest,
+    "rechecks authoring snapshot authority at the transaction boundary for creation and replay",
+    [
+      [
+        'await this.authorizeLocked(actor, projectId, "read");\n      const replay',
+        "const replay",
+      ],
+    ],
+  ],
+  [
+    "range-save authorization",
+    catalog,
+    catalogTest,
+    "rechecks write access at the save transaction boundary",
+    [
+      [
+        'await this.authorizeLocked(actor, projectId, "write");\n      const user = await this.getCurrentUser(actor);',
+        "const user = await this.getCurrentUser(actor);",
+      ],
+    ],
+  ],
+  [
+    "stale version",
+    catalog,
+    catalogTest,
+    "leaves the clip unchanged for a stale version, an invalid range or a source overrun",
+    [
+      [
+        'if (Number(row.version) !== parsed.expectedVersion) {\n        throw new CatalogConflictError(\n          "This clip changed elsewhere. Reload it before saving a new range."',
+        'if (false) {\n        throw new CatalogConflictError(\n          "This clip changed elsewhere. Reload it before saving a new range."',
+      ],
+    ],
+  ],
+  [
+    "locked reexport selection",
+    catalog,
+    catalogTest,
+    "does not re-export an earlier version under a range saved after the guard",
+    [
+      [
+        "reexport &&\n        reexport.selectionFingerprint !==\n          sha256Fingerprint(normalizeHistoricalSelection(clip.selection))",
+        "false",
+      ],
+    ],
+  ],
+  [
+    "replay before current range",
+    catalog,
+    catalogTest,
+    "replays a completed export's request after the clip's range changed",
+    [
+      [
+        "if (existing.rows[0]) return adoptCompatibleReplay(existing.rows[0]);",
+        "if (existing.rows[0]) { assertExportable(await this.getClipCandidate(actor, projectId, clipId)); return adoptCompatibleReplay(existing.rows[0]); }",
+      ],
+    ],
+  ],
+  [
+    "exact role evidence",
+    catalog,
+    catalogTest,
+    "refuses role text derived from a different interval and evidence without a selection",
+    [
+      [
+        "if (canonicalJson(evidence) !== canonicalJson(languageEvidence))",
+        "if (false)",
+      ],
+    ],
+  ],
+  [
+    "immutable archived range",
+    migration,
+    catalogTest,
+    "keeps archived revisions immutable and serves a consistent history snapshot",
+    [
+      [
+        "RAISE EXCEPTION 'clip range revisions are immutable history';",
+        "RETURN NEW;",
+      ],
+    ],
+  ],
+];
+const selected = light ? cases.filter(([, file]) => file === cutter) : cases;
+const scratch = mkdtempSync(join(tmpdir(), "vera121-mutations-"));
+const report = join(scratch, "report.json");
+function run(suite, name) {
+  rmSync(report, { force: true });
+  const result = spawnSync(
+    process.execPath,
+    [
+      "node_modules/vitest/vitest.mjs",
+      "run",
+      "--maxWorkers=1",
+      suite,
+      "-t",
+      name,
+      "--reporter=json",
+      "--outputFile=" + report,
+    ],
+    { stdio: "inherit" },
+  );
+  if (result.error) throw result.error;
+  const json = JSON.parse(readFileSync(report, "utf8"));
+  const matching = json.testResults
+    .flatMap((file) => file.assertionResults ?? [])
+    .filter((test) => test.fullName.includes(name));
+  return { code: result.status, matching };
+}
+function baseline(suite, name) {
+  const result = run(suite, name);
+  if (
+    result.code !== 0 ||
+    !result.matching.some((test) => test.status === "passed")
+  )
+    throw Error("Baseline/restored test did not pass: " + name);
+}
+try {
+  for (const [label, file, suite, name, changes] of selected) {
+    const original = readFileSync(file, "utf8");
+    let mutant = original;
+    for (const [before, after] of changes) {
+      if (mutant.split(before).length !== 2)
+        throw Error("Mutation anchor drift: " + label);
+      mutant = mutant.replace(before, after);
+    }
+    baseline(suite, name);
+    try {
+      writeFileSync(file, mutant);
+      const { code, matching } = run(suite, name);
+      if (
+        code !== 1 ||
+        !matching.some(
+          (test) =>
+            test.status === "failed" &&
+            test.failureMessages.some(
+              (message) =>
+                /^AssertionError:/.test(message) ||
+                /^Error: promise resolved [\s\S]* instead of rejecting/.test(
+                  message,
+                ),
+            ),
+        )
+      ) {
+        console.error(JSON.stringify({ code, matching }, null, 2));
+        throw Error("Mutation not rejected by a named assertion: " + label);
+      }
+      console.log("REJECTED: " + label);
+    } finally {
+      writeFileSync(file, original);
+      if (readFileSync(file, "utf8") !== original)
+        throw Error("Restoration failed: " + label);
+    }
+    baseline(suite, name);
+    console.log("RESTORED: " + label);
+  }
+  if (status()) throw Error("Mutation restoration left dirty checkout");
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
