@@ -5,6 +5,7 @@ import {
   CreateSourceRequestSchema,
   StillAssetRoleSchema,
   StillCropRequestSchema,
+  StillCaptureCropRequestSchema,
   StillPageCropSchema,
   StillProvenanceUrlSchema,
   StillUploadSchema,
@@ -330,6 +331,66 @@ export function registerStillRoutes(
       return reply.code(201).send(still);
     },
   );
+
+  app.post(base + "/from-capture-picture", async (request, reply) => {
+    const { sourceId, captureId, role, revisionId, crop, ...metadata } =
+      StillCaptureCropRequestSchema.parse(request.body);
+    const { actor, projectId } = writeContext(request);
+    const capture = await catalog.library.getExtensionCapture(
+      actor,
+      projectId,
+      captureId,
+    );
+    if (capture.sourceId !== sourceId)
+      throw new StillImportError(
+        404,
+        "Saved picture not found for this source.",
+      );
+    const selected = capture.assets.find((asset) => asset.role === role);
+    if (!selected || selected.revisionId !== revisionId)
+      throw new StillImportError(
+        409,
+        "Saved picture revision changed. Reopen the picture before cropping.",
+      );
+    const source = await catalog.library.getSource(actor, projectId, sourceId);
+    if (source.kind !== "web_page")
+      throw new StillImportError(
+        400,
+        "Choose a web-page source for the picture.",
+      );
+    const kept = await catalog.library.getExtensionCaptureAsset(
+      actor,
+      projectId,
+      captureId,
+      role,
+      revisionId,
+    );
+    if (
+      kept.receipt.revisionId !== revisionId ||
+      kept.receipt.sha256 !== selected.sha256 ||
+      kept.receipt.versionId !== selected.versionId
+    )
+      throw new StillImportError(
+        409,
+        "Saved picture revision changed. Reopen the picture before cropping.",
+      );
+    const pageUrl =
+      StillProvenanceUrlSchema.safeParse(capture.pageUrl).data ??
+      StillProvenanceUrlSchema.safeParse(source.bibliography.url?.value).data;
+    const still = await publish(
+      request,
+      metadata,
+      Buffer.from(kept.object.bytes),
+      {
+        kind: "page_picture",
+        pageUrl,
+        crop,
+        capturePicture: { captureId, role, revisionId },
+      },
+      sourceId,
+    );
+    return reply.code(201).send(still);
+  });
 
   app.post(base + "/:itemId/crop", async (request, reply) => {
     const { itemId } = StillParams.parse(request.params);

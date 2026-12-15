@@ -71,6 +71,7 @@
     "test:paid-service-policy:mutations": "node scripts/test-paid-service-policy-mutations.mjs",
     "test:keyword-settings:postgres": "node scripts/test-keyword-settings-postgres.mjs",
     "test:keyword-settings:mutations": "node scripts/test-keyword-settings-mutations.mjs",
+    "test:capture-crop:mutations": "node scripts/test-capture-crop-mutations.mjs",
     "test:batch-cancel:mutations": "node scripts/test-batch-cancel-mutations.mjs",
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
     "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
