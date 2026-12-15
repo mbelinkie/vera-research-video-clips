@@ -218,6 +218,8 @@ try {
             test.failureMessages.some(
               (message) =>
                 /^AssertionError:/.test(message) ||
+                (/^Error: expected /.test(message) &&
+                  /__VITEST_(RESOLVES|REJECTS)__/.test(message)) ||
                 /^Error: promise resolved [\s\S]* instead of rejecting/.test(
                   message,
                 ),
