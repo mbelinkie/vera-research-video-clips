@@ -47,6 +47,24 @@ export function useVideoRailRecords(
         : [],
     [projectId, request, sourceId],
   );
+  const enabled = Boolean(sourceId);
+  const clips = useResearchRead(loadClips, enabled, refresh);
+  const { members, memberName } = useMemberNames(
+    request,
+    projectId,
+    enabled,
+    refresh,
+  );
+  return { clips: clips.data, clipsError: clips.error, memberName, members };
+}
+
+/** The project's members, and a member's display name by id. */
+export function useMemberNames(
+  request: ResearchRequest,
+  projectId: string,
+  enabled: boolean,
+  refresh: number,
+) {
   const loadMembers = useCallback(
     (signal: AbortSignal) =>
       readResearch(
@@ -57,8 +75,6 @@ export function useVideoRailRecords(
       ),
     [projectId, request],
   );
-  const enabled = Boolean(sourceId);
-  const clips = useResearchRead(loadClips, enabled, refresh);
   const members = useResearchRead(loadMembers, enabled, refresh).data;
   const memberName = useCallback(
     (id: string) =>
@@ -69,5 +85,5 @@ export function useVideoRailRecords(
           "Former member"),
     [members],
   );
-  return { clips: clips.data, clipsError: clips.error, memberName, members };
+  return { members, memberName };
 }

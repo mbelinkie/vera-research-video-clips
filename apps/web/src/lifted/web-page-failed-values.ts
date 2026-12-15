@@ -6,6 +6,8 @@ import {
 import { webPageQuotes, type WebPageQuote } from "./web-page-article-values.ts";
 import { liftedCode } from "./web-page-failed-code.generated.ts";
 import type { LiftedWebPageFailedProps } from "./web-page-failed.generated.tsx";
+import { liftedCode as failedHeadCode } from "./web-page-failed-head-code.generated.ts";
+import type { LiftedWebPageFailedHeadProps } from "./web-page-failed-head.generated.tsx";
 
 type FailedDesign = {
   pill: string;
@@ -20,6 +22,8 @@ type FailedDesign = {
 export type FailedValuesData = {
   source: LibrarySource;
   quotes: readonly WebPageQuote[];
+  /** The quotes have loaded, so an empty list means none were logged. */
+  quotesLoaded?: boolean | undefined;
   canWrite: boolean;
   userId?: string | undefined;
   memberName?(id: string): string;
@@ -51,9 +55,14 @@ export function webPageFailedValues(
     other: {
       pill: failed ? "Text not found" : "Text unavailable",
       pillStyle: design.pillStyle(design.pill),
-      body: failed
-        ? webPageExtractionMessages[extraction.reason]
-        : "Clean article text is unavailable for this source.",
+      body:
+        (failed
+          ? webPageExtractionMessages[extraction.reason]
+          : "Clean article text is unavailable for this source.") +
+        // As r14's capOther says it (line 634), once that is known.
+        (failed && data.quotesLoaded && !quotes.length
+          ? " Nothing was logged from it."
+          : ""),
       failed,
       canType: data.canWrite,
       typeLabel: "Type a quote instead",
@@ -98,5 +107,31 @@ export function webPageFailedValues(
     qeKey: undefined,
     qeSave: undefined,
     qeCancel: undefined,
+  };
+}
+
+/**
+ * r14's own head for a page without clean text (capOther, line 187): Back,
+ * title, kind and the Why this? chip. A web page has no Why this? note in
+ * the app yet, so the chip offers to add one (Not available yet).
+ */
+export function webPageFailedHeadValues(
+  title: string,
+  kind: string,
+  onBack: () => void,
+): LiftedWebPageFailedHeadProps {
+  const head = failedHeadCode() as unknown as {
+    oWhyChip(s: { oWhy: boolean }): string;
+  };
+  return {
+    backLabel: "Sources",
+    capBack: onBack,
+    other: { title, kind, hasWhy: false, who: "", why: "" },
+    oWhyLabel: "+ Why this?",
+    oWhyToggle: () => undefined,
+    oWhyOpenAttr: "false",
+    oWhyAria: "Add a Why this? note",
+    oWhyChip: head.oWhyChip({ oWhy: false }),
+    whyPopover: null,
   };
 }
