@@ -4661,8 +4661,12 @@ for (const viewport of [
       await form.getByLabel("Topics (comma-separated)").fill(topics);
     };
     const save = form.getByRole("button", { name: "Save selection" });
+    const sourceRole = workspace.getByRole("combobox", {
+      name: "Source role",
+      exact: true,
+    });
     await openAudio();
-    await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
+    await expect(sourceRole).toHaveValue("speech");
     // Leave Selection role untouched to exercise inheritance.
     await expect(form.getByLabel("Selection role")).toHaveValue("speech");
     await draft("Inherited speech", "1.25", "3.75", " Evidence, Interview ");
@@ -4720,16 +4724,17 @@ for (const viewport of [
     );
 
     // Changing the source must not rewrite either saved role snapshot.
-    await workspace.getByLabel("Source role").selectOption("music");
+    await sourceRole.selectOption("music");
     await expect
       .poll(() => sources.find((source) => source.id === audioId)?.details)
       .toMatchObject({ role: "music" });
-    await expect(workspace.getByLabel("Source role")).toHaveValue("music");
-    await expect(workspace.getByLabel("Source role")).toBeEnabled();
+    await expect(sourceRole).toBeEnabled();
+    await expect(workspace.getByLabel("Source role draft")).toHaveCount(0);
+    await expect(sourceRole).toHaveValue("music");
     await page.getByRole("button", { name: "Back to Sources" }).click();
     const beforeReopen = itemQueries.length;
     await openAudio();
-    await expect(workspace.getByLabel("Source role")).toHaveValue("music");
+    await expect(sourceRole).toHaveValue("music");
     await expect(form.getByLabel("Selection role")).toHaveValue("music");
     expect(
       itemQueries
