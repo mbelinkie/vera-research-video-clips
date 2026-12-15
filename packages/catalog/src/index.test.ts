@@ -6639,7 +6639,35 @@ describe("player-range clip authority and export eligibility", () => {
           attestedAt: "2026-08-24T12:00:01.000Z",
         },
       }),
-    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "idempotency_conflict",
+    });
+    // A new command still validates against the logged speech evidence.
+    await expect(
+      catalog.createClipExport(owner, project.id, created.id, {
+        ...exportCommand,
+        idempotencyKey: "player-no-speech-export-invalid-new",
+        noSpeechAttestation: {
+          ...noSpeechAttestation,
+          attestedAt: "2026-08-24T12:00:01.000Z",
+        },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 422,
+      code: "invalid_language_evidence",
+    });
+    await expect(
+      catalog.createClipExport(owner, project.id, created.id, exportCommand),
+    ).resolves.toEqual(requested);
+    expect(
+      (
+        await database.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM export_requests WHERE clip_id = $1",
+          [created.id],
+        )
+      ).rows[0]!.count,
+    ).toBe("1");
 
     const advertisement = currentExportWorkerAdvertisement({
       ffmpegVersion: "8.1.2",
