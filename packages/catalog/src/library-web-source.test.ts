@@ -31,6 +31,9 @@ it("normalizes a single trailing slash, host case and tracking keys without chan
   ])
     expect(articleIdentity(other)).not.toBe(canonical);
   expect(articleIdentity("https://EXAMPLE.org/")).toBe("https://example.org/");
+  expect(articleIdentity("https://example.org/story//")).toBe(
+    "https://example.org/story//",
+  );
   expect(articleIdentity("https://example.org/story?x=%20&gclid=x&x=+")).toBe(
     "https://example.org/story?x=%20&x=+",
   );
