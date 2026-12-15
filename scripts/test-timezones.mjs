@@ -1,13 +1,77 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const zones = ["UTC", "America/New_York", "Pacific/Chatham"];
 
-function readReport(path) {
+// Temporary, Producer-authorized exception. Remove when #276 fixes the fixtures.
+const followUp =
+  "https://github.com/mbelinkie/vera-research-video-clips/issues/447#issuecomment-7739962408";
+const libraryFile = "apps/web/src/lifted/library-row-values.test.ts";
+const knownFailures = [
+  {
+    zone: "Pacific/Chatham",
+    file: libraryFile,
+    name: "Library row values fills the design's Q-0011 book quote row from a real item",
+    object: true,
+    before: '"meta": "you · 13 Nov"',
+    after: '"meta": "you · 14 Nov"',
+    link: followUp,
+  },
+  {
+    zone: "Pacific/Chatham",
+    file: libraryFile,
+    name: "Library row values leaves the logger out until the member list names them",
+    before: "13 Nov",
+    after: "14 Nov",
+    link: followUp,
+  },
+];
+
+// Vitest's JSON reporter does not include unhandled errors or nested hook errors.
+// Match the actual assertion difference too, not just the file or test name.
+export function knownAssertion(zone, file, name, errors) {
+  const entry = knownFailures.find(
+    (e) => e.zone === zone && e.file === file && e.name === name,
+  );
+  if (!entry || errors.length !== 1) return false;
+  const { name: errorName, expected, actual } = errors[0];
+  return (
+    errorName === "AssertionError" &&
+    typeof expected === "string" &&
+    typeof actual === "string" &&
+    (entry.object
+      ? expected.startsWith("{\n") && expected.includes(entry.before)
+      : expected === entry.before) &&
+    expected.replace(entry.before, entry.after) === actual
+  );
+}
+
+function readGuard(path, report) {
+  const guard = JSON.parse(readFileSync(path, "utf8"));
+  if (
+    !guard ||
+    !["passed", "failed", "interrupted"].includes(guard.reason) ||
+    !Number.isSafeInteger(guard.unhandled) ||
+    guard.unhandled < 0 ||
+    !Number.isSafeInteger(guard.suiteErrors) ||
+    guard.suiteErrors < 0 ||
+    guard.modules !== report.testResults.length ||
+    !Array.isArray(guard.known) ||
+    guard.known.some(
+      (entry) =>
+        typeof entry?.file !== "string" || typeof entry?.name !== "string",
+    )
+  ) {
+    throw new Error("invalid Vitest guard receipt");
+  }
+  return guard;
+}
+
+function readReport(path, cwd) {
   const report = JSON.parse(readFileSync(path, "utf8"));
   const counts = [
     "numTotalTests",
@@ -55,11 +119,20 @@ function readReport(path) {
       if (assertion.status === "failed") {
         failed = true;
         failedAssertions++;
-        failures.push(`${suite.name}: ${assertion.fullName}`);
+        failures.push({
+          file: relative(cwd, suite.name),
+          name: assertion.fullName,
+          detail: `${suite.name}: ${assertion.fullName}`,
+        });
       }
     }
+    if (failed && suite.status !== "failed") {
+      throw new Error("inconsistent Vitest suite status");
+    }
     if (!failed && suite.status === "failed") {
-      failures.push(`${suite.name}: suite/load failure (no failing test name)`);
+      failures.push({
+        detail: `${suite.name}: suite/load failure (no failing test name)`,
+      });
     }
   }
   if (
@@ -85,10 +158,11 @@ export function runTimezones({
     for (const [index, zone] of zones.entries()) {
       const path = join(directory, `zone-${index}.json`);
       const start = Date.now();
-      const result = { zone, failures: [], problems: [] };
+      const result = { zone, failures: [], known: [], problems: [] };
+      let child;
       log(`\n=== TZ=${zone} ===`);
       try {
-        const child = spawn(
+        child = spawn(
           executable,
           [
             join(cwd, "node_modules", "vitest", "vitest.mjs"),
@@ -98,30 +172,78 @@ export function runTimezones({
             "tests/e2e/**",
             "--reporter=default",
             "--reporter=json",
+            `--reporter=${join(cwd, "scripts", "timezone-guard-reporter.mjs")}`,
             `--outputFile.json=${path}`,
           ],
-          { cwd, env: { ...env, TZ: zone }, stdio: "inherit" },
+          {
+            cwd,
+            env: {
+              ...env,
+              TZ: zone,
+              VERA_TIMEZONE_GUARD_REPORT: `${path}.guard.json`,
+            },
+            stdio: "inherit",
+          },
         );
         if (child.error) result.problems.push(child.error.message);
         if (child.signal) result.problems.push(`signal ${child.signal}`);
-        if (child.status !== 0)
-          result.problems.push(`exit status ${child.status}`);
       } catch (error) {
         result.problems.push(`spawn failed: ${error.message}`);
       }
       try {
-        const { report, failures } = readReport(path);
+        const { report, failures } = readReport(path, cwd);
         result.report = report;
-        result.failures = failures;
+        result.failures = failures.map((failure) => failure.detail);
+        const guard = readGuard(`${path}.guard.json`, report);
+        if (
+          guard.unhandled ||
+          guard.suiteErrors ||
+          guard.reason === "interrupted"
+        )
+          result.problems.push(
+            "Vitest unhandled, suite, or interrupted run error",
+          );
         if (report.numTotalTests === 0)
           result.problems.push("empty Vitest test set");
-        if (
-          !report.success ||
-          report.numFailedTests ||
-          report.numFailedTestSuites ||
-          failures.length
-        ) {
-          result.problems.push("Vitest reported failure");
+        const matches = failures.map((failure) =>
+          knownFailures.find(
+            (entry) =>
+              entry.zone === zone &&
+              entry.file === failure.file &&
+              entry.name === failure.name &&
+              guard.known.some(
+                (known) =>
+                  known.file === entry.file && known.name === entry.name,
+              ),
+          ),
+        );
+        const onlyKnown =
+          failures.length > 0 &&
+          matches.every(Boolean) &&
+          new Set(matches).size === matches.length &&
+          guard.known.length === matches.length &&
+          report.numFailedTests === failures.length &&
+          report.numFailedTestSuites > 0 &&
+          report.success === false &&
+          guard.reason === "failed" &&
+          !report.snapshot?.failure &&
+          child?.status === 1 &&
+          result.problems.length === 0;
+        result.known = [...new Set(matches.filter(Boolean))];
+        if (onlyKnown) {
+          result.failures = [];
+        } else {
+          if (child?.status !== 0)
+            result.problems.push(`exit status ${child?.status}`);
+          if (
+            !report.success ||
+            report.numFailedTests ||
+            report.numFailedTestSuites ||
+            failures.length ||
+            guard.reason !== "passed" ||
+            guard.known.length
+          )
+            result.problems.push("Vitest reported failure");
         }
       } catch (error) {
         result.problems.push(`report unavailable: ${error.message}`);
@@ -134,11 +256,11 @@ export function runTimezones({
   }
 
   log("\nTime zone | Result | Passed | Failed | Skipped | Seconds");
-  for (const { zone, report, problems, elapsed } of results) {
+  for (const { zone, report, problems, elapsed, known } of results) {
     log(
       [
         zone,
-        problems.length ? "FAIL" : "PASS",
+        problems.length ? "FAIL" : known.length ? "KNOWN" : "PASS",
         report?.numPassedTests ?? "?",
         report?.numFailedTests ?? "?",
         report ? report.numPendingTests + report.numTodoTests : "?",
@@ -146,7 +268,9 @@ export function runTimezones({
       ].join(" | "),
     );
   }
-  for (const { zone, failures, problems } of results) {
+  for (const { zone, failures, problems, known } of results) {
+    for (const entry of known)
+      log(`[${zone}] KNOWN ${entry.file}: ${entry.name} (${entry.link})`);
     for (const detail of [...problems, ...failures]) log(`[${zone}] ${detail}`);
   }
   return results.some((result) => result.problems.length) ? 1 : 0;

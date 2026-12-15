@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { runTimezones } from "./test-timezones.mjs";
+import { knownAssertion, runTimezones } from "./test-timezones.mjs";
 
 const zoneNames = ["UTC", "America/New_York", "Pacific/Chatham"];
 
@@ -46,6 +46,20 @@ function run(behavior = () => ({ report: report(), status: 0 })) {
       if (outcome.report !== undefined) {
         writeFileSync(path, JSON.stringify(outcome.report));
       }
+      if (outcome.guard !== null && outcome.report) {
+        writeFileSync(
+          `${path}.guard.json`,
+          JSON.stringify(
+            outcome.guard ?? {
+              reason: outcome.report.success ? "passed" : "failed",
+              unhandled: 0,
+              suiteErrors: 0,
+              modules: outcome.report.testResults?.length,
+              known: [],
+            },
+          ),
+        );
+      }
       if (outcome.raw !== undefined) writeFileSync(path, outcome.raw);
       if (outcome.throw) throw new Error(outcome.throw);
       return {
@@ -71,14 +85,20 @@ function run(behavior = () => ({ report: report(), status: 0 })) {
       "tests/e2e/**",
       "--reporter=default",
       "--reporter=json",
+      "--reporter=/repo/scripts/timezone-guard-reporter.mjs",
       `--outputFile.json=${call.path}`,
     ]);
     assert.deepEqual(call.options, {
       cwd: "/repo",
-      env: { ...env, TZ: zoneNames[index] },
+      env: {
+        ...env,
+        TZ: zoneNames[index],
+        VERA_TIMEZONE_GUARD_REPORT: `${call.path}.guard.json`,
+      },
       stdio: "inherit",
     });
     assert.equal(existsSync(call.path), false);
+    assert.equal(existsSync(`${call.path}.guard.json`), false);
   }
   return { status, output: lines.join("\n") };
 }
@@ -156,4 +176,135 @@ test("names a load failure even if no tests could be collected", () => {
   assert.equal(status, 1);
   assert.match(output, /empty Vitest test set/);
   assert.match(output, /broken.test.ts: suite\/load failure/);
+});
+
+const file = "apps/web/src/lifted/library-row-values.test.ts";
+const knownNames = [
+  "Library row values fills the design's Q-0011 book quote row from a real item",
+  "Library row values leaves the logger out until the member list names them",
+];
+function protectedOutcome() {
+  const r = report({ failed: true });
+  r.numTotalTests = r.numFailedTests = 2;
+  r.testResults[0].name = `/repo/${file}`;
+  r.testResults[0].assertionResults = knownNames.map((fullName) => ({
+    fullName,
+    status: "failed",
+  }));
+  return {
+    report: r,
+    status: 1,
+    guard: {
+      reason: "failed",
+      unhandled: 0,
+      suiteErrors: 0,
+      modules: 1,
+      known: knownNames.map((name) => ({ file, name })),
+    },
+  };
+}
+
+test("only the two authorized Chatham assertions are reported as KNOWN", () => {
+  const { status, output } = run((zone) =>
+    zone === "Pacific/Chatham"
+      ? protectedOutcome()
+      : { report: report(), status: 0 },
+  );
+  assert.equal(status, 0);
+  assert.match(output, /Pacific\/Chatham \| KNOWN \| 0 \| 2/);
+  for (const name of knownNames) assert.ok(output.includes(`${file}: ${name}`));
+  assert.match(output, /issues\/447#issuecomment-7739962408/);
+  assert.equal(run(() => protectedOutcome()).status, 1, "other zones fail");
+});
+
+test("unknown failures and run-level errors cannot ride on a known assertion", () => {
+  for (const modify of [
+    (o) => {
+      o.report.testResults[0].assertionResults[0].fullName =
+        "unknown failure in protected file";
+    },
+    (o) => {
+      o.report.testResults[0].name = `/elsewhere/${file}`;
+    },
+    (o) => {
+      o.guard.known.pop();
+    },
+    (o) => {
+      o.guard.unhandled = 1;
+    },
+    (o) => {
+      o.guard.suiteErrors = 1;
+    },
+    (o) => {
+      o.guard.reason = "interrupted";
+    },
+    (o) => {
+      o.guard = null;
+    },
+    (o) => {
+      o.status = 2;
+    },
+    (o) => {
+      o.status = 0;
+    },
+    (o) => {
+      o.signal = "SIGTERM";
+    },
+    (o) => {
+      o.report.snapshot = { failure: true };
+    },
+    (o) => {
+      o.report.testResults.push({
+        name: "/repo/broken.test.ts",
+        status: "failed",
+        assertionResults: [],
+      });
+      o.guard.modules++;
+    },
+  ]) {
+    const { status, output } = run((zone) => {
+      if (zone !== "Pacific/Chatham") return { report: report(), status: 0 };
+      const o = protectedOutcome();
+      modify(o);
+      return o;
+    });
+    assert.equal(status, 1);
+    assert.match(output, /Pacific\/Chatham \| FAIL/);
+  }
+});
+
+test("matches exact assertion difference, not another error in the same test", () => {
+  const dateError = {
+    name: "AssertionError",
+    expected: "13 Nov",
+    actual: "14 Nov",
+  };
+  const rowError = {
+    name: "AssertionError",
+    expected: '{\n  "meta": "you · 13 Nov", "other": 1 }',
+    actual: '{\n  "meta": "you · 14 Nov", "other": 1 }',
+  };
+  for (const [i, error] of [rowError, dateError].entries()) {
+    assert.equal(
+      knownAssertion("Pacific/Chatham", file, knownNames[i], [error]),
+      true,
+    );
+    assert.equal(knownAssertion("UTC", file, knownNames[i], [error]), false);
+    assert.equal(
+      knownAssertion("Pacific/Chatham", file, knownNames[i], [
+        { ...error, actual: "wrong" },
+      ]),
+      false,
+    );
+    assert.equal(
+      knownAssertion("Pacific/Chatham", file, knownNames[i], [error, error]),
+      false,
+    );
+    assert.equal(
+      knownAssertion("Pacific/Chatham", file, knownNames[i], [
+        { ...error, name: "TypeError" },
+      ]),
+      false,
+    );
+  }
 });
