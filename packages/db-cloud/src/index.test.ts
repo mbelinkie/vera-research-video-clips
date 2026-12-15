@@ -1574,7 +1574,9 @@ describe("cloud migrations", () => {
     60_000,
   );
 
-  it("widens roles forward without rewriting memberships, invitations, receipts or owner protection", async () => {
+  async function verifyRoleForwardMigration(
+    database: ReturnType<typeof asCloudDatabase>,
+  ) {
     const directory = mkdtempSync(
       join(tmpdir(), "research-video-pglite-0082-roles-"),
     );
@@ -1588,8 +1590,6 @@ describe("cloud migrations", () => {
           join(migrations, filename),
         );
     }
-    const database = new PGlite();
-    databases.add(database);
     await runCloudMigrations(database, migrations);
     const project = randomUUID();
     const users = Array.from({ length: 12 }, () => randomUUID());
@@ -1734,7 +1734,47 @@ describe("cloud migrations", () => {
       constraint: "project_invitations_one_pending_target",
     });
     expect(await runCloudMigrations(database, migrations)).toEqual([]);
+  }
+
+  it("widens roles forward without rewriting memberships, invitations, receipts or owner protection", async () => {
+    const database = new PGlite();
+    databases.add(database);
+    await verifyRoleForwardMigration(asCloudDatabase(database));
   }, 60_000);
+
+  const roleMigrationPgUrl = process.env.VERA285_TEST_PG_URL;
+  it.skipIf(!roleMigrationPgUrl)(
+    "widens roles forward on a real disposable PostgreSQL database",
+    async () => {
+      const url = new URL(roleMigrationPgUrl!);
+      if (
+        !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+        !/^vera50_test_285_[a-z0-9_]+$/.test(
+          decodeURIComponent(url.pathname.slice(1)),
+        ) ||
+        process.env.VERA50_TEST_PG_ALLOW_SCHEMA_CREATE !== "1"
+      ) {
+        throw new Error(
+          "A dedicated disposable loopback role-migration database is required",
+        );
+      }
+      const database = createPostgresCloudDatabase({
+        connectionString: roleMigrationPgUrl!,
+      });
+      try {
+        const existing = await database.query(
+          "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+        );
+        expect(existing.rows, "Role migration database must be empty").toEqual(
+          [],
+        );
+        await verifyRoleForwardMigration(database);
+      } finally {
+        await database.close();
+      }
+    },
+    60_000,
+  );
 
   it("adds latest scan projection and preserves legacy phrase owners on upgrade", async () => {
     const directory = mkdtempSync(
