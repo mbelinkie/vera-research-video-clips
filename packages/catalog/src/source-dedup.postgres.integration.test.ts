@@ -134,8 +134,172 @@ it.skipIf(!enabled)(
           ],
         ),
       ).rejects.toMatchObject({ code: "23503" });
-      // Phase 2: add independent contributor-note and equivalent transcription
-      // job race here; this foundation test deliberately does not claim it.
+      const newVideo = "M7lc1UVf-VF";
+      const batch = (reason: string, url: string) => ({
+        projectId: project.id,
+        name: "Concurrent PG captures",
+        chromeRequestId: randomUUID(),
+        youtubeDetails: {
+          kind: "author-reason" as const,
+          reason,
+          expectedReasonVersion: 0,
+        },
+        options: {
+          targetLanguage: "en",
+          transcriptionProfile: "default",
+          sourcePolicy: "prefer-existing",
+          executionLocation: "local",
+          priority: "high",
+        } as const,
+        items: [
+          {
+            inputIndex: 0,
+            input: url,
+            status: "ready" as const,
+            processingNeed: "transcription" as const,
+            youtubeVideoId: newVideo,
+            canonicalUrl: "https://www.youtube.com/watch?v=" + newVideo,
+            title: "Synthetic race",
+            sourceLanguage: "en",
+          },
+        ],
+      });
+      const first = batch("Owner Why", "https://youtu.be/" + newVideo);
+      const second = batch(
+        "Member Why",
+        "https://www.youtube.com/watch?v=" + newVideo,
+      );
+      const results = await Promise.all([
+        left.createTranscriptionBatch(owner, first),
+        right.createTranscriptionBatch(member, second),
+      ]);
+      expect(
+        results.map((r) => r.captureReceipt?.sourceDisposition).sort(),
+      ).toEqual(["created", "reused"]);
+      const sourceId = results[0]!.captureReceipt!.sourceId;
+      expect(results[1]!.captureReceipt!.sourceId).toBe(sourceId);
+      expect(results[0]!.items[0]!.jobId).toBeTruthy();
+      expect(results[1]!.items[0]!.jobId).toBe(results[0]!.items[0]!.jobId);
+      expect(
+        (
+          await a.query(
+            "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2",
+            [project.id, sourceId],
+          )
+        ).rows,
+      ).toHaveLength(1);
+      expect(
+        (
+          await a.query(
+            "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+            [project.id],
+          )
+        ).rows,
+      ).toHaveLength(1);
+      expect(
+        (await left.youtubeSourceDetails(owner, project.id, sourceId))
+          .contributorReasons,
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            authorId: owner.userId,
+            text: "Owner Why",
+          }),
+          expect.objectContaining({
+            authorId: member.userId,
+            text: "Member Why",
+          }),
+        ]),
+      );
+      expect(
+        (await left.createTranscriptionBatch(owner, first)).captureReceipt,
+      ).toEqual(results[0]!.captureReceipt);
+      await expect(
+        left.createTranscriptionBatch(owner, {
+          ...first,
+          youtubeDetails: { ...first.youtubeDetails, reason: "Changed" },
+        }),
+      ).rejects.toThrow("different submission");
+      await expect(
+        left.createTranscriptionBatch(owner, {
+          ...first,
+          chromeRequestId: randomUUID(),
+        }),
+      ).rejects.toThrow("Your Why changed");
+      expect(
+        (
+          await a.query(
+            "SELECT id FROM chrome_video_submissions WHERE project_id=$1",
+            [project.id],
+          )
+        ).rows,
+      ).toHaveLength(2);
+      const named = await left.createTranscriptionBatch(owner, {
+        projectId: first.projectId,
+        options: first.options,
+        items: first.items,
+        name: "Ordinary named batch",
+      });
+      expect(named.batch.id).not.toBe(results[0]!.batch.id);
+      expect(named.items[0]!.sourceDisposition).toBe("reused");
+      expect(named.items[0]!.jobId).toBe(results[0]!.items[0]!.jobId);
+      const moment = (timecodeMs: number) => ({
+        ...first,
+        chromeRequestId: randomUUID(),
+        youtubeDetails: {
+          kind: "moment" as const,
+          timecodeMs,
+          note: timecodeMs ? "Independent moment" : "",
+        },
+      });
+      const one = moment(100),
+        two = moment(0);
+      const moments = await Promise.all([
+        left.createTranscriptionBatch(owner, one),
+        right.createTranscriptionBatch(member, two),
+      ]);
+      expect(moments.map((r) => r.captureReceipt?.sourceDisposition)).toEqual([
+        "reused",
+        "reused",
+      ]);
+      expect(
+        (await left.createTranscriptionBatch(owner, one)).captureReceipt,
+      ).toEqual(moments[0]!.captureReceipt);
+      expect(
+        (await left.youtubeSourceDetails(owner, project.id, sourceId)).moments,
+      ).toMatchObject([
+        { timecodeMs: 0, note: null, authorId: member.userId },
+        { timecodeMs: 100, note: "Independent moment", authorId: owner.userId },
+      ]);
+      await left.addMember(owner, other.id, member.userId, "viewer");
+      await expect(
+        right.createTranscriptionBatch(member, {
+          ...second,
+          projectId: other.id,
+        }),
+      ).rejects.toThrow();
+      expect(
+        (await left.lookupYouTubeSource(owner, other.id, newVideo, "author"))
+          .sourceId,
+      ).toBeNull();
+      const otherAdd = await left.createTranscriptionBatch(owner, {
+        ...first,
+        projectId: other.id,
+      });
+      expect(otherAdd.captureReceipt?.sourceDisposition).toBe("created");
+      expect(
+        (
+          await left.youtubeSourceDetails(
+            owner,
+            other.id,
+            otherAdd.captureReceipt!.sourceId,
+          )
+        ).contributorReasons,
+      ).toHaveLength(1);
+      expect(
+        (await left.youtubeSourceDetails(owner, project.id, sourceId))
+          .contributorReasons,
+      ).toHaveLength(2);
     } finally {
       await Promise.all(pools.map((pool) => pool.end()));
     }

@@ -914,6 +914,22 @@ export class ProjectLibrary {
       ) {
         const winner = await replay();
         if (winner) return result(winner.id, winner.disposition);
+        if (
+          input.kind === "youtube" &&
+          (
+            await tx.query(
+              "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2 AND kind='youtube'",
+              [projectId, id],
+            )
+          ).rows.length
+        ) {
+          if (retry)
+            await tx.query(
+              "INSERT INTO library_source_reuse_receipts(project_id,actor_id,idempotency_key,create_fingerprint,source_id) VALUES($1,$2,$3,$4,$5)",
+              [projectId, actor.userId, retry.key, retry.fingerprint, id],
+            );
+          return result(id, "reused");
+        }
         throw new CatalogConflictError(
           "This source is already in the project.",
         );
@@ -1748,6 +1764,7 @@ export class ProjectLibrary {
           throw new CatalogConflictError("A page capture needs its URL.");
         sourceId = await findArticle(tx, projectId, articleIdentity(url));
       }
+      const sourceDisposition = sourceId ? "reused" : "created";
       if (!sourceId) {
         const retry = createRetry(sourceRequest);
         sourceId = randomUUID();
@@ -1820,8 +1837,8 @@ export class ProjectLibrary {
       await tx.query(
         `INSERT INTO extension_captures(
              project_id,capture_id,actor_id,kind,request_fingerprint,
-             source_id,item_id,page_url,created_at
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+             source_id,item_id,page_url,created_at,source_disposition
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [
           projectId,
           captureId,
@@ -1832,6 +1849,7 @@ export class ProjectLibrary {
           itemId ?? null,
           capturePageUrl(input),
           now,
+          sourceDisposition,
         ],
       );
       await insertExtensionCaptureAssets(

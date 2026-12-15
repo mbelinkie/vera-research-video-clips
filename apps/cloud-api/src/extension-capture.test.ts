@@ -361,6 +361,7 @@ describe("browser extension project capture ingress", () => {
     expect(page.statusCode, page.body).toBe(201);
     const pageReceipt = page.json<{ sourceId: string; itemId?: string }>();
     expect(pageReceipt.itemId).toBeUndefined();
+    expect(page.json().sourceDisposition).toBe("created");
 
     const repeated = captureBody(
       crypto.randomUUID(),
@@ -374,6 +375,14 @@ describe("browser extension project capture ingress", () => {
       payload: repeated,
     });
     expect(quote.statusCode, quote.body).toBe(201);
+    expect(quote.json().sourceDisposition).toBe("reused");
+    const replay = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/extension-captures`,
+      headers: auth(researcher),
+      payload: repeated,
+    });
+    expect(replay.json()).toEqual(quote.json());
     expect(quote.json<{ sourceId: string }>().sourceId).toBe(
       pageReceipt.sourceId,
     );

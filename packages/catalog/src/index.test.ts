@@ -4960,7 +4960,10 @@ describe("canonical project-video worklist flags", () => {
         },
       ],
     });
-    expect(batch.items[0]).toMatchObject({ catalogVideoId: direct.id });
+    expect(batch.items[0]).toMatchObject({
+      catalogVideoId: direct.id,
+      sourceDisposition: "reused",
+    });
     await catalog.addVideo(outsider, otherProject.id, metadata);
 
     const trackId = randomUUID();

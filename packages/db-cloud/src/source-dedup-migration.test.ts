@@ -126,7 +126,10 @@ it("backfills exact canonical keys without changing records and enforces project
     expect(await inventorySourceIdentityIssues(asCloudDatabase(db))).toEqual(
       [],
     );
-    expect(await runCloudMigrations(db)).toEqual([version]);
+    expect(await runCloudMigrations(db)).toEqual([
+      version,
+      "0082_source_contributor_receipts",
+    ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);
     for (const [rowId, original] of [

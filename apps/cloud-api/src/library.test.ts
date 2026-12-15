@@ -2385,6 +2385,34 @@ describe("project Library API", () => {
       sourceIdentity,
       addedBy: ownerId,
     });
+    const duplicate = {
+      kind: "youtube",
+      sourceIdentity,
+      bibliography: {},
+      idempotencyKey: crypto.randomUUID(),
+    };
+    const reused = await colleague.request(
+      "POST",
+      `${base}/sources`,
+      duplicate,
+    );
+    expect(reused.statusCode, reused.body).toBe(200);
+    expect(reused.json().id).toBe(source.id);
+    const receiptReplay = await colleague.request(
+      "POST",
+      `${base}/sources`,
+      duplicate,
+    );
+    expect(receiptReplay.statusCode, receiptReplay.body).toBe(200);
+    expect(receiptReplay.json().id).toBe(source.id);
+    expect(
+      (
+        await colleague.request("POST", `${base}/sources`, {
+          ...duplicate,
+          bibliography: { title: confirmed("Different request") },
+        })
+      ).statusCode,
+    ).toBe(409);
     const sourceUrl = `${base}/sources/${source.id}`;
     expect(
       await read("PATCH", sourceUrl, {

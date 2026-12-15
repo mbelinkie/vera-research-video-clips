@@ -240,6 +240,7 @@ describe("cloud migrations", () => {
           "0079_project_keyword_settings",
           "0080_concurrent_editor_attribution",
           "0081_project_canonical_source_identity",
+          "0082_source_contributor_receipts",
         ]);
         expect(
           (
@@ -380,6 +381,7 @@ describe("cloud migrations", () => {
       "0079_project_keyword_settings",
       "0080_concurrent_editor_attribution",
       "0081_project_canonical_source_identity",
+      "0082_source_contributor_receipts",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(

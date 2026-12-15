@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 
-import type { ExtensionCaptureRequest } from "@research-video/contracts";
+import type {
+  ExtensionCaptureRequest,
+  SourceDisposition,
+} from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type {
   StoredObject,
@@ -73,6 +76,7 @@ export type ExtensionCaptureReceipt = {
   captureId: string;
   kind: ExtensionCaptureRequest["kind"];
   sourceId: string;
+  sourceDisposition?: SourceDisposition;
   itemId?: string;
   pageUrl?: string;
   assets: ExtensionCaptureAssetReceipt[];
@@ -276,7 +280,7 @@ export async function readExtensionCaptureReceipt(
   captureId: string,
 ): Promise<ExtensionCaptureReceipt> {
   const { rows } = await db.query<Record<string, unknown>>(
-    `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,
+    `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,c.source_disposition,
        a.role,a.revision_id,a.object_version_id,a.sha256,a.byte_size,a.mime_type,a.width,a.height,
        a.normalized_rectangles,a.pixel_rectangles,a.provenance
      FROM extension_captures c
@@ -295,6 +299,9 @@ export async function readExtensionCaptureReceipt(
     captureId: String(first.capture_id),
     kind: first.kind as ExtensionCaptureRequest["kind"],
     sourceId: String(first.source_id),
+    ...(first.source_disposition
+      ? { sourceDisposition: first.source_disposition as SourceDisposition }
+      : {}),
     ...(first.item_id ? { itemId: String(first.item_id) } : {}),
     ...(first.page_url ? { pageUrl: String(first.page_url) } : {}),
     assets,
