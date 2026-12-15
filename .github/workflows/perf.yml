@@ -13,11 +13,6 @@ on:
       - "package-lock.json"
       - ".github/workflows/perf.yml"
   workflow_dispatch:
-    inputs:
-      measure_baseline:
-        description: "Measure a candidate tests/perf/baseline.json on this runner and upload it as an artifact (never committed or used as a check)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -40,10 +35,13 @@ jobs:
       - name: Install locked Chromium
         run: npx --no-install playwright install --with-deps chromium
       - name: Check production performance
-        if: ${{ !inputs.measure_baseline }}
+        id: check
         run: npm run test:perf
-      - name: Measure candidate baseline (manual, artifact only)
-        if: ${{ inputs.measure_baseline }}
+      # Bootstrap only: while no baseline is committed the check above fails
+      # closed; this measures a candidate on this runner and uploads it as an
+      # artifact. Never committed or used as a check by CI.
+      - name: Measure candidate baseline (only when none is committed)
+        if: ${{ always() && hashFiles('tests/perf/baseline.json') == '' }}
         run: |
           npm run test:perf -- --update-baseline
           mkdir -p out/perf/candidate-baseline
