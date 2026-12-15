@@ -1,5 +1,9 @@
+import type { z } from "zod";
 import type { LibraryItem } from "@research-video/contracts";
-import { verifyItem } from "./research-library-data.ts";
+import {
+  type CaptureReceiptSchema,
+  verifyItem,
+} from "./research-library-data.ts";
 
 export type StillScope = {
   projectId: string;
@@ -41,4 +45,91 @@ export function acceptsStillWrite(
   started: AbortController,
 ) {
   return current === started && !started.signal.aborted;
+}
+
+export type CaptureCropTarget = {
+  projectId: string;
+  sourceId: string;
+  captureId: string;
+  role: "top" | "passage";
+  revisionId: string;
+  width: number;
+  height: number;
+};
+
+export function captureCropTarget(
+  projectId: string,
+  sourceId: string,
+  receipt: z.infer<typeof CaptureReceiptSchema>,
+  role: CaptureCropTarget["role"],
+): CaptureCropTarget | undefined {
+  if (!projectId || receipt.sourceId !== sourceId) return;
+  const assets = receipt.assets.filter((asset) => asset.role === role);
+  const asset = assets[0];
+  if (
+    assets.length !== 1 ||
+    !asset ||
+    !Number.isSafeInteger(asset.width) ||
+    asset.width <= 0 ||
+    !Number.isSafeInteger(asset.height) ||
+    asset.height <= 0
+  )
+    return;
+  return {
+    projectId,
+    sourceId,
+    captureId: receipt.captureId,
+    role,
+    revisionId: asset.revisionId,
+    width: asset.width,
+    height: asset.height,
+  };
+}
+
+export function captureCropKey(target: CaptureCropTarget) {
+  return JSON.stringify([
+    target.projectId,
+    target.sourceId,
+    target.captureId,
+    target.role,
+    target.revisionId,
+    target.width,
+    target.height,
+  ]);
+}
+
+export function captureCropPath(target: CaptureCropTarget) {
+  return `/cloud-api/api/projects/${target.projectId}/extension-captures/${target.captureId}/assets/${target.role}?revisionId=${target.revisionId}`;
+}
+
+export type CaptureCropPreview = {
+  key: string;
+  url?: string;
+  width?: number;
+  height?: number;
+  loading: boolean;
+  unavailable: boolean;
+};
+
+export function canCropCapture(
+  canWrite: boolean,
+  target: CaptureCropTarget,
+  scope: StillScope,
+  preview: CaptureCropPreview,
+) {
+  return (
+    canWrite &&
+    target.projectId === scope.projectId &&
+    target.sourceId === scope.sourceId &&
+    preview.key === captureCropKey(target) &&
+    !!preview.url &&
+    !preview.loading &&
+    !preview.unavailable &&
+    Number.isSafeInteger(target.width) &&
+    target.width > 0 &&
+    Number.isSafeInteger(target.height) &&
+    target.height > 0 &&
+    preview.width === target.width &&
+    preview.height === target.height
+  );
 }
