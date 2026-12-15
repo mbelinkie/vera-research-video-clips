@@ -183,22 +183,60 @@ function run(suite, name) {
     { stdio: "inherit" },
   );
   if (result.error) throw result.error;
-  const json = JSON.parse(readFileSync(report, "utf8"));
+  if (result.signal) {
+    throw Error(`Vitest terminated by ${result.signal}: ${name}`);
+  }
+  let json;
+  try {
+    json = JSON.parse(readFileSync(report, "utf8"));
+  } catch (error) {
+    throw Error(
+      `Missing or invalid Vitest report (exit ${result.status}): ${name}`,
+      {
+        cause: error,
+      },
+    );
+  }
   const matching = json.testResults
     .flatMap((file) => file.assertionResults ?? [])
     .filter((test) => test.fullName.includes(name));
-  return { code: result.status, matching };
+  return {
+    code: result.status,
+    matching,
+    suiteErrors: json.testResults.map(({ name, message }) => ({
+      name,
+      message,
+    })),
+  };
 }
-function baseline(suite, name) {
+function baseline(suite, name, stage) {
   const result = run(suite, name);
   if (
     result.code !== 0 ||
     !result.matching.some((test) => test.status === "passed")
-  )
-    throw Error("Baseline/restored test did not pass: " + name);
+  ) {
+    // The managed checkout and temporary report are deleted at exit. Emit
+    // the actual assertion or suite error into the durable focused receipt.
+    console.error(JSON.stringify({ stage, name, ...result }, null, 2));
+    throw Error(`${stage} test did not pass: ${name}`);
+  }
 }
 try {
-  for (const [label, file, suite, name, changes] of selected) {
+  // Run the previously failing restoration and the previously unreached
+  // archive guard first, so a repeat fails before the other nine subprocesses.
+  const ordered = [
+    ...selected.filter(
+      (entry) =>
+        entry[0] === "exact role evidence" ||
+        entry[0] === "immutable archived range",
+    ),
+    ...selected.filter(
+      (entry) =>
+        entry[0] !== "exact role evidence" &&
+        entry[0] !== "immutable archived range",
+    ),
+  ];
+  for (const [label, file, suite, name, changes] of ordered) {
     const original = readFileSync(file, "utf8");
     let mutant = original;
     for (const [before, after] of changes) {
@@ -206,7 +244,7 @@ try {
         throw Error("Mutation anchor drift: " + label);
       mutant = mutant.replace(before, after);
     }
-    baseline(suite, name);
+    baseline(suite, name, "Baseline");
     try {
       writeFileSync(file, mutant);
       const { code, matching } = run(suite, name);
@@ -240,7 +278,7 @@ try {
       if (readFileSync(file, "utf8") !== original)
         throw Error("Restoration failed: " + label);
     }
-    baseline(suite, name);
+    baseline(suite, name, "Restored");
     console.log("RESTORED: " + label);
   }
   if (status()) throw Error("Mutation restoration left dirty checkout");
