@@ -1,0 +1,110 @@
+name: Research verifiers
+
+on:
+  pull_request:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verifiers:
+    # The unchanged-main full set took 1163.82 seconds (> 15 minutes).
+    # PR: PostgreSQL only; nightly: mutations only; manual: both.
+    name: Verifiers (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(github.event_name == 'pull_request' && '["postgres"]' || github.event_name == 'schedule' && '["mutations"]' || '["postgres","mutations"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Provide FFmpeg paths required by fixtures
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ffmpeg
+          fi
+          for tool in ffmpeg ffprobe; do
+            path="$(command -v "$tool")"
+            if [ "$path" != "/usr/local/bin/$tool" ]; then
+              sudo ln -sfn "$path" "/usr/local/bin/$tool"
+            fi
+          done
+      - name: Run selected group in an isolated checkout
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          VERIFIER_GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          test "$(uname -s)" = Linux
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          status="$(git status --porcelain --untracked-files=all)"
+          test -z "$status"
+          case "$VERIFIER_GROUP" in postgres|mutations) ;; *) exit 1 ;; esac
+
+          bin="$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -type d -name bin | sort -V | tail -1)"
+          test -n "$bin"
+          for tool in initdb pg_ctl createdb psql pg_dump pg_restore; do
+            test -x "$bin/$tool"
+          done
+          export VERA_EXPORT_PG_BIN="$bin" VERA_RANGE_PG_BIN="$bin" VERA_PAGE_PG_BIN="$bin"
+          export VERA_PAID_POLICY_PG_BIN="$bin" VERA_KEYWORD_SETTINGS_PG_BIN="$bin" VERA53_TEST_PG_BIN="$bin"
+          export FFMPEG_PATH=/usr/local/bin/ffmpeg FFPROBE_PATH=/usr/local/bin/ffprobe
+
+          source_checkout="$PWD"
+          scratch="$(mktemp -d /tmp/vera-validation-managed-XXXXXX)"
+          added=0
+          started=0
+          finished=0
+          cleanup() {
+            local rc=$?
+            trap - EXIT
+            cd "$source_checkout"
+            # A failure may mean the supervisor could not prove process/PG
+            # teardown. Retain that scratch for the disposable hosted VM to
+            # discard, rather than removing files underneath live processes.
+            if [[ "$started" == 1 && "$finished" == 0 ]]; then
+              echo "Retaining failed verifier checkout for hosted-runner disposal: $scratch" >&2
+            elif [[ "$added" == 1 ]]; then
+              git worktree remove --force "$scratch" || rc=1
+            else
+              rmdir "$scratch" || rc=1
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          git worktree add --detach "$scratch" "$EXPECTED_SHA"
+          added=1
+          cd "$scratch"
+          test "$(pwd -P)" = "$scratch"
+          test "$(git rev-parse --abbrev-ref HEAD)" = HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          npm ci
+          status="$(git status --porcelain --untracked-files=all)"
+          test -z "$status"
+          export VERA_GATE_EXECUTION="github:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_JOB}:${VERIFIER_GROUP}:${EXPECTED_SHA}"
+          printf 'SHA: %s\nExecution: %s\n' "$EXPECTED_SHA" "$VERA_GATE_EXECUTION"
+          node --version
+          npm --version
+          "$bin/initdb" --version
+          started=1
+          npm run test:verifiers -- --group "$VERIFIER_GROUP"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          status="$(git status --porcelain --untracked-files=all)"
+          test -z "$status"
+          finished=1

@@ -516,3 +516,72 @@ test("native verifier receipts require every selected case including native para
   });
   assert.doesNotThrow(() => requireNativeAssertions(report, expected));
 });
+
+test("CI summary contains the supervisor's complete table even on failure, not child output", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "vera-verifier-fixture-"));
+  try {
+    const summary = join(cwd, "summary.md");
+    writeFileSync(summary, "Existing summary\n\n");
+    writeFileSync(
+      join(cwd, "package.json"),
+      JSON.stringify({
+        scripts: {
+          "test:a:postgres": "node fail.mjs",
+          "test:b:postgres": "node pass.mjs",
+        },
+      }),
+    );
+    writeFileSync(
+      join(cwd, "fail.mjs"),
+      'if (process.env.GITHUB_STEP_SUMMARY) process.exit(99); console.log("CHILD OUTPUT"); process.exit(7);\n',
+    );
+    writeFileSync(join(cwd, "pass.mjs"), "process.exit(0);\n");
+    const result = spawnSync(process.execPath, [cli, "--group", "postgres"], {
+      cwd,
+      env: { ...process.env, CI: "true", GITHUB_STEP_SUMMARY: summary },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const table = result.stdout.slice(result.stdout.indexOf("| Script |"));
+    assert.equal(readFileSync(summary, "utf8"), "Existing summary\n\n" + table);
+    assert.match(table, /test:a:postgres[^\n]*FAIL[^\n]*7/u);
+    assert.match(table, /test:b:postgres[^\n]*PASS[^\n]*0/u);
+    assert.doesNotMatch(table, /CHILD OUTPUT/u);
+    assert.match(result.stdout, /CHILD OUTPUT/u);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("CI passes all six PostgreSQL binary overrides but not Actions or database credentials", () => {
+  const keys = [
+    "VERA_EXPORT_PG_BIN",
+    "VERA_RANGE_PG_BIN",
+    "VERA_PAGE_PG_BIN",
+    "VERA_PAID_POLICY_PG_BIN",
+    "VERA_KEYWORD_SETTINGS_PG_BIN",
+    "VERA53_TEST_PG_BIN",
+  ];
+  const allowed = Object.fromEntries(
+    keys.map((key) => [key, "/synthetic/bin"]),
+  );
+  assert.deepEqual(
+    verifierEnv({
+      ...allowed,
+      CI: "true",
+      VERA_GATE_EXECUTION: "github:fixture:1:verifiers:postgres:sha",
+      GITHUB_TOKEN: "synthetic",
+      ACTIONS_RUNTIME_TOKEN: "synthetic",
+      GITHUB_STEP_SUMMARY: "/synthetic/summary",
+      CLOUD_DATABASE_TEST_URL: "synthetic",
+      PGUSER: "synthetic",
+    }),
+    {
+      ...allowed,
+      CI: "true",
+      VERA_GATE_EXECUTION: "github:fixture:1:verifiers:postgres:sha",
+    },
+  );
+});

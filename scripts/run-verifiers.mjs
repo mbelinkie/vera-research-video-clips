@@ -2,6 +2,7 @@
 // temporarily and MUST run in an externally provisioned disposable checkout.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -456,6 +457,13 @@ async function main() {
         if (entry.group === "mutations") assertMutationCheckout(cwd, env, sha);
       },
     });
+    // Write only the supervisor's table, not arbitrary verifier stdout.
+    // Do not expose the Actions summary path to the child environment.
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        formatTable(result.rows) + "\n",
+      );
     process.exitCode = result.exitCode;
   } finally {
     process.removeListener("SIGINT", interrupt);
