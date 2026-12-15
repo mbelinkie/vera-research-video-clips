@@ -110,7 +110,9 @@ async function fixture(
         videoId,
         title: "Provider policy fixture",
         channel: "Fixture channel",
-        sourceLanguage: "en",
+        sourceLanguage: videoId === "French00001" ? "fr" : "en",
+        ...(videoId === "M7lc1UVf-VE" ? { durationMs: 90_000 } : {}),
+        ...(videoId === "French00001" ? { durationMs: 1_001 } : {}),
       }),
     },
   });
@@ -286,19 +288,19 @@ describe("provider-neutral language-service API", () => {
         fallback: "local",
       },
     };
-    const preflight = () =>
+    const preflight = (overrides: object = {}) =>
       app.inject({
         method: "POST",
         url: `/api/projects/${project.id}/videos/preflight`,
         headers: { authorization: "Bearer user" },
-        payload,
+        payload: { ...payload, ...overrides },
       });
-    const create = () =>
+    const create = (overrides: object = {}) =>
       app.inject({
         method: "POST",
         url: `/api/projects/${project.id}/transcription-batches`,
         headers: { authorization: "Bearer user" },
-        payload: { ...payload, name: "Cloud selected batch" },
+        payload: { ...payload, ...overrides, name: "Cloud selected batch" },
       });
     for (const response of [await preflight(), await create()]) {
       expect(response.statusCode).toBe(403);
@@ -383,8 +385,241 @@ describe("provider-neutral language-service API", () => {
         decision: "off",
       });
     }
+    // The advertised/recommended provider is not the selected provider.
+    await db.query(
+      "INSERT INTO language_service_providers (id,service,display_name,adapter_contract_version,configuration_revision,capability_revision,disclosure,pricing,supported_languages,input_modes,state,recommended) SELECT 'other-transcribe',service,'Other fixture',adapter_contract_version,configuration_revision,capability_revision,disclosure,jsonb_set(pricing,'{amountMicros}','99'),supported_languages,input_modes,'enabled',true FROM language_service_providers WHERE id='third-transcribe'",
+    );
+    const setLimit = (limitMicros: number | null, expectedVersion: number) =>
+      app.inject({
+        method: "PUT",
+        url: `/api/projects/${project.id}/paid-service-limit`,
+        headers: { authorization: "Bearer user" },
+        payload: { limitMicros, expectedVersion },
+      });
+    const counts = async () =>
+      (
+        await db.query(
+          `SELECT (SELECT count(*) FROM transcription_batches) AS batches,
+              (SELECT count(*) FROM jobs) AS jobs,
+              (SELECT count(*) FROM cloud_provider_operations) AS operations,
+              (SELECT count(*) FROM cloud_provider_operation_attempts) AS attempts,
+              (SELECT count(*) FROM cloud_provider_usage) AS usage`,
+        )
+      ).rows;
+    const completed = randomUUID();
+    for (const [id, state, hold, terminal] of [
+      [completed, "succeeded", null, "2026-08-26T14:00:00Z"],
+      [randomUUID(), "running", 20, null],
+    ] as const) {
+      await db.query(
+        `INSERT INTO cloud_provider_operations (id,provider_id,service,account_id,project_id,policy_snapshot,configuration_revision,capability_revision,input_mode,state,hold_micros,terminal_at,created_at)
+         VALUES ($1,'third-transcribe','transcription',$2,$3,'{}','fixture-config-1','fixture-capability-1','object_uri',$4,$5,$6,'2026-07-31T23:59:00Z')`,
+        [id, user.userId, project.id, state, hold, terminal],
+      );
+    }
+    await db.query(
+      `INSERT INTO cloud_provider_usage (id,provider_id,service,account_id,operation_id,pricing_snapshot,quantity,estimated_cost_micros,recorded_at)
+       VALUES ($1,'third-transcribe','transcription',$2,$3,'{"currency":"USD"}',1,60,'2026-08-26T14:00:00Z')`,
+      [randomUUID(), user.userId, completed],
+    );
+    const reusedVideo = await catalog.addVideo(user, project.id, {
+      youtubeVideoId: "Reuse000001",
+      canonicalUrl: "https://www.youtube.com/watch?v=Reuse000001",
+      title: "Existing fixture",
+      durationMs: 90_000,
+    });
+    const reusedVersion = randomUUID();
+    await db.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_sha256, finalized_at)
+       VALUES ($1, $2, $3, $4, 1, 1, 'en', 'en', 'cue', $5, $6, now())`,
+      [
+        reusedVersion,
+        project.id,
+        reusedVideo.id,
+        randomUUID(),
+        "fixture/reused.json",
+        "a".repeat(64),
+      ],
+    );
+    await db.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [reusedVersion, project.id, reusedVideo.id],
+    );
+    expect((await setLimit(169, 0)).statusCode).toBe(200);
+    const before = await counts();
+    const reused = await preflight({
+      inputs: ["Reuse000001"],
+      sourcePolicy: "prefer-existing",
+    });
+    expect(reused.statusCode).toBe(200);
+    expect(reused.json()).toMatchObject({
+      paidEstimate: null,
+      items: [
+        {
+          status: "existing-transcript",
+          processingNeed: "reuse-shared",
+          activeTranscriptVersionId: reusedVersion,
+        },
+      ],
+    });
+    const preview = await preflight({ inputs: ["M7lc1UVf-VE", "M7lc1UVf-VE"] });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({
+      limitMicros: 169,
+      paidEstimate: {
+        currency: "USD",
+        estimateMicros: 90,
+        fits: false,
+        warning: false,
+      },
+      spending: { spentMicros: 60, heldMicros: 20, remainingMicros: 89 },
+      summary: { ready: 1, duplicates: 1 },
+    });
+    expect(await counts()).toEqual(before);
+    const rejected = await create();
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json().error).toMatchObject({
+      code: "monthly_limit_reached",
+      retryable: false,
+      details: {
+        freeRoute: "local",
+        estimateMicros: 90,
+        fits: false,
+        remainingMicros: 89,
+      },
+    });
+    expect(await counts()).toEqual(before);
+    // Same approved actor as a non-Producer must not see ledger details.
+    await catalog.updateProjectPaidService(user, project.id, "transcription", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 2,
+    });
+    await db.query(
+      "UPDATE project_members SET role='researcher' WHERE project_id=$1 AND user_id=$2",
+      [project.id, user.userId],
+    );
+    const memberPreview = await preflight();
+    expect(memberPreview.statusCode).toBe(200);
+    expect(memberPreview.json().paidEstimate).toEqual({
+      currency: "USD",
+      estimateMicros: 90,
+      fits: false,
+    });
+    const memberRejected = await create();
+    expect(memberRejected.statusCode).toBe(409);
+    expect(memberRejected.json().error.details).toEqual({
+      freeRoute: "local",
+      estimateMicros: 90,
+      fits: false,
+    });
+    for (const response of [memberPreview, memberRejected]) {
+      expect(response.body).not.toMatch(
+        /"(spentMicros|heldMicros|remainingMicros|spending|byService|warning|uncertainOutstanding)"/,
+      );
+    }
+    expect(await counts()).toEqual(before);
+    await db.query(
+      "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
+      [project.id, user.userId],
+    );
+
+    expect((await setLimit(170, 1)).statusCode).toBe(200);
+    expect((await preflight()).json().paidEstimate).toMatchObject({
+      estimateMicros: 90,
+      fits: true,
+    });
+    const aggregate = await preflight({
+      inputs: ["M7lc1UVf-VE", "French00001"],
+    });
+    expect(aggregate.json().paidEstimate).toMatchObject({
+      estimateMicros: 92,
+      fits: false,
+    });
+    const unknown = { inputs: ["Unknown0001"] };
+    expect((await preflight(unknown)).json().paidEstimate).toMatchObject({
+      estimateMicros: null,
+      fits: false,
+    });
+    const unknownDenied = await create(unknown);
+    expect(unknownDenied.statusCode).toBe(409);
+    expect(unknownDenied.json().error.code).toBe("paid_estimate_unavailable");
+    expect(await counts()).toEqual(before);
+    const free = {
+      transcriptionExecutionPolicy: { schemaVersion: 1, execution: "local" },
+    };
+    expect((await preflight(free)).json().paidEstimate).toBeNull();
+
+    await catalog.updateProjectPaidService(user, project.id, "translation", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 2,
+    });
+    const translationRequest = await app.inject({
+      method: "POST",
+      url: "/api/account/cloud-provider-requests",
+      headers: { authorization: "Bearer user" },
+      payload: {
+        providerId: "third-translate",
+        service: "translation",
+        disclosureVersion: 1,
+        consentAccepted: true,
+        idempotencyKey: "request-batch-translation",
+      },
+    });
+    expect(translationRequest.statusCode).toBe(201);
+    const translationAccess = translationRequest.json();
+    const approvedTranslation = await app.inject({
+      method: "POST",
+      url: `/api/admin/cloud-provider-requests/${translationAccess.id}/decision`,
+      headers: { authorization: "Bearer admin" },
+      payload: {
+        action: "approve",
+        expectedVersion: 1,
+        idempotencyKey: "approve-batch-translation",
+      },
+    });
+    expect(approvedTranslation.statusCode).toBe(200);
+    const translationConsent = {
+      provider: "third-translate",
+      disclosureVersion: 1,
+      transcriptTextTransferAccepted: true,
+    };
+    const mixed = await preflight({
+      inputs: ["M7lc1UVf-VE", "French00001"],
+      translationConsent,
+    });
+    expect(mixed.statusCode).toBe(200);
+    expect(mixed.json().paidEstimate).toMatchObject({
+      estimateMicros: 118,
+      fits: false,
+    });
+    const localTranslation = await preflight({
+      ...free,
+      inputs: ["French00001"],
+      translationConsent,
+    });
+    expect(localTranslation.statusCode).toBe(200);
+    expect(localTranslation.json().paidEstimate).toMatchObject({
+      estimateMicros: 26,
+      fits: true,
+    });
+    expect(await counts()).toEqual(before);
+
+    expect((await setLimit(null, 2)).statusCode).toBe(200);
+    expect((await preflight(unknown)).json().paidEstimate).toMatchObject({
+      estimateMicros: null,
+      fits: true,
+    });
+    expect((await setLimit(170, 3)).statusCode).toBe(200);
     const created = await create();
     expect(created.statusCode).toBe(201);
+    expect((await counts())[0]).toMatchObject({
+      operations: before[0].operations,
+      attempts: before[0].attempts,
+      usage: before[0].usage,
+    });
     expect(created.json().batch.transcriptionExecutionPolicy).toEqual({
       schemaVersion: 1,
       execution: "cloud",
@@ -398,6 +633,16 @@ describe("provider-neutral language-service API", () => {
       [created.json().batch.id],
     );
     expect(stored.rows[0]?.transcription_access_request_id).toBe(access.id);
+    expect((await setLimit(0, 4)).statusCode).toBe(200);
+    const freeUnderCap = await create({ ...free, inputs: ["Free0000001"] });
+    expect(freeUnderCap.statusCode).toBe(201);
+    expect((await setLimit(null, 5)).statusCode).toBe(200);
+    expect((await create(unknown)).statusCode).toBe(201);
+    expect((await counts())[0]).toMatchObject({
+      operations: before[0].operations,
+      attempts: before[0].attempts,
+      usage: before[0].usage,
+    });
     expect(admin.userId).not.toBe(user.userId);
   });
 

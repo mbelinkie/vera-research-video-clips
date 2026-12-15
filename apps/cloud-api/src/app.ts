@@ -2852,6 +2852,7 @@ export function createCloudApi(
           body.inputs,
           options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
+          true,
         );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
@@ -3560,6 +3561,7 @@ export async function preflightTranscriptionBatch(
   inputs: readonly string[],
   options: BatchOptions,
   verifyActiveTranscriptArtifacts = false,
+  refuseOverBudget = false,
 ): Promise<BatchPreflightResponse> {
   const normalized = inputs.map((input, inputIndex) => {
     try {
@@ -3704,10 +3706,18 @@ export async function preflightTranscriptionBatch(
       });
     }
   }
+  const budget = await catalog.estimateProjectPaidBatch(
+    actor,
+    projectId,
+    items,
+    options,
+    refuseOverBudget,
+  );
   return BatchPreflightResponseSchema.parse({
     projectId,
     options,
     items,
+    ...budget,
     summary: {
       total: items.length,
       ready: items.filter((item) => item.status === "ready").length,

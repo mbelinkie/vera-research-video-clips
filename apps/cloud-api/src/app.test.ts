@@ -4759,6 +4759,9 @@ describe("cloud API", () => {
     });
     expect(preflight.statusCode).toBe(200);
     expect(preflight.json()).toMatchObject({
+      limitMicros: null,
+      paidEstimate: null,
+      spending: { spentMicros: 0, heldMicros: 0, remainingMicros: null },
       summary: {
         total: 6,
         ready: 2,

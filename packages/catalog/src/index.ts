@@ -3264,6 +3264,29 @@ export class SharedProjectCatalog {
     );
   }
 
+  async estimateProjectPaidBatch(
+    actor: AuthenticatedActor,
+    projectId: string,
+    items: readonly BatchPreflightItem[],
+    options: BatchOptions,
+    refuse = false,
+  ) {
+    return this.transaction(
+      async () => {
+        const project = await this.getProjectSummary(actor, projectId);
+        return new PaidServiceStore(this.database).estimateBatch(
+          projectId,
+          project.currentUserRole,
+          items,
+          options,
+          this.now(),
+          refuse,
+        );
+      },
+      { repeatableRead: true },
+    );
+  }
+
   async getAccountPaidServices(
     actor: AuthenticatedActor,
   ): Promise<AccountPaidServices> {

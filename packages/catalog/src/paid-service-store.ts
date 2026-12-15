@@ -6,6 +6,8 @@ import {
   PaidServiceSchema,
   ProjectPaidServicesSchema,
   UpdatePaidServicePolicySchema,
+  type BatchOptions,
+  type BatchPreflightItem,
   type PaidService,
   type PaidServiceEntry,
   type ProjectRole,
@@ -17,7 +19,9 @@ import type { CloudDatabase } from "@research-video/db-cloud";
 import { CatalogConflictError } from "./catalog-errors.ts";
 import { LanguageServiceControlPlane } from "./language-services.ts";
 import {
+  estimateBatchPaidWork,
   isProducer,
+  projectBatchBudget,
   projectSpending,
   readSpending,
 } from "./paid-service-limit.ts";
@@ -84,6 +88,26 @@ export class PaidServiceStore {
           }
         : {}),
     });
+  }
+
+  async estimateBatch(
+    projectId: string,
+    role: ProjectRole,
+    items: readonly BatchPreflightItem[],
+    options: BatchOptions,
+    now: Date,
+    refuse: boolean,
+  ) {
+    const snapshot = await readSpending(this.database, projectId, now);
+    const providers = await new LanguageServiceControlPlane(
+      this.database,
+    ).listEnabledProviders();
+    return projectBatchBudget(
+      snapshot,
+      role,
+      estimateBatchPaidWork(items, options, providers),
+      refuse,
+    );
   }
 
   async update(
