@@ -3605,8 +3605,13 @@ test.describe("Research #276 live arrivals", () => {
       expect(original.focused).toBe(true);
       const saved = await logClip(b, p.id, "Bob arrival");
       expect(saved).toMatchObject({ sourceId, createdBy: b.id, kind: "clip" });
+      const savedAt = Date.now();
       await expect(heading(1)).toBeVisible({ timeout: 10_000 });
-      await expect(a.page.getByLabel(/logged by bob,/)).toBeVisible();
+      await expect(a.page.getByLabel(/logged by bob,/i)).toBeVisible({
+        timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
+      });
+      const arrivalMs = Date.now() - savedAt;
+      expect(arrivalMs).toBeLessThanOrEqual(10_000);
       await expect(tools.getByLabel("Selected text")).toHaveText(
         "“This fixture”",
       );
@@ -3635,7 +3640,8 @@ test.describe("Research #276 live arrivals", () => {
       const third = await logClip(c, p.id, "Carol arrival");
       expect(third).toMatchObject({ sourceId, createdBy: c.id });
       await a.page.waitForTimeout(9_000);
-      expect(requests.slice(before)).toEqual([]);
+      const hiddenRequests = requests.slice(before);
+      expect(hiddenRequests).toEqual([]);
       await expect(heading(1)).toBeVisible();
       await a.page.evaluate(() => {
         Object.defineProperty(document, "visibilityState", {
@@ -3646,11 +3652,23 @@ test.describe("Research #276 live arrivals", () => {
         window.dispatchEvent(new Event("focus"));
       });
       await expect(heading(2)).toBeVisible({ timeout: 10_000 });
-      await expect(a.page.getByLabel(/logged by carol,/)).toBeVisible();
+      await expect(a.page.getByLabel(/logged by carol,/i)).toBeVisible();
       expect(await draft()).toEqual(original);
       await expect(tools.getByLabel("Selected text")).toHaveText(
         "“This fixture”",
       );
+      await test.info().attach("live-arrivals", {
+        body: JSON.stringify({
+          arrivalMs,
+          hiddenRequests,
+          visibility:
+            "synthetic visibilitychange override; not physical tab switching",
+          savedId: saved.id,
+          creatorId: saved.createdBy,
+          preservedDraft: true,
+        }),
+        contentType: "application/json",
+      });
     } finally {
       await p.close();
     }
@@ -3789,13 +3807,27 @@ test.describe("Research #276 live arrivals", () => {
         201,
       );
       expect(item).toMatchObject({ sourceId: audio.id, createdBy: b.id });
-      await expect(
-        saved.getByRole("button", { name: "New audio from Bob" }),
-      ).toBeVisible({ timeout: 10_000 });
+      const savedAt = Date.now();
+      const arrived = saved.getByRole("button", { name: "New audio from Bob" });
+      await expect(arrived).toBeVisible({ timeout: 10_000 });
+      await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
+        timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
+      });
+      const arrivalMs = Date.now() - savedAt;
+      expect(arrivalMs).toBeLessThanOrEqual(10_000);
       await expect(name).toHaveValue("Unsaved audio");
       await expect(from).toHaveValue("0.2");
       await expect(to).toHaveValue("0.8");
       await expect(to).toBeFocused();
+      await test.info().attach("live-arrivals", {
+        body: JSON.stringify({
+          arrivalMs,
+          savedId: item.id,
+          creatorId: item.createdBy,
+          preservedDraft: true,
+        }),
+        contentType: "application/json",
+      });
     } finally {
       await p.close();
     }
@@ -3839,12 +3871,26 @@ test.describe("Research #276 live arrivals", () => {
         sourceId: parent.sourceId,
         createdBy: b.id,
       });
-      await expect(
-        list.getByRole("button", { name: /Bob retained crop/ }),
-      ).toBeVisible({ timeout: 10_000 });
+      const savedAt = Date.now();
+      const arrived = list.getByRole("button", { name: /Bob retained crop/ });
+      await expect(arrived).toBeVisible({ timeout: 10_000 });
+      await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
+        timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
+      });
+      const arrivalMs = Date.now() - savedAt;
+      expect(arrivalMs).toBeLessThanOrEqual(10_000);
       await expect(original).toHaveAttribute("aria-pressed", "true");
       await expect(title).toHaveValue("Unsaved still title");
       await expect(title).toBeFocused();
+      await test.info().attach("live-arrivals", {
+        body: JSON.stringify({
+          arrivalMs,
+          savedId: crop.id,
+          creatorId: crop.createdBy,
+          preservedDraft: true,
+        }),
+        contentType: "application/json",
+      });
     } finally {
       await p.close();
     }

@@ -12,6 +12,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { z } from "zod";
+import { verifyMemberRoster } from "./video-rail-records.ts";
 import { researchError, useResearchRead } from "./research-refresh.ts";
 export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
@@ -319,12 +320,15 @@ export function ResearchCatalog({
     [projectId, request],
   );
   const loadMembers = useCallback(
-    (signal: AbortSignal) =>
-      readResearch(
-        request,
-        `${projectPath(projectId)}/members`,
-        ProjectMemberSummarySchema.array(),
-        { signal },
+    async (signal: AbortSignal) =>
+      verifyMemberRoster(
+        await readResearch(
+          request,
+          `${projectPath(projectId)}/members`,
+          ProjectMemberSummarySchema.array(),
+          { signal },
+        ),
+        projectId,
       ),
     [projectId, request],
   );
