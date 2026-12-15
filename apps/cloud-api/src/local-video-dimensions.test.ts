@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
@@ -83,9 +84,27 @@ describe("registered video display dimension repair", () => {
     otherProject = (
       await catalog.createProject(owner, { name: "Other fixture" })
     ).id;
-    await catalog.addMember(owner, project, producer.userId, "administrator");
-    await catalog.addMember(owner, project, writer.userId, "researcher");
-    await catalog.addMember(owner, project, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project,
+      writer.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project,
+      viewer.userId,
+      "viewer",
+    );
     const make = (width: number, localFile: typeof identity) =>
       catalog.library.publishLocalVisual(
         owner,

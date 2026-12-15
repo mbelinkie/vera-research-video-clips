@@ -1,3 +1,8 @@
+import {
+  inviteAndAcceptFixtureMember,
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -725,7 +730,8 @@ describe("cloud API", () => {
       [editor, "editor"],
       [viewer, "viewer"],
     ] as const) {
-      await catalog.addMember(
+      await inviteAndAcceptFixtureMember(
+        catalog,
         owner.actor,
         project.id,
         member.actor.userId,
@@ -2658,46 +2664,28 @@ describe("cloud API", () => {
           },
         })
       ).statusCode,
-    ).toBe(409);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: `/api/projects/${sharedProjectId}/members`,
-          headers: { authorization: owner.authorization },
-          payload: {
-            userId: identities.administrator!.id,
-            role: "administrator",
-          },
-        })
-      ).statusCode,
-    ).toBe(204);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: `/api/projects/${sharedProjectId}/members`,
-          headers: { authorization: identities.administrator!.authorization },
-          payload: {
-            userId: identities.researcher!.id,
-            role: "researcher",
-          },
-        })
-      ).statusCode,
-    ).toBe(204);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: `/api/projects/${sharedProjectId}/members`,
-          headers: { authorization: identities.administrator!.authorization },
-          payload: {
-            userId: identities["second-administrator"]!.id,
-            role: "administrator",
-          },
-        })
-      ).statusCode,
-    ).toBe(403);
+    ).toBe(410);
+    const request = (identity: { authorization: string }) =>
+      fixtureHttpRequest(app, { authorization: identity.authorization });
+    const projectPath = `/api/projects/${sharedProjectId}`;
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(identities.administrator!),
+      projectPath,
+      "administrator",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(identities.administrator!),
+      request(identities.researcher!),
+      projectPath,
+      "researcher",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(identities.administrator!),
+      request(identities["second-administrator"]!),
+      projectPath,
+      "administrator",
+    );
 
     const ownerProjects = await app.inject({
       method: "GET",
@@ -2712,7 +2700,7 @@ describe("cloud API", () => {
           kind: "shared",
           visibility: "invitation_only",
           currentUserRole: "owner",
-          memberCount: 3,
+          memberCount: 4,
         }),
       ]),
     );
@@ -2728,7 +2716,7 @@ describe("cloud API", () => {
       expect.objectContaining({
         id: sharedProjectId,
         currentUserRole: "researcher",
-        memberCount: 3,
+        memberCount: 4,
       }),
     ]);
   });
@@ -2952,7 +2940,8 @@ describe("cloud API", () => {
       payload: { name: "Clip research" },
     });
     const projectId = projectResponse.json<{ id: string }>().id;
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       { userId, externalSubject: "fixture:clip-owner" },
       projectId,
       collaboratorId,
@@ -4180,7 +4169,13 @@ describe("cloud API", () => {
     expect(
       (await app.inject({ method: "GET", url: evidenceUrl })).statusCode,
     ).toBe(401);
-    await catalog.addMember(actor, projectId, viewerId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      projectId,
+      viewerId,
+      "viewer",
+    );
     const viewer = await viewerRead();
     expect(viewer.statusCode).toBe(200);
     expect(viewer.json()).toEqual({
@@ -4438,7 +4433,13 @@ describe("cloud API", () => {
         })
       ).statusCode,
     ).toBe(409);
-    await catalog.addMember(actor, projectId, viewerId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      projectId,
+      viewerId,
+      "viewer",
+    );
     expect((await postHosted(hosted, viewerAuthorization)).statusCode).toBe(
       403,
     );
@@ -5136,7 +5137,8 @@ describe("cloud API", () => {
       [researcher, "researcher"],
       [viewer, "viewer"],
     ] as const) {
-      await catalog.addMember(
+      await inviteAndAcceptFixtureMember(
+        catalog,
         owner.actor,
         project.id,
         member.actor.userId,
@@ -6735,7 +6737,7 @@ describe("logged export delivery API", () => {
     ).toBe(400);
   });
 
-  it("enforces owner-only membership APIs and denies previously authenticated revoked members", async () => {
+  it("enforces unified Producer membership APIs and denies previously authenticated revoked members", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
@@ -6759,6 +6761,7 @@ describe("logged export delivery API", () => {
       return { id, authorization };
     };
     const owner = await user("owner");
+    const producer = await user("producer");
     const editor = await user("editor");
     const viewer = await user("viewer");
     const outsider = await user("outsider");
@@ -6771,18 +6774,51 @@ describe("logged export delivery API", () => {
     expect(projectResponse.statusCode).toBe(201);
     const projectId = projectResponse.json<{ id: string }>().id;
     const base = "/api/projects/" + projectId + "/members";
-    for (const [target, role] of [
-      [editor, "editor"],
-      [viewer, "viewer"],
-    ] as const) {
-      const granted = await app.inject({
-        method: "POST",
-        url: base,
-        headers: { authorization: owner.authorization },
-        payload: { userId: target.id, role },
-      });
-      expect(granted.statusCode).toBe(204);
-    }
+    const request = (identity: { authorization: string }) =>
+      fixtureHttpRequest(app, { authorization: identity.authorization });
+    const projectPath = `/api/projects/${projectId}`;
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(producer),
+      projectPath,
+      "administrator",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(producer),
+      request(editor),
+      projectPath,
+      "editor",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(producer),
+      request(viewer),
+      projectPath,
+      "viewer",
+    );
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/__operator/people",
+          headers: { authorization: producer.authorization },
+          payload: { action: "list", projectId },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: base + "/transfer",
+          headers: { authorization: producer.authorization },
+          payload: {
+            targetUserId: viewer.id,
+            expectedOwnerVersion: 1,
+            expectedTargetVersion: 1,
+          },
+        })
+      ).statusCode,
+    ).toBe(403);
     // An account that predates the display-name migration still has access
     // and must not prevent the Owner from viewing the roster.
     await database.query("UPDATE users SET display_name = '' WHERE id = $1", [
@@ -6794,7 +6830,7 @@ describe("logged export delivery API", () => {
       headers: { authorization: owner.authorization },
     });
     expect(listed.statusCode).toBe(200);
-    expect(listed.json()).toHaveLength(3);
+    expect(listed.json()).toHaveLength(4);
     expect(listed.json<Record<string, unknown>[]>()[0]).not.toHaveProperty(
       "externalSubject",
     );
@@ -6835,8 +6871,8 @@ describe("logged export delivery API", () => {
         await app.inject({
           method: "PATCH",
           url: base + "/" + viewer.id,
-          headers: { authorization: owner.authorization },
-          payload: { role: "editor", expectedVersion: 1 },
+          headers: { authorization: producer.authorization },
+          payload: { role: "administrator", expectedVersion: 1 },
         })
       ).statusCode,
     ).toBe(204);
@@ -6845,7 +6881,7 @@ describe("logged export delivery API", () => {
         await app.inject({
           method: "PATCH",
           url: base + "/" + viewer.id,
-          headers: { authorization: owner.authorization },
+          headers: { authorization: producer.authorization },
           payload: { role: "viewer", expectedVersion: 1 },
         })
       ).statusCode,
@@ -6855,17 +6891,17 @@ describe("logged export delivery API", () => {
         await app.inject({
           method: "DELETE",
           url: base + "/" + owner.id,
-          headers: { authorization: owner.authorization },
+          headers: { authorization: producer.authorization },
           payload: { expectedVersion: 1 },
         })
       ).statusCode,
-    ).toBe(409);
+    ).toBe(403);
     expect(
       (
         await app.inject({
           method: "DELETE",
           url: base + "/" + editor.id,
-          headers: { authorization: owner.authorization },
+          headers: { authorization: producer.authorization },
           payload: { expectedVersion: 1 },
         })
       ).statusCode,
@@ -6995,7 +7031,13 @@ describe("logged export delivery API", () => {
           payload: { userId: viewer.id, role: "viewer" },
         })
       ).statusCode,
-    ).toBe(204);
+    ).toBe(410);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(app, { authorization: owner.authorization }),
+      fixtureHttpRequest(app, { authorization: viewer.authorization }),
+      `/api/projects/${projectId}`,
+      "viewer",
+    );
     expect(
       (
         await app.inject({
@@ -7043,7 +7085,7 @@ describe("logged export delivery API", () => {
           },
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(400);
     expect(
       (
         await app.inject({
@@ -7053,7 +7095,7 @@ describe("logged export delivery API", () => {
           payload: { userId: outsider.id, role: "editor" },
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(410);
     expect(
       (
         await app.inject({
@@ -7063,7 +7105,7 @@ describe("logged export delivery API", () => {
           payload: { userId: randomUUID(), role: "viewer" },
         })
       ).statusCode,
-    ).toBe(404);
+    ).toBe(410);
     const members = await app.inject({
       method: "GET",
       url: base,

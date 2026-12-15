@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 /**
  * #53 end-to-end backup/restore rehearsal against REAL PostgreSQL.
  *
@@ -307,7 +308,13 @@ describe.skipIf(!adminUrl || !pgBin)("Mac pilot Producer admission", () => {
       const project = await catalog.createProject(owner, {
         name: "Pilot worker",
       });
-      await catalog.addMember(owner, project.id, guest.userId, "researcher");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        guest.userId,
+        "researcher",
+      );
       const submit = (actor: typeof owner, youtubeVideoId: string) =>
         catalog.addVideo(
           actor,

@@ -1,3 +1,7 @@
+import {
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID, createHash } from "node:crypto";
 import sharp from "sharp";
 import { PGlite } from "@electric-sql/pglite";
@@ -295,13 +299,12 @@ describe("project-owned reference pictures", () => {
     const projectId = await project(owner);
     const foreignProject = await project(stranger);
     const sourceId = await source(projectId, owner);
-    const member = await cloud.inject({
-      method: "POST",
-      url: `/api/projects/${projectId}/members`,
-      headers: auth(owner),
-      payload: { userId: viewer, role: "viewer" },
-    });
-    expect(member.statusCode, member.body).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(viewer)),
+      `/api/projects/${projectId}`,
+      "viewer",
+    );
     const before = (
       await store.list(`projects/${projectId}/library/reference-pictures`)
     ).length;

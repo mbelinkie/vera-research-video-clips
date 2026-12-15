@@ -1,3 +1,7 @@
+import {
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -83,13 +87,12 @@ async function project(owner: string, name = "Still fixture") {
 }
 
 async function addViewer(projectId: string, owner: string, viewer: string) {
-  const response = await cloud.inject({
-    method: "POST",
-    url: `/api/projects/${projectId}/members`,
-    headers: auth(owner),
-    payload: { userId: viewer, role: "viewer" },
-  });
-  expect(response.statusCode, response.body).toBe(204);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    `/api/projects/${projectId}`,
+    "viewer",
+  );
 }
 
 function metadata(
@@ -305,13 +308,12 @@ describe("retained Library still HTTP API", () => {
     const projectId = await project(owner);
     const sourceId = await createWebPageSource(projectId, owner);
     const researcher = await register("Page picture researcher");
-    const grant = await cloud.inject({
-      method: "POST",
-      url: `/api/projects/${projectId}/members`,
-      headers: auth(owner),
-      payload: { userId: researcher, role: "researcher" },
-    });
-    expect(grant.statusCode, grant.body).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(researcher)),
+      `/api/projects/${projectId}`,
+      "researcher",
+    );
     const pageCrop = {
       ...metadata("page-1", "Page screenshot"),
       sourceId,

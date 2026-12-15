@@ -1,3 +1,7 @@
+import {
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -168,13 +172,12 @@ describe("web page imports through the Mac agent and project catalog", () => {
       details: source.details,
     });
     const researcher = await register();
-    const grant = await cloud.inject({
-      method: "POST",
-      url: project + "/members",
-      headers: headers(owner),
-      payload: { userId: researcher, role: "researcher" },
-    });
-    expect(grant.statusCode, grant.body).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, headers(owner)),
+      fixtureHttpRequest(cloud, headers(researcher)),
+      project,
+      "researcher",
+    );
     const reusePayload = {
       mode: "extension",
       url: "https://fixture.example/story?utm_source=sample",
@@ -267,16 +270,12 @@ describe("web page imports through the Mac agent and project catalog", () => {
 
   it("denies a viewer and an outsider before page access", async () => {
     const viewer = await register();
-    expect(
-      (
-        await cloud.inject({
-          method: "POST",
-          url: `${project}/members`,
-          headers: headers(owner),
-          payload: { userId: viewer, role: "viewer" },
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, headers(owner)),
+      fixtureHttpRequest(cloud, headers(viewer)),
+      `${project}`,
+      "viewer",
+    );
     for (const actor of [viewer, await register()]) {
       expect(
         (await add({ mode: "public_url", url: address }, actor)).statusCode,

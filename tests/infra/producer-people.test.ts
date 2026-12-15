@@ -175,7 +175,7 @@ describe("target validation", () => {
       ["editor", "researcher", "viewer"].map((role) =>
         storedInviteRole(role as SubjectTarget["role"]),
       ),
-    ).toEqual(["researcher", "researcher", "viewer"]);
+    ).toEqual(["editor", "researcher", "viewer"]);
   });
   it.each([
     { role: "owner" },

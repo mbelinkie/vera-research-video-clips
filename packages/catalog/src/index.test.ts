@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -253,14 +254,20 @@ describe("identity and project authority foundation", () => {
     const shared = await catalog.createProject(owner, {
       name: "Open shared research",
       kind: "shared",
-      visibility: "open_to_join",
+      visibility: "invitation_only",
     });
-    await catalog.addMember(owner, shared.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      shared.id,
+      researcher.userId,
+      "researcher",
+    );
 
     expect(personal).toMatchObject({ kind: "personal", visibility: "private" });
     expect(shared).toMatchObject({
       kind: "shared",
-      visibility: "open_to_join",
+      visibility: "invitation_only",
     });
     expect(await catalog.listProjects(owner)).toEqual(
       expect.arrayContaining([
@@ -290,8 +297,24 @@ describe("identity and project authority foundation", () => {
       },
     );
     await expect(
-      catalog.addMember(owner, personal.id, researcher.userId, "researcher"),
-    ).rejects.toBeInstanceOf(CatalogConflictError);
+      catalog.createProject(owner, {
+        name: "No implicit open",
+        kind: "shared",
+        visibility: "open_to_join",
+      }),
+    ).rejects.toBeDefined();
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      personal.id,
+      researcher.userId,
+      "researcher",
+    );
+    expect(await catalog.getProject(owner, personal.id)).toMatchObject({
+      kind: "shared",
+      visibility: "invitation_only",
+      version: 2,
+    });
   });
 
   it("enforces target-role authority plus idempotent replay and conflicting-role denial", async () => {
@@ -321,40 +344,46 @@ describe("identity and project authority foundation", () => {
       name: "Authority matrix",
     });
 
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       actors.owner!,
       project.id,
       actors.administrator!.userId,
       "administrator",
     );
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       actors.owner!,
       project.id,
       actors.researcher!.userId,
       "researcher",
     );
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       actors.owner!,
       project.id,
       actors.viewer!.userId,
       "viewer",
     );
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       actors.owner!,
       project.id,
       actors.ownerResearcherTarget!.userId,
       "researcher",
     );
     await expect(
-      catalog.addMember(
+      inviteAndAcceptFixtureMember(
+        catalog,
         actors.owner!,
         project.id,
         actors.ownerResearcherTarget!.userId,
         "researcher",
       ),
-    ).resolves.toBeUndefined();
+    ).rejects.toBeInstanceOf(CatalogConflictError);
     await expect(
-      catalog.addMember(
+      inviteAndAcceptFixtureMember(
+        catalog,
         actors.owner!,
         project.id,
         actors.ownerResearcherTarget!.userId,
@@ -363,7 +392,8 @@ describe("identity and project authority foundation", () => {
     ).rejects.toBeInstanceOf(CatalogConflictError);
 
     await expect(
-      catalog.addMember(
+      inviteAndAcceptFixtureMember(
+        catalog,
         actors.administrator!,
         project.id,
         actors.administratorResearcherTarget!.userId,
@@ -371,16 +401,18 @@ describe("identity and project authority foundation", () => {
       ),
     ).resolves.toBeUndefined();
     await expect(
-      catalog.addMember(
+      inviteAndAcceptFixtureMember(
+        catalog,
         actors.administrator!,
         project.id,
         actors.administratorTarget!.userId,
         "administrator",
       ),
-    ).rejects.toMatchObject({ code: "project_access_denied" });
+    ).resolves.toBeUndefined();
     for (const actor of [actors.researcher!, actors.viewer!]) {
       await expect(
-        catalog.addMember(
+        inviteAndAcceptFixtureMember(
+          catalog,
           actor,
           project.id,
           actors.deniedTarget!.userId,
@@ -405,7 +437,8 @@ describe("identity and project authority foundation", () => {
     const project = await catalog.createProject(owner, {
       name: "Administrator claim project",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
@@ -456,7 +489,13 @@ describe("identity and project authority foundation", () => {
     const project = await catalog.createProject(owner, {
       name: "Notification project",
     });
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     const batch = await catalog.createTranscriptionBatch(researcher, {
       projectId: project.id,
       name: "Notification batch",
@@ -560,13 +599,20 @@ describe("hosted transcription approval", () => {
     const otherProject = await catalog.createProject(owner, {
       name: "Other hosted approval project",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
 
     const createBatch = (
       executionLocation: "local" | "hosted",
@@ -1042,7 +1088,13 @@ describe("project membership grant safety", () => {
   it("rejects sole Owner self-demotion and preserves role/version/count", async () => {
     const f = await membershipFixture();
     await expect(
-      f.catalog.addMember(f.owner, f.project.id, f.owner.userId, "viewer"),
+      inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        f.owner.userId,
+        "viewer",
+      ),
     ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
     expect(await f.member(f.owner.userId)).toMatchObject({
       role: "owner",
@@ -1051,32 +1103,384 @@ describe("project membership grant safety", () => {
     expect(await f.ownerCount()).toBe(1);
   });
 
-  it("idempotently retries identical grant without incrementing version", async () => {
+  it("idempotently retries pending creation and acceptance without regranting removed Editor", async () => {
     const f = await membershipFixture();
     const editor = await f.register("Editor");
-    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "researcher",
+    const handle = (await f.catalog.getCurrentUser(editor)).handle;
+    const input = {
+      handle,
+      role: "editor" as const,
+      expiresInDays: 7,
+      idempotencyKey: "pending-editor",
+    };
+    const pending = await f.catalog.createProjectInvitation(
+      f.owner,
+      f.project.id,
+      input,
+    );
+    expect(pending).toMatchObject({
+      role: "editor",
+      state: "pending",
       version: 1,
     });
-    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
+    expect(await f.member(editor.userId)).toBeUndefined();
+    await expect(
+      f.catalog.getProject(editor, f.project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      f.catalog.createProjectInvitation(f.owner, f.project.id, input),
+    ).resolves.toEqual(pending);
+    await expect(
+      f.catalog.createProjectInvitation(f.owner, f.project.id, {
+        ...input,
+        idempotencyKey: "duplicate",
+      }),
+    ).resolves.toEqual(pending);
+    await expect(
+      f.catalog.createProjectInvitation(f.owner, f.project.id, {
+        ...input,
+        role: "viewer",
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    const accept = {
+      decision: "accept" as const,
+      expectedVersion: 1,
+      idempotencyKey: "accept-editor",
+    };
+    const accepted = await f.catalog.decideProjectInvitation(
+      editor,
+      pending.id,
+      accept,
+    );
+    expect(accepted).toMatchObject({
+      role: "editor",
+      state: "accepted",
+      version: 2,
+    });
     expect(await f.member(editor.userId)).toMatchObject({
-      role: "researcher",
+      role: "editor",
       version: 1,
     });
+    await expect(
+      f.catalog.decideProjectInvitation(editor, pending.id, accept),
+    ).resolves.toEqual(accepted);
+    await f.catalog.removeMember(f.owner, f.project.id, editor.userId, 1);
+    await expect(
+      f.catalog.decideProjectInvitation(editor, pending.id, accept),
+    ).resolves.toEqual(accepted);
+    expect(await f.member(editor.userId)).toBeUndefined();
   });
 
   it("rejects conflicting grant rather than overwriting role/version", async () => {
     const f = await membershipFixture();
     const editor = await f.register("Editor");
-    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
     await expect(
-      f.catalog.addMember(f.owner, f.project.id, editor.userId, "viewer"),
+      inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        editor.userId,
+        "viewer",
+      ),
     ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
     expect(await f.member(editor.userId)).toMatchObject({
-      role: "researcher",
+      role: "editor",
       version: 1,
     });
+  });
+});
+
+describe("unified membership transitions", () => {
+  it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Second Producer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    const editor = await f.catalog.registerVerifiedSubject(
+      "cognito:fixture:editor",
+      "Invited Editor",
+      {
+        email: "editor@example.test",
+        observedAt: new Date(),
+      },
+    );
+    const editorActor = {
+      userId: editor.id,
+      externalSubject: editor.externalSubject,
+    };
+    const request = {
+      email: "editor@example.test",
+      role: "editor" as const,
+      expiresInDays: 7,
+      idempotencyKey: "email-editor",
+    };
+    const pending = await f.catalog.createProjectInvitationByEmail(
+      producer,
+      f.project.id,
+      request,
+      () => {},
+    );
+    expect(pending).toMatchObject({ role: "editor", state: "pending" });
+    expect(await f.member(editor.id)).toBeUndefined();
+    await expect(
+      f.catalog.getProject(editorActor, f.project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      f.catalog.createProjectInvitationByEmail(
+        producer,
+        f.project.id,
+        request,
+        () => {
+          throw Error("replay must not spend an attempt");
+        },
+      ),
+    ).resolves.toEqual(pending);
+    await f.catalog.decideProjectInvitation(editorActor, pending.id, {
+      decision: "accept",
+      expectedVersion: 1,
+      idempotencyKey: "accept-editor-email",
+    });
+    expect(await f.member(editor.id)).toMatchObject({
+      role: "editor",
+      version: 1,
+    });
+    await f.catalog.updateProjectGovernance(producer, f.project.id, {
+      expectedVersion: 1,
+      idempotencyKey: "close-sharing",
+      action: { type: "set_visibility", visibility: "invitation_only" },
+    });
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        expectedVersion: 2,
+        idempotencyKey: "cannot-open",
+        action: {
+          type: "set_visibility",
+          visibility: "open_to_join",
+          confirmOpenToJoin: true,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    for (const actor of [f.owner, producer]) {
+      await expect(
+        f.catalog.removeMember(actor, f.project.id, f.owner.userId, 1),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        f.catalog.changeMemberRole(
+          actor,
+          f.project.id,
+          f.owner.userId,
+          "viewer",
+          1,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+    await expect(
+      f.catalog.transferOwnership(producer, f.project.id, editor.id, 1, 1),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      f.catalog.transferOwnership(f.owner, f.project.id, editor.id, 1, 1),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await f.catalog.updateProjectGovernance(producer, f.project.id, {
+      expectedVersion: 2,
+      idempotencyKey: "remove-editor",
+      action: {
+        type: "remove_member",
+        userId: editor.id,
+        expectedMemberVersion: 1,
+      },
+    });
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      producer,
+      f.project.id,
+      editor.id,
+      "editor",
+    );
+    expect(await f.member(editor.id)).toMatchObject({
+      role: "editor",
+      version: 2,
+    });
+    await expect(
+      f.catalog.removeMember(producer, f.project.id, editor.id, 1),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await f.ownerCount()).toBe(1);
+  });
+
+  it("denies acceptance and Producer replay after inviter demotion, permits bound rejection and withdrawal", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Inviter");
+    const invitee = await f.register("Invitee");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    const request = {
+      handle: (await f.catalog.getCurrentUser(invitee)).handle,
+      role: "viewer" as const,
+      expiresInDays: 7,
+      idempotencyKey: "invite-before-demotion",
+    };
+    const pending = await f.catalog.createProjectInvitation(
+      producer,
+      f.project.id,
+      request,
+    );
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "editor",
+      1,
+    );
+    await expect(
+      f.catalog.createProjectInvitation(producer, f.project.id, request),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      f.catalog.decideProjectInvitation(invitee, pending.id, {
+        decision: "accept",
+        expectedVersion: 1,
+        idempotencyKey: "denied-accept",
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await f.member(invitee.userId)).toBeUndefined();
+    await expect(
+      f.catalog.decideProjectInvitation(invitee, pending.id, {
+        decision: "reject",
+        expectedVersion: 1,
+        idempotencyKey: "bound-rejection",
+      }),
+    ).resolves.toMatchObject({ state: "rejected" });
+    const replacement = await f.catalog.createProjectInvitation(
+      f.owner,
+      f.project.id,
+      { ...request, idempotencyKey: "replacement" },
+    );
+    await f.catalog.revokeProjectInvitation(
+      f.owner,
+      f.project.id,
+      replacement.id,
+      { expectedVersion: 1, idempotencyKey: "withdraw" },
+    );
+    await expect(
+      f.catalog.decideProjectInvitation(invitee, replacement.id, {
+        decision: "accept",
+        expectedVersion: 1,
+        idempotencyKey: "revoked-accept",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it("rolls back personal conversion and membership if invitation mutation fails", async () => {
+    const f = await membershipFixture();
+    const personal = await f.catalog.createProject(f.owner, {
+      name: "Atomic conversion",
+      kind: "personal",
+    });
+    const invitee = await f.register("Invitee");
+    const handle = (await f.catalog.getCurrentUser(invitee)).handle;
+    const request = {
+      handle,
+      role: "editor" as const,
+      expiresInDays: 7,
+      idempotencyKey: "conversion",
+    };
+    await f.database.exec(`
+      CREATE FUNCTION fail_invite() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'fixture invitation failure'; END; $$ LANGUAGE plpgsql;
+      CREATE TRIGGER fail_invite BEFORE INSERT ON project_invitations FOR EACH ROW EXECUTE FUNCTION fail_invite();
+    `);
+    await expect(
+      f.catalog.createProjectInvitation(f.owner, personal.id, request),
+    ).rejects.toThrow("fixture invitation failure");
+    expect(await f.catalog.getProject(f.owner, personal.id)).toMatchObject({
+      kind: "personal",
+      visibility: "private",
+      version: 1,
+    });
+    expect(
+      await f.catalog.listGovernanceEvents(f.owner, personal.id),
+    ).toHaveLength(0);
+    await f.database.exec("DROP TRIGGER fail_invite ON project_invitations");
+    const pending = await f.catalog.createProjectInvitation(
+      f.owner,
+      personal.id,
+      request,
+    );
+    await f.database.exec(`
+      CREATE FUNCTION skip_accept() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;
+      CREATE TRIGGER skip_accept BEFORE UPDATE ON project_invitations FOR EACH ROW WHEN (NEW.state = 'accepted') EXECUTE FUNCTION skip_accept();
+    `);
+    const decision = {
+      decision: "accept" as const,
+      expectedVersion: 1,
+      idempotencyKey: "atomic-accept",
+    };
+    await expect(
+      f.catalog.decideProjectInvitation(invitee, pending.id, decision),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      f.catalog.getOwnMembership(invitee, personal.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await f.catalog.listMyProjectInvitations(invitee)).toMatchObject([
+      { state: "pending", version: 1 },
+    ]);
+    await f.database.exec("DROP TRIGGER skip_accept ON project_invitations");
+    await expect(
+      f.catalog.decideProjectInvitation(invitee, pending.id, decision),
+    ).resolves.toMatchObject({ state: "accepted" });
+  });
+
+  it("allows nonowner self-removal with only the historical actor receipt", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Self-removing Producer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    const request = {
+      idempotencyKey: "self-remove",
+      expectedVersion: 1,
+      action: {
+        type: "remove_member" as const,
+        userId: producer.userId,
+        expectedMemberVersion: 1,
+      },
+    };
+    const receipt = await f.catalog.updateProjectGovernance(
+      producer,
+      f.project.id,
+      request,
+    );
+    expect(await f.member(producer.userId)).toBeUndefined();
+    await expect(
+      f.catalog.getProjectSummary(producer, f.project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, request),
+    ).resolves.toEqual(receipt);
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        ...request,
+        idempotencyKey: "new-command",
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
   });
 });
 
@@ -1084,11 +1488,23 @@ describe("safe project membership", () => {
   it("never reuses a revoked membership version after a new grant", async () => {
     const f = await membershipFixture();
     const member = await f.register("Reinvited member");
-    await f.catalog.addMember(f.owner, f.project.id, member.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      member.userId,
+      "viewer",
+    );
     await f.catalog.removeMember(f.owner, f.project.id, member.userId, 1);
-    await f.catalog.addMember(f.owner, f.project.id, member.userId, "editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      member.userId,
+      "editor",
+    );
     const current = await f.member(member.userId);
-    expect(current).toMatchObject({ role: "researcher", version: 2 });
+    expect(current).toMatchObject({ role: "editor", version: 2 });
     await expect(
       f.catalog.changeMemberRole(
         f.owner,
@@ -1102,11 +1518,17 @@ describe("safe project membership", () => {
       f.catalog.removeMember(f.owner, f.project.id, member.userId, 1),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await f.member(member.userId)).toMatchObject({
-      role: "researcher",
+      role: "editor",
       version: 2,
     });
     await f.catalog.removeMember(f.owner, f.project.id, member.userId, 2);
-    await f.catalog.addMember(f.owner, f.project.id, member.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      member.userId,
+      "viewer",
+    );
     expect(await f.member(member.userId)).toMatchObject({
       role: "viewer",
       version: 3,
@@ -1116,7 +1538,13 @@ describe("safe project membership", () => {
   it("version-checks explicit changes, no-op retries and revocations", async () => {
     const f = await membershipFixture();
     const editor = await f.register("Editor");
-    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
     await f.catalog.changeMemberRole(
       f.owner,
       f.project.id,
@@ -1169,7 +1597,7 @@ describe("safe project membership", () => {
     const f = await membershipFixture();
     await expect(
       f.catalog.removeMember(f.owner, f.project.id, f.owner.userId, 1),
-    ).rejects.toMatchObject({ statusCode: 409 });
+    ).rejects.toMatchObject({ statusCode: 403 });
     await expect(
       f.catalog.changeMemberRole(
         f.owner,
@@ -1178,7 +1606,7 @@ describe("safe project membership", () => {
         "viewer",
         1,
       ),
-    ).rejects.toMatchObject({ statusCode: 409 });
+    ).rejects.toMatchObject({ statusCode: 403 });
     expect(await f.ownerCount()).toBe(1);
     expect(await f.member(f.owner.userId)).toMatchObject({
       role: "owner",
@@ -1190,8 +1618,15 @@ describe("safe project membership", () => {
     const f = await membershipFixture();
     const target = await f.register("Target");
     const researcher = await f.register("Legacy researcher");
-    await f.catalog.addMember(f.owner, f.project.id, target.userId, "viewer");
-    await f.catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      target.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
       f.owner,
       f.project.id,
       researcher.userId,
@@ -1208,7 +1643,7 @@ describe("safe project membership", () => {
       version: 1,
     });
     expect(await f.member(target.userId)).toMatchObject({
-      role: "viewer",
+      role: "administrator",
       version: 1,
     });
     await f.catalog.transferOwnership(
@@ -1251,7 +1686,7 @@ describe("safe project membership", () => {
     const outsider = await f.register("Outsider");
     await expect(
       f.catalog.transferOwnership(f.owner, f.project.id, f.owner.userId, 1, 1),
-    ).rejects.toMatchObject({ statusCode: 409 });
+    ).rejects.toMatchObject({ statusCode: 403 });
     await expect(
       f.catalog.transferOwnership(f.owner, f.project.id, outsider.userId, 1, 1),
     ).rejects.toMatchObject({ statusCode: 404 });
@@ -1259,7 +1694,13 @@ describe("safe project membership", () => {
       f.catalog.transferOwnership(f.owner, f.project.id, randomUUID(), 1, 1),
     ).rejects.toMatchObject({ statusCode: 404 });
     await expect(
-      f.catalog.addMember(f.owner, f.project.id, randomUUID(), "viewer"),
+      inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        randomUUID(),
+        "viewer",
+      ),
     ).rejects.toMatchObject({ statusCode: 404 });
     expect(await f.ownerCount()).toBe(1);
   });
@@ -1275,8 +1716,7 @@ describe("safe project membership", () => {
         1,
       ),
     ).rejects.toMatchObject({
-      statusCode: 409,
-      message: "Cannot transfer ownership to yourself.",
+      statusCode: 403,
     });
     expect(await f.member(f.owner.userId)).toMatchObject({
       role: "owner",
@@ -1288,7 +1728,13 @@ describe("safe project membership", () => {
   it("rolls back the Owner demotion if the target promotion changes no row", async () => {
     const f = await membershipFixture();
     const target = await f.register("Target");
-    await f.catalog.addMember(f.owner, f.project.id, target.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      target.userId,
+      "administrator",
+    );
     await f.database.exec(`
       CREATE FUNCTION skip_owner_promotion() RETURNS trigger AS $$
       BEGIN
@@ -1310,7 +1756,7 @@ describe("safe project membership", () => {
       version: 1,
     });
     expect(await f.member(target.userId)).toMatchObject({
-      role: "viewer",
+      role: "administrator",
       version: 1,
     });
     expect(await f.ownerCount()).toBe(1);
@@ -1320,8 +1766,20 @@ describe("safe project membership", () => {
     const f = await membershipFixture();
     const first = await f.register("First target");
     const second = await f.register("Second target");
-    await f.catalog.addMember(f.owner, f.project.id, first.userId, "viewer");
-    await f.catalog.addMember(f.owner, f.project.id, second.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      first.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      second.userId,
+      "administrator",
+    );
     const results = await Promise.allSettled([
       f.catalog.transferOwnership(f.owner, f.project.id, first.userId, 1, 1),
       f.catalog.transferOwnership(f.owner, f.project.id, second.userId, 1, 1),
@@ -1339,7 +1797,13 @@ describe("safe project membership", () => {
   it("serializes concurrent transfer/revoke in PGlite without becoming ownerless", async () => {
     const f = await membershipFixture();
     const target = await f.register("Target");
-    await f.catalog.addMember(f.owner, f.project.id, target.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      target.userId,
+      "administrator",
+    );
     const results = await Promise.allSettled([
       f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
       f.catalog.removeMember(f.owner, f.project.id, target.userId, 1),
@@ -1357,9 +1821,22 @@ describe("safe project membership", () => {
     const viewer = await f.register("Viewer");
     const researcher = await f.register("Researcher");
     const outsider = await f.register("Outsider");
-    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
-    await f.catalog.addMember(f.owner, f.project.id, viewer.userId, "viewer");
-    await f.catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      viewer.userId,
+      "viewer",
+    );
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
       f.owner,
       f.project.id,
       researcher.userId,
@@ -1373,7 +1850,13 @@ describe("safe project membership", () => {
         f.catalog.removeMember(actor, f.project.id, f.owner.userId, 1),
       ).rejects.toMatchObject({ statusCode: 403 });
       await expect(
-        f.catalog.addMember(actor, f.project.id, outsider.userId, "viewer"),
+        inviteAndAcceptFixtureMember(
+          f.catalog,
+          actor,
+          f.project.id,
+          outsider.userId,
+          "viewer",
+        ),
       ).rejects.toMatchObject({ statusCode: 403 });
       await expect(
         f.catalog.changeMemberRole(
@@ -1393,10 +1876,16 @@ describe("safe project membership", () => {
       f.catalog.listMembers(f.owner, other.id),
     ).rejects.toMatchObject({ statusCode: 403 });
     await expect(
-      f.catalog.addMember(f.owner, other.id, editor.userId, "viewer"),
+      inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        other.id,
+        editor.userId,
+        "viewer",
+      ),
     ).rejects.toMatchObject({ statusCode: 403 });
     expect(await f.member(editor.userId)).toMatchObject({
-      role: "researcher",
+      role: "editor",
       version: 1,
     });
   });
@@ -1404,7 +1893,8 @@ describe("safe project membership", () => {
   it("rejects a forged actor identity and keeps researcher write access", async () => {
     const f = await membershipFixture();
     const researcher = await f.register("Researcher");
-    await f.catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
       f.owner,
       f.project.id,
       researcher.userId,
@@ -1415,7 +1905,13 @@ describe("safe project membership", () => {
       externalSubject: "fixture:forged",
     };
     await expect(
-      f.catalog.addMember(forged, f.project.id, researcher.userId, "editor"),
+      inviteAndAcceptFixtureMember(
+        f.catalog,
+        forged,
+        f.project.id,
+        researcher.userId,
+        "editor",
+      ),
     ).rejects.toMatchObject({ statusCode: 403 });
     await expect(
       f.catalog.transferOwnership(
@@ -1781,7 +2277,13 @@ describe("source captions preference", () => {
       [researcher, "researcher"],
       [viewer, "viewer"],
     ] as const) {
-      await catalog.addMember(owner, project.id, actor.userId, role);
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        actor.userId,
+        role,
+      );
     }
     const command = {
       preferred: false,
@@ -2236,14 +2738,27 @@ describe("project local processing policy", () => {
     const otherProject = await catalog.createProject(outsider, {
       name: "Other local processing",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
-    await catalog.addMember(owner, project.id, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
     await expect(
       catalog.getProjectLocalProcessingStatus(owner, project.id),
     ).resolves.toMatchObject({
@@ -2545,14 +3060,27 @@ describe("project local processing policy", () => {
     const project = await catalog.createProject(owner, {
       name: "Keyword governance",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
-    await catalog.addMember(owner, project.id, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
     await expect(
       catalog.listProjectKeywords(researcher, project.id),
     ).resolves.toEqual({
@@ -2826,8 +3354,20 @@ describe("project local processing policy", () => {
     const project = await catalog.createProject(owner, {
       name: "Keyword maintenance",
     });
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
-    await catalog.addMember(owner, project.id, other.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      other.userId,
+      "researcher",
+    );
 
     const pending = await catalog.suggestProjectKeyword(
       researcher,
@@ -3082,7 +3622,13 @@ describe("project local processing policy", () => {
     await catalog.registerUser(owner, "Item Owner", "item_owner");
     await catalog.registerUser(admin, "Item Admin", "item_admin");
     const project = await catalog.createProject(owner, { name: "Item edits" });
-    await catalog.addMember(owner, project.id, admin.userId, "administrator");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      admin.userId,
+      "administrator",
+    );
     const first = await catalog.createProjectKeyword(owner, project.id, {
       label: "Climate",
       idempotencyKey: "first",
@@ -3260,7 +3806,13 @@ describe("project local processing policy", () => {
     const project = await catalog.createProject(owner, {
       name: "Withdrawal review race",
     });
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     const proposed = await catalog.suggestProjectKeyword(
       researcher,
       project.id,
@@ -3328,8 +3880,20 @@ describe("project local processing policy", () => {
       catalog.registerUser(other, "Bookmark Other", "bookmark_other"),
     ]);
     const project = await catalog.createProject(owner, { name: "Bookmarks" });
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
-    await catalog.addMember(owner, project.id, other.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      other.userId,
+      "researcher",
+    );
     const video = await catalog.addVideo(owner, project.id, {
       youtubeVideoId: "bookmark-video",
       canonicalUrl: "https://www.youtube.com/watch?v=bookmark-video",
@@ -3552,19 +4116,27 @@ describe("project local processing policy", () => {
     const project = await catalog.createProject(owner, {
       name: "Keyword approval race",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administratorA.userId,
       "administrator",
     );
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administratorB.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     const suggested = await catalog.suggestProjectKeyword(
       researcher,
       project.id,
@@ -3681,13 +4253,20 @@ describe("project local processing policy", () => {
     const project = await catalog.createProject(owner, {
       name: "Keyword alias bound",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     const initial = await catalog.suggestProjectKeyword(
       researcher,
       project.id,
@@ -3801,7 +4380,13 @@ describe("project local processing policy", () => {
       [editor, "editor"],
       [viewer, "viewer"],
     ] as const) {
-      await catalog.addMember(owner, project.id, actor.userId, role);
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        actor.userId,
+        role,
+      );
     }
     const quick = { label: " Climate ", idempotencyKey: "same-key" };
     const video = await catalog.addVideo(
@@ -4487,7 +5072,13 @@ describe("project local processing policy", () => {
     const project = await catalog.createProject(owner, {
       name: "Keyword scan lifecycle",
     });
-    await catalog.addMember(owner, project.id, worker.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      worker.userId,
+      "researcher",
+    );
     const video = await catalog.addVideo(
       owner,
       project.id,
@@ -4926,7 +5517,13 @@ describe("canonical project-video worklist flags", () => {
     const otherProject = await catalog.createProject(outsider, {
       name: "Other canonical worklist",
     });
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     const metadata = {
       youtubeVideoId: "CanonicalWorklist1",
       canonicalUrl: "https://www.youtube.com/watch?v=CanonicalWorklist1",
@@ -5253,28 +5850,24 @@ describe("project governance lifecycle", () => {
       name: "Governance fixture",
       kind: "personal",
     });
+    // A failed first invitation must not convert the personal project.
     await expect(
       catalog.createProjectInvitation(owner, personal.id, {
-        idempotencyKey: "invite-before-convert",
-        handle: "governance_admin",
+        idempotencyKey: "invalid-first-invite",
+        handle: "missing_account",
         role: "administrator",
         expiresInDays: 7,
       }),
-    ).rejects.toMatchObject({ code: "conflict" });
+    ).rejects.toMatchObject({ statusCode: 404 });
+    expect(await catalog.getProject(owner, personal.id)).toMatchObject({
+      kind: "personal",
+      visibility: "private",
+      version: 1,
+    });
     await expect(
       catalog.getProject(outsider, personal.id),
     ).rejects.toMatchObject({ code: "project_access_denied" });
 
-    const converted = await catalog.updateProjectGovernance(
-      owner,
-      personal.id,
-      {
-        idempotencyKey: "convert-personal",
-        expectedVersion: personal.version,
-        action: { type: "convert_to_shared", visibility: "invitation_only" },
-      },
-    );
-    expect(converted).toMatchObject({ kind: "shared", version: 2 });
     const invitation = await catalog.createProjectInvitation(
       owner,
       personal.id,
@@ -5285,6 +5878,11 @@ describe("project governance lifecycle", () => {
         expiresInDays: 7,
       },
     );
+    expect(await catalog.getProject(owner, personal.id)).toMatchObject({
+      kind: "shared",
+      visibility: "invitation_only",
+      version: 2,
+    });
     expect(await catalog.listMyProjectInvitations(administrator)).toMatchObject(
       [{ id: invitation.id, state: "pending", role: "administrator" }],
     );
@@ -5309,7 +5907,11 @@ describe("project governance lifecycle", () => {
     const opened = await catalog.updateProjectGovernance(owner, personal.id, {
       idempotencyKey: "open-project",
       expectedVersion: 2,
-      action: { type: "set_visibility", visibility: "open_to_join" },
+      action: {
+        type: "set_visibility",
+        visibility: "open_to_join",
+        confirmOpenToJoin: true,
+      },
     });
     expect(opened).toMatchObject({ visibility: "open_to_join", version: 3 });
     expect(await catalog.discoverOpenProjects(outsider)).toMatchObject([
@@ -5345,12 +5947,12 @@ describe("project governance lifecycle", () => {
     });
     await expect(
       catalog.createProjectInvitation(administrator, personal.id, {
-        idempotencyKey: "admin-cannot-invite-admin",
+        idempotencyKey: "cannot-invite-existing-member",
         handle: "governance_researcher",
         role: "administrator",
         expiresInDays: 7,
       }),
-    ).rejects.toMatchObject({ code: "project_access_denied" });
+    ).rejects.toMatchObject({ code: "conflict" });
 
     const transferred = await catalog.updateProjectGovernance(
       owner,
@@ -5495,7 +6097,8 @@ describe("project governance lifecycle", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       removedUser.userId,
@@ -5551,8 +6154,20 @@ describe("project governance lifecycle", () => {
       name: "Concurrent ownership",
     });
     await Promise.all([
-      catalog.addMember(owner, project.id, first.userId, "researcher"),
-      catalog.addMember(owner, project.id, second.userId, "researcher"),
+      inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        first.userId,
+        "administrator",
+      ),
+      inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        second.userId,
+        "administrator",
+      ),
     ]);
 
     const transfers = await Promise.allSettled([
@@ -5599,8 +6214,15 @@ describe("clip comment authority and atomic first comment", () => {
     const project = await catalog.createProject(owner, {
       name: "Profile snapshots",
     });
-    await catalog.addMember(owner, project.id, member.userId, "researcher");
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      member.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       replacement.userId,
@@ -5761,7 +6383,13 @@ describe("clip comment authority and atomic first comment", () => {
     const project = await catalog.createProject(owner, {
       name: "Snapshot authority",
     });
-    await catalog.addMember(owner, project.id, reader.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      reader.userId,
+      "viewer",
+    );
     const clip = await catalog.createClipCandidate(
       owner,
       project.id,
@@ -5818,7 +6446,13 @@ describe("clip comment authority and atomic first comment", () => {
           )
         ).rows,
       ).toHaveLength(1);
-      await catalog.addMember(owner, project.id, reader.userId, "viewer");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        reader.userId,
+        "viewer",
+      );
     }
   });
 
@@ -5838,8 +6472,20 @@ describe("clip comment authority and atomic first comment", () => {
       name: "Collaboration and Topics",
     });
     await Promise.all([
-      catalog.addMember(owner, project.id, alice.userId, "researcher"),
-      catalog.addMember(owner, project.id, bob.userId, "researcher"),
+      inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        alice.userId,
+        "researcher",
+      ),
+      inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        bob.userId,
+        "researcher",
+      ),
     ]);
     const clip = await catalog.createClipCandidate(owner, project.id, {
       ...clipCandidateFixtureInput("collaboration-topic-clip"),
@@ -6053,15 +6699,34 @@ describe("clip comment authority and atomic first comment", () => {
       name: "Comment authority fixture",
     });
     await Promise.all([
-      catalog.addMember(
+      inviteAndAcceptFixtureMember(
+        catalog,
         owner,
         project.id,
         administrator.userId,
         "administrator",
       ),
-      catalog.addMember(owner, project.id, alice.userId, "researcher"),
-      catalog.addMember(owner, project.id, bob.userId, "researcher"),
-      catalog.addMember(owner, project.id, viewer.userId, "viewer"),
+      inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        alice.userId,
+        "researcher",
+      ),
+      inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        bob.userId,
+        "researcher",
+      ),
+      inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        viewer.userId,
+        "viewer",
+      ),
     ]);
     const clip = await catalog.createClipCandidate(
       owner,
@@ -6975,7 +7640,13 @@ describe("project-video review coordination", () => {
     const project = await catalog.createProject(owner, {
       name: "Claim coordination",
     });
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     await database.query(
       `INSERT INTO project_members
          (project_id, user_id, role, created_at, updated_at)
@@ -7204,14 +7875,27 @@ describe("project-video review coordination", () => {
     const project = await catalog.createProject(owner, {
       name: "Review coordination",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
-    await catalog.addMember(owner, project.id, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
     const video = await catalog.addVideo(owner, project.id, {
       youtubeVideoId: "ReviewCoordination1",
       canonicalUrl: "https://www.youtube.com/watch?v=ReviewCoordination1",
@@ -7530,13 +8214,20 @@ describe("project-video review coordination", () => {
     const project = await catalog.createProject(owner, {
       name: "Bulk priority authority",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     for (const suffix of ["A", "B"]) {
       await catalog.addVideo(owner, project.id, {
         youtubeVideoId: `BulkPriority${suffix}`,
@@ -7658,13 +8349,20 @@ describe("project-video review coordination", () => {
     const project = await catalog.createProject(owner, {
       name: "Bulk triage coordination",
     });
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       administrator.userId,
       "administrator",
     );
-    await catalog.addMember(owner, project.id, researcher.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
     const inputs = ["A", "B"].map((suffix, inputIndex) => ({
       inputIndex,
       input: `https://youtu.be/Triage${suffix}`,
@@ -8084,7 +8782,13 @@ describe("project-video language decisions", () => {
     };
     await catalog.registerUser(viewer, "Timed viewer");
     await catalog.registerUser(outsider, "Timed outsider");
-    await catalog.addMember(actor, project.id, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
     await expect(
       catalog.createManualTimedTranscriptImport(
         viewer,
@@ -10480,7 +11184,13 @@ describe("versioned export preset catalogs", () => {
     const project = await catalog.createProject(owner, {
       name: "Preset project",
     });
-    await catalog.addMember(owner, project.id, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
     await catalog.createPersonalExportPreset(owner, {
       idempotencyKey: "owner-personal",
       name: "Owner private",
@@ -10571,7 +11281,13 @@ describe("registered local export workers", () => {
     const project = await catalog.createProject(owner, {
       name: "Worker project",
     });
-    await catalog.addMember(owner, project.id, collaborator.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      collaborator.userId,
+      "viewer",
+    );
     const advertisement = currentExportWorkerAdvertisement({
       ffmpegVersion: "8.1.2",
       encoders: ["libx264", "libx265", "prores_ks", "mov_text", "srt"],
@@ -10801,7 +11517,8 @@ describe("logged export delivery", () => {
       owner,
       "single",
     );
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       projectId,
       collaborator.userId,
@@ -10953,7 +11670,13 @@ describe("logged export delivery", () => {
       owner,
       "redelivery",
     );
-    await catalog.addMember(owner, projectId, other.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      other.userId,
+      "researcher",
+    );
     const advertisement = currentExportWorkerAdvertisement({
       encoders: ["libx264", "mov_text"],
       muxers: ["mp4"],
@@ -11007,7 +11730,13 @@ describe("logged export delivery", () => {
         workerEpoch: second.workerEpoch,
       }),
     ).toEqual({});
-    await catalog.addMember(owner, projectId, other.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      other.userId,
+      "researcher",
+    );
     expect(
       (
         await catalog.acceptLoggedExportDelivery(other, {
@@ -12635,7 +13364,8 @@ describe("logged export delivery", () => {
     const outsider = fixtureActor("retry-outsider");
     await terminal.catalog.registerUser(viewer, "Retry viewer");
     await terminal.catalog.registerUser(outsider, "Retry outsider");
-    await terminal.catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      terminal.catalog,
       terminal.owner,
       projectId,
       viewer.userId,
@@ -12809,7 +13539,13 @@ describe("logged export delivery", () => {
     const outsider = fixtureActor("queued-cancel-outsider");
     await catalog.registerUser(viewer, "Queued cancel viewer");
     await catalog.registerUser(outsider, "Queued cancel outsider");
-    await catalog.addMember(owner, fixture.projectId, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      fixture.projectId,
+      viewer.userId,
+      "viewer",
+    );
     for (const actor of [viewer, outsider]) {
       await expect(
         catalog.cancelLoggedExport(
@@ -15056,7 +15792,13 @@ describe("clip range revisions", () => {
     const stranger = authorityActor("revise-authority-stranger");
     await f.catalog.registerUser(viewer, "Viewer");
     await f.catalog.registerUser(stranger, "Stranger");
-    await f.catalog.addMember(f.owner, f.project.id, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      viewer.userId,
+      "viewer",
+    );
     const request = {
       expectedVersion: f.clip.version,
       selection: f.playerSelection(40_000, 41_000),
@@ -15084,7 +15826,13 @@ describe("clip range revisions", () => {
     const f = await revisionFixture("revise-race");
     const editor = authorityActor("revise-race-editor");
     await f.catalog.registerUser(editor, "Racing Editor");
-    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
     const inner = asCloudDatabase(f.database);
     let beforeTransaction: (() => Promise<void>) | undefined;
     const wrapped: CloudDatabase = {
@@ -15340,7 +16088,13 @@ describe("clip range revisions", () => {
     const project = await writer.createProject(owner, {
       name: "Snapshot " + mode,
     });
-    await writer.addMember(owner, project.id, editor.userId, "editor");
+    await inviteAndAcceptFixtureMember(
+      writer,
+      owner,
+      project.id,
+      editor.userId,
+      "editor",
+    );
     const original = await writer.createClipCandidate(
       owner,
       project.id,
@@ -15998,7 +16752,8 @@ describe("clip range revision transcript evidence", () => {
     const f = await evidenceFixture("evidence-editor-pref", "es");
     const editor = authorityActor("evidence-editor-pref-editor");
     await f.catalog.registerUser(editor, "Spanish Editor", "spanish_editor");
-    await f.catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
       f.owner,
       f.project.id,
       editor.userId,
@@ -16034,7 +16789,8 @@ describe("clip range revision transcript evidence", () => {
     const f = await evidenceFixture("evidence-french", "es");
     const editor = authorityActor("evidence-french-editor");
     await f.catalog.registerUser(editor, "French Editor", "french_editor");
-    await f.catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
       f.owner,
       f.project.id,
       editor.userId,

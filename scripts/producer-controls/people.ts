@@ -33,8 +33,8 @@ export function parsePeopleTarget(input: unknown): SubjectTarget {
   if (!parsed.success) throw new Error("invalid-target");
   return parsed.data;
 }
-export function storedInviteRole(role: InviteRole): "researcher" | "viewer" {
-  return role === "viewer" ? "viewer" : "researcher";
+export function storedInviteRole(role: InviteRole): InviteRole {
+  return role;
 }
 export function hasMismatch(state: Readonly<Record<Layer, Presence>>): boolean {
   return (
@@ -216,8 +216,7 @@ function validateObservation(
       if (
         mode === "invite" &&
         v.state === "present" &&
-        (v.role === "editor" ? "researcher" : v.role) !==
-          storedInviteRole(target.role)
+        v.role !== storedInviteRole(target.role)
       )
         return fail("conflict", layer);
     }

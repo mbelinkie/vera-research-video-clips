@@ -1,3 +1,4 @@
+import { inviteAndAcceptHttpFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -744,22 +745,18 @@ describe("project Library API", () => {
     });
     const base = `/api/projects/${project.id}`;
     const otherBase = `/api/projects/${other.id}`;
-    expect(
-      (
-        await owner.request("POST", `${base}/members`, {
-          userId: researcher.id,
-          role: "researcher",
-        })
-      ).statusCode,
-    ).toBe(204);
-    expect(
-      (
-        await owner.request("POST", `${base}/members`, {
-          userId: viewer.id,
-          role: "viewer",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      researcher.request,
+      base,
+      "researcher",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
     const direct = await owner.read("POST", `${base}/sources`, {
       kind: "youtube",
       sourceIdentity,
@@ -931,19 +928,25 @@ describe("project Library API", () => {
       name: "Hide fixture",
     });
     const base = `/api/projects/${project.id}`;
-    await owner.request("POST", `${base}/members`, {
-      userId: viewer.id,
-      role: "viewer",
-    });
-    await owner.request("POST", `${base}/members`, {
-      userId: researcher.id,
-      role: "researcher",
-    });
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      researcher.request,
+      base,
+      "researcher",
+    );
     // The product's Producer role is stored as "administrator".
-    await owner.request("POST", `${base}/members`, {
-      userId: producer.id,
-      role: "administrator",
-    });
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      producer.request,
+      base,
+      "administrator",
+    );
     type Shown = VersionedRecord & { hidden: boolean };
     const kept = await owner.read<Shown>("POST", `${base}/sources`, {
       kind: "web_page",
@@ -1067,10 +1070,12 @@ describe("project Library API", () => {
       [researcher, "researcher"],
       [producer, "administrator"],
     ] as const)
-      await owner.request("POST", `${base}/members`, {
-        userId: member.id,
+      await inviteAndAcceptHttpFixtureMember(
+        owner.request,
+        member.request,
+        base,
         role,
-      });
+      );
     const source = await owner.read("POST", `${base}/sources`, {
       kind: "offline",
     });
@@ -1166,10 +1171,12 @@ describe("project Library API", () => {
       name: "Other discussion fixture",
     });
     const base = `/api/projects/${project.id}`;
-    await owner.request("POST", `${base}/members`, {
-      userId: viewer.id,
-      role: "viewer",
-    });
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
     const article = await owner.read("POST", `${base}/sources`, {
       kind: "web_page",
     });
@@ -1249,10 +1256,12 @@ describe("project Library API", () => {
     const otherProject = await read("POST", "/api/projects", {
       name: "Other project",
     });
-    await request("POST", `${base}/members`, {
-      userId: viewer.id,
-      role: "viewer",
-    });
+    await inviteAndAcceptHttpFixtureMember(
+      request,
+      viewer.request,
+      base,
+      "viewer",
+    );
     const { id: sourceId } = await read("POST", `${base}/sources`, {
       kind: "offline",
       details: { subtype: "book" },
@@ -1556,14 +1565,12 @@ describe("project Library API", () => {
     const outsider = await register("library-outsider");
     const project = await read("POST", "/api/projects", { name: "Library" });
     const base = `/api/projects/${project.id}`;
-    expect(
-      (
-        await request("POST", `${base}/members`, {
-          userId: viewer.id,
-          role: "viewer",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      request,
+      viewer.request,
+      base,
+      "viewer",
+    );
 
     let offlineId = "";
     const sourceDetails = {
@@ -1814,14 +1821,12 @@ describe("project Library API", () => {
     });
     const base = `/api/projects/${project.id}`;
     const otherBase = `/api/projects/${other.id}`;
-    expect(
-      (
-        await owner.request("POST", `${base}/members`, {
-          userId: viewer.id,
-          role: "viewer",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
     const legacy = await owner.read(
       "POST",
       `${base}/clips`,
@@ -2028,14 +2033,12 @@ describe("project Library API", () => {
     });
     const base = `/api/projects/${project.id}`;
     const otherBase = `/api/projects/${other.id}`;
-    expect(
-      (
-        await owner.request("POST", `${base}/members`, {
-          userId: viewer.id,
-          role: "viewer",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
     const totals = (path = base, reader = owner) =>
       reader.read<{ visible: number; hidden: number }>(
         "GET",

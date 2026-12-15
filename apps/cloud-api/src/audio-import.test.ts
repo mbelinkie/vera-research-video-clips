@@ -1,3 +1,7 @@
+import {
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -109,16 +113,12 @@ beforeAll(async () => {
   expect(project.statusCode, project.body).toBe(201);
   projectPath = `/api/projects/${project.json<{ id: string }>().id}`;
   audioPath = projectPath + "/audio";
-  expect(
-    (
-      await cloud.inject({
-        method: "POST",
-        url: projectPath + "/members",
-        headers: auth(owner),
-        payload: { userId: viewer, role: "viewer" },
-      })
-    ).statusCode,
-  ).toBe(204);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    projectPath,
+    "viewer",
+  );
 }, 30_000);
 
 afterAll(async () => {

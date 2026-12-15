@@ -11,7 +11,7 @@ import {
   AuthenticationError,
   AuthorizationError,
   requirePermission,
-  requireProjectRoleAssignment,
+  requireProjectDecision,
 } from "@research-video/auth";
 import {
   asCloudDatabase,
@@ -132,6 +132,7 @@ import {
   ProjectSchema,
   ProjectSummarySchema,
   ProjectInvitationSchema,
+  CreateProjectInvitationByEmailRequestSchema,
   ProjectMemberSummarySchema,
   OpenProjectDiscoverySchema,
   ProjectGovernanceEventSchema,
@@ -326,6 +327,8 @@ import {
   type Project,
   type ProjectKind,
   type ProjectRole,
+  type AssignableProjectRole,
+  type CreateProjectInvitationByEmailRequest,
   type ProjectSummary,
   type ProjectInvitation,
   type ProjectMemberSummary,
@@ -895,17 +898,6 @@ async function saveMemberEmail(
   );
 }
 
-/**
- * The durable membership model stores Owner, Administrator, Researcher and
- * Viewer. Editor is the hosted-Research name for the write role, which maps to
- * Researcher.
- */
-function storedMemberRole(
-  role: "administrator" | "researcher" | "editor" | "viewer",
-): "administrator" | "researcher" | "viewer" {
-  return role === "editor" ? "researcher" : role;
-}
-
 function memberFields(row: DbRow) {
   return {
     projectId: row.project_id,
@@ -1032,21 +1024,26 @@ export class SharedProjectCatalog {
     result: unknown,
     now: string,
   ): Promise<void> {
-    await this.database.query(
-      `INSERT INTO project_governance_commands
+    try {
+      await this.database.query(
+        `INSERT INTO project_governance_commands
          (idempotency_key, project_id, actor_user_id, command_type,
           request_hash, result_json, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [
-        idempotencyKey,
-        projectId,
-        actor.userId,
-        commandType,
-        this.governanceRequestHash(commandType, request),
-        JSON.stringify(result),
-        now,
-      ],
-    );
+        [
+          idempotencyKey,
+          projectId,
+          actor.userId,
+          commandType,
+          this.governanceRequestHash(commandType, request),
+          JSON.stringify(result),
+          now,
+        ],
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new CatalogIdempotencyConflictError();
+      throw error;
+    }
   }
 
   async registerUser(
@@ -1349,7 +1346,7 @@ export class SharedProjectCatalog {
         (input.action === "remove" && before.otherMemberships !== 0)
       )
         throw new AuthorizationError("Protected or conflicting account.");
-      const stored = storedMemberRole(input.role);
+      const stored = input.role;
       if (
         input.action === "grant" &&
         before.role !== null &&
@@ -3125,13 +3122,18 @@ export class SharedProjectCatalog {
       input.visibility ?? (kind === "personal" ? "private" : "invitation_only");
     if (
       (kind === "personal" && visibility !== "private") ||
-      (kind === "shared" && visibility === "private")
+      (kind === "shared" && visibility !== "invitation_only")
     ) {
       throw new CatalogValidationError(
         "Project kind and visibility are incompatible.",
       );
     }
     await this.transaction(async () => {
+      const registered = await this.database.query(
+        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled FOR SHARE",
+        [actor.userId, actor.externalSubject],
+      );
+      if (!registered.rows.length) throw new AuthorizationError();
       await this.database.query(
         `INSERT INTO projects
            (id, name, description, kind, visibility, version, created_by,
@@ -6796,7 +6798,10 @@ export class SharedProjectCatalog {
       "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
       [projectId, actor.userId],
     );
-    requirePermission(membership.rows[0]?.role, "manage_researchers");
+    requireProjectDecision({
+      operation: "manage_project",
+      actorRole: membership.rows[0]?.role,
+    });
     const now = this.now().toISOString();
     await this.database.query(
       `UPDATE project_invitations
@@ -6818,117 +6823,188 @@ export class SharedProjectCatalog {
     projectId: string,
     input: CreateProjectInvitationRequest,
   ): Promise<ProjectInvitation> {
-    await this.requireRegistered(actor);
-    const membership = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
-    );
-    requireProjectRoleAssignment(membership.rows[0]?.role, input.role);
-    const replay = await this.readGovernanceReplay(
+    return this.createPendingInvitation(
       actor,
       projectId,
-      input.idempotencyKey,
-      "invitation.create",
       input,
+      "invitation.create",
+      async (tx) => {
+        const target = await tx.query<{ id: string }>(
+          "SELECT id FROM users WHERE normalized_handle = $1 FOR SHARE",
+          [normalizeUserHandle(input.handle)],
+        );
+        if (!target.rows[0]) throw new CatalogNotFoundError("User not found.");
+        return target.rows[0].id;
+      },
     );
-    if (replay) return ProjectInvitationSchema.parse(replay);
-    const now = this.now();
-    const result = await this.transaction(async () => {
-      const project = await this.database.query<DbRow>(
-        "SELECT kind FROM projects WHERE id = $1 FOR UPDATE",
-        [projectId],
-      );
-      const lockedReplay = await this.readGovernanceReplay(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        "invitation.create",
-        input,
-      );
-      if (lockedReplay) return ProjectInvitationSchema.parse(lockedReplay);
-      if (!project.rows[0]) throw new CatalogNotFoundError();
-      if (project.rows[0].kind !== "shared")
-        throw new CatalogConflictError(
-          "Convert this personal project before inviting members.",
+  }
+
+  async createProjectInvitationByEmail(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: CreateProjectInvitationByEmailRequest,
+    takeAttempt: () => void,
+  ): Promise<ProjectInvitation> {
+    input = CreateProjectInvitationByEmailRequestSchema.parse(input);
+    return this.createPendingInvitation(
+      actor,
+      projectId,
+      input,
+      "invitation.create_by_email",
+      async (tx) => {
+        takeAttempt();
+        // A row lock would miss a second association for the same address.
+        await tx.query("LOCK TABLE verified_member_emails IN SHARE MODE");
+        const { rows } = await tx.query<{ user_id: string; fresh: boolean }>(
+          `SELECT user_id, observed_at > $2 AS fresh
+         FROM verified_member_emails WHERE email = $1
+         ORDER BY user_id LIMIT 2`,
+          [input.email, this.memberEmailCutoff()],
         );
-      const target = await this.database.query<DbRow>(
-        `SELECT id, handle FROM users WHERE normalized_handle = $1`,
-        [normalizeUserHandle(input.handle)],
-      );
-      if (!target.rows[0]) throw new CatalogNotFoundError("User not found.");
-      const targetId = String(target.rows[0].id);
-      if (targetId === actor.userId)
-        throw new CatalogInvalidRequestError(
-          "You already belong to the project.",
-        );
-      const existingMember = await this.database.query(
-        "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, targetId],
-      );
-      if (existingMember.rows[0])
-        throw new CatalogConflictError(
-          "This user is already a project member.",
-        );
-      const existing = await this.database.query<DbRow>(
-        `${projectInvitationSelect}
-         WHERE pi.project_id = $1 AND pi.invitee_user_id = $2
-           AND pi.state = 'pending' FOR UPDATE`,
-        [projectId, targetId],
-      );
-      if (existing.rows[0]) {
-        if (existing.rows[0].role !== input.role)
-          throw new CatalogConflictError(
-            "A pending invitation already proposes another role.",
+        if (rows.length !== 1 || !rows[0]?.fresh)
+          throw new CatalogNotFoundError(
+            "No account is available to share with at this address. Ask the person to sign in and complete their profile.",
           );
-        const invitation = mapProjectInvitation(existing.rows[0]);
+        return rows[0].user_id;
+      },
+    );
+  }
+
+  private async createPendingInvitation(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input:
+      CreateProjectInvitationRequest | CreateProjectInvitationByEmailRequest,
+    commandType: string,
+    resolveTarget: (tx: CatalogQuery) => Promise<string>,
+  ): Promise<ProjectInvitation> {
+    return this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, project) => {
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          commandType,
+          input,
+        );
+        if (replay) return ProjectInvitationSchema.parse(replay);
+        const targetId = await resolveTarget(tx);
+        const target = await tx.query<{ admission_disabled: boolean }>(
+          "SELECT admission_disabled FROM users WHERE id = $1 FOR SHARE",
+          [targetId],
+        );
+        if (!target.rows[0] || target.rows[0].admission_disabled) {
+          throw new CatalogNotFoundError(
+            "email" in input
+              ? "No account is available to share with at this address. Ask the person to sign in and complete their profile."
+              : "User not found.",
+          );
+        }
+        const member = await this.lockedMember(tx, projectId, targetId);
+        if (targetId.toLowerCase() === actor.userId.toLowerCase() || member)
+          throw new CatalogConflictError(
+            "This user is already a project member.",
+          );
+        requireProjectDecision({
+          operation: "invite",
+          actorRole,
+          targetRole: undefined,
+          proposedRole: input.role,
+          selfTarget: targetId.toLowerCase() === actor.userId.toLowerCase(),
+        });
+        const now = this.now();
+        // Retire expired pending rows before checking the unique pending target.
+        await tx.query(
+          `UPDATE project_invitations SET state = 'expired', version = version + 1, updated_at = $3
+         WHERE project_id = $1 AND invitee_user_id = $2 AND state = 'pending' AND expires_at <= $3`,
+          [projectId, targetId, now.toISOString()],
+        );
+        if (project.kind === "personal") {
+          await tx.query(
+            `UPDATE projects SET kind = 'shared', visibility = 'invitation_only',
+             version = version + 1, updated_at = $2 WHERE id = $1`,
+            [projectId, now.toISOString()],
+          );
+          await insertGovernanceEvent(
+            tx,
+            projectId,
+            "project_converted",
+            actor.userId,
+            undefined,
+            now.toISOString(),
+          );
+        }
+        const existing = await this.database.query<DbRow>(
+          `${projectInvitationSelect}
+         WHERE pi.project_id = $1 AND pi.invitee_user_id = $2
+           AND pi.state = 'pending' FOR UPDATE OF pi`,
+          [projectId, targetId],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].role !== input.role)
+            throw new CatalogConflictError(
+              "A pending invitation already proposes another role.",
+            );
+          const invitation = mapProjectInvitation(existing.rows[0]);
+          await this.storeGovernanceCommand(
+            actor,
+            projectId,
+            input.idempotencyKey,
+            commandType,
+            input,
+            invitation,
+            now.toISOString(),
+          );
+          return invitation;
+        }
+        const id = randomUUID();
+        const nowIso = now.toISOString();
+        const expiresAt = new Date(
+          now.getTime() + input.expiresInDays * 86_400_000,
+        ).toISOString();
+        await this.database.query(
+          `INSERT INTO project_invitations
+           (id, project_id, invitee_user_id, inviter_user_id, role, state,
+            version, expires_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, 'pending', 1, $6, $7, $7)`,
+          [
+            id,
+            projectId,
+            targetId,
+            actor.userId,
+            input.role,
+            expiresAt,
+            nowIso,
+          ],
+        );
+        await insertGovernanceEvent(
+          this.database,
+          projectId,
+          "invitation_created",
+          actor.userId,
+          targetId,
+          nowIso,
+        );
+        const inserted = await this.database.query<DbRow>(
+          `${projectInvitationSelect} WHERE pi.id = $1`,
+          [id],
+        );
+        const invitation = mapProjectInvitation(inserted.rows[0]!);
         await this.storeGovernanceCommand(
           actor,
           projectId,
           input.idempotencyKey,
-          "invitation.create",
+          commandType,
           input,
           invitation,
-          now.toISOString(),
+          nowIso,
         );
         return invitation;
-      }
-      const id = randomUUID();
-      const nowIso = now.toISOString();
-      const expiresAt = new Date(
-        now.getTime() + input.expiresInDays * 86_400_000,
-      ).toISOString();
-      await this.database.query(
-        `INSERT INTO project_invitations
-           (id, project_id, invitee_user_id, inviter_user_id, role, state,
-            version, expires_at, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, 'pending', 1, $6, $7, $7)`,
-        [id, projectId, targetId, actor.userId, input.role, expiresAt, nowIso],
-      );
-      await insertGovernanceEvent(
-        this.database,
-        projectId,
-        "invitation_created",
-        actor.userId,
-        targetId,
-        nowIso,
-      );
-      const inserted = await this.database.query<DbRow>(
-        `${projectInvitationSelect} WHERE pi.id = $1`,
-        [id],
-      );
-      const invitation = mapProjectInvitation(inserted.rows[0]!);
-      await this.storeGovernanceCommand(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        "invitation.create",
-        input,
-        invitation,
-        nowIso,
-      );
-      return invitation;
-    });
-    return result;
+      },
+    );
   }
 
   async decideProjectInvitation(
@@ -6944,86 +7020,103 @@ export class SharedProjectCatalog {
     if (!identity.rows[0])
       throw new CatalogNotFoundError("Invitation not found.");
     const projectId = String(identity.rows[0].project_id);
-    const replay = await this.readGovernanceReplay(
+    return this.memberWrite(
       actor,
       projectId,
-      input.idempotencyKey,
-      `invitation.${input.decision}`,
-      { invitationId, ...input },
-    );
-    if (replay) return ProjectInvitationSchema.parse(replay);
-    const now = this.now().toISOString();
-    const result = await this.transaction(async () => {
-      const current = await this.database.query<DbRow>(
-        `${projectInvitationSelect}
-         WHERE pi.id = $1 AND pi.invitee_user_id = $2 FOR UPDATE`,
-        [invitationId, actor.userId],
-      );
-      const row = current.rows[0];
-      if (!row) throw new CatalogNotFoundError("Invitation not found.");
-      const lockedReplay = await this.readGovernanceReplay(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        `invitation.${input.decision}`,
-        { invitationId, ...input },
-      );
-      if (lockedReplay) return ProjectInvitationSchema.parse(lockedReplay);
-      if (row.state !== "pending")
-        throw new CatalogConflictError("This invitation is no longer pending.");
-      if (Number(row.version) !== input.expectedVersion)
-        throw new CatalogConflictError("The invitation version is stale.");
-      if (new Date(iso(row.expires_at)).getTime() <= new Date(now).getTime())
-        throw new CatalogConflictError("This invitation has expired.");
-      const state = input.decision === "accept" ? "accepted" : "rejected";
-      if (state === "accepted") {
-        const existingMembership = await this.database.query(
-          "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2",
-          [projectId, actor.userId],
+      async (tx, actorRole, project) => {
+        const now = this.now().toISOString();
+        const current = await this.database.query<DbRow>(
+          `${projectInvitationSelect}
+         WHERE pi.id = $1 AND pi.invitee_user_id = $2 FOR UPDATE OF pi`,
+          [invitationId, actor.userId],
         );
-        if (existingMembership.rows[0]) {
+        const row = current.rows[0];
+        if (!row) throw new CatalogNotFoundError("Invitation not found.");
+        const lockedReplay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          `invitation.${input.decision}`,
+          { invitationId, ...input },
+        );
+        if (lockedReplay) return ProjectInvitationSchema.parse(lockedReplay);
+        if (row.state !== "pending")
           throw new CatalogConflictError(
-            "This account is already a project member; the invitation was not changed.",
+            "This invitation is no longer pending.",
           );
+        if (Number(row.version) !== input.expectedVersion)
+          throw new CatalogConflictError("The invitation version is stale.");
+        if (new Date(iso(row.expires_at)).getTime() <= new Date(now).getTime())
+          throw new CatalogConflictError("This invitation has expired.");
+        const state = input.decision === "accept" ? "accepted" : "rejected";
+        if (state === "accepted") {
+          const inviter = await tx.query<{ role: ProjectRole }>(
+            `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
+           WHERE pm.project_id = $1 AND pm.user_id = $2 AND NOT u.admission_disabled FOR SHARE OF u, pm`,
+            [projectId, row.inviter_user_id],
+          );
+          if (actorRole !== undefined)
+            throw new CatalogConflictError(
+              "This account is already a project member; the invitation was not changed.",
+            );
+          requireProjectDecision({
+            operation: "accept",
+            actorRole,
+            targetRole: actorRole,
+            proposedRole: row.role as ProjectRole,
+            inviterRole: inviter.rows[0]?.role,
+            boundInvitee: true,
+            eligible: project.kind === "shared",
+            pending: true,
+          });
+          await this.grantMember(
+            tx,
+            projectId,
+            actor.userId,
+            row.role as AssignableProjectRole,
+          );
+        } else {
+          requireProjectDecision({
+            operation: "reject",
+            boundInvitee: true,
+            pending: true,
+          });
         }
-        await this.database.query(
-          `INSERT INTO project_members
-             (project_id, user_id, role, version, created_at, updated_at)
-           VALUES ($1, $2, $3, 1, $4, $4)
-             ON CONFLICT (project_id, user_id) DO NOTHING`,
-          [projectId, actor.userId, row.role, now],
+        const changed = await tx.query(
+          `UPDATE project_invitations
+         SET state = $2, version = version + 1, updated_at = $3
+         WHERE id = $1 AND state = 'pending' AND version = $4 RETURNING id`,
+          [invitationId, state, now, input.expectedVersion],
         );
-      }
-      await this.database.query(
-        `UPDATE project_invitations
-         SET state = $2, version = version + 1, updated_at = $3 WHERE id = $1`,
-        [invitationId, state, now],
-      );
-      await insertGovernanceEvent(
-        this.database,
-        projectId,
-        state === "accepted" ? "invitation_accepted" : "invitation_rejected",
-        actor.userId,
-        actor.userId,
-        now,
-      );
-      const updated = await this.database.query<DbRow>(
-        `${projectInvitationSelect} WHERE pi.id = $1`,
-        [invitationId],
-      );
-      const invitation = mapProjectInvitation(updated.rows[0]!);
-      await this.storeGovernanceCommand(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        `invitation.${input.decision}`,
-        { invitationId, ...input },
-        invitation,
-        now,
-      );
-      return invitation;
-    });
-    return result;
+        if (!changed.rows.length)
+          throw new CatalogConflictError(
+            "The invitation is no longer current.",
+          );
+        await insertGovernanceEvent(
+          this.database,
+          projectId,
+          state === "accepted" ? "invitation_accepted" : "invitation_rejected",
+          actor.userId,
+          actor.userId,
+          now,
+        );
+        const updated = await this.database.query<DbRow>(
+          `${projectInvitationSelect} WHERE pi.id = $1`,
+          [invitationId],
+        );
+        const invitation = mapProjectInvitation(updated.rows[0]!);
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          `invitation.${input.decision}`,
+          { invitationId, ...input },
+          invitation,
+          now,
+        );
+        return invitation;
+      },
+    );
   }
 
   async revokeProjectInvitation(
@@ -7032,46 +7125,16 @@ export class SharedProjectCatalog {
     invitationId: string,
     input: RevokeProjectInvitationRequest,
   ): Promise<ProjectInvitation> {
-    await this.requireRegistered(actor);
-    const currentRole = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
-    );
-    const current = await this.database.query<DbRow>(
-      `${projectInvitationSelect} WHERE pi.id = $1 AND pi.project_id = $2`,
-      [invitationId, projectId],
-    );
-    if (!current.rows[0])
-      throw new CatalogNotFoundError("Invitation not found.");
-    requireProjectRoleAssignment(
-      currentRole.rows[0]?.role,
-      current.rows[0].role as "administrator" | "researcher",
-    );
-    const replay = await this.readGovernanceReplay(
-      actor,
-      projectId,
-      input.idempotencyKey,
-      "invitation.revoke",
-      { invitationId, ...input },
-    );
-    if (replay) return ProjectInvitationSchema.parse(replay);
-    const now = this.now().toISOString();
-    return this.transaction(async () => {
+    return this.memberWrite(actor, projectId, async (tx, actorRole) => {
+      requireProjectDecision({ operation: "manage_project", actorRole });
+      const now = this.now().toISOString();
       const locked = await this.database.query<DbRow>(
         `${projectInvitationSelect}
-         WHERE pi.id = $1 AND pi.project_id = $2 FOR UPDATE`,
+         WHERE pi.id = $1 AND pi.project_id = $2 FOR UPDATE OF pi`,
         [invitationId, projectId],
       );
       const row = locked.rows[0];
       if (!row) throw new CatalogNotFoundError("Invitation not found.");
-      const lockedRole = await this.database.query<{ role: ProjectRole }>(
-        "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, actor.userId],
-      );
-      requireProjectRoleAssignment(
-        lockedRole.rows[0]?.role,
-        row.role as "administrator" | "researcher",
-      );
       const lockedReplay = await this.readGovernanceReplay(
         actor,
         projectId,
@@ -7082,16 +7145,31 @@ export class SharedProjectCatalog {
       if (lockedReplay) return ProjectInvitationSchema.parse(lockedReplay);
       if (
         row.state !== "pending" ||
+        new Date(String(row.expires_at)).getTime() <= new Date(now).getTime() ||
         Number(row.version) !== input.expectedVersion
       ) {
         throw new CatalogConflictError("The invitation is no longer current.");
       }
-      await this.database.query(
+      const target = await this.lockedMember(
+        tx,
+        projectId,
+        String(row.invitee_user_id),
+      );
+      requireProjectDecision({
+        operation: "withdraw",
+        actorRole,
+        targetRole: target?.role,
+        proposedRole: row.role as ProjectRole,
+        pending: true,
+      });
+      const changed = await tx.query(
         `UPDATE project_invitations
          SET state = 'revoked', version = version + 1, updated_at = $3
-         WHERE id = $1 AND project_id = $2`,
-        [invitationId, projectId, now],
+         WHERE id = $1 AND project_id = $2 AND state = 'pending' AND version = $4 RETURNING id`,
+        [invitationId, projectId, now, input.expectedVersion],
       );
+      if (!changed.rows.length)
+        throw new CatalogConflictError("The invitation is no longer current.");
       await insertGovernanceEvent(
         this.database,
         projectId,
@@ -7123,66 +7201,52 @@ export class SharedProjectCatalog {
     projectId: string,
     input: JoinOpenProjectRequest,
   ): Promise<ProjectSummary> {
-    await this.requireRegistered(actor);
-    const replay = await this.readGovernanceReplay(
+    return this.memberWrite(
       actor,
       projectId,
-      input.idempotencyKey,
-      "project.open_join",
-      input,
+      async (tx, actorRole, project) => {
+        const now = this.now().toISOString();
+        const lockedReplay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          "project.open_join",
+          input,
+        );
+        if (lockedReplay) return ProjectSummarySchema.parse(lockedReplay);
+        if (project.kind !== "shared" || project.visibility !== "open_to_join")
+          throw new CatalogNotFoundError("Open project not found.");
+        if (actorRole !== undefined)
+          throw new CatalogConflictError("This account is already a member.");
+        requireProjectDecision({
+          operation: "join",
+          actorRole,
+          proposedRole: "researcher",
+          eligible: true,
+          openSharedProject: true,
+        });
+        await this.grantMember(tx, projectId, actor.userId, "researcher");
+        await insertGovernanceEvent(
+          this.database,
+          projectId,
+          "open_joined",
+          actor.userId,
+          actor.userId,
+          now,
+        );
+        const summary = await this.getProjectSummary(actor, projectId);
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          "project.open_join",
+          input,
+          summary,
+          now,
+        );
+        return summary;
+      },
     );
-    if (replay) return ProjectSummarySchema.parse(replay);
-    const now = this.now().toISOString();
-    const result = await this.transaction(async () => {
-      const project = await this.database.query<DbRow>(
-        "SELECT * FROM projects WHERE id = $1 FOR UPDATE",
-        [projectId],
-      );
-      const lockedReplay = await this.readGovernanceReplay(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        "project.open_join",
-        input,
-      );
-      if (lockedReplay) return ProjectSummarySchema.parse(lockedReplay);
-      if (!project.rows[0] || project.rows[0].visibility !== "open_to_join")
-        throw new CatalogNotFoundError("Open project not found.");
-      const existingMembership = await this.database.query(
-        "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, actor.userId],
-      );
-      if (existingMembership.rows[0]) {
-        throw new CatalogConflictError("This account is already a member.");
-      }
-      await this.database.query(
-        `INSERT INTO project_members
-           (project_id, user_id, role, version, created_at, updated_at)
-         VALUES ($1, $2, 'researcher', 1, $3, $3)
-         ON CONFLICT (project_id, user_id) DO NOTHING`,
-        [projectId, actor.userId, now],
-      );
-      await insertGovernanceEvent(
-        this.database,
-        projectId,
-        "open_joined",
-        actor.userId,
-        actor.userId,
-        now,
-      );
-      const summary = await this.getProjectSummary(actor, projectId);
-      await this.storeGovernanceCommand(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        "project.open_join",
-        input,
-        summary,
-        now,
-      );
-      return summary;
-    });
-    return result;
   }
 
   async updateProjectGovernance(
@@ -7190,183 +7254,146 @@ export class SharedProjectCatalog {
     projectId: string,
     input: UpdateProjectGovernanceRequest,
   ): Promise<ProjectSummary> {
-    await this.requireRegistered(actor);
-    const actorMembership = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
-    );
-    const actorRole = actorMembership.rows[0]?.role;
-    const ownerOnly = [
-      "convert_to_shared",
-      "set_visibility",
-      "transfer_ownership",
-    ].includes(input.action.type);
-    if (ownerOnly && actorRole !== "owner") throw new AuthorizationError();
-    const targetRole =
-      input.action.type === "set_member_role"
-        ? input.action.role
-        : "researcher";
-    if (!ownerOnly) requireProjectRoleAssignment(actorRole, targetRole);
-    const replay = await this.readGovernanceReplay(
+    return this.memberWrite(
       actor,
       projectId,
-      input.idempotencyKey,
-      `project.${input.action.type}`,
-      input,
-    );
-    if (replay) {
-      return ProjectSummarySchema.parse(replay);
-    }
-    const now = this.now().toISOString();
-    const result = await this.transaction(async () => {
-      const project = await this.database.query<DbRow>(
-        "SELECT * FROM projects WHERE id = $1 FOR UPDATE",
-        [projectId],
-      );
-      const row = project.rows[0];
-      if (!row) throw new CatalogNotFoundError();
-      const lockedActorMembership = await this.database.query<{
-        role: ProjectRole;
-      }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR UPDATE`,
-        [projectId, actor.userId],
-      );
-      const lockedActorRole = lockedActorMembership.rows[0]?.role;
-      if (ownerOnly && lockedActorRole !== "owner")
-        throw new AuthorizationError();
-      if (!ownerOnly) requireProjectRoleAssignment(lockedActorRole, targetRole);
-      const lockedReplay = await this.readGovernanceReplay(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        `project.${input.action.type}`,
-        input,
-      );
-      if (lockedReplay) return ProjectSummarySchema.parse(lockedReplay);
-      if (Number(row.version) !== input.expectedVersion)
-        throw new CatalogConflictError("The project version is stale.");
-      let eventType: ProjectGovernanceEvent["eventType"];
-      let targetUserId: string | undefined;
-      if (input.action.type === "convert_to_shared") {
-        if (row.kind !== "personal")
-          throw new CatalogConflictError("This project is already shared.");
-        await this.database.query(
-          `UPDATE projects SET kind = 'shared', visibility = $2,
-             version = version + 1, updated_at = $3 WHERE id = $1`,
-          [projectId, input.action.visibility, now],
-        );
-        eventType = "project_converted";
-      } else if (input.action.type === "set_visibility") {
-        if (row.kind !== "shared")
-          throw new CatalogConflictError("Convert the project first.");
-        await this.database.query(
-          `UPDATE projects SET visibility = $2, version = version + 1,
-             updated_at = $3 WHERE id = $1`,
-          [projectId, input.action.visibility, now],
-        );
-        eventType = "visibility_changed";
-      } else if (input.action.type === "transfer_ownership") {
-        targetUserId = input.action.userId;
-        if (targetUserId === actor.userId) {
-          throw new CatalogInvalidRequestError(
-            "Choose another accepted member as the next Owner.",
-          );
-        }
-        const target = await this.database.query<DbRow>(
-          `SELECT role FROM project_members
-           WHERE project_id = $1 AND user_id = $2 FOR UPDATE`,
-          [projectId, targetUserId],
-        );
-        if (!target.rows[0] || target.rows[0].role === "viewer")
-          throw new CatalogInvalidRequestError(
-            "Ownership can transfer only to an accepted writable member.",
-          );
-        await this.database.query(
-          `UPDATE project_members SET role = 'administrator',
-             version = version + 1, updated_at = $3
-           WHERE project_id = $1 AND user_id = $2`,
-          [projectId, actor.userId, now],
-        );
-        await this.database.query(
-          `UPDATE project_members SET role = 'owner',
-             version = version + 1, updated_at = $3
-           WHERE project_id = $1 AND user_id = $2`,
-          [projectId, targetUserId, now],
-        );
-        eventType = "ownership_transferred";
-      } else {
-        targetUserId = input.action.userId;
-        if (targetUserId === actor.userId)
-          throw new CatalogInvalidRequestError(
-            "Use ownership transfer before changing the Owner.",
-          );
-        const target = await this.database.query<DbRow>(
-          `SELECT role, version FROM project_members
-           WHERE project_id = $1 AND user_id = $2 FOR UPDATE`,
-          [projectId, targetUserId],
-        );
-        if (!target.rows[0])
-          throw new CatalogNotFoundError("Member not found.");
-        if (target.rows[0].role === "owner") throw new AuthorizationError();
+      async (tx, actorRole, project) => {
+        const action = input.action;
+        const commandType = `project.${action.type}`;
+        const selfChange =
+          (action.type === "remove_member" ||
+            action.type === "set_member_role") &&
+          action.userId.toLowerCase() === actor.userId.toLowerCase();
+        // Only an exact, actor-scoped historical self-action receipt may be
+        // returned after the caller has removed or demoted themselves.
         if (
-          Number(target.rows[0].version) !== input.action.expectedMemberVersion
-        )
-          throw new CatalogConflictError("The member version is stale.");
-        requireProjectRoleAssignment(
-          lockedActorRole,
-          target.rows[0].role === "administrator" ||
-            (input.action.type === "set_member_role" &&
-              input.action.role === "administrator")
-            ? "administrator"
-            : "researcher",
-        );
-        if (input.action.type === "remove_member") {
-          await this.database.query(
-            "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
-            [projectId, targetUserId],
+          selfChange &&
+          actorRole !== "owner" &&
+          actorRole !== "administrator"
+        ) {
+          const replay = await this.readGovernanceReplay(
+            actor,
+            projectId,
+            input.idempotencyKey,
+            commandType,
+            input,
           );
-          eventType = "member_removed";
-        } else {
-          await this.database.query(
-            `UPDATE project_members SET role = $3, version = version + 1,
-               updated_at = $4 WHERE project_id = $1 AND user_id = $2`,
-            [projectId, targetUserId, input.action.role, now],
-          );
-          eventType = "member_role_changed";
+          if (replay) return ProjectSummarySchema.parse(replay);
         }
-      }
-      await insertGovernanceEvent(
-        this.database,
-        projectId,
-        eventType,
-        actor.userId,
-        targetUserId,
-        now,
-      );
-      if (
-        input.action.type !== "convert_to_shared" &&
-        input.action.type !== "set_visibility"
-      ) {
-        await this.database.query(
-          `UPDATE projects SET version = version + 1, updated_at = $2
-           WHERE id = $1`,
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        if (action.type === "set_visibility")
+          requireProjectDecision({
+            operation: "set_visibility",
+            actorRole,
+            visibility: action.visibility,
+            confirmed: action.confirmOpenToJoin === true,
+          });
+        if (action.type === "transfer_ownership" && actorRole !== "owner")
+          throw new AuthorizationError();
+        if (
+          action.type === "convert_to_shared" &&
+          action.visibility !== "invitation_only"
+        )
+          throw new CatalogInvalidRequestError(
+            "Shared projects must be invitation-only.",
+          );
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          commandType,
+          input,
+        );
+        if (replay) return ProjectSummarySchema.parse(replay);
+        if (Number(project.version) !== input.expectedVersion)
+          throw new CatalogConflictError("The project version is stale.");
+        const now = this.now().toISOString();
+        let event: ProjectGovernanceEvent["eventType"];
+        let targetId: string | undefined;
+        let selfRemovalReceipt: ProjectSummary | undefined;
+        if (action.type === "convert_to_shared") {
+          if (project.kind !== "personal")
+            throw new CatalogConflictError("This project is already shared.");
+          await tx.query(
+            "UPDATE projects SET kind = 'shared', visibility = 'invitation_only' WHERE id = $1",
+            [projectId],
+          );
+          event = "project_converted";
+        } else if (action.type === "set_visibility") {
+          if (project.kind !== "shared")
+            throw new CatalogConflictError("Convert the project first.");
+          await tx.query("UPDATE projects SET visibility = $2 WHERE id = $1", [
+            projectId,
+            action.visibility,
+          ]);
+          event = "visibility_changed";
+        } else if (action.type === "transfer_ownership") {
+          targetId = action.userId;
+          await this.swapOwnership(
+            tx,
+            projectId,
+            actor.userId,
+            actorRole,
+            targetId,
+            now,
+          );
+          event = "ownership_transferred";
+        } else {
+          targetId = action.userId;
+          if (action.type === "remove_member" && selfChange)
+            selfRemovalReceipt = await this.getProjectSummary(actor, projectId);
+          if (action.type === "remove_member") {
+            await this.mutateMember(
+              tx,
+              projectId,
+              actorRole,
+              targetId,
+              action.expectedMemberVersion,
+              now,
+            );
+            event = "member_removed";
+          } else {
+            await this.mutateMember(
+              tx,
+              projectId,
+              actorRole,
+              targetId,
+              action.expectedMemberVersion,
+              now,
+              action.role,
+            );
+            event = "member_role_changed";
+          }
+        }
+        await insertGovernanceEvent(
+          tx,
+          projectId,
+          event,
+          actor.userId,
+          targetId,
+          now,
+        );
+        await tx.query(
+          "UPDATE projects SET version = version + 1, updated_at = $2 WHERE id = $1",
           [projectId, now],
         );
-      }
-      const summary = await this.getProjectSummary(actor, projectId);
-      await this.storeGovernanceCommand(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        `project.${input.action.type}`,
-        input,
-        summary,
-        now,
-      );
-      return summary;
-    });
-    return result;
+        // Preserve the authorized pre-removal snapshot as the historical receipt;
+        // do not query the project as a former member.
+        const summary =
+          selfRemovalReceipt ??
+          (await this.getProjectSummary(actor, projectId));
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          commandType,
+          input,
+          summary,
+          now,
+        );
+        return summary;
+      },
+    );
   }
 
   async getOwnMembership(
@@ -7376,7 +7403,7 @@ export class SharedProjectCatalog {
     const found = await this.database.query<DbRow>(
       `SELECT pm.* FROM project_members pm
        JOIN users u ON u.id = pm.user_id
-       WHERE pm.project_id = $1 AND u.id = $2 AND u.external_subject = $3`,
+       WHERE pm.project_id = $1 AND u.id = $2 AND u.external_subject = $3 AND NOT u.admission_disabled`,
       [projectId, actor.userId, actor.externalSubject],
     );
     const row = found.rows[0];
@@ -7421,85 +7448,17 @@ export class SharedProjectCatalog {
     return new Date(this.now().getTime() - verifiedEmailMaxAgeMs).toISOString();
   }
 
-  async addMemberByVerifiedEmail(
-    actor: AuthenticatedActor,
-    projectId: string,
-    email: string,
-    role: "editor" | "viewer",
-    takeAttempt: () => void,
-  ): Promise<void> {
-    await this.memberWrite(actor, projectId, async (tx) => {
-      takeAttempt();
-      // A row lock would miss a new association for the same address on another
-      // user's row. Hold a read lock on the registry until the grant commits.
-      await tx.query("LOCK TABLE verified_member_emails IN SHARE MODE");
-      // An expired claim still makes a second subject's claim ambiguous.
-      const { rows } = await tx.query<{ user_id: string; fresh: boolean }>(
-        `SELECT user_id, observed_at > $2 AS fresh
-         FROM verified_member_emails
-         WHERE email = $1
-         ORDER BY user_id LIMIT 2`,
-        [email, this.memberEmailCutoff()],
-      );
-      if (rows.length !== 1 || !rows[0]?.fresh)
-        throw new CatalogNotFoundError(
-          "No account is available to share with at this address. Ask the person to sign in and complete their profile.",
-        );
-      await this.grantMember(tx, projectId, rows[0].user_id, role);
-    });
-  }
-
-  async addMember(
-    actor: AuthenticatedActor,
-    projectId: string,
-    userId: string,
-    role: "administrator" | "researcher" | "editor" | "viewer",
-  ): Promise<void> {
-    const registered = await this.database.query(
-      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
-      [actor.userId, actor.externalSubject],
-    );
-    if (!registered.rows[0]) {
-      throw new AuthorizationError("You do not have access to this project.");
-    }
-    const membership = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
-    );
-    if (role === "administrator" || role === "researcher") {
-      requireProjectRoleAssignment(membership.rows[0]?.role, role);
-    } else {
-      // Editor and Viewer are compatibility-only roles that only Owners
-      // assign; the public command contract cannot assign them.
-      requirePermission(membership.rows[0]?.role, "manage_members");
-    }
-    await this.transaction(async () => {
-      const project = await this.database.query<DbRow>(
-        "SELECT kind FROM projects WHERE id = $1 FOR UPDATE",
-        [projectId],
-      );
-      if (!project.rows[0])
-        throw new CatalogNotFoundError("Project not found.");
-      const target = await this.database.query(
-        "SELECT id FROM users WHERE id = $1",
-        [userId],
-      );
-      if (!target.rows[0]) throw new CatalogNotFoundError("User not found.");
-      await this.grantMember(this.database, projectId, userId, role);
-    });
-  }
-
   private async grantMember(
     tx: CatalogQuery,
     projectId: string,
     userId: string,
-    role: "administrator" | "researcher" | "editor" | "viewer",
+    role: AssignableProjectRole,
   ) {
     const admission = await tx.query<{ admission_disabled: boolean }>(
-      "SELECT admission_disabled FROM users WHERE id = $1 FOR UPDATE",
+      "SELECT admission_disabled FROM users WHERE id = $1 FOR SHARE",
       [userId],
     );
-    if (admission.rows[0]?.admission_disabled)
+    if (!admission.rows[0] || admission.rows[0].admission_disabled)
       throw new AuthorizationError("Account admission is disabled.");
     const project = await tx.query<DbRow>(
       "SELECT kind FROM projects WHERE id = $1",
@@ -7510,7 +7469,7 @@ export class SharedProjectCatalog {
         "Personal projects cannot have additional members.",
       );
     }
-    const stored = storedMemberRole(role);
+    const stored = role;
     const existing = await tx.query<{ role: ProjectRole }>(
       "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
       [projectId, userId],
@@ -7531,48 +7490,44 @@ export class SharedProjectCatalog {
       ? Number(revoked.rows[0].last_version) + 1
       : 1;
     const now = this.now().toISOString();
-    await tx.query(
+    const inserted = await tx.query(
       `INSERT INTO project_members
          (project_id, user_id, role, version, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $5)`,
+       VALUES ($1, $2, $3, $4, $5, $5) RETURNING user_id`,
       [projectId, userId, stored, nextVersion, now],
     );
+    if (!inserted.rows.length)
+      throw new CatalogConflictError("Member could not be admitted.");
   }
 
   async changeMemberRole(
     actor: AuthenticatedActor,
     projectId: string,
     userId: string,
-    role: "editor" | "viewer",
+    role: AssignableProjectRole,
     expectedVersion: number,
   ): Promise<void> {
-    await this.memberWrite(actor, projectId, async (tx) => {
-      const current = await tx.query<{ role: ProjectRole; version: number }>(
-        "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, userId],
-      );
-      const member = current.rows[0];
-      if (!member) throw new CatalogNotFoundError("Member not found.");
-      if (Number(member.version) !== expectedVersion) {
-        throw new CatalogConflictError("Member version has changed.");
-      }
-      const stored = storedMemberRole(role);
-      if (member.role === stored) return;
-      if (member.role === "owner") {
-        const owners = await tx.query<{ count: string }>(
-          "SELECT count(*)::text AS count FROM project_members WHERE project_id = $1 AND role = 'owner'",
-          [projectId],
+    await this.memberWrite(actor, projectId, async (tx, actorRole) => {
+      const now = this.now().toISOString();
+      if (
+        await this.mutateMember(
+          tx,
+          projectId,
+          actorRole,
+          userId,
+          expectedVersion,
+          now,
+          role,
+        )
+      )
+        await this.advanceMemberGovernance(
+          tx,
+          projectId,
+          actor.userId,
+          "member_role_changed",
+          userId,
+          now,
         );
-        if (Number(owners.rows[0]?.count) <= 1) {
-          throw new CatalogConflictError("Cannot demote the last Owner.");
-        }
-      }
-      await tx.query(
-        `UPDATE project_members
-         SET role = $1, version = version + 1, updated_at = $2
-         WHERE project_id = $3 AND user_id = $4 AND version = $5`,
-        [stored, this.now().toISOString(), projectId, userId, expectedVersion],
-      );
     });
   }
 
@@ -7582,27 +7537,68 @@ export class SharedProjectCatalog {
     userId: string,
     expectedVersion: number,
   ): Promise<void> {
-    await this.memberWrite(actor, projectId, async (tx) => {
-      const current = await tx.query<{ role: ProjectRole; version: number }>(
-        "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, userId],
+    await this.memberWrite(actor, projectId, async (tx, actorRole) => {
+      const now = this.now().toISOString();
+      await this.mutateMember(
+        tx,
+        projectId,
+        actorRole,
+        userId,
+        expectedVersion,
+        now,
       );
-      const member = current.rows[0];
-      if (!member) throw new CatalogNotFoundError("Member not found.");
-      if (Number(member.version) !== expectedVersion) {
-        throw new CatalogConflictError("Member version has changed.");
-      }
-      if (member.role === "owner") {
-        const owners = await tx.query<{ count: string }>(
-          "SELECT count(*)::text AS count FROM project_members WHERE project_id = $1 AND role = 'owner'",
-          [projectId],
-        );
-        if (Number(owners.rows[0]?.count) <= 1) {
-          throw new CatalogConflictError("Cannot remove the last Owner.");
-        }
-      }
-      await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
+      await this.advanceMemberGovernance(
+        tx,
+        projectId,
+        actor.userId,
+        "member_removed",
+        userId,
+        now,
+      );
     });
+  }
+
+  private async mutateMember(
+    tx: CatalogQuery,
+    projectId: string,
+    actorRole: ProjectRole | undefined,
+    userId: string,
+    expectedVersion: number,
+    now: string,
+    role?: AssignableProjectRole,
+  ): Promise<boolean> {
+    requireProjectDecision({ operation: "manage_project", actorRole });
+    await tx.query("SELECT id FROM users WHERE id = $1 FOR SHARE", [userId]);
+    const member = await this.lockedMember(tx, projectId, userId);
+    if (!member) throw new CatalogNotFoundError("Member not found.");
+    if (role === undefined)
+      requireProjectDecision({
+        operation: "remove",
+        actorRole,
+        targetRole: member.role,
+      });
+    else
+      requireProjectDecision({
+        operation: "change_role",
+        actorRole,
+        targetRole: member.role,
+        proposedRole: role,
+      });
+    if (Number(member.version) !== expectedVersion)
+      throw new CatalogConflictError("Member version has changed.");
+    if (role === undefined) {
+      await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
+    } else {
+      if (member.role === role) return false;
+      const updated = await tx.query(
+        `UPDATE project_members SET role = $1, version = version + 1, updated_at = $2
+         WHERE project_id = $3 AND user_id = $4 AND version = $5 RETURNING user_id`,
+        [role, now, projectId, userId, expectedVersion],
+      );
+      if (!updated.rows.length)
+        throw new CatalogConflictError("Member version has changed.");
+    }
+    return true;
   }
 
   private async revokeMemberRow(
@@ -7621,10 +7617,12 @@ export class SharedProjectCatalog {
          SET last_version = GREATEST(revoked_project_member_versions.last_version, EXCLUDED.last_version)`,
       [projectId, userId, expectedVersion],
     );
-    await tx.query(
-      "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND version = $3",
+    const deleted = await tx.query(
+      "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND version = $3 RETURNING user_id",
       [projectId, userId, expectedVersion],
     );
+    if (!deleted.rows.length)
+      throw new CatalogConflictError("Member version has changed.");
   }
 
   async transferOwnership(
@@ -7634,56 +7632,75 @@ export class SharedProjectCatalog {
     expectedOwnerVersion: number,
     expectedTargetVersion: number,
   ): Promise<void> {
-    await this.memberWrite(actor, projectId, async (tx) => {
-      if (targetUserId.toLowerCase() === actor.userId.toLowerCase()) {
-        throw new CatalogConflictError(
-          "Cannot transfer ownership to yourself.",
-        );
-      }
-      const owner = await tx.query<{ role: ProjectRole; version: number }>(
-        "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, actor.userId],
-      );
-      if (
-        owner.rows[0]?.role !== "owner" ||
-        Number(owner.rows[0].version) !== expectedOwnerVersion
-      ) {
-        throw new CatalogConflictError("Owner version has changed.");
-      }
-      const target = await tx.query<{ role: ProjectRole; version: number }>(
-        "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, targetUserId],
-      );
-      if (!target.rows[0]) {
-        throw new CatalogNotFoundError("Member not found.");
-      }
-      if (Number(target.rows[0].version) !== expectedTargetVersion) {
-        throw new CatalogConflictError("Target version has changed.");
-      }
+    await this.memberWrite(actor, projectId, async (tx, actorRole) => {
       const now = this.now().toISOString();
-      // Exactly one Owner may exist at any instant, so demote first. The
-      // previous Owner remains an Administrator, as in governance transfers.
-      const demoted = await tx.query(
-        `UPDATE project_members
-         SET role = 'administrator', version = version + 1, updated_at = $1
-         WHERE project_id = $2 AND user_id = $3 AND version = $4
-         RETURNING user_id`,
-        [now, projectId, actor.userId, expectedOwnerVersion],
+      await this.swapOwnership(
+        tx,
+        projectId,
+        actor.userId,
+        actorRole,
+        targetUserId,
+        now,
+        expectedOwnerVersion,
+        expectedTargetVersion,
       );
-      if (!demoted.rows.length) {
-        throw new CatalogConflictError("Owner version has changed.");
-      }
-      const promoted = await tx.query(
-        `UPDATE project_members
-         SET role = 'owner', version = version + 1, updated_at = $1
-         WHERE project_id = $2 AND user_id = $3 AND version = $4
-         RETURNING user_id`,
-        [now, projectId, targetUserId, expectedTargetVersion],
+      await this.advanceMemberGovernance(
+        tx,
+        projectId,
+        actor.userId,
+        "ownership_transferred",
+        targetUserId,
+        now,
       );
-      if (!promoted.rows.length) {
-        throw new CatalogConflictError("Target version has changed.");
-      }
     });
+  }
+
+  private async swapOwnership(
+    tx: CatalogQuery,
+    projectId: string,
+    actorId: string,
+    actorRole: ProjectRole | undefined,
+    targetId: string,
+    now: string,
+    expectedOwnerVersion?: number,
+    expectedTargetVersion?: number,
+  ) {
+    if (actorRole !== "owner") throw new AuthorizationError();
+    const targetAccount = await tx.query(
+      "SELECT id FROM users WHERE id = $1 AND NOT admission_disabled FOR SHARE",
+      [targetId],
+    );
+    if (!targetAccount.rows.length)
+      throw new CatalogNotFoundError("Member not found.");
+    const owner = await this.lockedMember(tx, projectId, actorId);
+    const target = await this.lockedMember(tx, projectId, targetId);
+    if (!target) throw new CatalogNotFoundError("Member not found.");
+    requireProjectDecision({
+      operation: "transfer",
+      actorRole,
+      targetRole: target.role,
+      selfTarget: actorId.toLowerCase() === targetId.toLowerCase(),
+    });
+    const ownerVersion = expectedOwnerVersion ?? Number(owner?.version);
+    const targetVersion = expectedTargetVersion ?? Number(target.version);
+    if (!owner || Number(owner.version) !== ownerVersion)
+      throw new CatalogConflictError("Owner version has changed.");
+    if (Number(target.version) !== targetVersion)
+      throw new CatalogConflictError("Target version has changed.");
+    const demoted = await tx.query(
+      `UPDATE project_members SET role = 'administrator', version = version + 1, updated_at = $1
+       WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'owner' RETURNING user_id`,
+      [now, projectId, actorId, ownerVersion],
+    );
+    if (!demoted.rows.length)
+      throw new CatalogConflictError("Owner version has changed.");
+    const promoted = await tx.query(
+      `UPDATE project_members SET role = 'owner', version = version + 1, updated_at = $1
+       WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'administrator' RETURNING user_id`,
+      [now, projectId, targetId, targetVersion],
+    );
+    if (!promoted.rows.length)
+      throw new CatalogConflictError("Target version has changed.");
   }
 
   async addVideo(
@@ -19560,37 +19577,65 @@ export class SharedProjectCatalog {
   }
 
   // All membership mutations must use this transaction boundary: lock the
-  // project row, then re-check the actor, target versions and remaining Owners
+  // project row, then re-check the actor, target versions and Owner protections
   // before writing. CloudDatabase.transaction keeps every query in the callback
   // on one checked-out connection so the lock and writes stay affine.
-  private async memberWrite(
+  private async memberWrite<Result>(
     actor: AuthenticatedActor,
     projectId: string,
-    action: (tx: CatalogQuery) => Promise<void>,
-  ): Promise<void> {
-    await this.transaction(async () => {
+    action: (
+      tx: CatalogQuery,
+      actorRole: ProjectRole | undefined,
+      project: DbRow,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return this.transaction(async () => {
       const tx = this.database;
-      const lockedProject = await tx.query(
-        "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
+      const lockedProject = await tx.query<DbRow>(
+        "SELECT * FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
       );
-      if (!lockedProject.rows[0]) {
+      const project = lockedProject.rows[0];
+      if (!project) {
         throw new AuthorizationError("You do not have access to this project.");
       }
       const registered = await tx.query(
-        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
+        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled FOR SHARE",
         [actor.userId, actor.externalSubject],
       );
       if (!registered.rows[0]) {
         throw new AuthorizationError("You do not have access to this project.");
       }
-      const membership = await tx.query<{ role: ProjectRole }>(
-        "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_members");
-      await action(tx);
+      const membership = await this.lockedMember(tx, projectId, actor.userId);
+      return action(tx, membership?.role, project);
     });
+  }
+
+  private async lockedMember(
+    tx: CatalogQuery,
+    projectId: string,
+    userId: string,
+  ) {
+    const result = await tx.query<{ role: ProjectRole; version: number }>(
+      "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
+      [projectId, userId],
+    );
+    return result.rows[0];
+  }
+
+  private async advanceMemberGovernance(
+    tx: CatalogQuery,
+    projectId: string,
+    actorId: string,
+    event: ProjectGovernanceEvent["eventType"],
+    targetId: string,
+    now: string,
+  ) {
+    await insertGovernanceEvent(tx, projectId, event, actorId, targetId, now);
+    await tx.query(
+      "UPDATE projects SET version = version + 1, updated_at = $2 WHERE id = $1",
+      [projectId, now],
+    );
   }
 
   private async authorize(
@@ -21114,7 +21159,7 @@ function mapProjectGovernanceEvent(row: DbRow): ProjectGovernanceEvent {
 }
 
 async function insertGovernanceEvent(
-  database: CloudDatabase,
+  database: CatalogQuery,
   projectId: string,
   eventType: ProjectGovernanceEvent["eventType"],
   actorId: string,

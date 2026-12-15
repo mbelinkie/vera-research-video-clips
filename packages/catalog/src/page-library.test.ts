@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
@@ -42,7 +43,13 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
     name: "Page fixture",
     kind: "shared",
   });
-  await catalog.addMember(owner, project.id, second.userId, "researcher");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    project.id,
+    second.userId,
+    "researcher",
+  );
   const lib = catalog.library;
   const source = await lib.createSource(
     owner,
