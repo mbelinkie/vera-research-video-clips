@@ -34,6 +34,33 @@ export const LocalFilePickerRequestSchema = z.strictObject({
   sourceId: z.uuid().optional(),
 });
 
+// The renderer receives a display name and opaque receipt, never a locator.
+export const LocalFilePickRequestSchema = z.strictObject({
+  projectId: z.uuid(),
+});
+export type LocalFilePickRequest = z.infer<typeof LocalFilePickRequestSchema>;
+export const LocalFileSelectionReceiptSchema = z.strictObject({
+  token: z.uuid(),
+  name: z
+    .string()
+    .min(1)
+    .max(1024)
+    .regex(/^[^/\\\u0000-\u001f\u007f]+$/u),
+});
+export type LocalFileSelectionReceipt = z.infer<
+  typeof LocalFileSelectionReceiptSchema
+>;
+export const LocalFileCommitRequestSchema = LocalFilePickRequestSchema.extend({
+  token: z.uuid(),
+});
+export type LocalFileCommitRequest = z.infer<
+  typeof LocalFileCommitRequestSchema
+>;
+export const LocalFileDiscardRequestSchema = LocalFileCommitRequestSchema;
+export type LocalFileDiscardRequest = z.infer<
+  typeof LocalFileDiscardRequestSchema
+>;
+
 export const LocalFileAvailabilitySchema = z.strictObject({
   status: z.enum(["available", "relink_required"]),
 });

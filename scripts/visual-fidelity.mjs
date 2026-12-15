@@ -477,6 +477,7 @@ export const APP_STATES = new Set([
   "library",
   "source-video",
   "add",
+  "add-file-desktop",
   "library-still",
   "source-audio",
   "not-member",

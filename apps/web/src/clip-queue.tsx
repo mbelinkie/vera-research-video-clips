@@ -31,6 +31,9 @@ export function ClipQueue({
   const [tagFilter, setTagFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [editingClipId, setEditingClipId] = useState<string>();
+  const [editBaseline, setEditBaseline] = useState<ClipCandidate>();
+  const [editRefused, setEditRefused] = useState(false);
+  const [reviewClip, setReviewClip] = useState<ClipCandidate>();
   const [notes, setNotes] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -86,12 +89,39 @@ export function ClipQueue({
 
   function beginEdit(clip: ClipCandidate) {
     setEditingClipId(clip.id);
+    setEditBaseline(clip);
+    setEditRefused(false);
+    setReviewClip(undefined);
     setNotes(clip.notes);
     setTagsText(clip.tags.join(", "));
     setMessage("");
   }
 
+  async function reloadEdit(clip: ClipCandidate) {
+    setBusy(true);
+    try {
+      const latest = ClipCandidateSchema.parse(
+        await request(`/api/projects/${projectId}/clips/${clip.id}`),
+      );
+      if (latest.projectId !== projectId || latest.id !== clip.id)
+        throw new Error("Reloaded clip did not match this project.");
+      setReviewClip(latest);
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to reload clip.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveEdit(clip: ClipCandidate) {
+    if (
+      editBaseline?.id !== clip.id ||
+      editBaseline.projectId !== projectId ||
+      editRefused
+    )
+      return;
     setBusy(true);
     try {
       const tags = tagsText
@@ -99,7 +129,7 @@ export function ClipQueue({
         .map((tag) => tag.trim())
         .filter(Boolean);
       const command = UpdateClipCandidateRequestSchema.parse({
-        expectedVersion: clip.version,
+        expectedVersion: editBaseline.version,
         notes,
         tags,
       });
@@ -122,6 +152,8 @@ export function ClipQueue({
       setEditingClipId(undefined);
       setMessage("Clip notes and tags saved.");
     } catch (error) {
+      setEditRefused(true);
+      setReviewClip(undefined);
       setMessage(
         error instanceof Error ? error.message : "Unable to save clip.",
       );
@@ -263,6 +295,7 @@ export function ClipQueue({
                         aria-label={`Notes for ${clip.video.title}`}
                         rows={3}
                         value={notes}
+                        disabled={busy}
                         onChange={(event) => setNotes(event.target.value)}
                       />
                     </label>
@@ -272,13 +305,47 @@ export function ClipQueue({
                         aria-label={`Tags for ${clip.video.title}`}
                         list="project-tag-suggestions"
                         value={tagsText}
+                        disabled={busy}
                         onChange={(event) => setTagsText(event.target.value)}
                       />
                     </label>
+                    {editRefused && (
+                      <div aria-label="Clip conflict review">
+                        <p>Your notes and Topics are retained.</p>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void reloadEdit(clip)}
+                        >
+                          Reload latest clip
+                        </button>
+                        {reviewClip?.id === clip.id && (
+                          <>
+                            <p>Saved notes: {reviewClip.notes || "(empty)"}</p>
+                            <p>
+                              Saved Topics:{" "}
+                              {reviewClip.tags.join(", ") || "(empty)"}
+                            </p>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditBaseline(reviewClip);
+                                setEditRefused(false);
+                                setReviewClip(undefined);
+                                setMessage("");
+                              }}
+                            >
+                              Keep my draft and edit reviewed version
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                     <div className="action-row">
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || editRefused}
                         onClick={() => void saveEdit(clip)}
                       >
                         Save clip
