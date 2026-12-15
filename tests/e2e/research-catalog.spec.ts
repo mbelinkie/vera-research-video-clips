@@ -7285,8 +7285,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     }
     async function selectPassage() {
       await page
-        .getByRole("complementary", { name: "Saved quotes" })
-        .getByRole("button", { name: quoteText, exact: true })
+        .locator('[data-f="list"] [data-open]')
+        .filter({ hasText: quoteText })
         .click();
       await expect(
         page.getByRole("img", { name: "Saved picture of the quoted passage" }),
