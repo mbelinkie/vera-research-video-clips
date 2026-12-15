@@ -11,12 +11,17 @@ import {
   type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
-import { peopleFixture } from "./people-fixture.ts";
+import { peopleFixture, role285Codes } from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
 
-type FakeCode = "alice" | "bob" | "carol" | keyof typeof peopleFixture.subjects;
+type FakeCode =
+  | "alice"
+  | "bob"
+  | "carol"
+  | keyof typeof peopleFixture.subjects
+  | (typeof role285Codes)[number];
 
 async function signIn(
   context: BrowserContext,
@@ -178,7 +183,7 @@ async function json<T>(response: Awaited<ReturnType<typeof api>>): Promise<T> {
 type Member = {
   projectId: string;
   userId: string;
-  role: "owner" | "editor" | "researcher" | "viewer";
+  role: "owner" | "administrator" | "editor" | "researcher" | "viewer";
   version: number;
   displayName: string;
   verifiedEmail: string | null;
@@ -590,6 +595,295 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await ownerContext.close();
     await editorContext.close();
     await viewerContext.close();
+  }
+});
+
+test("RS285 second Producer manages independent sessions with Owner signed out", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    role285Codes.map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  const [owner, producer, editor, researcher, viewer, outsider] = contexts as [
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+  ];
+  try {
+    const pages = [];
+    for (const [index, code] of role285Codes.entries()) {
+      pages.push(await signIn(contexts[index]!, code));
+    }
+    const project = await json<{
+      id: string;
+      kind: string;
+      visibility: string;
+    }>(
+      await api(owner, "/cloud-api/api/projects", "POST", {
+        name: "RS285 separate sessions " + crypto.randomUUID(),
+        kind: "personal",
+      }),
+    );
+    expect(project).toMatchObject({ kind: "personal", visibility: "private" });
+    const base = "/cloud-api/api/projects/" + project.id;
+    const roster = (context: BrowserContext) =>
+      api(context, base + "/members").then(json<Member[]>);
+    const summary = async (context: BrowserContext) => {
+      const projects = await json<
+        Array<{ id: string; kind: string; visibility: string; version: number }>
+      >(await api(context, "/cloud-api/api/projects"));
+      const found = projects.find((row) => row.id === project.id);
+      expect(found).toBeDefined();
+      return found!;
+    };
+    const invite = async (
+      actor: BrowserContext,
+      target: BrowserContext,
+      role: Exclude<Member["role"], "owner">,
+      address: { email: string } | { handle: string },
+    ) => {
+      const pending = await json<{
+        id: string;
+        version: number;
+        state: string;
+        role: string;
+      }>(
+        await api(
+          actor,
+          base + ("email" in address ? "/members/by-email" : "/invitations"),
+          "POST",
+          {
+            ...address,
+            role,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        ),
+      );
+      expect(pending).toMatchObject({ state: "pending", role });
+      expect((await api(target, base + "/items")).status()).toBe(403);
+      const inbox = await json<Array<{ id: string; state: string }>>(
+        await api(target, "/cloud-api/api/project-invitations"),
+      );
+      expect(inbox).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: pending.id, state: "pending" }),
+        ]),
+      );
+      expect(
+        (
+          await api(
+            target,
+            "/cloud-api/api/project-invitations/" + pending.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: pending.version,
+              idempotencyKey: crypto.randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      expect(
+        await json<{ membership: Member }>(
+          await api(target, base + "/my-membership"),
+        ),
+      ).toMatchObject({ membership: { role } });
+    };
+    await invite(owner, producer, "administrator", {
+      email: "role285producer@example.test",
+    });
+    expect(await summary(owner)).toMatchObject({
+      kind: "shared",
+      visibility: "invitation_only",
+    });
+    await signOut(pages[0]!);
+    await expect(
+      pages[0]!.getByRole("link", { name: "Sign in" }),
+    ).toBeVisible();
+    expect((await owner.request.get(base + "/members")).status()).toBe(401);
+
+    await invite(producer, editor, "editor", {
+      email: "role285editor@example.test",
+    });
+    const profile = await json<{ handle: string }>(
+      await api(researcher, "/cloud-api/api/session/profile"),
+    );
+    await invite(producer, researcher, "researcher", {
+      handle: profile.handle,
+    });
+    await invite(producer, viewer, "viewer", {
+      email: "role285viewer@example.test",
+    });
+
+    const settings = base + "/settings/source-captions";
+    const initialSetting = await json<{ preferred: boolean; version: number }>(
+      await api(producer, settings),
+    );
+    const setting = {
+      preferred: !initialSetting.preferred,
+      expectedVersion: initialSetting.version,
+      idempotencyKey: crypto.randomUUID(),
+    };
+    for (const member of [editor, researcher, viewer]) {
+      expect(await json(await api(member, settings))).toEqual(initialSetting);
+      expect((await api(member, settings, "PATCH", setting)).status()).toBe(
+        403,
+      );
+      expect(
+        (await roster(member)).every((row) => row.verifiedEmail === null),
+      ).toBe(true);
+    }
+    expect(await json(await api(producer, settings))).toEqual(initialSetting);
+    expect((await api(producer, settings, "PATCH", setting)).status()).toBe(
+      200,
+    );
+    expect(await json(await api(viewer, settings))).toMatchObject({
+      preferred: setting.preferred,
+      version: initialSetting.version + 1,
+    });
+
+    const source = await json<{ id: string }>(
+      await api(producer, base + "/sources", "POST", { kind: "offline" }),
+    );
+    for (const writer of [editor, researcher]) {
+      const item = await json<{ id: string; version: number }>(
+        await api(writer, base + "/items", "POST", {
+          sourceId: source.id,
+          kind: "quote",
+          content: { text: "Synthetic quote" },
+        }),
+      );
+      const path = base + "/items/" + item.id;
+      const patch = {
+        expectedVersion: item.version,
+        notes: "Updated by writer",
+      };
+      expect((await api(viewer, path, "PATCH", patch)).status()).toBe(403);
+      expect((await api(writer, path, "PATCH", patch)).status()).toBe(200);
+      expect(
+        (await api(viewer, path + "/hidden", "PUT", { hidden: true })).status(),
+      ).toBe(403);
+      expect(
+        (await api(writer, path + "/hidden", "PUT", { hidden: true })).status(),
+      ).toBe(200);
+      expect(await json(await api(viewer, path))).toMatchObject({
+        notes: patch.notes,
+        hidden: true,
+      });
+    }
+    expect(
+      (
+        await api(viewer, base + "/items", "POST", {
+          sourceId: source.id,
+          kind: "quote",
+          content: { text: "Forbidden" },
+        })
+      ).status(),
+    ).toBe(403);
+
+    const members = await roster(producer);
+    const byRole = (role: Member["role"]) =>
+      members.find((row) => row.role === role)!;
+    const editorMember = byRole("editor");
+    const ownerMember = byRole("owner");
+    expect(
+      (
+        await api(producer, base + "/members/" + ownerMember.userId, "DELETE", {
+          expectedVersion: ownerMember.version,
+        })
+      ).status(),
+    ).toBe(403);
+    expect(
+      (
+        await api(producer, base + "/members/" + ownerMember.userId, "PATCH", {
+          expectedVersion: ownerMember.version,
+          role: "viewer",
+        })
+      ).status(),
+    ).toBe(403);
+    expect(
+      (
+        await api(
+          producer,
+          base + "/members/" + editorMember.userId,
+          "DELETE",
+          { expectedVersion: editorMember.version },
+        )
+      ).status(),
+    ).toBe(204);
+    expect((await api(editor, base + "/items")).status()).toBe(403);
+
+    const changeVisibility = async (
+      actor: BrowserContext,
+      visibility: "open_to_join" | "invitation_only",
+      confirmed = false,
+    ) =>
+      api(actor, base + "/governance", "PATCH", {
+        idempotencyKey: crypto.randomUUID(),
+        expectedVersion: (await summary(actor)).version,
+        action: {
+          type: "set_visibility",
+          visibility,
+          ...(confirmed ? { confirmOpenToJoin: true } : {}),
+        },
+      });
+    expect(
+      (await changeVisibility(producer, "open_to_join", true)).status(),
+    ).toBe(403);
+    await signIn(owner, role285Codes[0]);
+    expect((await changeVisibility(owner, "open_to_join")).status()).toBe(400);
+    expect((await changeVisibility(owner, "open_to_join", true)).status()).toBe(
+      200,
+    );
+    expect(
+      (
+        await api(outsider, base + "/join", "POST", {
+          idempotencyKey: crypto.randomUUID(),
+        })
+      ).status(),
+    ).toBe(200);
+    expect(
+      await json(await api(outsider, base + "/my-membership")),
+    ).toMatchObject({ membership: { role: "researcher" } });
+    expect((await changeVisibility(producer, "invitation_only")).status()).toBe(
+      200,
+    );
+
+    const current = await roster(owner);
+    const transfer = (target: Member) =>
+      api(owner, base + "/members/transfer", "POST", {
+        targetUserId: target.userId,
+        expectedOwnerVersion: current.find((row) => row.role === "owner")!
+          .version,
+        expectedTargetVersion: target.version,
+      });
+    expect(
+      (await transfer(current.find((row) => row.role === "viewer")!)).status(),
+    ).toBe(403);
+    expect(
+      (
+        await transfer(current.find((row) => row.role === "administrator")!)
+      ).status(),
+    ).toBe(204);
+    const after = await roster(owner);
+    expect(after.filter((row) => row.role === "owner")).toHaveLength(1);
+    expect(after.find((row) => row.userId === ownerMember.userId)?.role).toBe(
+      "administrator",
+    );
+    const newOwner = after.find((row) => row.role === "owner")!;
+    expect(
+      (
+        await api(owner, base + "/members/" + newOwner.userId, "DELETE", {
+          expectedVersion: newOwner.version,
+        })
+      ).status(),
+    ).toBe(403);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
   }
 });
 
