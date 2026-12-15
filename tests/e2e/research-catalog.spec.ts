@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 import sharp from "sharp";
 import {
   LibraryItemSchema,
@@ -63,6 +63,23 @@ const articleText =
 const now = "2026-11-25T12:00:00.000Z";
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
+// App-only evidence: r14 has a static review card, not these live states.
+async function attachAudioEvidence(page: Page, state: string) {
+  const viewport = page.viewportSize();
+  const name = `audio-${state}-${viewport?.width}x${viewport?.height}`;
+  await test.info().attach(name, {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+  const card = page.locator("#card-audio");
+  if (await card.count()) {
+    await test.info().attach(`${name}-card`, {
+      body: await card.screenshot(),
+      contentType: "image/png",
+    });
+  }
+}
+
 async function research(
   page: Page,
   options: {
@@ -82,10 +99,14 @@ async function research(
     quoteSaveFailures?: number;
     speech?: boolean | "absent";
     audioPlaybackUnavailable?: boolean;
+    audioManifestUnavailable?: boolean;
     wrongAudioReceipt?: boolean;
+    audioRoleSnapshots?: boolean;
     localAudio?: boolean | "retry";
     sessionUserId?: string;
     localVideo?: boolean;
+    localVideoLateRange?: boolean;
+    localVideoUnknownDuration?: boolean;
     localImage?: boolean;
     delayOfflineRead?: boolean;
     failOfflineReads?: boolean;
@@ -172,7 +193,9 @@ async function research(
                       localFile: { ...localVideoIdentity, format: "mp4" },
                       width: 640,
                       height: 360,
-                      durationMs: 32_000,
+                      ...(options.localVideoUnknownDuration
+                        ? {}
+                        : { durationMs: 32_000 }),
                     }
                   : {},
         bibliography: { title: confirmed(`Fixture ${kind}`) },
@@ -249,6 +272,19 @@ async function research(
           },
         ]
       : []),
+    ...(options.localVideoLateRange
+      ? [
+          {
+            kind: "clip",
+            sourceId: localVideoId,
+            content: {
+              startMs: 31_000,
+              endMs: 32_000,
+              title: "Late local range",
+            },
+          },
+        ]
+      : []),
     {
       kind: "still",
       sourceId: id(10),
@@ -291,6 +327,11 @@ async function research(
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
   const audio = retryAudio ? retryPreviewAudio : generatedAudio();
   const audioHash = createHash("sha256").update(audio).digest("hex");
+  const audioReads = { manifest: 0, playback: 0 };
+  const audioUnavailable = {
+    manifest: options.audioManifestUnavailable ?? false,
+    playback: options.audioPlaybackUnavailable ?? false,
+  };
   const sourceQueries: URLSearchParams[] = [];
   const itemQueries: URLSearchParams[] = [];
   const sent: unknown[] = [];
@@ -518,7 +559,13 @@ async function research(
         }
       }
     }
-    if ((options.speech || options.localAudio) && path === `/audio/${audioId}`)
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}`
+    ) {
+      audioReads.manifest++;
+      if (audioUnavailable.manifest)
+        return route.fulfill({ status: 404, json: {} });
       return route.fulfill({
         json: {
           durationMs: options.localAudio ? audioDurationMs : 12000,
@@ -531,13 +578,16 @@ async function research(
           peaks: Array.from({ length: 256 }, (_, index) => (index % 8) / 8),
         },
       });
+    }
     if (
       (options.speech || options.localAudio) &&
       path === `/audio/${audioId}/playback`
-    )
-      return options.audioPlaybackUnavailable
+    ) {
+      audioReads.playback++;
+      return audioUnavailable.playback
         ? route.fulfill({ status: 404, json: {} })
         : route.fulfill({ contentType: "audio/wav", body: audio });
+    }
     if (
       (options.localAudio || options.speech === "absent") &&
       path === `/audio/${audioId}/transcript`
@@ -653,6 +703,20 @@ async function research(
               },
             });
         }
+        // Persist source role updates only in the audio snapshot fixture.
+        if (
+          options.audioRoleSnapshots &&
+          source.id === audioId &&
+          body.details
+        ) {
+          const updated = LibrarySourceSchema.parse({
+            ...source,
+            details: body.details,
+            version: source.version + 1,
+          });
+          sources[sources.indexOf(source)] = updated;
+          return route.fulfill({ json: updated });
+        }
         Object.assign(source.bibliography, body.bibliography);
         if (typeof body.hidden === "boolean") source.hidden = body.hidden;
         source.version += 1;
@@ -750,6 +814,8 @@ async function research(
     offlineReadFailure,
     visibilityRequests,
     replyRequests,
+    audioReads,
+    audioUnavailable,
   };
 }
 
@@ -1106,6 +1172,10 @@ for (const viewport of [
   test(`registers and relinks a local original through the desktop picker bridge at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
+    // Six staged picks, three confirmation attempts and three relinks now
+    // share one scenario. Allow the full sequence on the shared runner;
+    // leave the normal individual assertion deadlines in place.
+    test.setTimeout(60_000);
     await page.setViewportSize(viewport);
     const { sources } = await research(page, { localVideo: true });
     const source = sources.find(({ id }) => id === localVideoId)!;
@@ -1125,34 +1195,61 @@ for (const viewport of [
       (route) => route.fulfill({ json: { transcript: null } }),
     );
     await page.evaluate(
-      ({ source, userId }) => {
+      ({ source, userId, firstToken, secondToken }) => {
         const picks: { projectId: string; sourceId?: string }[] = [];
         let linked = false;
+        const commits: { projectId: string; token: string }[] = [];
+        const discards: typeof commits = [];
+        let selected: { token: string; name: string } | null = null;
         let registrations = 0;
+        let pickNumber = 0;
         let relinks = 0;
         Object.assign(window, {
           localFileTestPicks: picks,
+          localFileTestCommits: commits,
+          localFileTestDiscards: discards,
           researchVideoDesktop: {
+            async pickLocalFile(input: { projectId: string }) {
+              picks.push(input);
+              if (++pickNumber === 1 || pickNumber === 4)
+                return await new Promise<null>((resolve) => {
+                  Object.assign(window, {
+                    cancelLocalFileTestPick: () => resolve(null),
+                  });
+                });
+              selected =
+                pickNumber === 5
+                  ? { token: secondToken, name: "replacement.wav" }
+                  : { token: firstToken, name: "synthetic-4s.mp4" };
+              return selected;
+            },
+            async discardLocalFile(input: (typeof discards)[number]) {
+              discards.push(input);
+              if (selected?.token === input.token) selected = null;
+            },
+            async commitLocalFile(input: (typeof commits)[number]) {
+              commits.push(input);
+              if (selected?.token !== input.token)
+                throw new Error("Stale fixture selection");
+              if (++registrations === 1) {
+                selected = null;
+                return { ...source, projectId: userId };
+              }
+              if (registrations === 2)
+                throw new Error("Fixture retry required");
+              selected = null;
+              return source;
+            },
             async chooseLocalFile(input: (typeof picks)[number]) {
               picks.push(input);
-              if (input.sourceId) {
-                if (++relinks === 1)
-                  throw new Error(
-                    "This file does not match the registered original.",
-                  );
-                if (relinks === 2) return { ...source, id: userId };
-                linked = true;
-              } else {
-                registrations++;
-                if (registrations === 1)
-                  return await new Promise<null>((resolve) => {
-                    Object.assign(window, {
-                      cancelLocalFileTestPick: () => resolve(null),
-                    });
-                  });
-                if (registrations === 2)
-                  return { ...source, projectId: userId };
-              }
+              if (!input.sourceId)
+                throw new Error("Combined registration is forbidden");
+              if (++relinks === 1)
+                throw new Error(
+                  "This file does not match the registered original.",
+                );
+              if (relinks === 2) return { ...source, id: userId };
+              linked = true;
               return source;
             },
             async request(input: {
@@ -1194,13 +1291,21 @@ for (const viewport of [
           },
         });
       },
-      { source, userId },
+      { source, userId, firstToken: id(501), secondToken: id(502) },
     );
     const catalog = page.getByRole("region", { name: "Research sources" });
     const add = catalog.getByRole("button", { name: "+ Add source" });
     const dialog = catalog.getByRole("dialog", { name: "Add a source" });
     const picks = () =>
       page.evaluate(() => Reflect.get(window, "localFileTestPicks"));
+    const commits = () =>
+      page.evaluate(() => Reflect.get(window, "localFileTestCommits"));
+    const discards = () =>
+      page.evaluate(() => Reflect.get(window, "localFileTestDiscards"));
+    const confirm = dialog.getByRole("button", {
+      name: "Add by reference",
+      exact: true,
+    });
     const openFile = async () => {
       await add.click();
       await dialog.getByRole("tab", { name: "File", exact: true }).click();
@@ -1209,6 +1314,7 @@ for (const viewport of [
         exact: true,
       });
       await expect(panel).toBeVisible();
+      await expect(confirm).toBeDisabled();
       await expect(panel).toContainText("available shared previews");
       await expect(panel.getByRole("radio")).toHaveCount(0);
       await expect(
@@ -1226,30 +1332,59 @@ for (const viewport of [
     expect(await picks()).toEqual([]);
     await expect(add).toBeFocused();
     await openFile();
-    await panel.getByRole("button", { name: "File from this Mac" }).click();
+    const pick = panel.getByRole("button", { name: "File from this Mac" });
+    await pick.click();
     await expect(
-      page.getByText(
-        "Choose a file in the Mac picker. Research will prepare its shared preview.",
-      ),
+      dialog.getByText("Choose a file in the Mac picker."),
     ).toBeVisible();
     expect(await picks()).toEqual([{ projectId }]);
-    await expect(
-      page.getByRole("button", { name: "Choose file again" }),
-    ).toHaveCount(0);
+    expect(await commits()).toEqual([]);
+    await expect(confirm).toBeDisabled();
     await page.evaluate(() => Reflect.get(window, "cancelLocalFileTestPick")());
+    await expect(pick).toBeEnabled();
+    await expect(dialog).toBeVisible();
+    await expect(confirm).toBeDisabled();
+    await expect(page).not.toHaveURL(/sourceId=/);
+    await pick.click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await expect(confirm).toBeEnabled();
+    expect(await commits()).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(add).toBeFocused();
-    await expect(page).not.toHaveURL(/sourceId=/);
-    expect(await picks()).toEqual([{ projectId }]);
+    await expect.poll(discards).toEqual([{ projectId, token: id(501) }]);
     await openFile();
-    // The footer uses the same guarded native picker path.
-    await dialog.getByRole("button", { name: "Add file", exact: true }).click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toHaveCount(0);
+    await pick.click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await pick.click();
     await expect(
-      page.getByRole("alert").filter({
-        hasText: "Source does not belong to the selected project or workspace",
-      }),
+      dialog.getByText("Choose a file in the Mac picker."),
     ).toBeVisible();
+    await page.evaluate(() => Reflect.get(window, "cancelLocalFileTestPick")());
+    await expect(confirm).toBeEnabled();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await pick.click();
+    await expect(panel.getByText("Selected: replacement.wav")).toBeVisible();
+    expect(await commits()).toEqual([]);
+    await confirm.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Source does not belong to the selected project or workspace",
+    );
+    await expect(confirm).toBeDisabled();
     await expect(page).not.toHaveURL(/sourceId=/);
-    await page.getByRole("button", { name: "Choose file again" }).click();
+    await pick.click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await confirm.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Fixture retry required",
+    );
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await confirm.click();
+    expect(await commits()).toEqual([
+      { projectId, token: id(502) },
+      { projectId, token: id(501) },
+      { projectId, token: id(501) },
+    ]);
     await expect(page.getByText("Relink required on this Mac")).toBeVisible();
     await expect(
       page.getByLabel("Shared video preview", { exact: true }),
@@ -1283,9 +1418,7 @@ for (const viewport of [
     expect(
       await page.evaluate(() => Reflect.get(window, "localFileTestPicks")),
     ).toEqual([
-      { projectId },
-      { projectId },
-      { projectId },
+      ...Array.from({ length: 6 }, () => ({ projectId })),
       { projectId, sourceId: localVideoId },
       { projectId, sourceId: localVideoId },
       { projectId, sourceId: localVideoId },
@@ -1389,6 +1522,10 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
   );
   await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/playable?*`,
+    (route) => route.fulfill({ status: 503, body: "conversion unavailable" }),
+  );
+  await page.route(
     `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
     (route) => route.fulfill({ contentType: "video/mp4", body: asset }),
   );
@@ -1475,6 +1612,11 @@ test("a failed original request rechecks availability, offers Relink and keeps t
   await expect(
     detail.getByRole("button", { name: "Relink", exact: true }),
   ).toBeVisible();
+  await expect(
+    detail.getByText(
+      "The original could not be played. Showing the shared preview.",
+    ),
+  ).toBeVisible();
   const preview = detail.getByLabel("Shared video preview", { exact: true });
   await expect(preview).toBeVisible();
   await preview.evaluate(async (element: HTMLVideoElement) => {
@@ -1497,6 +1639,10 @@ test("retries the original once when the recheck confirms it is available at the
     new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
   );
   let originalRequests = 0;
+  await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/playable?*`,
+    (route) => route.fulfill({ status: 503, body: "conversion unavailable" }),
+  );
   await page.route(
     `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
     (route) => {
@@ -1595,6 +1741,10 @@ test("keeps the shared preview playing after two failed original loads at the sa
   );
   let originalRequests = 0;
   let checksBeforeSecondFailure = 0;
+  await page.route(
+    `**/api/projects/${projectId}/local-files/${localVideoId}/playable?*`,
+    (route) => route.fulfill({ status: 503, body: "conversion unavailable" }),
+  );
   await page.route(
     `**/api/projects/${projectId}/local-files/${localVideoId}/original`,
     async (route) => {
@@ -1714,6 +1864,583 @@ test("keeps the shared preview playing after two failed original loads at the sa
   await expect(preview).toBeVisible();
   await expect(original).toHaveCount(0);
   expect(originalRequests).toBe(2);
+});
+
+// Only these tests replace video clocks. Native decoding events are ignored so
+// the test exercises the real React media handlers with deterministic metadata,
+// errors and relative time, not the host Chromium codec set.
+async function stubLocalVideo(
+  page: Page,
+  availability?: "available" | "relink_required" | "unavailable",
+) {
+  const { sources } = await research(page, {
+    localVideo: true,
+    localVideoLateRange: true,
+  });
+  return installLocalVideoStub(
+    page,
+    sources.find(({ id }) => id === localVideoId)!,
+    availability,
+  );
+}
+
+async function installLocalVideoStub(
+  page: Page,
+  source: LibrarySource,
+  availability?: "available" | "relink_required" | "unavailable",
+) {
+  const path = `/api/projects/${projectId}/local-files/${localVideoId}`;
+  const mediaRequests: string[] = [];
+  await page.route(
+    (url) =>
+      url.pathname === path + "/original" ||
+      url.pathname === path + "/playable",
+    (route) => {
+      const url = new URL(route.request().url());
+      mediaRequests.push(url.pathname + url.search);
+      // No decoder is required: all media events below are explicitly dispatched.
+      return route.fulfill({ status: 503, body: "synthetic media" });
+    },
+  );
+  await page.route(`**/cloud-api${path}/preview`, (route) =>
+    route.fulfill({
+      contentType: "video/mp4",
+      body: Buffer.from("synthetic preview"),
+    }),
+  );
+  await page.route(`**/cloud-api${path}/thumbnail`, (route) =>
+    route.fulfill({ status: 404, json: {} }),
+  );
+  await page.route(`**/cloud-api${path}/transcript`, (route) =>
+    route.fulfill({ json: { transcript: null } }),
+  );
+  await page.evaluate(
+    ({ source, userId, availability, path }) => {
+      const events = [
+        "error",
+        "loadedmetadata",
+        "canplay",
+        "durationchange",
+        "timeupdate",
+      ];
+      for (const name of events)
+        document.addEventListener(
+          name,
+          (event) => {
+            if (
+              event.isTrusted &&
+              event.target instanceof HTMLVideoElement &&
+              event.target.closest(".local-video-player")
+            )
+              event.stopImmediatePropagation();
+          },
+          true,
+        );
+
+      const clocks = new WeakMap<
+        HTMLVideoElement,
+        {
+          time: number;
+          duration: number;
+          plays: number;
+          pauses: number;
+          paused: boolean;
+        }
+      >();
+      function clock(element: HTMLVideoElement) {
+        let value = clocks.get(element);
+        if (!value) {
+          value = { time: 0, duration: NaN, plays: 0, pauses: 0, paused: true };
+          clocks.set(element, value);
+        }
+        return value;
+      }
+      Object.defineProperties(HTMLVideoElement.prototype, {
+        duration: {
+          configurable: true,
+          get(this: HTMLVideoElement) {
+            return clock(this).duration;
+          },
+        },
+        currentTime: {
+          configurable: true,
+          get(this: HTMLVideoElement) {
+            return clock(this).time;
+          },
+          set(this: HTMLVideoElement, value: number) {
+            clock(this).time = value;
+          },
+        },
+        seekable: {
+          configurable: true,
+          get() {
+            return { length: 0 };
+          },
+        },
+        paused: {
+          configurable: true,
+          get(this: HTMLVideoElement) {
+            return clock(this).paused;
+          },
+        },
+        play: {
+          configurable: true,
+          value(this: HTMLVideoElement) {
+            const value = clock(this);
+            value.plays++;
+            value.paused = false;
+            return Promise.resolve();
+          },
+        },
+        pause: {
+          configurable: true,
+          value(this: HTMLVideoElement) {
+            const value = clock(this);
+            value.pauses++;
+            value.paused = true;
+          },
+        },
+      });
+      Reflect.set(window, "localVideoTestClock", clock);
+      Reflect.set(window, "localVideoTestChecks", 0);
+      Reflect.set(window, "localVideoTestAvailability", availability);
+      Reflect.set(window, "localVideoTestLocalPaths", []);
+      if (availability === undefined) return;
+      Object.assign(window, {
+        researchVideoDesktop: {
+          async chooseLocalFile() {
+            return source;
+          },
+          async request(input: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+          }) {
+            if (input.target === "local") {
+              if (input.path.startsWith(path + "/"))
+                Reflect.get(window, "localVideoTestLocalPaths").push(
+                  input.path,
+                );
+              if (input.path === path + "/availability") {
+                Reflect.set(
+                  window,
+                  "localVideoTestChecks",
+                  Number(Reflect.get(window, "localVideoTestChecks")) + 1,
+                );
+                return {
+                  status: 200,
+                  contentType: "application/json",
+                  body: JSON.stringify({
+                    status: Reflect.get(window, "localVideoTestAvailability"),
+                  }),
+                };
+              }
+              return { status: 404, body: "{}" };
+            }
+            const response = await fetch("/cloud-api" + input.path, {
+              method: input.method,
+              headers: { authorization: `Bearer ${userId}|fixture:research` },
+            });
+            const contentType =
+              response.headers.get("content-type") ?? "application/json";
+            return contentType.startsWith("video/")
+              ? {
+                  status: response.status,
+                  contentType,
+                  body: "",
+                  bytes: new Uint8Array(await response.arrayBuffer()),
+                }
+              : {
+                  status: response.status,
+                  contentType,
+                  body: await response.text(),
+                };
+          },
+        },
+      });
+    },
+    { source, userId, availability, path },
+  );
+  return {
+    path,
+    mediaRequests,
+    checks: () =>
+      page.evaluate(() => Number(Reflect.get(window, "localVideoTestChecks"))),
+  };
+}
+
+async function videoMetadata(video: Locator, duration: number) {
+  await video.evaluate((element: HTMLVideoElement, duration) => {
+    Reflect.get(window, "localVideoTestClock")(element).duration = duration;
+    element.dispatchEvent(new Event("loadedmetadata"));
+  }, duration);
+}
+
+async function videoError(video: Locator) {
+  await video.evaluate((element) => element.dispatchEvent(new Event("error")));
+}
+
+async function openLocalVideo(
+  page: Page,
+  caller: "Sources" | "Library",
+  late = true,
+) {
+  if (caller === "Sources") {
+    await page
+      .getByRole("button", { name: "Fixture local_video", exact: true })
+      .click();
+    await page
+      .getByRole("region", { name: "Saved clips" })
+      .getByRole("button", {
+        name: late ? /Late local range/ : /Saved local range/,
+      })
+      .click();
+  } else {
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("option")
+      .filter({ hasText: late ? "Late local range" : "Saved local range" })
+      .click();
+  }
+}
+
+for (const caller of ["Sources", "Library"] as const) {
+  test(`local converted video: ${caller} plays 31s saved range on relative clock`, async ({
+    page,
+  }) => {
+    const { path, checks, mediaRequests } = await stubLocalVideo(
+      page,
+      "available",
+    );
+    await openLocalVideo(page, caller);
+    const original = page.getByLabel("Original video", { exact: true });
+    const converted = page.getByLabel("Converted original video", {
+      exact: true,
+    });
+    const preview = page.getByLabel("Shared video preview", { exact: true });
+    const play = page.getByRole("button", { name: "Play saved range" });
+    await expect(original).toHaveAttribute("src", path + "/original");
+    await expect
+      .poll(() => mediaRequests.includes(path + "/original"))
+      .toBe(true);
+    const initialChecks = await checks();
+    const oldOriginal = await original.elementHandle();
+    await videoError(original);
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=0");
+    await expect
+      .poll(() => mediaRequests.includes(path + "/playable?start=0"))
+      .toBe(true);
+    await expect(
+      page.getByText("Full-length original, converted on this Mac"),
+    ).toBeVisible();
+    await expect(preview).toHaveCount(0);
+    expect(await checks()).toBe(initialChecks);
+    await videoMetadata(converted, Infinity);
+    await expect(play).toBeEnabled();
+    const oldConverted = await converted.elementHandle();
+    await play.click();
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+    await expect
+      .poll(() => mediaRequests.includes(path + "/playable?start=31"))
+      .toBe(true);
+    await expect(play).toBeDisabled();
+    // Late notifications from retired elements cannot consume the pending play.
+    for (const retired of [oldOriginal, oldConverted]) {
+      await retired!.evaluate((element) => {
+        for (const type of ["error", "loadedmetadata", "timeupdate"])
+          element.dispatchEvent(new Event(type));
+      });
+    }
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+    await videoMetadata(converted, Infinity);
+    await expect
+      .poll(() =>
+        converted.evaluate((element: HTMLVideoElement) => ({
+          time: element.currentTime,
+          plays: Reflect.get(window, "localVideoTestClock")(element).plays,
+          paused: element.paused,
+        })),
+      )
+      .toEqual({ time: 0, plays: 1, paused: false });
+    await converted.evaluate((element: HTMLVideoElement) => {
+      element.currentTime = 0.99;
+      element.dispatchEvent(new Event("timeupdate"));
+    });
+    await expect
+      .poll(() =>
+        converted.evaluate((element: HTMLVideoElement) => element.paused),
+      )
+      .toBe(false);
+    await converted.evaluate((element: HTMLVideoElement) => {
+      element.currentTime = 1.01;
+      element.dispatchEvent(new Event("timeupdate"));
+    });
+    await expect
+      .poll(() =>
+        converted.evaluate((element: HTMLVideoElement) => element.paused),
+      )
+      .toBe(true);
+    // No impossible absolute seek or clamp on a nonseekable fragment.
+    expect(
+      await converted.evaluate(
+        (element: HTMLVideoElement) => element.currentTime,
+      ),
+    ).toBe(1.01);
+    // Repeating the same offset replaces the element; duplicate metadata plays once.
+    const retired = await converted.elementHandle();
+    await play.click();
+    await expect
+      .poll(() => retired!.evaluate((element) => element.isConnected))
+      .toBe(false);
+    await videoMetadata(converted, Infinity);
+    await videoMetadata(converted, Infinity);
+    await expect
+      .poll(() =>
+        converted.evaluate(
+          (element: HTMLVideoElement) =>
+            Reflect.get(window, "localVideoTestClock")(element).plays,
+        ),
+      )
+      .toBe(1);
+    expect(await checks()).toBe(initialChecks);
+    await expect(preview).toHaveCount(0);
+    expect(mediaRequests.indexOf(path + "/original")).toBeLessThan(
+      mediaRequests.indexOf(path + "/playable?start=0"),
+    );
+    expect(mediaRequests.indexOf(path + "/playable?start=0")).toBeLessThan(
+      mediaRequests.indexOf(path + "/playable?start=31"),
+    );
+  });
+}
+
+test("local converted video: changing saved range cancels pending fragment autoplay", async ({
+  page,
+}) => {
+  const { path } = await stubLocalVideo(page, "available");
+  await openLocalVideo(page, "Sources");
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  const play = page.getByRole("button", { name: "Play saved range" });
+  await videoError(page.getByLabel("Original video", { exact: true }));
+  await videoMetadata(converted, Infinity);
+  await play.click();
+  await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+  await page
+    .getByRole("region", { name: "Saved clips" })
+    .getByRole("button", { name: /Saved local range/ })
+    .click();
+  await videoMetadata(converted, Infinity);
+  expect(
+    await converted.evaluate(
+      (element: HTMLVideoElement) =>
+        Reflect.get(window, "localVideoTestClock")(element).plays,
+    ),
+  ).toBe(0);
+  await play.click();
+  await expect(converted).toHaveAttribute("src", path + "/playable?start=1");
+  await videoMetadata(converted, Infinity);
+  await expect
+    .poll(() =>
+      converted.evaluate((element: HTMLVideoElement) => element.paused),
+    )
+    .toBe(false);
+});
+
+test("local converted video: terminal failures recheck once per chain, retry only once, then preview", async ({
+  page,
+}) => {
+  const { path, checks } = await stubLocalVideo(page, "available");
+  await openLocalVideo(page, "Library", false);
+  const original = page.getByLabel("Original video", { exact: true });
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  const preview = page.getByLabel("Shared video preview", { exact: true });
+  const play = page.getByRole("button", { name: "Play saved range" });
+  await expect(original).toHaveAttribute("src", path + "/original");
+  const initialChecks = await checks();
+  for (let chain = 0; chain < 2; chain++) {
+    await videoError(original);
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=0");
+    expect(await checks()).toBe(initialChecks + chain);
+    await videoError(converted);
+    await expect.poll(checks).toBe(initialChecks + chain + 1);
+    if (chain === 0)
+      await expect(original).toHaveAttribute("src", path + "/original");
+  }
+  await expect(preview).toHaveAttribute("src", /^blob:/);
+  await expect(
+    page.getByText(
+      "The original could not be played. Showing the shared preview.",
+    ),
+  ).toBeVisible();
+  await videoMetadata(preview, 4);
+  await play.click();
+  expect(
+    await preview.evaluate((element: HTMLVideoElement) => element.currentTime),
+  ).toBe(1);
+  await videoError(preview);
+  await expect(
+    page.getByText("The shared video preview could not be played."),
+  ).toBeVisible();
+  expect(await checks()).toBe(initialChecks + 2);
+  await expect(original).toHaveCount(0);
+  await expect(converted).toHaveCount(0);
+});
+
+test("local converted video: losing availability retires pending converted playback", async ({
+  page,
+}) => {
+  const { path, checks } = await stubLocalVideo(page, "available");
+  await openLocalVideo(page, "Library");
+  const original = page.getByLabel("Original video", { exact: true });
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  await videoError(original);
+  await videoMetadata(converted, Infinity);
+  await page.getByRole("button", { name: "Play saved range" }).click();
+  await expect(converted).toHaveAttribute("src", path + "/playable?start=31");
+  const retired = await converted.elementHandle();
+  const initialChecks = await checks();
+  await page.evaluate(() => {
+    Reflect.set(window, "localVideoTestAvailability", "relink_required");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByText("Relink required on this Mac")).toBeVisible();
+  const preview = page.getByLabel("Shared video preview", { exact: true });
+  await expect(preview).toHaveAttribute("src", /^blob:/);
+  await retired!.evaluate((element) => {
+    element.dispatchEvent(new Event("loadedmetadata"));
+    element.dispatchEvent(new Event("error"));
+  });
+  expect(
+    await retired!.evaluate(
+      (element) => Reflect.get(window, "localVideoTestClock")(element).plays,
+    ),
+  ).toBe(0);
+  await videoMetadata(preview, 30);
+  await expect(
+    page.getByRole("button", { name: "Play saved range" }),
+  ).toBeDisabled();
+  await expect(original).toHaveCount(0);
+  await expect(converted).toHaveCount(0);
+  expect(await checks()).toBe(initialChecks + 1);
+});
+
+for (const availability of [
+  undefined,
+  "relink_required",
+  "unavailable",
+] as const) {
+  test(`local converted video: ${availability ?? "no agent"} never requests private media`, async ({
+    page,
+  }) => {
+    const { path, checks, mediaRequests } = await stubLocalVideo(
+      page,
+      availability,
+    );
+    await openLocalVideo(page, "Library");
+    if (availability) {
+      await expect(
+        page.getByText(
+          availability === "relink_required"
+            ? "Relink required on this Mac"
+            : "Original availability could not be checked",
+        ),
+      ).toBeVisible();
+      expect(await checks()).toBe(1);
+    }
+    const preview = page.getByLabel("Shared video preview", { exact: true });
+    await videoMetadata(preview, 30);
+    await expect(
+      page.getByRole("button", { name: "Play saved range" }),
+    ).toBeDisabled();
+    await videoError(preview);
+    await expect(
+      page.getByText("The shared video preview could not be played."),
+    ).toBeVisible();
+    await expect(
+      page.getByLabel("Original video", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByLabel("Converted original video", { exact: true }),
+    ).toHaveCount(0);
+    expect(mediaRequests).toEqual([]);
+    expect(
+      await page.evaluate(() =>
+        Reflect.get(window, "localVideoTestLocalPaths"),
+      ),
+    ).toEqual(availability ? [path + "/availability"] : []);
+  });
+}
+
+test("local converted video: unknown full duration permits only loaded range", async ({
+  page,
+}) => {
+  const { sources } = await research(page, {
+    localVideo: true,
+    localVideoLateRange: true,
+    localVideoUnknownDuration: true,
+  });
+  await installLocalVideoStub(
+    page,
+    sources.find(({ id }) => id === localVideoId)!,
+    "available",
+  );
+  await openLocalVideo(page, "Library");
+  await videoError(page.getByLabel("Original video", { exact: true }));
+  const converted = page.getByLabel("Converted original video", {
+    exact: true,
+  });
+  const play = page.getByRole("button", { name: "Play saved range" });
+  await videoMetadata(converted, Infinity);
+  await expect(play).toBeDisabled();
+  await videoMetadata(converted, 30);
+  await expect(play).toBeDisabled();
+  await videoMetadata(converted, 32);
+  await expect(play).toBeEnabled();
+});
+
+test("local converted video: working original retains absolute clock and does not convert", async ({
+  page,
+}) => {
+  const { path, checks, mediaRequests } = await stubLocalVideo(
+    page,
+    "available",
+  );
+  await openLocalVideo(page, "Library");
+  const original = page.getByLabel("Original video", { exact: true });
+  await videoMetadata(original, 32);
+  const initialChecks = await checks();
+  await page.getByRole("button", { name: "Play saved range" }).click();
+  expect(
+    await original.evaluate((element: HTMLVideoElement) => element.currentTime),
+  ).toBe(31);
+  await original.evaluate((element: HTMLVideoElement) => {
+    element.currentTime = 32.01;
+    element.dispatchEvent(new Event("timeupdate"));
+  });
+  await expect
+    .poll(() =>
+      original.evaluate((element: HTMLVideoElement) => ({
+        time: element.currentTime,
+        paused: element.paused,
+      })),
+    )
+    .toEqual({ time: 32, paused: true });
+  await expect(original).toHaveAttribute("src", path + "/original");
+  expect(await checks()).toBe(initialChecks);
+  expect(mediaRequests.every((request) => request === path + "/original")).toBe(
+    true,
+  );
+  await expect(
+    page.getByLabel("Converted original video", { exact: true }),
+  ).toHaveCount(0);
 });
 
 test("shows a missing local image original in saved still detail and relinks it", async ({
@@ -3593,7 +4320,7 @@ for (const edit of ["numeric", "player"] as const) {
   test(`Speech excerpt follows the audio range after ${edit} edits`, async ({
     page,
   }) => {
-    // This scenario includes three saves and a workspace reopen.
+    // This scenario includes four saves and a workspace reopen.
     test.setTimeout(90_000);
     await page.setViewportSize(
       edit === "numeric"
@@ -3674,6 +4401,7 @@ for (const edit of ["numeric", "player"] as const) {
     await chooseAlpha();
     await setBounds(1, 5);
     await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+    await attachAudioEvidence(page, "speech-present");
     await save("Padded speech");
     expect(sent[0]).toMatchObject({
       kind: "audio",
@@ -3687,9 +4415,38 @@ for (const edit of ["numeric", "player"] as const) {
       },
     });
 
+    // Keep In before the excerpt (2–4s), cutting only its end. Moving
+    // both bounds away would not independently exercise the end guard.
+    await setBounds(1, 3);
+    await expect(form.locator("blockquote")).toHaveCount(0);
+    await expect(workspace.locator("#card-audio")).not.toContainText(
+      "Alpha passage",
+    );
+    await save("Truncated speech");
+    expect(sent[1]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      content: {
+        title: "Truncated speech",
+        role: "speech",
+        startMs: 1000,
+        endMs: 3000,
+      },
+    });
+    expect(sent[1]).not.toHaveProperty("content.text");
+    await expect(
+      saved.getByRole("listitem").filter({ hasText: "Truncated speech" }),
+    ).not.toContainText("Alpha passage");
+    // Restoring Out without reselecting words restores the original excerpt.
+    await setBounds(1, 5);
+    await expect(form.locator("blockquote")).toHaveText("Alpha passage");
+    await expect(workspace.locator("#card-audio")).toContainText(
+      "Alpha passage",
+    );
+
     await setBounds(8, 10);
     await save("Moved speech");
-    expect(sent[1]).toMatchObject({
+    expect(sent[2]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       content: {
@@ -3699,7 +4456,7 @@ for (const edit of ["numeric", "player"] as const) {
         endMs: 10000,
       },
     });
-    expect(sent[1]).not.toHaveProperty("content.text");
+    expect(sent[2]).not.toHaveProperty("content.text");
     await expect(form.locator("blockquote")).toHaveCount(0);
     await expect(workspace.locator("#card-audio")).not.toContainText(
       "Alpha passage",
@@ -3714,13 +4471,16 @@ for (const edit of ["numeric", "player"] as const) {
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
     ).not.toContainText("Alpha passage");
     await expect(
+      saved.getByRole("listitem").filter({ hasText: "Truncated speech" }),
+    ).not.toContainText("Alpha passage");
+    await expect(
       saved.getByRole("listitem").filter({ hasText: "Padded speech" }),
     ).toContainText("Alpha passage");
     await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
     await form.getByLabel("Selection role").selectOption("music");
     await setBounds(6, 7);
     await save("Manual music");
-    expect(sent[2]).toMatchObject({
+    expect(sent[3]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       content: {
@@ -3730,7 +4490,7 @@ for (const edit of ["numeric", "player"] as const) {
         endMs: 7000,
       },
     });
-    expect(sent[2]).not.toHaveProperty("content.text");
+    expect(sent[3]).not.toHaveProperty("content.text");
   });
 }
 
@@ -3738,6 +4498,161 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`audio saves inherited and explicit-none role snapshots at ${viewport.width}`, async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize(viewport);
+    const { sent, items, sources, itemQueries } = await research(page, {
+      speech: "absent",
+      audioRoleSnapshots: true,
+      wrongAudioReceipt: true,
+    });
+    const otherAudioId = id(40);
+    sources.push(
+      LibrarySourceSchema.parse({
+        ...sources.find((source) => source.id === audioId)!,
+        id: otherAudioId,
+        bibliography: { title: confirmed("Other audio source") },
+      }),
+    );
+    items.push(
+      LibraryItemSchema.parse({
+        ...items.find((item) => item.sourceId === audioId)!,
+        id: id(340),
+        sourceId: otherAudioId,
+        content: { title: "Other source selection", startMs: 0, endMs: 1000 },
+      }),
+    );
+
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const form = workspace.locator("form.audio-form");
+    const card = workspace.locator("#card-audio");
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    const row = (name: string) =>
+      saved.getByRole("listitem").filter({
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const openAudio = async () => {
+      await page
+        .getByRole("button", { name: "Fixture audio", exact: true })
+        .click();
+      await expect(row("Ambient audio")).toBeVisible();
+    };
+    const draft = async (
+      name: string,
+      start: string,
+      end: string,
+      topics: string,
+    ) => {
+      await form.getByLabel("Selection name").fill(name);
+      await form.getByLabel("In (seconds)").fill(start);
+      await form.getByLabel("Out (seconds)").fill(end);
+      await form.getByLabel("Topics (comma-separated)").fill(topics);
+    };
+    const save = form.getByRole("button", { name: "Save selection" });
+    await openAudio();
+    await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
+    // Leave Selection role untouched to exercise inheritance.
+    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
+    await draft("Inherited speech", "1.25", "3.75", " Evidence, Interview ");
+    await expect(card).toContainText("Speech");
+    await save.click();
+    await expect(workspace.getByRole("alert")).toContainText(
+      "Item does not belong to the selected project or source.",
+    );
+    await expect(row("Inherited speech")).toHaveCount(0);
+    await expect(form.getByLabel("Selection name")).toHaveValue(
+      "Inherited speech",
+    );
+    await save.click();
+    await expect(row("Inherited speech")).toBeVisible();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      idempotencyKey: expect.any(String),
+      content: {
+        title: "Inherited speech",
+        startMs: 1250,
+        endMs: 3750,
+        role: "speech",
+      },
+      topics: ["Evidence", "Interview"],
+    });
+    expect(sent[0]).not.toHaveProperty("content.text");
+    expect(sent[1]).toEqual(sent[0]);
+
+    await draft("Explicit no role", "4.125", "6.875", "Room, Evidence");
+    await form.getByLabel("Selection role").selectOption("");
+    await expect(card).toContainText(
+      "Optional · Sound effect, Ambience, Music or Speech",
+    );
+    await save.click();
+    await expect(row("Explicit no role")).toBeVisible();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({
+      kind: "audio",
+      sourceId: audioId,
+      idempotencyKey: expect.any(String),
+      content: {
+        title: "Explicit no role",
+        startMs: 4125,
+        endMs: 6875,
+      },
+      topics: ["Room", "Evidence"],
+    });
+    expect(sent[2]).not.toHaveProperty("content.role");
+    expect(sent[2]).not.toHaveProperty("content.text");
+    expect(sent[2]).not.toHaveProperty(
+      "idempotencyKey",
+      (sent[0] as { idempotencyKey: string }).idempotencyKey,
+    );
+
+    // Changing the source must not rewrite either saved role snapshot.
+    await workspace.getByLabel("Source role").selectOption("music");
+    await expect
+      .poll(() => sources.find((source) => source.id === audioId)?.details)
+      .toMatchObject({ role: "music" });
+    await expect(workspace.getByLabel("Source role")).toHaveValue("music");
+    await expect(workspace.getByLabel("Source role")).toBeEnabled();
+    await page.getByRole("button", { name: "Back to Sources" }).click();
+    const beforeReopen = itemQueries.length;
+    await openAudio();
+    await expect(workspace.getByLabel("Source role")).toHaveValue("music");
+    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    expect(
+      itemQueries
+        .slice(beforeReopen)
+        .some(
+          (query) =>
+            query.get("kind") === "audio" && query.get("sourceId") === audioId,
+        ),
+    ).toBe(true);
+    await expect(saved.getByRole("listitem")).toHaveCount(3);
+    await expect(
+      saved.getByText("Other source selection", { exact: true }),
+    ).toHaveCount(0);
+    await expect(row("Inherited speech")).toContainText(
+      "0:01.250–0:03.750 · Speech",
+    );
+    await expect(row("Inherited speech")).toContainText("Evidence · Interview");
+    await expect(row("Explicit no role").locator("span")).toHaveText(
+      "0:04.125–0:06.875",
+    );
+    await expect(row("Explicit no role")).toContainText("Room · Evidence");
+    await attachAudioEvidence(page, "saved-role-snapshots");
+
+    await row("Explicit no role").getByRole("button").click();
+    await expect(form.getByLabel("In (seconds)")).toHaveValue("4.125");
+    await expect(form.getByLabel("Out (seconds)")).toHaveValue("6.875");
+    await expect(form.getByLabel("Selection name")).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    expect(sent).toHaveLength(3);
+  });
+
   test(`audio draft uses live bounds and saves Speech without a transcript at ${viewport.width}`, async ({
     page,
   }) => {
@@ -3778,6 +4693,7 @@ for (const viewport of [
     await expect(card).toContainText("Manual interview");
     await expect(card).toContainText("0:02.0 – 0:05.0");
     await expect(card).toContainText("Transcript pending");
+    await attachAudioEvidence(page, "speech-absent-selected-waveform");
     await form.getByRole("button", { name: "Save selection" }).click();
     await expect(
       workspace.getByText("Audio selection saved.", { exact: true }),
@@ -3814,30 +4730,217 @@ for (const viewport of [
   });
 }
 
-test("audio playback unavailable keeps real selection metadata and saved list", async ({
-  page,
-}) => {
-  await research(page, { speech: "absent", audioPlaybackUnavailable: true });
-  await page
-    .getByRole("button", { name: "Fixture audio", exact: true })
-    .click();
-  const workspace = page.getByRole("region", { name: "Audio workspace" });
-  await expect(
-    workspace.getByText("Kept audio is unavailable.", { exact: false }),
-  ).toBeVisible();
-  await expect(
-    workspace.getByRole("button", { name: "Try playback again" }),
-  ).toBeVisible();
-  await expect(
-    workspace.getByRole("button", { name: "Play selection" }),
-  ).toBeDisabled();
-  await expect(workspace.locator("#card-audio")).toContainText(
-    "Transcript pending",
-  );
-  await expect(
-    workspace.getByRole("button", { name: "Ambient audio", exact: true }),
-  ).toBeVisible();
-});
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`audio playback unavailable and retry preserve live selection at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { audioReads, audioUnavailable, sent } = await research(page, {
+      speech: "absent",
+      audioPlaybackUnavailable: true,
+    });
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const form = workspace.locator("form.audio-form");
+    const card = workspace.locator("#card-audio");
+    const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
+    const player = workspace.getByLabel("Audio playback", { exact: true });
+    const play = workspace.getByRole("button", { name: "Play selection" });
+    const retry = workspace.getByRole("button", { name: "Try playback again" });
+    const unavailable = workspace.getByText("Kept audio is unavailable.", {
+      exact: false,
+    });
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    await expect(unavailable).toBeVisible();
+    await expect(play).toBeDisabled();
+    await expect(player).toHaveCount(0);
+    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
+      256,
+    );
+    await expect(
+      waveform.locator(".audio-waveform-peaks span").nth(4),
+    ).toHaveCSS("--peak", "50%");
+    await expect(card.locator("dl > dt")).toHaveText([
+      "Range",
+      "Name",
+      "Audio role",
+      "Speaker",
+      "Transcript",
+    ]);
+    await expect(card.locator("dl > dd")).toHaveCount(5);
+    await expect(card.locator(":scope > span")).toHaveCount(2);
+    await expect(card.locator(".sc-interp")).toHaveCount(0);
+    await expect(saved.getByRole("listitem")).toHaveCount(1);
+    await expect(saved.getByRole("listitem")).toContainText(
+      "0:00.010–0:01.000 · Ambience",
+    );
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    await expect(card).toContainText("Transcript pending");
+    await form.getByLabel("Selection name").fill("Unavailable draft");
+    await form.getByLabel("In (seconds)").fill("3");
+    await form.getByLabel("Out (seconds)").fill("4.5");
+    await form.getByLabel("Topics (comma-separated)").fill("Evidence");
+    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect
+      .poll(() =>
+        waveform.locator(".audio-waveform-selection").evaluate((element) => {
+          const parent = element.parentElement!;
+          const style = getComputedStyle(element);
+          return {
+            leftPercent: (parseFloat(style.left) / parent.clientWidth) * 100,
+            widthPercent:
+              (element.getBoundingClientRect().width / parent.clientWidth) *
+              100,
+          };
+        }),
+      )
+      .toEqual({
+        leftPercent: expect.closeTo(25, 0),
+        widthPercent: expect.closeTo(12.5, 0),
+      });
+    // Structural containment, not a screenshot comparison or fixed design height.
+    for (const part of [waveform, card, saved.getByRole("listitem")]) {
+      await expect(part).toBeVisible();
+      const bounds = await part.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const parent = element
+          .closest(".audio-workspace")!
+          .getBoundingClientRect();
+        return {
+          width: rect.width,
+          height: rect.height,
+          left: rect.left - parent.left,
+          right: parent.right - rect.right,
+          overflow: element.scrollWidth - element.clientWidth,
+        };
+      });
+      expect(bounds.width).toBeGreaterThan(0);
+      expect(bounds.height).toBeGreaterThan(0);
+      expect(bounds.left).toBeGreaterThanOrEqual(-1);
+      expect(bounds.right).toBeGreaterThanOrEqual(-1);
+      expect(bounds.overflow).toBeLessThanOrEqual(1);
+    }
+    await attachAudioEvidence(page, "playback-unavailable");
+    const beforeRetry = { ...audioReads };
+    expect(beforeRetry.playback).toBeGreaterThan(0);
+    audioUnavailable.playback = false;
+    await retry.click();
+    await expect
+      .poll(() => audioReads.playback)
+      .toBeGreaterThan(beforeRetry.playback);
+    await expect(unavailable).toHaveCount(0);
+    await expect(player).toHaveAttribute("src", /^blob:/u);
+    await expect(play).toBeEnabled();
+    await expect(form.getByLabel("Selection name")).toHaveValue(
+      "Unavailable draft",
+    );
+    await expect(form.getByLabel("Topics (comma-separated)")).toHaveValue(
+      "Evidence",
+    );
+    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    await player.evaluate((audio: HTMLAudioElement) => {
+      audio.muted = true;
+    });
+    await play.click();
+    await expect
+      .poll(() =>
+        player.evaluate((audio: HTMLAudioElement) => audio.currentTime),
+      )
+      .toBeGreaterThan(3);
+    await expect
+      .poll(() =>
+        player.evaluate((audio: HTMLAudioElement) => ({
+          paused: audio.paused,
+          position: audio.currentTime,
+        })),
+      )
+      .toEqual({ paused: true, position: 4.5 });
+    expect(audioReads.manifest).toBe(beforeRetry.manifest);
+    expect(sent).toHaveLength(0);
+  });
+
+  test(`audio manifest unavailable and retry recover without phantom metadata at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { audioReads, audioUnavailable, sent } = await research(page, {
+      speech: "absent",
+      audioManifestUnavailable: true,
+    });
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const card = workspace.locator("#card-audio");
+    const waveform = workspace.getByRole("img", { name: /Waveform/ });
+    const player = workspace.getByLabel("Audio playback", { exact: true });
+    const saved = workspace.getByRole("region", {
+      name: "Saved audio selections",
+    });
+    const retry = workspace.getByRole("button", {
+      name: "Try again",
+      exact: true,
+    });
+    await expect(retry).toBeVisible();
+    await expect(
+      workspace.getByText("Research could not complete this request.", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(waveform).toHaveCount(0);
+    await expect(card).toHaveCount(0);
+    await expect(player).toHaveCount(0);
+    await expect(
+      workspace.getByRole("button", { name: "Save selection" }),
+    ).toHaveCount(0);
+    await expect(
+      workspace.getByRole("button", { name: "Play selection" }),
+    ).toHaveCount(0);
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    await attachAudioEvidence(page, "manifest-unavailable");
+    const beforeRetry = { ...audioReads };
+    expect(beforeRetry.manifest).toBeGreaterThan(0);
+    expect(beforeRetry.playback).toBe(0);
+    audioUnavailable.manifest = false;
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+    await expect(waveform).toHaveAttribute("aria-label", "Waveform, 0:12.000");
+    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
+      256,
+    );
+    await expect(card).toContainText("0:00.0 – 0:12.0");
+    await expect(card).toContainText("Transcript pending");
+    await expect(
+      workspace.getByRole("button", { name: "Play selection" }),
+    ).toBeEnabled();
+    await expect(
+      saved.getByRole("button", { name: "Ambient audio", exact: true }),
+    ).toBeVisible();
+    await saved
+      .getByRole("button", { name: "Ambient audio", exact: true })
+      .click();
+    await expect(workspace.getByLabel("In (seconds)")).toHaveValue("0.01");
+    await expect(workspace.getByLabel("Out (seconds)")).toHaveValue("1");
+    await expect(card).toContainText("0:00.0 – 0:01.0");
+    expect(audioReads.manifest).toBeGreaterThan(beforeRetry.manifest);
+    expect(audioReads.playback).toBeGreaterThan(0);
+    expect(sent).toHaveLength(0);
+  });
+}
 
 test("audio reader retains playback and saved selections without draft writes", async ({
   page,
@@ -5029,8 +6132,37 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     })),
     suggestions: [],
   };
-  async function openVideo(page: Page, withTranscript: boolean) {
-    await research(page);
+  async function openVideo(
+    page: Page,
+    withTranscript: boolean,
+    fixture = transcript,
+    signedIn = false,
+  ) {
+    await research(
+      page,
+      signedIn
+        ? {
+            attribution: {
+              browserSession: true,
+              roster: async (scope) => [
+                {
+                  projectId: scope,
+                  userId,
+                  role: "owner",
+                  version: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  user: {
+                    id: userId,
+                    handle: "fixture",
+                    displayName: "Fixture Owner",
+                  },
+                },
+              ],
+            },
+          }
+        : {},
+    );
     await page.route("https://www.youtube.com/iframe_api", (route) =>
       route.fulfill({
         contentType: "application/javascript",
@@ -5039,7 +6171,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
     if (withTranscript) {
       await page.route("**/transcripts/english/M7lc1UVf-VE", (route) =>
-        route.fulfill({ json: transcript }),
+        route.fulfill({ json: fixture }),
       );
       await page.route(`**/projects/${projectId}/keywords`, (route) =>
         route.fulfill({ json: keywords }),
@@ -5130,13 +6262,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(column.getByText("1 of 1")).toBeVisible();
     await search.press("Enter");
     await expect(search).toBeFocused();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14.9, 36]);
     await search.fill("zebra");
     await expect(column.getByText("None")).toBeVisible();
     await expect(
       column.getByRole("button", { name: "Next match" }),
     ).toBeDisabled();
     await search.press("Escape");
-    await expect(search).toHaveValue("");
+    await expect(search).toHaveValue("zebra");
+    await expect(text).toBeFocused();
+    await search.fill("");
 
     // A keyword chip jumps to its next mention and counts it.
     const chip = column.getByRole("button", {
@@ -5144,7 +6279,8 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     await chip.click();
     await expect(chip).toHaveText("Canopy1/1");
-    // The mention flashes amber, then fades (the playhead is on "cover").
+    // The mention flashes amber, then fades (the playhead is on "Heat").
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14.9, 36]);
     await expect(canopy).toHaveCSS("background-color", "rgb(244, 225, 185)");
     await expect(canopy).toHaveCSS("background-color", "rgba(0, 0, 0, 0)", {
       timeout: 5_000,
@@ -5152,6 +6288,371 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(chip).toBeFocused();
     expect(await focusOnBody(page)).toBe(false);
   });
+
+  const dispatchFind = (page: Page, modifier: "ctrlKey" | "metaKey") =>
+    page.evaluate((modifier) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "f",
+        [modifier]: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement?.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, modifier);
+
+  test("Find keyboard focuses the existing field and Escape retains query and capture", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    const heading = page.getByRole("heading", {
+      level: 2,
+      name: "A fixture video",
+    });
+    await text.focus();
+    await text.press("Shift+ArrowRight");
+    const tools = page.locator('[data-f="tools"]');
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We”");
+    await page.keyboard.press("Control+f");
+    await expect(search).toBeFocused();
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await page.keyboard.press("Meta+f");
+    await expect(search).toBeFocused();
+    expect(
+      await search.evaluate((el: HTMLInputElement) => [
+        el.selectionStart,
+        el.selectionEnd,
+      ]),
+    ).toEqual([0, 8]);
+    expect(await dispatchFind(page, "ctrlKey")).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(text).toBeFocused();
+    await expect(search).toHaveValue("heat isl");
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We”");
+    await expect(search).toHaveCount(1);
+    await heading.focus();
+    await page.keyboard.press("Meta+f");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(heading).toBeFocused();
+    await search.focus();
+    await search.press("Escape");
+    await expect(text).toBeFocused();
+    await expect(search).toHaveValue("heat isl");
+  });
+
+  test("Find leaves the Sources list shortcut alone", async ({ page }) => {
+    await research(page);
+    const source = page.getByRole("button", {
+      name: "A fixture video",
+      exact: true,
+    });
+    await source.focus();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(source).toBeFocused();
+    }
+  });
+
+  test("Find leaves the native shortcut alone for an empty published transcript", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true, {
+      ...transcript,
+      transcript: { ...transcript.transcript, segments: [], tokens: [] },
+    });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await expect(search).toBeVisible();
+    const heading = page.getByRole("heading", {
+      level: 2,
+      name: "A fixture video",
+    });
+    await heading.focus();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(heading).toBeFocused();
+    }
+  });
+
+  test("Find leaves a modal's keyboard focus and native shortcut alone", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    // Synthetic native modal: no extra app route or real user data required.
+    await page.evaluate(() => {
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label", "Fixture modal");
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", "Modal field");
+      dialog.append(input);
+      document.body.append(dialog);
+      dialog.showModal();
+      input.focus();
+    });
+    const modalField = page.getByRole("textbox", { name: "Modal field" });
+    await expect(modalField).toBeFocused();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(modalField).toBeFocused();
+    }
+    await page.evaluate(() => {
+      document.querySelector('dialog[aria-label="Fixture modal"]')?.remove();
+      // The rebuilt app also uses ARIA dialogs without native focus trapping.
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "Fixture ARIA modal");
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", "ARIA modal field");
+      dialog.append(input);
+      document.body.append(dialog);
+      input.focus();
+    });
+    const ariaField = page.getByRole("textbox", { name: "ARIA modal field" });
+    await expect(ariaField).toBeFocused();
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(ariaField).toBeFocused();
+    }
+    await page.evaluate(() =>
+      document.querySelector('[aria-label="Fixture ARIA modal"]')?.remove(),
+    );
+    await column.getByRole("document").focus();
+    expect(await dispatchFind(page, "metaKey")).toBe(true);
+    await expect(search).toBeFocused();
+  });
+
+  // Many separated chunks ensure the final occurrence starts offscreen at
+  // either viewport. The first phrase crosses two adjacent caption cues.
+  function longTranscript(timingPrecision: "word" | "cue") {
+    const lines = Array.from({ length: 24 }, (_, index) => ({
+      startMs: index === 1 ? 15_200 : 14_000 + index * 8_000,
+      text:
+        index === 0
+          ? "We measured canopy heat"
+          : index === 1
+            ? "island data here"
+            : index === 12 || index === 23
+              ? "Later HEAT island data"
+              : "More ordinary transcript words",
+    }));
+    return {
+      ...transcript,
+      transcript: {
+        ...transcript.transcript,
+        track: { ...transcript.transcript.track, timingPrecision },
+        segments: lines.map((line, index) => ({
+          id: id(1000 + index),
+          trackId: id(801),
+          ordinal: index,
+          startMs: line.startMs,
+          endMs: line.startMs + 1200,
+          text: line.text,
+        })),
+        tokens:
+          timingPrecision === "cue"
+            ? []
+            : lines.flatMap((line, index) =>
+                line.text.split(" ").map((text, k) => ({
+                  id: id(1100 + index * 4 + k),
+                  segmentId: id(1000 + index),
+                  ordinal: index * 4 + k,
+                  text,
+                  startMs: line.startMs + k * 300,
+                  endMs: line.startMs + k * 300 + 250,
+                })),
+              ),
+      },
+    };
+  }
+
+  // Read the actual word's Range geometry without scrolling it into view.
+  // Generated runs can merge words and contain nested interpolation spans.
+  const matchInViewport = (
+    text: import("@playwright/test").Locator,
+    ordinal: number,
+  ) =>
+    text.evaluate((documentNode, ordinal) => {
+      const sc = documentNode.parentElement!;
+      const viewport = sc.getBoundingClientRect();
+      const ranges: DOMRect[] = [];
+      for (const run of documentNode.querySelectorAll("[data-c]")) {
+        const walker = document.createTreeWalker(run, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          for (const match of (node.textContent ?? "").matchAll(/\bheat\b/gi)) {
+            const range = document.createRange();
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
+            ranges.push(range.getBoundingClientRect());
+          }
+        }
+      }
+      const rect = ranges[ordinal];
+      return Boolean(
+        rect && rect.top >= viewport.top && rect.bottom <= viewport.bottom,
+      );
+    }, ordinal);
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    test(`Find wraps, seeks and scrolls without changing capture at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize(viewport);
+      const signedIn = testInfo.project.name === "chromium-attribution";
+      const column = await openVideo(
+        page,
+        true,
+        longTranscript("word"),
+        signedIn,
+      );
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname.endsWith(
+            `/projects/${projectId}/items`,
+          )
+        )
+          writes.push(request.url());
+      });
+      const text = column.getByRole("document");
+      const search = column.getByRole("textbox", { name: "Search transcript" });
+      const tools = page.locator('[data-f="tools"]');
+      const player = page.getByRole("complementary", { name: "Player" });
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      await text.press("Shift+ArrowRight");
+      const excerpt = tools.getByLabel("Selected text");
+      const input = tools.getByRole("textbox", { name: /^In time/ });
+      const output = tools.getByRole("textbox", { name: /^Out time/ });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      await expect(excerpt).toHaveText("“We measured”");
+      await expect(input).toHaveValue("0:14.0");
+      await expect(output).toHaveValue("0:14.55");
+      if (signedIn) await expect(log).toBeEnabled();
+      else await expect(log).toBeDisabled();
+      await page.keyboard.press("Control+f");
+      await search.fill("heat");
+      await expect(column.getByText("1 of 3", { exact: true })).toBeVisible();
+      await expect(text).toContainText("More ordinary transcript words");
+      await expect(
+        text.locator("[data-c]", { hasText: /^heat$/i }).first(),
+      ).toHaveCSS("background-color", "rgb(201, 206, 214)");
+      await expect(
+        text.locator("[data-c]", { hasText: /^heat$/i }).last(),
+      ).toHaveCSS("background-color", "rgb(230, 232, 235)");
+      expect(await seeks(page)).toEqual([]);
+      expect(await matchInViewport(text, 2)).toBe(false);
+      await page.screenshot({ path: testInfo.outputPath("find-focused.png") });
+      const pageScroll = await page.evaluate(() => window.scrollY);
+      const expected: number[] = [];
+      for (const [chord, index, seconds, time] of [
+        ["Enter", 1, 110.3, "1:50.3"],
+        ["Enter", 2, 198.3, "3:18.3"],
+        ["Enter", 0, 14.9, "0:14.9"],
+        ["Shift+Enter", 2, 198.3, "3:18.3"],
+        ["Shift+Enter", 1, 110.3, "1:50.3"],
+      ] as const) {
+        await search.press(chord);
+        expected.push(seconds);
+        await expect.poll(() => seeks(page)).toEqual(expected);
+        await expect(
+          column.getByText(`${index + 1} of 3`, { exact: true }),
+        ).toBeVisible();
+        await expect(
+          player.getByRole("slider", { name: "Seek" }),
+        ).toHaveAttribute("aria-valuetext", `${time} of 10:00`);
+        await expect.poll(() => matchInViewport(text, index)).toBe(true);
+        await expect(search).toBeFocused();
+        expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+        if (index === 2 && chord === "Enter")
+          await page.screenshot({
+            path: testInfo.outputPath("find-offscreen-match.png"),
+          });
+      }
+      await player.getByRole("button", { name: "Pause", exact: true }).click();
+      await column.getByRole("button", { name: "Next match" }).click();
+      expected.push(198.3);
+      await expect.poll(() => seeks(page)).toEqual(expected);
+      await expect(column.getByText("3 of 3", { exact: true })).toBeVisible();
+      await column.getByRole("button", { name: "Previous match" }).click();
+      expected.push(110.3);
+      await expect.poll(() => seeks(page)).toEqual(expected);
+      await expect(column.getByText("2 of 3", { exact: true })).toBeVisible();
+      await search.fill("zebra");
+      await expect(column.getByText("None", { exact: true })).toBeVisible();
+      await expect(
+        column.getByRole("button", { name: "Next match" }),
+      ).toBeDisabled();
+      await expect(
+        column.getByRole("button", { name: "Previous match" }),
+      ).toBeDisabled();
+      await search.press("Enter");
+      await search.press("Escape");
+      await expect(search).toHaveValue("zebra");
+      await expect(text).toBeFocused();
+      await expect(excerpt).toHaveText("“We measured”");
+      await expect(input).toHaveValue("0:14.0");
+      await expect(output).toHaveValue("0:14.55");
+      if (signedIn) await expect(log).toBeEnabled();
+      else await expect(log).toBeDisabled();
+      await page.screenshot({
+        path: testInfo.outputPath("find-none-retained-capture.png"),
+      });
+      expect(writes).toEqual([]);
+      await search.fill("");
+      await expect(column.getByText("None", { exact: true })).toHaveCount(0);
+      await expect(
+        column.getByRole("button", { name: "Next match" }),
+      ).toBeDisabled();
+      expect(await seeks(page)).toEqual(expected);
+      await text.focus();
+      await text.press("Escape");
+      await expect(tools).toHaveCount(0);
+    });
+
+    test(`Find cross-cue phrases use honest cue timing and scroll at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const column = await openVideo(page, true, longTranscript("cue"));
+      const text = column.getByRole("document");
+      const search = column.getByRole("textbox", { name: "Search transcript" });
+      await search.fill("HEAT   isl");
+      await expect(column.getByText("1 of 3", { exact: true })).toBeVisible();
+      expect(await matchInViewport(text, 2)).toBe(false);
+      await search.press("Shift+Enter");
+      await expect(column.getByText("3 of 3", { exact: true })).toBeVisible();
+      await expect.poll(() => seeks(page)).toEqual([198]);
+      await expect.poll(() => matchInViewport(text, 2)).toBe(true);
+      await search.press("Enter");
+      await expect(column.getByText("1 of 3", { exact: true })).toBeVisible();
+      await expect.poll(() => seeks(page)).toEqual([198, 14]);
+      await expect.poll(() => matchInViewport(text, 0)).toBe(true);
+      // The cue-timed transcript has no playing-word follow: Find itself
+      // must move the exact occurrence into view.
+      await expect(search).toBeFocused();
+      await expect(text).toContainText("More ordinary transcript words");
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      const source = page.getByRole("button", {
+        name: "A fixture video",
+        exact: true,
+      });
+      await source.focus();
+      expect(await dispatchFind(page, "ctrlKey")).toBe(false);
+      await source.click();
+      await expect(search).toHaveValue("");
+    });
+  }
 
   for (const viewport of [
     { width: 1280, height: 800 },
@@ -5216,6 +6717,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       "This project has no published English transcript for this video yet.",
     );
     await expect(column.getByRole("document")).toHaveCount(0);
+    for (const modifier of ["ctrlKey", "metaKey"] as const) {
+      expect(await dispatchFind(page, modifier)).toBe(false);
+      await expect(
+        column.getByRole("textbox", { name: "Search transcript" }),
+      ).toHaveCount(0);
+    }
     // The player, Comments and Open transcript still work.
     await expect(
       page

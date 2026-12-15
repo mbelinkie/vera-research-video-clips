@@ -517,7 +517,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "add-file-desktop",
       "region": ["RS-DF-10", "RS-DF-12", "RS-DF-21"]
     },
     {

@@ -705,6 +705,61 @@
           "pixels": {
             "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
           }
+        },
+        {
+          "region": "research.sources.hide-status",
+          "viewport": "1280x800",
+          "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
+          "pixels": {
+            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
+          }
+        },
+        {
+          "region": "research.sources.hide-status",
+          "viewport": "1024x768",
+          "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
+          "pixels": {
+            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
+          }
+        }
+      ]
+    },
+    {
+      "id": "rs-df-21-native-file-panel-height",
+      "difference": "The desktop File panel is 438×117 in the app versus 438×167 in the fixture design at both sizes.",
+      "reason": "The Producer accepted the compact native picker panel; real selection replaces the simulated fixture list. This records exact geometry only, not a pixel or structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/264#issuecomment-7721087809"
+      },
+      "applies": [
+        {
+          "region": "research.local-files.add",
+          "viewport": "1280x800",
+          "size": {
+            "design": {
+              "width": 438,
+              "height": 167
+            },
+            "app": {
+              "width": 438,
+              "height": 117
+            }
+          }
+        },
+        {
+          "region": "research.local-files.add",
+          "viewport": "1024x768",
+          "size": {
+            "design": {
+              "width": 438,
+              "height": 167
+            },
+            "app": {
+              "width": 438,
+              "height": 117
+            }
+          }
         }
       ]
     }

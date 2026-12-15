@@ -1481,7 +1481,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "add-file-desktop",
+        "selector": "[role=\"group\"][aria-label=\"Choose a file on this Mac\"]"
+      }
     },
     {
       "id": "research.local-files.web",
@@ -1637,7 +1640,7 @@
     {
       "id": "research.sources.hide-status",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",

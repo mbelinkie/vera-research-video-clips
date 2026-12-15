@@ -224,7 +224,8 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
       },
     );
   const dry = await run("install", "--dry-run", "--load");
-  expect(dry.stdout.match(/<key>Label<\/key>/gu)).toHaveLength(4);
+  expect(dry.stdout.match(/<key>Label<\/key>/gu)).toHaveLength(5);
+  await expect(run("run-worker")).rejects.toMatchObject({ code: 1 });
   expect(await readdir(home)).toEqual(["pilot.env"]);
   await expect(stat(join(root, "Library"))).rejects.toMatchObject({
     code: "ENOENT",
@@ -277,6 +278,7 @@ describe("interrupted update login recovery", () => {
         PILOT_BACKUP_DESTINATION: join(root, "backups"),
         PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
       });
+      settings.transcriptionEnabled = true;
       const journal = pilotUpdateJournalPath(home);
       if (api !== null && tunnel !== null)
         await writeAccessIntent(home, { version: 1, api, tunnel });
@@ -310,7 +312,7 @@ describe("interrupted update login recovery", () => {
         load: async (job) => {
           if (job === "api" || job === "tunnel")
             expect(enabled.has(job)).toBe(true);
-          if (job === "tunnel")
+          if (job === "tunnel" || job === "worker")
             await expect(stat(journal)).rejects.toMatchObject({
               code: "ENOENT",
             });
@@ -332,6 +334,8 @@ describe("interrupted update login recovery", () => {
       });
       expect(await readAccessIntent(home)).toEqual(before);
       expect(loaded.has("api")).toBe(api === true);
+      expect(loaded.has("worker")).toBe(api === true);
+      expect(enabled.has("worker")).toBe(api === true);
       expect(loaded.has("tunnel")).toBe(tunnel === true);
       expect(enabled.has("api")).toBe(api === true);
       expect(enabled.has("tunnel")).toBe(tunnel === true);
@@ -532,6 +536,11 @@ describe("launchd jobs", () => {
     expect(api).toContain("VERA Research &lt;app&gt; &amp; co");
     expect(api).toContain("<key>PILOT_ENV_FILE</key>");
     expect(api).not.toMatch(/PASSWORD|SECRET|PILOT_PG_URL/u);
+    const worker = renderPlist("worker", settings);
+    expect(worker).toContain("<key>Disabled</key><true/>");
+    expect(worker).toContain("<key>KeepAlive</key><true/>");
+    expect(worker).toContain("<string>run-worker</string>");
+    expect(worker).not.toMatch(/SUBJECT|PASSWORD|SECRET|PILOT_PG_URL/u);
     const tunnel = renderPlist("tunnel", settings);
     // The tunnel runs under the supervisor that checks the pilot API is the origin.
     expect(tunnel).toContain("<string>run-tunnel</string>");
@@ -932,6 +941,12 @@ describe("status report", () => {
     }));
     expect(status.reachableByFriends).toBe(false);
     expect(status.restartsLast24h).toBe(2);
+    expect(status.transcription).toEqual({
+      enabled: false,
+      queued: null,
+      running: null,
+    });
+    expect(formatStatus(status)).toContain("Local transcription: disabled");
     expect(status.problems[0]).toBe(
       "Latest backup FAILED: Backup destination is missing",
     );

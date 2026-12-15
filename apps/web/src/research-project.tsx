@@ -43,6 +43,7 @@ import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
+import { stagedFilePicker } from "./local-file-add-controller.ts";
 import {
   localFilesUnavailableInPilot,
   registeredFile,
@@ -123,9 +124,6 @@ export function ResearchProject({
     sourceId: string;
     file: File;
   }>();
-  const chooseFile = useResearchMutation();
-  const [filePending, setFilePending] = useState(false);
-  const [fileError, setFileError] = useState("");
   function audioOpened(id: string, file?: File) {
     if (file) setLocalAudio({ sourceId: id, file });
     closeIntake();
@@ -277,7 +275,6 @@ export function ResearchProject({
   }, [videoId]);
 
   function closeIntake() {
-    chooseFile.current?.abort();
     setIntake(undefined);
     setIntakeUrl("");
     focusAddPending.current = true;
@@ -287,39 +284,10 @@ export function ResearchProject({
   const pilot = localFilesUnavailableInPilot();
   useEffect(() => {
     if (!canWrite || tab !== "sources" || sourceId) {
-      chooseFile.current?.abort();
       setIntake(undefined);
       setIntakeUrl("");
     }
-  }, [canWrite, tab, sourceId, chooseFile]);
-
-  async function registerFile() {
-    if (!canWrite || chooseFile.current) return;
-    const bridge = desktopBridge();
-    setIntake("file");
-    setFileError("");
-    if (pilot || !bridge?.chooseLocalFile || chooseFile.current) return;
-    const operation = new AbortController();
-    chooseFile.current = operation;
-    setFilePending(true);
-    try {
-      const saved = await bridge.chooseLocalFile({ projectId });
-      if (operation.signal.aborted) return;
-      const savedId = saved ? verifySource(saved, projectId).id : undefined;
-      closeIntake();
-      if (savedId) onOpenSource(savedId);
-    } catch (error) {
-      if (!operation.signal.aborted)
-        setFileError(
-          researchError(error, "Research could not register this file."),
-        );
-    } finally {
-      if (chooseFile.current === operation) {
-        chooseFile.current = null;
-        setFilePending(false);
-      }
-    }
-  }
+  }, [canWrite, tab, sourceId]);
 
   useEffect(() => {
     if (!focusAddPending.current || intake) return;
@@ -351,14 +319,11 @@ export function ResearchProject({
 
   function launchAdd(action: AddAction, url: string) {
     if (!canWrite) return;
-    if (action !== "file") chooseFile.current?.abort();
     focusAddPending.current = false;
     setIntakeUrl(url);
     if (action === "youtube") {
       setIntake(undefined);
       onAddYouTube(url);
-    } else if (action === "file") {
-      void registerFile();
     } else setIntake(action);
   }
 
@@ -398,7 +363,7 @@ export function ResearchProject({
         }}
         renderAddDialog={(close) => (
           <AddSourceDialog
-            key={JSON.stringify([projectId, authorization, csrfToken])}
+            key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
             onBulkAdd={() => {
@@ -416,8 +381,7 @@ export function ResearchProject({
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}
-            canChooseFile={!pilot && !!desktopBridge()?.chooseLocalFile}
-            fileBusy={filePending}
+            canChooseFile={!pilot && !!stagedFilePicker(desktopBridge())}
             onClose={close}
             onLaunch={(action, url) => {
               close(false);
@@ -470,38 +434,20 @@ export function ResearchProject({
           className="research-detail research-intake research-toolbar"
           aria-label="File type"
         >
-          {filePending ? (
-            <p role="status">
-              Choose a file in the Mac picker. Research will prepare its shared
-              preview.
-            </p>
-          ) : (
-            <>
-              {fileError && <p role="alert">{fileError}</p>}
-              {!pilot && desktopBridge()?.chooseLocalFile ? (
-                <button type="button" onClick={() => void registerFile()}>
-                  Choose file again
-                </button>
-              ) : (
-                <>
-                  <p>
-                    {pilot
-                      ? "Registering originals by reference is unavailable in the pilot."
-                      : "Open Research desktop to register an original by reference."}
-                  </p>
-                  <button type="button" onClick={() => setIntake("image-file")}>
-                    Keep an image file copy
-                  </button>
-                  <button type="button" onClick={() => setIntake("audio-file")}>
-                    Share an audio file preview
-                  </button>
-                </>
-              )}
-              <button type="button" onClick={closeIntake}>
-                Cancel
-              </button>
-            </>
-          )}
+          <p>
+            {pilot
+              ? "Registering originals by reference is unavailable in the pilot."
+              : "Open Research desktop to register an original by reference."}
+          </p>
+          <button type="button" onClick={() => setIntake("image-file")}>
+            Keep an image file copy
+          </button>
+          <button type="button" onClick={() => setIntake("audio-file")}>
+            Share an audio file preview
+          </button>
+          <button type="button" onClick={closeIntake}>
+            Cancel
+          </button>
         </div>
       )}
       {canWrite &&

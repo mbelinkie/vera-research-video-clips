@@ -12,6 +12,10 @@ import {
   type DesktopAuthStatus,
   type DesktopStatus,
   type LibrarySource,
+  type LocalFilePickRequest,
+  type LocalFileSelectionReceipt,
+  type LocalFileCommitRequest,
+  type LocalFileDiscardRequest,
   type ModelDownloadProgress,
   type ReadinessReport,
   type RecommendedSetupPlan,
@@ -42,6 +46,11 @@ export type DesktopBridge = Readonly<{
     projectId: string;
     sourceId?: string;
   }): Promise<LibrarySource | null>;
+  pickLocalFile(
+    input: LocalFilePickRequest,
+  ): Promise<LocalFileSelectionReceipt | null>;
+  commitLocalFile(input: LocalFileCommitRequest): Promise<LibrarySource>;
+  discardLocalFile(input: LocalFileDiscardRequest): Promise<void>;
   uploadTimedTranscript(
     request: DesktopTimedTranscriptUploadRequest,
   ): Promise<DesktopTimedTranscriptUploadResponse>;

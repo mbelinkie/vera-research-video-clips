@@ -110,7 +110,8 @@ describe("Add source template values", () => {
     );
     expect(desk.addIsFileDesk).toBe(true);
     expect(desk.addFiles).toEqual([]);
-    expect(desk.addOff).toBe(false);
+    expect(desk.addOff).toBe(true);
+    expect(desk.addGoLabel).toBe("Add by reference");
     const actual = liftedAddSourceValues(
       state({
         kind: "file",
@@ -120,6 +121,25 @@ describe("Add source template values", () => {
         selectedFileId: "actual",
       }),
     );
+    expect(actual.addOff).toBe(false);
+    for (const overrides of [
+      { busy: true },
+      { canWrite: false },
+      { selectedFileId: "stale" },
+      { selectedFileId: null },
+    ]) {
+      const blocked = liftedAddSourceValues(
+        state({
+          kind: "file",
+          web: false,
+          canChooseFile: true,
+          files: [{ id: "actual", name: "Interview.wav", meta: "" }],
+          selectedFileId: "actual",
+          ...overrides,
+        }),
+      );
+      expect(blocked.addOff).toBe(true);
+    }
     expect(actual.addFiles[0]).toMatchObject({
       name: "Interview.wav",
       meta: "Audio",

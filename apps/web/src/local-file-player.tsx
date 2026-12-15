@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
@@ -17,6 +18,24 @@ import {
   verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
+
+import {
+  eligibleOriginal,
+  initialAttempt,
+  localAttemptUrl,
+  failLocalAttempt,
+  retryLocalAttempt,
+  restartConverted,
+  rangePlayable,
+  convertedRangeTarget,
+  playLocalRange,
+  stopLocalRange,
+  commandMatches,
+  beginRangeCommand,
+  type LocalAttempt,
+  type LocalRange,
+  type RangeCommand,
+} from "./local-file-player-values.ts";
 
 export function localFilesUnavailableInPilot() {
   return browserMode && !desktopBridge();
@@ -164,41 +183,110 @@ export function LocalOriginalStatus({
   );
 }
 
-export function LocalVideoPlayer({
+type LocalVideoPlayerProps = {
+  request: ResearchRequest;
+  path: string;
+  onOriginalError?: (() => void) | undefined;
+  /** Completed availability checks; a newer one lets a failed local chain retry. */
+  originalChecks?: number;
+  originalUrl?: string | undefined;
+  poster?: string | undefined;
+  player: RefObject<HTMLVideoElement | null>;
+  range?: LocalRange | undefined;
+  durationMs?: number | undefined;
+  rangeIdentity?: string | undefined;
+};
+
+// Remount synchronously on source or verified local eligibility change. No
+// old ready state, retry allowance or pending command may cross that boundary.
+const localFallbackMessage =
+  "The original could not be played. Showing the shared preview.";
+
+export function LocalVideoPlayer(props: LocalVideoPlayerProps) {
+  return <PathLocalVideoPlayer key={props.path} {...props} />;
+}
+
+function PathLocalVideoPlayer(props: LocalVideoPlayerProps) {
+  const originalUrl = eligibleOriginal(props.path, props.originalUrl);
+  const [terminalFailure, setTerminalFailure] = useState(false);
+  useLayoutEffect(() => {
+    if (originalUrl) setTerminalFailure(false);
+  }, [originalUrl]);
+  return (
+    <SourceLocalVideoPlayer
+      key={originalUrl ?? "preview"}
+      {...props}
+      originalUrl={originalUrl}
+      initialError={!originalUrl && terminalFailure ? localFallbackMessage : ""}
+      onTerminalLocalError={() => setTerminalFailure(true)}
+    />
+  );
+}
+
+function SourceLocalVideoPlayer({
   request,
   path,
   originalUrl,
   poster,
   player,
   range,
+  rangeIdentity,
+  durationMs,
   onOriginalError,
   originalChecks = 0,
-}: {
-  request: ResearchRequest;
-  path: string;
-  onOriginalError?: (() => void) | undefined;
-  /** Completed availability checks; a newer one lets a failed original retry. */
-  originalChecks?: number;
-  originalUrl?: string | undefined;
-  poster?: string | undefined;
-  player: RefObject<HTMLVideoElement | null>;
-  range?: { startMs: number; endMs: number } | undefined;
+  initialError,
+  onTerminalLocalError,
+}: LocalVideoPlayerProps & {
+  initialError: string;
+  onTerminalLocalError: () => void;
 }) {
-  const [preview, setPreview] = useState<{ key: string; url?: string }>();
-  const [failedOriginal, setFailedOriginal] = useState<string>();
-  const failedAt = useRef(0);
-  const retried = useRef<string | undefined>(undefined);
-  const [ready, setReady] = useState<{ url: string; durationMs: number }>();
-  const [error, setError] = useState("");
-  const stopAt = useRef<number | undefined>(undefined);
+  const [attempt, setAttempt] = useState(() => initialAttempt(originalUrl));
+  const activeAttempt = useRef(attempt);
+  const [preview, setPreview] = useState<{
+    generation: number;
+    url?: string;
+  }>();
+  const [ready, setReady] = useState<{
+    generation: number;
+    url: string;
+    duration: number;
+  }>();
+  const [error, setError] = useState(initialError);
+  const command = useRef<RangeCommand | undefined>(undefined);
+  const rangeKey = range
+    ? JSON.stringify([rangeIdentity, range.startMs, range.endMs])
+    : "";
+  const { mode, generation, offsetMs } = attempt;
   const url =
-    originalUrl && failedOriginal !== originalUrl
-      ? originalUrl
-      : preview?.key === path
+    mode === "preview"
+      ? preview?.generation === generation
         ? preview.url
-        : undefined;
+        : undefined
+      : localAttemptUrl(path, originalUrl, attempt);
+
+  function transition(next: LocalAttempt) {
+    activeAttempt.current = next;
+    setAttempt(next);
+    setReady(undefined);
+  }
+
+  function current(element: HTMLVideoElement) {
+    return (
+      player.current === element &&
+      activeAttempt.current.generation === generation
+    );
+  }
+
+  useLayoutEffect(() => {
+    // Changing saved ranges must cancel pending autoplay and any old Out.
+    return () => {
+      if (command.current && !command.current.pending) player.current?.pause();
+      command.current = undefined;
+    };
+  }, [rangeKey, player]);
+
   useEffect(() => {
-    if (originalUrl && failedOriginal !== originalUrl) return;
+    if (mode !== "preview") return;
     const abort = new AbortController();
     let blobUrl: string | undefined;
     void request(path + "/preview", { signal: abort.signal, cache: "no-store" })
@@ -211,10 +299,10 @@ export function LocalVideoPlayer({
         const blob = await response.blob();
         if (abort.signal.aborted) return;
         blobUrl = URL.createObjectURL(blob);
-        setPreview({ key: path, url: blobUrl });
+        setPreview({ generation, url: blobUrl });
       })
       .catch(() => {
-        if (!abort.signal.aborted) setPreview({ key: path });
+        if (!abort.signal.aborted) setPreview({ generation });
       });
     return () => {
       abort.abort();
@@ -223,91 +311,185 @@ export function LocalVideoPlayer({
         previous?.url === blobUrl ? undefined : previous,
       );
     };
-  }, [failedOriginal, originalUrl, path, request]);
+  }, [generation, mode, path, request]);
+
   useEffect(() => {
-    setFailedOriginal(undefined);
+    const previous = activeAttempt.current;
+    const next = retryLocalAttempt(previous, originalChecks, originalUrl);
+    if (next === previous) return;
+    command.current = undefined;
+    activeAttempt.current = next;
+    setAttempt(next);
+    setReady(undefined);
     setError("");
-    retried.current = undefined;
-  }, [originalUrl, path]);
-  // The recheck confirmed the same URL is still available: reload the
-  // original once. A second failure stays on the preview.
-  useEffect(() => {
+  }, [attempt, originalChecks, originalUrl]);
+
+  function start(
+    element: HTMLVideoElement,
+    intent: RangeCommand,
+    seconds: number,
+  ) {
     if (
-      !originalUrl ||
-      failedOriginal !== originalUrl ||
-      originalChecks <= failedAt.current ||
-      retried.current === originalUrl
+      !current(element) ||
+      command.current !== intent ||
+      !commandMatches(intent, generation, rangeKey)
     )
       return;
-    retried.current = originalUrl;
-    setFailedOriginal(undefined);
-    setError("");
-  }, [failedOriginal, originalChecks, originalUrl]);
+    intent.pending = false;
+    const failed = () => {
+      if (current(element) && command.current === intent) {
+        command.current = undefined;
+        setError("The saved range could not be played.");
+      }
+    };
+    try {
+      void playLocalRange(element, seconds).catch(failed);
+    } catch {
+      failed();
+    }
+  }
+
+  function metadata(element: HTMLVideoElement) {
+    if (!url || !current(element)) return;
+    setReady({ generation, url, duration: element.duration });
+    const intent = beginRangeCommand(
+      command.current,
+      generation,
+      rangeKey,
+      current(element),
+    );
+    if (intent) {
+      if (
+        !range ||
+        !rangePlayable(mode, range, offsetMs, element.duration, durationMs)
+      ) {
+        command.current = undefined;
+        return;
+      }
+      start(element, intent, 0);
+    }
+  }
 
   return (
     <div className="local-video-player">
       {url ? (
         <video
-          key={url}
+          key={generation + ":" + url}
           ref={player}
           src={url}
           poster={poster}
           controls
           preload="metadata"
+          data-converted-offset-ms={mode === "converted" ? offsetMs : undefined}
           aria-label={
-            url === originalUrl ? "Original video" : "Shared video preview"
+            mode === "original"
+              ? "Original video"
+              : mode === "converted"
+                ? "Converted original video"
+                : "Shared video preview"
           }
-          onLoadedMetadata={(event) =>
-            setReady({
-              url,
-              durationMs: Math.round(event.currentTarget.duration * 1000),
-            })
-          }
-          onError={() => {
-            if (url === originalUrl) {
-              failedAt.current = originalChecks;
-              setFailedOriginal(url);
-              // Re-run the availability check so the status and Relink show.
-              onOriginalError?.();
+          onLoadedMetadata={(event) => metadata(event.currentTarget)}
+          onCanPlay={(event) => metadata(event.currentTarget)}
+          onDurationChange={(event) => {
+            if (event.currentTarget.readyState >= 1)
+              metadata(event.currentTarget);
+          }}
+          onError={(event) => {
+            if (!current(event.currentTarget)) return;
+            command.current = undefined;
+            if (mode === "preview") {
+              setError("The shared video preview could not be played.");
+              setReady(undefined);
+              return;
             }
-            setError(
-              url === originalUrl
-                ? "The original could not be played. Showing the shared preview."
-                : "The shared video preview could not be played.",
-            );
+            const next = failLocalAttempt(attempt, originalChecks);
+            transition(next);
+            if (next.mode === "preview") {
+              setError(localFallbackMessage);
+              onTerminalLocalError();
+              onOriginalError?.();
+            } else {
+              setError("");
+            }
           }}
           onTimeUpdate={(event) => {
             const element = event.currentTarget;
+            const intent = command.current;
             if (
-              stopAt.current !== undefined &&
-              element.currentTime * 1000 >= stopAt.current
-            ) {
-              element.pause();
-              element.currentTime = stopAt.current / 1000;
-              stopAt.current = undefined;
-            }
+              !current(element) ||
+              !commandMatches(intent, generation, rangeKey) ||
+              intent.pending
+            )
+              return;
+            if (stopLocalRange(element, mode, offsetMs, intent.endMs))
+              command.current = undefined;
           }}
         />
-      ) : preview?.key === path ? (
+      ) : mode === "preview" && preview?.generation === generation ? (
         <p>Shared video preview unavailable.</p>
       ) : (
         <p role="status">Loading video…</p>
       )}
-      {url && url !== originalUrl && <p className="muted">Shared preview</p>}
+      {url && mode === "preview" && <p className="muted">Shared preview</p>}
+      {url && mode === "converted" && (
+        <p className="muted">Full-length original, converted on this Mac</p>
+      )}
       {error && <p role="alert">{error}</p>}
       {range && (
         <button
           type="button"
           disabled={
-            !url || ready?.url !== url || range.endMs > (ready?.durationMs ?? 0)
+            !url ||
+            ready?.generation !== generation ||
+            ready.url !== url ||
+            !rangePlayable(mode, range, offsetMs, ready.duration, durationMs)
           }
           onClick={() => {
-            if (!player.current) return;
-            stopAt.current = range.endMs;
-            player.current.currentTime = range.startMs / 1000;
-            void player.current
-              .play()
-              .catch(() => setError("The saved range could not be played."));
+            const element = player.current;
+            if (
+              !element ||
+              !current(element) ||
+              ready?.generation !== generation ||
+              ready.url !== url ||
+              !rangePlayable(
+                mode,
+                range,
+                offsetMs,
+                element.duration,
+                durationMs,
+              )
+            )
+              return;
+            setError((previous) =>
+              previous === "The saved range could not be played."
+                ? ""
+                : previous,
+            );
+            const intent: RangeCommand = {
+              generation,
+              rangeKey,
+              endMs: range.endMs,
+              pending: false,
+            };
+            if (mode === "converted") {
+              const target = convertedRangeTarget(range, offsetMs, element);
+              if (target.kind === "restart") {
+                element.pause();
+                const next = restartConverted(attempt, target.offsetMs);
+                command.current = {
+                  ...intent,
+                  generation: next.generation,
+                  pending: true,
+                };
+                transition(next);
+                return;
+              }
+              command.current = intent;
+              start(element, intent, target.seconds);
+            } else {
+              command.current = intent;
+              start(element, intent, range.startMs / 1000);
+            }
           }}
         >
           Play saved range

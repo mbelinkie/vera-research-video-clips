@@ -178,22 +178,22 @@ All commands read the private env file at
 `PILOT_ENV_FILE`). It must be `chmod 600`; secrets never go in a plist,
 command line or log.
 
-| Command                                | What it does                                                                                                                                                                                                        |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                        |
-| `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, tunnel, restarts in 24h, Access/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
-| `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the four LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                             |
-| `connect`                              | Saves open-access intent and requests the tunnel (requires the exact pilot API). Check status for observed reachability.                                                                                            |
-| `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                         |
-| `stop` / `start`                       | Stops tunnel and API / starts the API. Remote access follows saved consent; a stopped or paused tunnel stays closed.                                                                                                |
-| `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                               |
-| `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                             |
-| `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                          |
-| `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                      |
-| `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                       |
-| `install [--load\|--dry-run]`          | Writes four LaunchAgents; `--load` starts the API and schedules backup/drill. Remote access follows saved consent; never implicitly adopts a legacy tunnel.                                                         |
-| `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                             |
-| `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                       |
+| Command                                | What it does                                                                                                                                                                                                                          |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                                          |
+| `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, worker and queue, tunnel, restarts in 24h, Access/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
+| `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the pilot LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                                              |
+| `connect`                              | Saves open-access intent and requests the tunnel (requires the exact pilot API). Check status for observed reachability.                                                                                                              |
+| `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                                           |
+| `stop` / `start`                       | Stops the tunnel, worker and API / starts the API and configured worker. Remote access follows saved consent; a stopped or paused tunnel stays closed.                                                                                |
+| `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                                                 |
+| `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                                               |
+| `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                                            |
+| `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                                        |
+| `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                                         |
+| `install [--load\|--dry-run]`          | Writes the pilot LaunchAgents. `--load` starts the API and configured worker and schedules backup/drill. Remote access follows saved consent; never implicitly adopts a legacy tunnel.                                                |
+| `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                                               |
+| `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                                         |
 
 ## Portable project export (#272)
 
@@ -250,7 +250,7 @@ npm run controls -- install-app
 ```
 
 The app otherwise keeps running its old worktree, whose **Install services**
-button would point all four LaunchAgents back at that old code. The reinstall
+button would point all pilot LaunchAgents back at that old code. The reinstall
 also stops a Producer Controls panel still running from the old copy.
 
 After the move, the current Producer Controls offers **Start Research**, not
@@ -299,7 +299,7 @@ that journal, both releases and the named backup until recovery finishes.
 
 ## Supervision, restarts, sleep and disk
 
-- Per-user LaunchAgents (`com.vera-research.pilot.{api,tunnel,backup,drill}`),
+- Per-user LaunchAgents (`com.vera-research.pilot.{api,worker,tunnel,backup,drill}`),
   no root. The API and tunnel start at login only when durable intent and
   explicit launchd enable overrides permit them. Enabled services restart
   after crashes (15 s throttle). The API start count includes deliberate
@@ -325,9 +325,66 @@ that journal, both releases and the named backup until recovery finishes.
 - **Disk guard:** when free space on the transcript volume drops below
   `PILOT_DISK_PAUSE_BELOW_MB` (default 2 GB), saving is refused with a clear
   message while reading keeps working. `status` reports it.
-- **Transcription worker:** not run on the pilot. Friends can view, search
-  and log against existing transcripts. New transcription happens on the
-  Producer's own setup. `status` never claims a worker is running.
+
+### Producer transcription on this Mac
+
+The fifth LaunchAgent, `com.vera-research.pilot.worker`, uses the same
+PostgreSQL catalog and private object store as the API. It opens no port.
+Only the configured Producer's submissions are eligible. Keep the existing
+browser restrictions and tunnel rules. Invited researchers' submissions
+and per-person scheduling belong to #277.
+
+Existing installations default to disabled. To enable local transcription
+in a reviewed release, first confirm that `PILOT_PEOPLE_PRODUCER_SUBJECT`
+identifies the intended Producer under the configured Cognito issuer.
+In the private `pilot.env`, configure the installed tools with absolute
+paths. LaunchAgents do not inherit the interactive shell’s search path.
+
+```dotenv
+PILOT_TRANSCRIPTION_ENABLED=true
+CAPTION_PROVIDER=yt-dlp
+YT_DLP_PATH=/absolute/path/to/yt-dlp
+```
+
+For local speech recognition, configure `MEDIA_PROVIDER=yt-dlp-audio`,
+`FFMPEG_PATH`, `FFPROBE_PATH`, `SPEECH_TO_TEXT_PROVIDER=whisper-cpp`,
+`WHISPER_CPP_PATH`, `WHISPER_CPP_MODEL_PATH` and `WHISPER_CPP_MODEL_NAME`
+for the installed model. Use `VERA_WORD_TIMING_PYTHON` for the configured
+local aligner. Keep hosted providers disabled. No worker bearer token
+is required for the pilot.
+
+Use the normal reviewed update procedure. Check `npm run pilot -- status --json`
+for `jobs.worker` and `transcription`. A null count means the queue could not be read. Check actual completion with the acceptance steps below.
+`disconnect` pauses remote access while local work continues. Use `stop`
+to stop local processing too. Leave both the worker and API stopped during
+offline backup and recovery.
+
+### Mac transcription acceptance (#270)
+
+Run this on a reviewed release during an approved maintenance window.
+Use a disposable Producer project, an approved public test video and a
+separate backup destination. Record the release SHA, worker status, queue
+counts and results. Keep credentials, transcript contents and private URLs
+out of the evidence. Streaming a test video, changing the installed release
+or opening access requires separate authorization.
+
+1. Verify the active release and a successful restore drill before the
+   update. Keep the current remote access settings. Inspect the generated
+   tunnel configuration and test its 404 rules with disposable fixtures.
+   Verify that a browser session cannot claim a job or publish a transcript.
+2. Paste the link as the Producer. Track it from queued work through an
+   available, selectable transcript. If language confirmation is required,
+   confirm it in Research. Log a short clip, restart the approved installation
+   and reopen the same project. Check the saved range and transcript.
+3. With a second job processing, start a backup. Check that publication
+   waits while writes drain. After the barrier clears, verify a single
+   finished transcript. Restore the backup into an isolated drill database
+   and verify all referenced objects. Never restore over the running pilot
+   for this check.
+4. In a disposable configuration with the required tool absent, verify
+   that Research explains what is missing and stops showing progress.
+   Repeat with an unavailable video. Do not remove installed tools or
+   change a live project to simulate these failures.
 
 ## Reachability and operator acceptance (#279)
 
@@ -412,7 +469,7 @@ the host is actually offline.
 After reviewed deployment, with explicit permission and a maintenance
 window, no active backup/update, and an approved test identity:
 
-- [ ] Record full release SHA, desired/observed access, four jobs, backup
+- [ ] Record full release SHA, desired/observed access, configured jobs, backup
       health, FileVault and current configured worker state. Confirm
       `npm run pilot -- status --json` and the external dashboard; no secrets
       in evidence. In a disposable label/test config first, verify
@@ -441,10 +498,9 @@ window, no active backup/update, and an approved test identity:
 - [ ] Reboot/login with FileVault enabled, no auto-login: before login
       unavailable; after login previously authorized API/tunnel and schedules
       return, exact release and data unchanged. Repeat while paused and while
-      stopped: no unexpected reopen/start. The pilot does not run a separate
-      transcription worker; verify actual configured API-owned work, record
-      separate worker not applicable if absent. Restore the original approved
-      access state.
+      stopped: no unexpected reopen/start. Check worker state against the
+      installed release and repeat the transcription checks below when
+      enabled. Restore the original approved access state.
 - [ ] With authorized synthetic admin/member browsers, check the notice
       action, validation, strip, independent dismissal, revised notice,
       remove/expiry and reload/reboot persistence; reject non-admin writes.

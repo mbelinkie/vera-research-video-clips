@@ -83,14 +83,18 @@ function values(
     ph?: number;
     playing?: boolean;
     q?: string;
+    mi?: number;
+    text?: ReturnType<typeof transcriptText>;
     userId?: string;
     marks?: import("./capture-frame-values.ts").CaptureMarks;
   } = {},
 ) {
   const jump = vi.fn();
+  const jumpMatch = vi.fn();
+  const searchKey = vi.fn();
   const props = videoTranscriptValues(
     {
-      text: transcriptText(wordTimed()),
+      text: overrides.text ?? transcriptText(wordTimed()),
       keywords: ["Heat island", "Canopy", "Council"],
       clips: [
         {
@@ -107,11 +111,12 @@ function values(
       playing: overrides.playing ?? false,
       marks: overrides.marks,
     },
-    { ...initialTranscript, q: overrides.q ?? "" },
+    { ...initialTranscript, q: overrides.q ?? "", mi: overrides.mi ?? 0 },
     {
       jump,
+      jumpMatch,
       setQ: () => undefined,
-      searchKey: () => undefined,
+      searchKey,
       textDown: () => undefined,
       textKey: () => undefined,
       textFocus: () => undefined,
@@ -120,7 +125,7 @@ function values(
       scRef: null,
     },
   );
-  return { props, jump };
+  return { props, jump, jumpMatch, searchKey };
 }
 const runsText = (props: ReturnType<typeof values>["props"]) =>
   props.chunks.map((c) => c.runs.map((r) => r.t).join(""));
@@ -265,13 +270,126 @@ describe("lifted values", () => {
     const text = transcriptText(wordTimed());
     expect(searchMatches(text.W, "heat isl")).toEqual([[5, 6]]);
     expect(searchMatches(text.W, "  ")).toEqual([]);
-    const { props, jump } = values({ q: "can" });
+    const { props, jump, jumpMatch } = values({ q: "can" });
     expect(props.matchLabel).toBe("1 of 1");
     expect(props.noMatches).toBe(false);
     props.nextMatch!({} as never);
-    expect(jump).toHaveBeenCalledWith([2, 2], { mi: 0 }, "Match 1 of 1");
+    expect(jumpMatch).toHaveBeenCalledWith([2, 2], { mi: 0 }, "Match 1 of 1");
+    expect(jump).not.toHaveBeenCalled();
     expect(values({ q: "zebra" }).props.matchLabel).toBe("None");
     expect(values({ q: "zebra" }).props.noMatches).toBe(true);
+  });
+});
+
+describe("Find occurrence navigation", () => {
+  const text = transcriptText({
+    track: track("cue"),
+    segments: [
+      segment("s1", 0, 1000, 2000, "Heat HEAT island"),
+      segment("s2", 1, 2100, 3000, "heat island heat."),
+      segment("s3", 2, 10000, 11000, "island"),
+    ],
+    tokens: [],
+  });
+  it("counts repeated words and normalized cross-cue phrases, retaining the approved prefix rules", () => {
+    expect(searchMatches(text.W, "heat")).toEqual([
+      [0, 0],
+      [1, 1],
+      [3, 3],
+      [5, 5],
+    ]);
+    expect(searchMatches(text.W, "ISLAND \n  HEAT")).toEqual([
+      [2, 3],
+      [4, 5],
+    ]);
+    expect(searchMatches(text.W, "heat isl")).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+    expect(searchMatches(text.W, "land")).toEqual([]);
+    expect(searchMatches(text.W, "no speech")).toEqual([]);
+    expect(seekTarget(text, 2)).toBe(1000);
+    expect(seekTarget(text, 3)).toBe(2100);
+    expect(runsText(values({ text, q: "heat" }).props)).toEqual(
+      runsText(values({ text }).props),
+    );
+  });
+
+  function key(key: string, shiftKey = false, isComposing = false) {
+    return {
+      key,
+      shiftKey,
+      nativeEvent: { isComposing },
+      preventDefault: vi.fn(),
+    };
+  }
+
+  it("wraps in both directions and clamps stale indices without invoking keyword jumps", () => {
+    const first = values({ text, q: "heat" });
+    first.props.nextMatch!({} as never);
+    expect(first.jumpMatch).toHaveBeenLastCalledWith(
+      [1, 1],
+      { mi: 1 },
+      "Match 2 of 4",
+    );
+    first.props.prevMatch!({} as never);
+    expect(first.jumpMatch).toHaveBeenLastCalledWith(
+      [5, 5],
+      { mi: 3 },
+      "Match 4 of 4",
+    );
+    const backwards = key("Enter", true);
+    first.props.searchKey!(backwards as never);
+    expect(backwards.preventDefault).toHaveBeenCalledOnce();
+    expect(first.jumpMatch).toHaveBeenLastCalledWith(
+      [5, 5],
+      { mi: 3 },
+      "Match 4 of 4",
+    );
+    const stale = values({ text, q: "heat", mi: 99 });
+    expect(stale.props.matchLabel).toBe("4 of 4");
+    const forward = key("Enter");
+    stale.props.searchKey!(forward as never);
+    expect(forward.preventDefault).toHaveBeenCalledOnce();
+    expect(stale.jumpMatch).toHaveBeenLastCalledWith(
+      [0, 0],
+      { mi: 0 },
+      "Match 1 of 4",
+    );
+    expect(first.jump).not.toHaveBeenCalled();
+    expect(stale.jump).not.toHaveBeenCalled();
+  });
+
+  it("retains active styling on the shared word of overlapping matches", () => {
+    const repeated = transcriptText({
+      track: track("cue"),
+      segments: [segment("s1", 0, 1000, 3000, "heat heat heat")],
+      tokens: [],
+    });
+    const first = values({ text: repeated, q: "heat heat" }).props;
+    expect(first.matchLabel).toBe("1 of 2");
+    expect(first.chunks[0]!.runs[0]).toMatchObject({ t: "heat heat" });
+    expect(first.chunks[0]!.runs[0]!.st).toContain("background:#c9ced6");
+    expect(first.chunks[0]!.runs.at(-1)!.st).toContain("background:#e6e8eb");
+  });
+
+  it("does not jump for empty or missing results, Escape or composing Enter", () => {
+    for (const q of ["", "zebra"]) {
+      const { props, jumpMatch } = values({ text, q, mi: 9 });
+      expect(props.noMatches).toBe(true);
+      props.nextMatch!({} as never);
+      props.prevMatch!({} as never);
+      props.searchKey!(key("Enter") as never);
+      expect(jumpMatch).not.toHaveBeenCalled();
+    }
+    const { props, searchKey, jumpMatch } = values({ text, q: "heat" });
+    const escape = key("Escape");
+    const composing = key("Enter", false, true);
+    props.searchKey!(escape as never);
+    props.searchKey!(composing as never);
+    expect(searchKey.mock.calls).toEqual([[escape], [composing]]);
+    expect(jumpMatch).not.toHaveBeenCalled();
+    expect(composing.preventDefault).not.toHaveBeenCalled();
   });
 });
 
