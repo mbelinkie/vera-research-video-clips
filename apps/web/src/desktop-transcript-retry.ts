@@ -280,6 +280,9 @@ export function pollWorkspaceRetry({
   async function poll() {
     if (!stillCurrent() || polling) return;
     polling = true;
+    // A failed status check says nothing about the job, so report it and let
+    // the next tick try again.
+    let transient = true;
     try {
       const response = await apiFetch(
         "cloud",
@@ -287,6 +290,7 @@ export function pollWorkspaceRetry({
         {},
         authorization,
       );
+      transient = response.status >= 500 || response.status === 429;
       if (!stillCurrent()) return;
       const payload = await response.json().catch(() => undefined);
       if (!stillCurrent()) return;
@@ -341,9 +345,11 @@ export function pollWorkspaceRetry({
       }
     } catch (caught: unknown) {
       if (stillCurrent()) {
-        stop();
-        setWorkspaceRetry(undefined);
-        setWorkspaceLoadState("failed");
+        if (!transient) {
+          stop();
+          setWorkspaceRetry(undefined);
+          setWorkspaceLoadState("failed");
+        }
         setWorkspaceMessage(
           caught instanceof Error
             ? caught.message

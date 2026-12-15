@@ -260,21 +260,6 @@ function mismatchedDetail(
 
 it.each([
   [
-    "HTTP failure",
-    () =>
-      reply(
-        {
-          error: {
-            code: "offline",
-            message: "Fixture unavailable",
-            retryable: true,
-          },
-        },
-        503,
-      ),
-    "Unable to refresh transcript retry.",
-  ],
-  [
     "malformed JSON",
     () => ({ status: 200, body: "{", contentType: "application/json" }),
     undefined,
@@ -310,13 +295,6 @@ it.each([
     () => reply(mismatchedDetail("missing")),
     "The retried transcription item is missing.",
   ],
-  [
-    "bridge rejection",
-    () => {
-      throw new Error("Bridge disconnected");
-    },
-    "Bridge disconnected",
-  ],
 ] as const)(
   "stops and surfaces refresh error on %s",
   async (_name, response, message) => {
@@ -337,6 +315,53 @@ it.each([
       expect(h.callbacks.setWorkspaceReload).not.toHaveBeenCalled();
       await expectStopped(h);
       expect(h.callbacks.setWorkspaceMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  },
+);
+
+it.each([
+  [
+    "HTTP failure",
+    () =>
+      reply(
+        {
+          error: {
+            code: "offline",
+            message: "Fixture unavailable",
+            retryable: true,
+          },
+        },
+        503,
+      ),
+    "Unable to refresh transcript retry.",
+  ],
+  [
+    "bridge rejection",
+    () => {
+      throw new Error("Bridge disconnected");
+    },
+    "Bridge disconnected",
+  ],
+] as const)(
+  "keeps polling after a temporary %s",
+  async (_name, response, message) => {
+    const h = harness();
+    h.request
+      .mockImplementationOnce(async () => response())
+      .mockResolvedValueOnce(reply(detail("ready_for_review")));
+    const stop = startPoll(h);
+    try {
+      await drain();
+      expect(h.callbacks.setWorkspaceMessage).toHaveBeenCalledExactlyOnceWith(
+        message,
+      );
+      expect(h.callbacks.setWorkspaceRetry).not.toHaveBeenCalled();
+      expect(h.callbacks.setWorkspaceLoadState).not.toHaveBeenCalled();
+      h.tick()();
+      await drain();
+      expect(h.callbacks.setWorkspaceReload).toHaveBeenCalledTimes(1);
     } finally {
       stop();
     }
