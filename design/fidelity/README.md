@@ -102,6 +102,19 @@ that differs comes from outside it, measured on 2026-12-09:
 Each is listed for the Producer in the RS-DF-12 PR; none is in
 `exceptions.json`.
 
+**Add Link remeasurement (2026-12-14, after #372).** The hosted app now
+mounts the shell r2 frame. The preceding 2026-12-09 measurement describes the
+older frame, not today's Link baseline. Against r14, the whole-overlay Link
+regions differ by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
+with four structure differences at each size: the Link field's four focused
+border colors. The 480×387 dialog alone differs by 6,325 pixels at each size,
+with zero structure differences. The focus-Link route has matching focus and
+ARIA but still differs by 6,325 and 6,331 pixels, respectively. The design
+self-captures are identical. Frame/backdrop, review-page pixel-grid and corner
+differences remain pending; the focused-border difference is measured, not
+approved. All three Link regions remain `pending`, with no new exception.
+This measurement does not revise the Typed or File evidence.
+
 Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
 state book gives it. `research.local-files.web` is VERA Web's File panel
 (r14 review, Web, `add-file`; in the app, Add a source on File in any window
@@ -111,10 +124,21 @@ is `locked` at 0 px at both sizes. It names its review frame
 nearest whole pixel before capturing. Without that, the review page's
 sub-pixel offset above put the second text line and the Open in Desktop
 button on other pixel rows (3,787 px, measured on 2026-12-10).
-`research.local-files.add` is the desktop panel (`local-file-add`) and has no
-app side: the gate's app is the browser, and the design's fixture picker list
-needs a pick-then-add Mac flow the app does not have yet. The ticket's other
-states (original missing, the relink prompt, relink refused for a different
+`research.local-files.add` is the desktop panel (`local-file-add`). Its app
+state `add-file-desktop` opens the actual Add dialog in the isolated hosted
+renderer, with a page-scoped synthetic native boundary installed after boot.
+It picks the design's first fixture basename through the real File panel,
+checks that Add by reference is disabled before picking and enabled afterward,
+and never confirms Add. The bridge permits only authenticated reads from the
+fixture host; it cannot register a source or access an original. The Web
+opener does not install it. The Producer approved the exact 438×167 design /
+438×117 app geometry at both sizes (RS-DF-21, #264); the named exception records only that size.
+Desktop remains `pending` because the simulated radio list and real native
+picker have different structure and pixels beyond the size comparison. The
+scoped report verifier requires the exact approved geometry and element counts;
+the remaining differences are visible to the PR reviewer, not blanket masked.
+Native acceptance is deferred to the #99 friends pilot by the Producer. The
+ticket's other states (original missing, the relink prompt, relink refused for a different
 file, and the shared preview other members see) have no region: neither the
 state book nor any accepted design draws them (r14's map lists them only as
 the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the
@@ -127,13 +151,16 @@ row 2 (Sources | Library), the account menu and the dark panels. Its
 `tl1104.*` states are the TL state book's own, reached with the design's
 harness and its `select` step. The header is lifted by `design/lift.json`
 (`vera-header`, with the three popovers as slots, and `vera-account-menu`).
-Its regions are all `pending`: `research.frame.row1`, `research.frame.row2`,
-`research.frame.row1.home`, `.role`, `.end` and `research.frame.account-menu`.
-They differ from the design in sample data (project name, counts), in the
-design's 1 px window border (the design's 1280 frame holds 1278 px of app, so
-the app's rows are 2 px wider), in the Authoring switch (gated in Research),
-and by the page's fractional offset (the design's frame sits at
-y = 283.78125). The PR lists each for the Producer.
+Six header and account regions are `locked`: `research.frame.row1`,
+`research.frame.row2`, `research.frame.row1.home`, `.role`, `.end` and
+`research.frame.account-menu`. They retain the five explicit exceptions in
+`exceptions.json` approved in
+[the Producer's #253 comment](https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570).
+The refusal page, Project settings and New project are separate `pending`
+regions. Their sample account, project/member data and corner-background
+differences (A/B/C) are not covered by those approvals. Re-measure both
+viewports and obtain explicit Producer acceptance of any residual before
+locking them; do not substitute the design sample for real app data.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -148,12 +175,15 @@ always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
 in Show hidden, with "Show in Sources" (Owner and Producers only). It is
 `locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
-the corners of whatever comes last, and the app has no frame yet (RS-DF-10,
-#253). `research.sources.hide-status` is the note after Hide with Undo. It
-matches structurally but stays `pending`: it is always the frame's last
-element, so its two bottom corners differ (57 px at each size, rows 38–46,
-re-measured after the app frame, #372). The Producer did not accept them
-(2026-12-10). `research.sources.hide-status.content` is the same note's text
+the corners of whatever comes last. `research.sources.hide-status` is the
+note after Hide with Undo. The whole note is `locked` at both sizes: the
+Sources-only radius-10 frame
+uses the complete 1px border and r14's content-box origin. Measured raw pairs
+at 1264×47 and 1008×47 have zero structure differences and zero differing
+corner pixels. The only 2,177 raw differences at each size are inside the
+already approved text rectangle, translated to x=21, y=17, width=473,
+height=14; no corner or structure exception was added.
+`research.sources.hide-status.content` is the same note's text
 and Undo, which leave the corners out. It is `locked` with one named
 difference, `hide-status-subpixel-text`: the r14 top bar's fractional height
 puts the text half a pixel away from the app's, masked over the text rows
@@ -162,6 +192,14 @@ thread, mention or draft for a source (its comments belong to Library items,
 RS-DF-19) and no confirmation before Hide (the note and Undo are the
 confirmation), so those states have no region. They stay as the app's
 existing behaviour, covered by the RS-DF-20 e2e cases.
+
+`research.stills.detail` is the still detail (RS-DF-17, #260), the r14
+`review` frames' detail after "jump: detail-still", against the app's
+`library-still` state. It is `locked` at both sizes with the seven
+`rs-df-17-*` differences the Producer accepted (2026-12-09), each pinned by a
+test. The design's trailing comments block (five elements; Library comments
+are another slice) is accepted by `rs-df-17-still-comments` at exactly 40
+design and 35 app elements (Producer, 2026-12-10, #413).
 
 Typed quotes and offline sources (RS-DF-16, #259, slice 1) has three regions,
 all `pending`, each reached on both sides with the design's own steps (Add,
@@ -261,7 +299,8 @@ State-book entries with `alignFrame: true` also align their captured frame
 to the whole-pixel grid (as the named TL1104 regions do). `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
 named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
-`source-video` (the design's video source, "Cooling cities") and `add` (the Add menu, open).
+`source-video` (the design's video source, "Cooling cities"), `add` (the Add menu, open),
+and `add-file-desktop` (File panel after a synthetic native selection).
 `APP_STATE_OPENERS` in `scripts/visual-fidelity-capture.mjs` reaches each one.
 Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
@@ -363,6 +402,11 @@ Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 npm run build:web
 npm run fidelity:gate -- --region research.sources.overview --viewport 1280x800
 ```
+
+`--region` accepts a comma-separated list of exact region IDs, not glob
+patterns. For example, `--region research.frame.row1,research.frame.row2`
+selects both header rows. `--viewport` likewise accepts comma-separated exact
+viewport IDs; omit it to run both sizes.
 
 `--no-app` checks only the designs. The evidence goes to `out/fidelity`
 (`--evidence <dir>` to change it).

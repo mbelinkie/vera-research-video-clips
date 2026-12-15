@@ -28,12 +28,16 @@ import { LiftedLocalFileAdd } from "./local-file-add.generated.tsx";
 import { LiftedStillDetail } from "./still-detail.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
 import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
+import { LiftedPageWorkspace } from "./page-workspace.generated.tsx";
 import { LiftedWebPageArticle } from "./web-page-article.generated.tsx";
 import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
 import { LiftedAudioSelectionCard } from "./audio-selection-card.generated.tsx";
 import { audioSelectionCardValues } from "./audio-selection-card-values.ts";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
+  "page-workspace": LiftedPageWorkspace as unknown as ComponentType<
+    Record<string, unknown>
+  >,
   "still-detail": LiftedStillDetail as unknown as ComponentType<
     Record<string, unknown>
   >,
@@ -94,7 +98,17 @@ describe("lifted regions match the design's page structure", async () => {
         });
       }
       const markup = renderToStaticMarkup(createElement(Component, props));
-      const expected = designStructure(html, fullRegion);
+      let reference = html;
+      // Fill substitutions keep the same design nodes with live text in place
+      // of the prototype's hard-coded copy.
+      if (id === "page-workspace") {
+        const fills = (
+          region as typeof region & { fills: Record<string, string> }
+        ).fills;
+        for (const [literal, replacement] of Object.entries(fills))
+          reference = reference.replace(literal, replacement);
+      }
+      const expected = designStructure(reference, fullRegion);
       expect(expected.length).toBeGreaterThan(100);
       expect(markupStructure(markup)).toEqual(expected);
     });

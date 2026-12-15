@@ -51,6 +51,10 @@ function mapItem(row: DbRow) {
     createdAt: new Date(row.created_at as string | Date).toISOString(),
     updatedAt: new Date(row.updated_at as string | Date).toISOString(),
     hidden: row.hidden === true,
+    hiddenAt:
+      row.hidden_at === null || row.hidden_at === undefined
+        ? null
+        : new Date(row.hidden_at as string | Date).toISOString(),
   });
 }
 
@@ -136,6 +140,7 @@ export async function listLibrarySources(
              SELECT i.kind, row_number() OVER (ORDER BY i.created_at DESC, i.id) AS pos
              FROM project_library_items i
              WHERE i.project_id = page.project_id AND i.source_id = page.id
+               AND i.kind <> 'page'
            ) ranked
            GROUP BY ranked.kind
          ) counts
@@ -179,7 +184,7 @@ export async function readLibraryItemCount(
   const {
     rows: [row],
   } = await db.query(
-    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1`,
+    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1 AND kind <> 'page'`,
     [projectId],
   );
   return ItemCountSchema.parse(row);
@@ -194,7 +199,10 @@ const itemWithTopics = `SELECT i.*, ARRAY(
 ) AS topics, EXISTS (
   SELECT 1 FROM library_item_hides h
   WHERE h.project_id = i.project_id AND h.item_id = i.id
-) AS hidden FROM project_library_items i`;
+) AS hidden, (
+  SELECT h.hidden_at FROM library_item_hides h
+  WHERE h.project_id = i.project_id AND h.item_id = i.id
+) AS hidden_at FROM project_library_items i`;
 
 export async function readLibraryItemRow(
   db: LibraryQueryDatabase,

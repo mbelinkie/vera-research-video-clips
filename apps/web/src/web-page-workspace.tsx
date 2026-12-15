@@ -48,6 +48,9 @@ import {
   type FailedValuesData,
 } from "./lifted/web-page-failed-values.ts";
 
+import { readSourcePage } from "./page-workspace-data.ts";
+import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
+
 const unavailableFailedControls =
   '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4';
 
@@ -221,11 +224,29 @@ export function WebPageWorkspace({
     view === "picture",
     refresh + retry,
   );
+  const loadPage = useCallback(
+    (signal: AbortSignal) =>
+      readSourcePage(request, projectId, sourceId, signal),
+    [request, projectId, sourceId],
+  );
+  const page = useResearchRead(
+    loadPage,
+    view === "picture",
+    refresh + retry,
+    true,
+  );
   const capture = picture.data;
   const asset =
     capture?.assets.find(
       ({ role }) => role === "passage" && capture.itemId === pictureItemId,
     ) ?? capture?.assets.find(({ role }) => role === "top");
+
+  const showPageWorkspace =
+    view === "picture" &&
+    page.loaded &&
+    (!pictureItemId ||
+      ((picture.loaded || picture.error) && asset?.role !== "passage")) &&
+    (!!page.data || ((picture.loaded || picture.error) && !asset));
 
   useEffect(() => {
     if (
@@ -413,7 +434,12 @@ export function WebPageWorkspace({
           value={topics}
           placeholder="Comma-separated Topics"
           disabled={busy}
-          onChange={(event) => setTopics(event.target.value)}
+          onChange={(event) => {
+            setTopics(event.target.value);
+            setPending(
+              (current) => current && { ...current, key: crypto.randomUUID() },
+            );
+          }}
         />
       </label>
       <label>
@@ -421,7 +447,12 @@ export function WebPageWorkspace({
         <textarea
           value={notes}
           disabled={busy}
-          onChange={(event) => setNotes(event.target.value)}
+          onChange={(event) => {
+            setNotes(event.target.value);
+            setPending(
+              (current) => current && { ...current, key: crypto.randomUUID() },
+            );
+          }}
         />
       </label>
       <button type="submit" disabled={busy}>
@@ -524,7 +555,36 @@ export function WebPageWorkspace({
         )}
         {quoteStatus}
         {quotePagination}
-        <div className="research-detail">
+        {view === "picture" && page.error && (
+          <p role="alert">
+            {page.error}{" "}
+            <button type="button" onClick={() => setRetry((n) => n + 1)}>
+              Try again
+            </button>
+          </p>
+        )}
+        {showPageWorkspace && (
+          <PagePictureWorkspace
+            key={JSON.stringify([projectId, sourceId])}
+            page={page.data ?? null}
+            title={source.bibliography.title?.value ?? "Page"}
+            request={request}
+            canWrite={canWrite}
+            captureMessage={
+              picture.error
+                ? "Picture could not be loaded: " + picture.error
+                : undefined
+            }
+            onBack={() => setView("text")}
+          />
+        )}
+        <div
+          className={
+            showPageWorkspace
+              ? "research-page-legacy-navigation"
+              : "research-detail"
+          }
+        >
           {view === "picture" && (
             <>
               {selectedQuote && (
@@ -545,7 +605,7 @@ export function WebPageWorkspace({
                   </button>
                 </nav>
               )}
-              {picture.error && (
+              {picture.error && !showPageWorkspace && (
                 <p role="alert">
                   {picture.error}{" "}
                   <button type="button" onClick={() => setRetry((n) => n + 1)}>
@@ -553,13 +613,13 @@ export function WebPageWorkspace({
                   </button>
                 </p>
               )}
-              {!picture.loaded && !picture.error && (
+              {!showPageWorkspace && !picture.loaded && !picture.error && (
                 <p role="status">Loading picture…</p>
               )}
-              {picture.loaded && !asset && (
+              {!showPageWorkspace && picture.loaded && !asset && (
                 <p>No saved picture for this view.</p>
               )}
-              {asset && capture && (
+              {!showPageWorkspace && asset && capture && (
                 <>
                   <p>
                     {asset.role === "passage"
@@ -643,6 +703,8 @@ export function CitationEditor({
     Partial<Record<keyof typeof fields, string>>
   >({});
   const [version, setVersion] = useState(source.version);
+  const [conflict, setConflict] = useState(false);
+  const [review, setReview] = useState<LibrarySource>();
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -655,7 +717,8 @@ export function CitationEditor({
   }
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!canWrite || write.current || !Object.keys(draft).length) return;
+    if (!canWrite || write.current || conflict || !Object.keys(draft).length)
+      return;
     const bibliography = Object.fromEntries(
       Object.entries(draft).map(([field, input]) => {
         const value = input.trim();
@@ -714,15 +777,42 @@ export function CitationEditor({
           );
           if (controller.signal.aborted) return;
           onSourceChange(latest);
-          setVersion(latest.version);
+          setReview(latest);
         } catch {
           if (controller.signal.aborted) return;
         }
+        setConflict(true);
         setError(
-          "The source changed while you were editing. Review the current fields before saving again.",
+          caught.message +
+            " Your citation draft is retained. Review the saved fields before retrying.",
         );
       } else
         setError(researchError(caught, "The citation could not be saved."));
+    } finally {
+      write.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  async function reloadCitation() {
+    if (write.current) return;
+    const controller = new AbortController();
+    write.current = controller;
+    setBusy(true);
+    try {
+      const latest = verifySource(
+        await readResearch(request, path, LibrarySourceSchema, {
+          signal: controller.signal,
+        }),
+        source.projectId,
+        source.id,
+      );
+      if (!controller.signal.aborted) {
+        onSourceChange(latest);
+        setReview(latest);
+      }
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setError(researchError(caught, "Could not reload citation."));
     } finally {
       write.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -755,6 +845,11 @@ export function CitationEditor({
                 />
               )}
             </label>
+            {conflict && review && draft[field] !== undefined && (
+              <p>
+                Saved {fields[field]}: {fieldText(review, field) || "(empty)"}
+              </p>
+            )}
             {draft[field] === undefined && state && (
               <small>
                 {state === "automatic" ? "Found automatically" : "Confirmed"}
@@ -775,11 +870,39 @@ export function CitationEditor({
         );
       })}
       {canWrite && (
-        <button type="submit" disabled={busy || !Object.keys(draft).length}>
+        <button
+          type="submit"
+          disabled={busy || conflict || !Object.keys(draft).length}
+        >
           Save citation
         </button>
       )}
       {error && <p role="alert">{error}</p>}
+      {conflict && canWrite && (
+        <div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void reloadCitation()}
+          >
+            Reload saved citation
+          </button>
+          {review && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setVersion(review.version);
+                setConflict(false);
+                setReview(undefined);
+                setError(undefined);
+              }}
+            >
+              Keep my draft and edit reviewed version
+            </button>
+          )}
+        </div>
+      )}
       {message && <p role="status">{message}</p>}
     </form>
   );

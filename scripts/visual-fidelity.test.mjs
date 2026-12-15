@@ -7,6 +7,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import {
   FIDELITY_DIRECTORY,
   REPOSITORY_ROOT,
@@ -227,7 +228,9 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
+      "research.stills.detail",
       "research.local-files.web",
+      "research.sources.hide-status",
       "research.sources.hidden-row",
       "research.frame.row1",
       "research.frame.row2",
@@ -347,6 +350,7 @@ test("exceptions need the Producer's linked approval", () => {
     ignoreProperties: [],
     ignore: [],
     sizes: [],
+    elementCounts: [],
     ids: ["example"],
   });
   assert.equal(
@@ -520,6 +524,7 @@ test("one accepted difference can apply to several regions and sizes", () => {
     ignoreProperties: [],
     ignore: [{ path: "div", properties: ["text"] }],
     sizes: [],
+    elementCounts: [],
     ids: ["sample"],
   });
   const both = clone(list);
@@ -577,6 +582,137 @@ test("structure ignores are scoped to one element or its subtree", () => {
     ),
     ["div>span:1 text", "div>span:1 box.x"],
   );
+});
+
+test("an element-count exception is not applied when the captures select different roots (cut #415)", () => {
+  const element = (root, index) => ({
+    path: `${root}>span:${index}`,
+    tag: "span",
+    role: "",
+    text: `t${index}`,
+    aria: {},
+    box: { x: index, y: 0, width: 1, height: 1 },
+    style: {},
+  });
+  const design = [
+    ...Array.from({ length: 35 }, (_, i) => element("section:0", i)),
+    ...Array.from({ length: 5 }, (_, i) => element("section:1", i)),
+  ];
+  const app = Array.from({ length: 35 }, (_, i) => element("section", i));
+  const result = compareStructure(design, app, {
+    elementCounts: [{ design: 40, app: 35 }],
+  });
+  assert.equal(result.match, false);
+  assert.deepEqual(result.differences, [
+    { index: -1, property: "element count", design: 40, app: 35 },
+  ]);
+});
+
+test("an element-count exception accepts only its exact counts with trailing extras", () => {
+  const { regions } = inputs;
+  const exception = {
+    id: "comments",
+    region: regions.regions[0].id,
+    difference: "the app omits the trailing comments block",
+    reason: "another slice",
+    approval: { by: "Producer", link: APPROVAL },
+    structure: { elements: { design: 40, app: 35 } },
+  };
+  const list = { schemaVersion: 1, exceptions: [exception] };
+  assert.doesNotThrow(() => validateExceptions(list, regions));
+  const allowed = exceptionsFor(list, regions.regions[0].id, "1024x768");
+  assert.deepEqual(allowed.elementCounts, [{ design: 40, app: 35 }]);
+  for (const elements of [
+    { design: 40 },
+    { design: 40, app: 34.5 },
+    { design: -1, app: 35 },
+    { design: 40, app: 40 },
+    { design: "40", app: 35 },
+  ]) {
+    const broken = clone(list);
+    broken.exceptions[0].structure.elements = elements;
+    assert.throws(
+      () => validateExceptions(broken, regions),
+      /structure.elements/,
+    );
+  }
+
+  const element = (index, text = `t${index}`) => ({
+    path: `div>span:${index}`,
+    tag: "span",
+    role: "",
+    text,
+    aria: {},
+    box: { x: index, y: 0, width: 1, height: 1 },
+    style: {},
+  });
+  const range = (count) => Array.from({ length: count }, (_, i) => element(i));
+  const design = range(40);
+  const options = { elementCounts: allowed.elementCounts };
+  const exact = compareStructure(design, range(35), options);
+  assert.equal(exact.match, true);
+  assert.equal(exact.differenceCount, 0);
+  assert.deepEqual(exact.elements, { design: 40, app: 35 });
+  for (const count of [34, 36]) {
+    const other = compareStructure(design, range(count), options);
+    assert.equal(other.match, false);
+    assert.deepEqual(other.differences, [
+      { index: -1, property: "element count", design: 40, app: count },
+    ]);
+  }
+  // Without the exception the count difference fails exactly as before.
+  assert.deepEqual(
+    compareStructure(design, range(35)),
+    compareStructure(design, range(35), { elementCounts: [] }),
+  );
+  assert.deepEqual(compareStructure(design, range(35)).differences, [
+    { index: -1, property: "element count", design: 40, app: 35 },
+  ]);
+  // Shared elements are still compared pairwise: a missing middle element
+  // shifts every later partner and fails.
+  const middle = [...range(10), ...range(36).slice(11)];
+  assert.equal(middle.length, 35);
+  const shifted = compareStructure(design, middle, options);
+  assert.equal(shifted.match, false);
+  assert.ok(shifted.differences.every((difference) => difference.index >= 10));
+  const changed = range(35);
+  changed[3] = element(3, "other");
+  assert.deepEqual(compareStructure(design, changed, options).differences, [
+    {
+      index: 3,
+      path: "div>span:3",
+      property: "text",
+      design: "t3",
+      app: "other",
+    },
+  ]);
+  // A middle deletion whose later elements look identical still fails: under
+  // an accepted count every shared element's path must match too.
+  const hidden = (path) => ({ ...element(0, ""), path });
+  const nested = [
+    ...["r>g>i:0", "r>g>i:1", "r>g>i:2", "r>g>i:3", "r>g>i:4"].map(hidden),
+    hidden("r>tail"),
+  ];
+  const pathOnly = compareStructure(nested, [hidden("r>tail")], {
+    elementCounts: [{ design: 6, app: 1 }],
+  });
+  assert.deepEqual(pathOnly.differences, [
+    {
+      index: 0,
+      path: "r>g>i:0",
+      property: "path",
+      design: "r>g>i:0",
+      app: "r>tail",
+    },
+  ]);
+  assert.equal(
+    compareStructure(nested, nested.slice(0, 1), {
+      elementCounts: [{ design: 6, app: 1 }],
+    }).match,
+    true,
+  );
+  // The counts are directional: 35 design vs 40 app is not the same exception.
+  assert.equal(compareStructure(range(35), design, options).match, false);
 });
 
 test("pixel comparison is exact, masks only approved rectangles", () => {
@@ -798,17 +934,32 @@ test("every app state has an opener, and every opener a state", async () => {
 /** A stand-in page that records every locator the opener waits for. */
 function recordingPage() {
   const waited = [];
+  const actions = [];
+  let picked = false;
   const locator = (chain) => ({
     getByRole: (role, options) =>
       locator([...chain, `role=${role} ${JSON.stringify(options ?? {})}`]),
     locator: (selector) => locator([...chain, selector]),
+    getByText: (text, options) =>
+      locator([...chain, `text=${text} ${JSON.stringify(options ?? {})}`]),
     first: () => locator([...chain, "first"]),
-    click: async () => {},
+    click: async () => {
+      actions.push(chain.join(" >> "));
+      if (chain.at(-1).includes("File from this Mac")) picked = true;
+    },
+    isDisabled: async () => !picked,
+    isEnabled: async () => picked,
     waitFor: async () => {
       waited.push(chain.join(" >> "));
     },
   });
-  return { waited, goto: async () => {}, ...locator([]) };
+  return {
+    waited,
+    actions,
+    goto: async () => actions.push("goto"),
+    evaluate: async (fn, origin) => actions.push([fn.name, origin]),
+    ...locator([]),
+  };
 }
 
 test("the add opener waits for the Add a source dialog's Link field", async () => {
@@ -819,6 +970,117 @@ test("the add opener waits for the Add a source dialog's Link field", async () =
     page.waited.at(-1),
     'role=dialog {"name":"Add a source"} >> [data-f="addurl"]',
   );
+});
+
+test("desktop File opener stages a native selection, without confirming Add or affecting Web", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = { origin: "https://127.0.0.1:1234" };
+  const page = recordingPage();
+  await APP_STATE_OPENERS["add-file-desktop"](page, app);
+  assert.deepEqual(page.actions, [
+    "goto",
+    'role=navigation {"name":"Research"} >> [data-restab="library"]',
+    ["installDesktopFileCaptureBridge", app.origin],
+    'role=navigation {"name":"Research"} >> [data-restab="sources"]',
+    'role=region {"name":"Research sources"} >> role=button {"name":"+ Add source"}',
+    'role=region {"name":"Research sources"} >> role=dialog {"name":"Add a source"} >> role=tab {"name":"File","exact":true}',
+    'role=region {"name":"Research sources"} >> role=dialog {"name":"Add a source"} >> role=group {"name":"Choose a file on this Mac","exact":true} >> role=button {"name":"File from this Mac"}',
+  ]);
+  assert.match(page.waited.at(-1), /text=Selected: Fairmount walk\.mov/);
+  const web = recordingPage();
+  await APP_STATE_OPENERS.add(web, app);
+  assert.ok(web.actions.every((action) => typeof action === "string"));
+});
+
+test("desktop capture bridge exposes only a synthetic receipt and authenticated cloud reads", async () => {
+  const { installDesktopFileCaptureBridge } =
+    await import("./visual-fidelity-capture.mjs");
+  const origin = "https://127.0.0.1:1234";
+  const requests = [];
+  const window = {
+    location: { origin },
+    fetch: async (...args) => {
+      requests.push(args);
+      return new Response('{"ok":true}', {
+        headers: { "content-type": "application/json" },
+      });
+    },
+  };
+  // Evaluate the serialized function as Playwright does, with no Node closures.
+  const install = runInNewContext(
+    `(${installDesktopFileCaptureBridge.toString()})`,
+    { window, URL },
+  );
+  assert.throws(
+    () => install("https://elsewhere.test"),
+    /isolated hosted page/,
+  );
+  install(origin);
+  const bridge = window.researchVideoDesktop;
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const receipt = await bridge.pickLocalFile({ projectId });
+  assert.deepEqual(JSON.parse(JSON.stringify(receipt)), {
+    token: "00000000-0000-4000-8000-00000000f264",
+    name: "Fairmount walk.mov",
+  });
+  await bridge.discardLocalFile({ projectId, token: receipt.token });
+  await assert.rejects(
+    bridge.commitLocalFile({ projectId, token: receipt.token }),
+    /must not register/,
+  );
+  for (const input of [
+    { target: "cloud", path: "/api/projects", method: "POST" },
+    { target: "local", path: "/api/projects", method: "GET" },
+    { target: "cloud", path: "/api/../../outside", method: "GET" },
+  ])
+    await assert.rejects(bridge.request(input), /only permits cloud reads/);
+  assert.equal(requests.length, 0);
+  const response = await bridge.request({
+    target: "cloud",
+    path: "/api/projects",
+    method: "GET",
+  });
+  assert.equal(response.body, '{"ok":true}');
+  assert.equal(response.status, 200);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], `${origin}/cloud-api/api/projects`);
+  assert.equal(requests[0][1].credentials, "same-origin");
+  assert.equal(requests[0][1].redirect, "error");
+  assert.throws(() => install(origin), /isolated hosted page/);
+});
+
+test("desktop File region and state book reach the selected panel at both sizes but remain pending", () => {
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.local-files.add",
+  );
+  assert.equal(region.status, "pending");
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  for (const viewport of region.viewports) {
+    const allowed = exceptionsFor(inputs.exceptions, region.id, viewport);
+    assert.deepEqual(allowed.ids, ["rs-df-21-native-file-panel-height"]);
+    assert.deepEqual(allowed.sizes, [
+      { design: { width: 438, height: 167 }, app: { width: 438, height: 117 } },
+    ]);
+    assert.deepEqual(allowed.rectangles, []);
+    assert.deepEqual(allowed.ignore, []);
+    assert.deepEqual(allowed.ignoreProperties, []);
+    const mapped = regionAt(region, viewport);
+    assert.equal(mapped.app.state, "add-file-desktop");
+    assert.equal(
+      mapped.app.selector,
+      '[role="group"][aria-label="Choose a file on this Mac"]',
+    );
+    assert.match(
+      mapped.design.selector,
+      /Choose a file on this Mac \(fixture\)/,
+    );
+    const overview = inputs.regions.regions.find(
+      (entry) => entry.id === `state.research-r14.desktop.add-file.${viewport}`,
+    );
+    assert.equal(overview.status, "pending");
+    assert.equal(overview.app.state, "add-file-desktop");
+    assert.equal(overview.app.selector, null);
+  }
 });
 
 test("the six add regions are measured in the app's add state", () => {
@@ -916,8 +1178,8 @@ test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF
   );
   assert.equal(regionAt(region, "1280x800").design.frame, "#F1280");
   assert.equal(regionAt(region, "1024x768").design.frame, "#F1024");
-  // Not locked: see the next test.
-  assert.equal(region.status, "pending");
+  // Locked with the differences pinned in the next test.
+  assert.equal(region.status, "locked");
 });
 
 test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)", async () => {
@@ -989,6 +1251,7 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
         "1280x800",
         "520x624>520x564",
         "",
+        "elements 40>35",
         "section box.height",
         "section>div:1 box.height",
       ],
@@ -996,6 +1259,7 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
         "1024x768",
         "1024x594>1008x564",
         "",
+        "elements 40>35",
         "section box.height",
         "section>div:1 box.height",
       ],
@@ -1046,6 +1310,11 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
         (part.pixels?.rectangles ?? [])
           .map(({ x, y, width, height }) => [x, y, width, height].join(","))
           .join(" "),
+        ...(part.structure?.elements
+          ? [
+              `elements ${part.structure.elements.design}>${part.structure.elements.app}`,
+            ]
+          : []),
         ...(part.structure?.ignore ?? []).map(
           (entry) =>
             `${entry.path}${entry.subtree ? "/*" : ""} ${entry.properties.join(" ")}`,
@@ -1054,9 +1323,9 @@ test("the still detail's seven accepted differences are pinned (RS-DF-17, #260)"
     });
     assert.deepEqual(parts, pinned[exception.id.slice("rs-df-17-".length)]);
   }
-  // With these, both sizes compare at 0 px; the one difference left is the
-  // element count (40 vs 35, the design's comments block), which no
-  // exceptions.json field can accept, so the region stays pending.
+  // With these, both sizes compare identical. The element count (40 vs 35,
+  // the design's trailing comments block) is accepted only at those exact
+  // counts by `structure.elements`, pinned above as `elements 40>35`.
   // The ⋯ and ✕ fallback glyphs match only because the still detail lets
   // Chromium synthesize bold, as the design does (#397).
   const css = await readFile("apps/web/src/styles.css", "utf8");
@@ -1105,12 +1374,12 @@ test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
   assert.equal(region.app?.state, "add");
 });
 
-test("the hide note's text and Undo are locked; its bottom corners are not accepted (RS-DF-20, #263)", () => {
+test("the whole hide note is locked without masking its corners (RS-DF-20, #263)", () => {
   const { regions, exceptions } = inputs;
   const byId = (id) => regions.regions.find((region) => region.id === id);
-  // The whole note keeps the frame's bottom corners (RS-DF-10): pending, and
-  // no accepted difference touches it (Producer, 2026-12-10: not accepted).
-  assert.equal(byId("research.sources.hide-status").status, "pending");
+  const whole = byId("research.sources.hide-status");
+  assert.equal(whole.status, "locked");
+  assert.deepEqual(whole.viewports, ["1280x800", "1024x768"]);
   const content = byId("research.sources.hide-status.content");
   assert.equal(content.status, "locked");
   assert.deepEqual(content.viewports, ["1280x800", "1024x768"]);
@@ -1142,17 +1411,25 @@ test("the hide note's text and Undo are locked; its bottom corners are not accep
       part.pixels.rectangles,
       part.structure,
     ]),
-    ["1280x800", "1024x768"].map((viewport) => [
-      "research.sources.hide-status.content",
-      viewport,
-      [{ x: 1, y: 6, width: 473, height: 14 }],
-      undefined,
-    ]),
+    [
+      ...["1280x800", "1024x768"].map((viewport) => [
+        "research.sources.hide-status.content",
+        viewport,
+        [{ x: 1, y: 6, width: 473, height: 14 }],
+        undefined,
+      ]),
+      ...["1280x800", "1024x768"].map((viewport) => [
+        "research.sources.hide-status",
+        viewport,
+        [{ x: 21, y: 17, width: 473, height: 14 }],
+        undefined,
+      ]),
+    ],
   );
   for (const viewport of ["1280x800", "1024x768"]) {
     assert.deepEqual(
       exceptionsFor(exceptions, "research.sources.hide-status", viewport).ids,
-      [],
+      ["hide-status-subpixel-text"],
     );
   }
 });

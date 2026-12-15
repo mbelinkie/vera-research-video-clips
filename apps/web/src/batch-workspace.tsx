@@ -59,6 +59,7 @@ type BatchWorkspaceProps = {
   hideProjectPicker?: boolean;
   authorization: string;
   browserSession?: boolean;
+  autoConnect?: boolean;
   csrfToken?: string | undefined;
   onAuthUnavailable?: () => void;
   onAuthorizationChange(value: string): void;
@@ -94,6 +95,7 @@ export function BatchWorkspace({
   hideProjectPicker,
   authorization,
   browserSession = false,
+  autoConnect = true,
   csrfToken,
   onAuthUnavailable,
   onAuthorizationChange,
@@ -277,8 +279,8 @@ export function BatchWorkspace({
   }
 
   useEffect(() => {
-    if (browserSession && authorization) void connect();
-  }, [browserSession, authorization]);
+    if (autoConnect && browserSession && authorization) void connect();
+  }, [autoConnect, browserSession, authorization]);
 
   async function createProject() {
     if (!authorization || !newProject.trim()) return;

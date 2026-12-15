@@ -38,6 +38,8 @@ import {
   AcceptLoggedExportDeliveryRequestSchema,
   CancelLoggedExportRequestSchema,
   CancelLoggedExportResponseSchema,
+  cancelableTranscriptionItemStates,
+  isTranscriptionItemCancelable,
   CancelTranscriptionBatchItemRequestSchema,
   CancelTranscriptionBatchItemResponseSchema,
   RetryTranscriptionBatchItemRequestSchema,
@@ -463,6 +465,7 @@ import {
 import {
   CatalogNotFoundError,
   CatalogConflictError,
+  editorialConflict,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
   CatalogKeywordExistsError,
@@ -920,7 +923,7 @@ const videoCommentColumns = `s.id,s.source_id AS "sourceId",s.comment AS text,s.
 const videoCommentSource = `FROM chrome_video_submissions s JOIN users u ON s.created_by=u.id
   WHERE (s.comment IS NOT NULL OR s.timecode_ms IS NOT NULL)`;
 const youtubeReasonColumns = `s.youtube_reason, s.youtube_reason_updated_by,
-  s.youtube_reason_updated_at, editor.display_name AS editor_name`;
+  s.youtube_reason_updated_at, s.youtube_reason_version, editor.display_name AS editor_name`;
 
 function youtubeReason(row: DbRow | undefined): YouTubeSourceReason | null {
   if (!row?.youtube_reason) return null;
@@ -939,6 +942,21 @@ const batchItemWithComment = `SELECT bi.*, b.name AS batch_name, preview.total A
       FROM (SELECT ${videoCommentColumns},count(*) OVER () AS total ${videoCommentSource}
         AND s.project_id=b.project_id AND s.source_id=bi.catalog_video_id ORDER BY s.created_at,s.id LIMIT 3) c
     ) preview ON true`;
+
+// Automatic local batches can contain submissions from several people.
+// Ownership of the batch alone does not establish who submitted a video.
+const producerSubmission = `AND pm.role = 'owner'
+  AND EXISTS (
+    SELECT 1 FROM project_videos pv JOIN videos v ON v.id = pv.video_id
+    WHERE pv.project_id = j.project_id AND pv.video_id::text = j.payload->>'catalogVideoId'
+      AND pv.added_by = pm.user_id AND v.youtube_video_id IS NOT NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM transcription_batch_items item
+    JOIN transcription_batches batch ON batch.id = item.batch_id
+    WHERE item.job_id = j.id AND batch.processing_origin <> 'project_local'
+      AND batch.created_by <> pm.user_id
+  )`;
 
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
@@ -3671,31 +3689,49 @@ export class SharedProjectCatalog {
     );
     const evidence = input.languageEvidence;
     await this.transaction(async () => {
+      // All clip command replays are resolved before touching video metadata.
+      // Scope the lock to the existing project-wide command identity.
       if (hostedPin) {
         // Serialize this actor's hosted commands and preference changes.
         await this.database.query(
           "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE",
           [actor.userId],
         );
-        await this.authorize(actor, projectId, "write");
-        const existing = await this.database.query<DbRow>(
-          `SELECT id, request_sha256, created_by FROM clip_candidates
-           WHERE project_id = $1 AND idempotency_key = $2`,
-          [projectId, input.idempotencyKey],
-        );
-        const row = existing.rows[0];
-        if (row) {
-          if (
-            row.request_sha256 !== requestFingerprint ||
-            row.created_by !== actor.userId
-          ) {
-            throw new CatalogIdempotencyConflictError(
-              "This clip command identity already belongs to different clip evidence.",
-            );
-          }
-          persistedCandidateId = String(row.id);
-          return;
-        }
+      }
+      const member = await this.database.query<{ role: ProjectRole }>(
+        `SELECT m.role FROM project_members m JOIN users u ON u.id=m.user_id
+         WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 FOR SHARE OF m`,
+        [projectId, actor.userId, actor.externalSubject],
+      );
+      requirePermission(member.rows[0]?.role, "write");
+      await this.database.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,80))",
+        [JSON.stringify([projectId, input.idempotencyKey])],
+      );
+      const existing = await this.database.query<DbRow>(
+        `SELECT id, video_id, request_sha256, created_by FROM clip_candidates
+         WHERE project_id = $1 AND idempotency_key = $2`,
+        [projectId, input.idempotencyKey],
+      );
+      const prior = existing.rows[0];
+      if (prior) {
+        if (expectedSourceId && prior.video_id !== expectedSourceId)
+          throw new CatalogConflictError(
+            "The idempotency key belongs to a different source.",
+          );
+        if (
+          prior.created_by !== actor.userId ||
+          (prior.request_sha256 &&
+            prior.request_sha256 !== requestFingerprint) ||
+          (!prior.request_sha256 && (hostedPin || input.firstComment))
+        )
+          throw new CatalogIdempotencyConflictError(
+            "This clip command identity already belongs to different clip or first-comment evidence.",
+          );
+        persistedCandidateId = String(prior.id);
+        return;
+      }
+      if (hostedPin) {
         await this.assertHostedClipPublication(
           actor,
           projectId,
@@ -3907,7 +3943,7 @@ export class SharedProjectCatalog {
       const created = Boolean(inserted.rows[0]);
       if (!created) {
         const existing = await this.database.query<DbRow>(
-          `SELECT id, video_id, request_sha256 FROM clip_candidates
+          `SELECT id, video_id, request_sha256, created_by FROM clip_candidates
            WHERE project_id = $1 AND idempotency_key = $2`,
           [projectId, input.idempotencyKey],
         );
@@ -3922,6 +3958,7 @@ export class SharedProjectCatalog {
             "The idempotency key belongs to a different source.",
           );
         if (
+          row.created_by !== actor.userId ||
           (row.request_sha256 &&
             String(row.request_sha256) !== requestFingerprint) ||
           (!row.request_sha256 && input.firstComment)
@@ -4530,12 +4567,26 @@ export class SharedProjectCatalog {
     await this.authorize(actor, projectId, "write");
     const now = this.now().toISOString();
     await catalogTransaction(this.sql, async (tx) => {
+      const member = await tx.query<{ role: ProjectRole }>(
+        `SELECT m.role FROM project_members m JOIN users u ON u.id=m.user_id
+         WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 FOR SHARE OF m`,
+        [projectId, actor.userId, actor.externalSubject],
+      );
+      requirePermission(member.rows[0]?.role, "write");
       const updated = await tx.query<DbRow>(
         `UPDATE clip_candidates
-         SET notes = $1, version = version + 1, updated_at = $2
+         SET notes = $1, version = version + 1, updated_at = $2,
+             editorial_actor_id=$6, editorial_version=version+1
          WHERE id = $3 AND project_id = $4 AND version = $5
          RETURNING id, version`,
-        [input.notes, now, clipId, projectId, input.expectedVersion],
+        [
+          input.notes,
+          now,
+          clipId,
+          projectId,
+          input.expectedVersion,
+          actor.userId,
+        ],
       );
       if (!updated.rows[0]) {
         const exists = await tx.query(
@@ -4544,7 +4595,11 @@ export class SharedProjectCatalog {
         );
         if (!exists.rows[0])
           throw new CatalogNotFoundError("Clip candidate not found.");
-        throw new CatalogConflictError(
+        throw await editorialConflict(
+          tx,
+          "clip_candidates",
+          projectId,
+          clipId,
           "This clip changed elsewhere. Reload it before saving edits.",
         );
       }
@@ -12045,7 +12100,13 @@ export class SharedProjectCatalog {
           .update(
             JSON.stringify(
               details.kind === "general"
-                ? [details.kind, details.reason]
+                ? [
+                    details.kind,
+                    details.reason,
+                    ...(details.expectedReasonVersion === undefined
+                      ? []
+                      : [details.expectedReasonVersion]),
+                  ]
                 : [details.kind, details.timecodeMs, details.note],
             ),
           )
@@ -12070,12 +12131,38 @@ export class SharedProjectCatalog {
         ],
       );
       if (details?.kind === "general" && details.reason !== undefined) {
+        const current = await tx.query<DbRow>(
+          `SELECT ${youtubeReasonColumns}
+           FROM library_sources s LEFT JOIN users editor ON editor.id=s.youtube_reason_updated_by
+           WHERE s.project_id=$1 AND s.id=$2 FOR UPDATE OF s`,
+          [input.projectId, sourceId],
+        );
+        const row = current.rows[0];
+        if (!row) throw new CatalogNotFoundError("YouTube source not found.");
+        if (
+          details.expectedReasonVersion !== Number(row.youtube_reason_version)
+        ) {
+          throw new CatalogConflictError(
+            row.editor_name
+              ? `Why changed by ${row.editor_name}; reload to see it before saving.`
+              : "Reload the saved Why before editing it.",
+          );
+        }
         await tx.query(
           `UPDATE library_sources
            SET youtube_reason=$3, youtube_reason_updated_by=$4,
-             youtube_reason_updated_at=clock_timestamp(), version=version+1
-           WHERE project_id=$1 AND id=$2 AND youtube_reason IS DISTINCT FROM $3`,
-          [input.projectId, sourceId, details.reason || null, actor.userId],
+             youtube_reason_updated_at=clock_timestamp(), version=version+1,
+             youtube_reason_version=youtube_reason_version+1,
+             editorial_actor_id=$4, editorial_version=version+1
+           WHERE project_id=$1 AND id=$2 AND youtube_reason_version=$5
+             AND youtube_reason IS DISTINCT FROM $3`,
+          [
+            input.projectId,
+            sourceId,
+            details.reason || null,
+            actor.userId,
+            details.expectedReasonVersion,
+          ],
         );
       } else if (details?.kind === "moment") {
         await tx.query(
@@ -12096,8 +12183,8 @@ export class SharedProjectCatalog {
       const tx = this.database;
       if (input.chromeRequestId) {
         const member = await tx.query(
-          "SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2 AND role IN ('owner','administrator','editor','researcher') FOR SHARE",
-          [input.projectId, actor.userId],
+          "SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 AND m.role IN ('owner','administrator','editor','researcher') FOR SHARE OF m",
+          [input.projectId, actor.userId, actor.externalSubject],
         );
         if (!member.rows.length)
           throw new AuthorizationError("Write access is required.");
@@ -12343,6 +12430,7 @@ export class SharedProjectCatalog {
     const row = rows[0];
     return {
       sourceId: row ? String(row.id) : null,
+      reasonVersion: Number(row?.youtube_reason_version ?? 0),
       reason: youtubeReason(row),
     };
   }
@@ -12567,9 +12655,13 @@ export class SharedProjectCatalog {
             "The transcription batch item changed; reload it before canceling.",
           );
         }
-        const active = transcriptionActiveStates.has(
-          String(item.state) as TranscriptionBatchItem["state"],
-        );
+        const state = String(item.state) as TranscriptionBatchItem["state"];
+        if (state !== "canceling" && !isTranscriptionItemCancelable(state)) {
+          throw new CatalogConflictError(
+            "Only waiting or running transcription batch items can be canceled.",
+          );
+        }
+        const active = transcriptionActiveStates.has(state);
         if (active && item.job_id) {
           item = (
             await this.database.query<DbRow>(
@@ -13002,9 +13094,9 @@ export class SharedProjectCatalog {
                  ELSE 'canceled'
                END,
                version = version + 1, updated_at = $1
-           WHERE batch_id = $2 AND state NOT IN ('canceling', 'canceled')
+           WHERE batch_id = $2 AND state = ANY($3::text[])
            RETURNING id, job_id, state`,
-          [updatedAt, batchId],
+          [updatedAt, batchId, [...cancelableTranscriptionItemStates]],
         );
         const jobIds = [
           ...new Set(
@@ -13319,11 +13411,30 @@ export class SharedProjectCatalog {
     return Boolean(result.rows[0]);
   }
 
+  async producerTranscriptionCounts(subject: string) {
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT count(*) FILTER (WHERE j.state='queued') AS queued,
+              count(*) FILTER (WHERE j.state IN ('claimed','processing')) AS running
+       FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
+       JOIN users u ON u.id = pm.user_id
+       JOIN projects p ON p.id = j.project_id
+       WHERE u.external_subject = $1 AND NOT u.admission_disabled
+         AND j.kind = 'transcription' AND j.payload->>'executionLocation' = 'local'
+         AND p.local_processing_state = 'automatic' ${producerSubmission}`,
+      [subject],
+    );
+    return {
+      queued: Number(rows[0]!.queued),
+      running: Number(rows[0]!.running),
+    };
+  }
+
   async claimTranscriptionJob(
     actor: AuthenticatedActor,
     executionLocation: "local" | "hosted",
     leaseSeconds: number,
     requireQueueDelivery = false,
+    producerOnly = false,
   ): Promise<ClaimedTranscriptionJob | undefined> {
     await this.requireRegistered(actor);
     const claimedAt = this.now();
@@ -13338,8 +13449,18 @@ export class SharedProjectCatalog {
            AND request.revoked_at IS NULL AND request.completed_at IS NULL
            AND job.state IN ('claimed', 'processing')
            AND (lease.job_id IS NULL OR lease.expires_at <= $1)
+           ${
+             producerOnly
+               ? `AND EXISTS (
+             SELECT 1 FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
+             WHERE j.id = job.id AND pm.user_id = $2 AND j.payload->>'executionLocation' = 'local'
+             ${producerSubmission})`
+               : ""
+           }
          FOR UPDATE OF request, job`,
-        [claimedAt.toISOString()],
+        producerOnly
+          ? [claimedAt.toISOString(), actor.userId]
+          : [claimedAt.toISOString()],
       );
       for (const cancellation of expiredCancellations.rows) {
         const cancellationJobId = String(cancellation.job_id);
@@ -13386,6 +13507,7 @@ export class SharedProjectCatalog {
            AND pm.role IN ('owner', 'administrator', 'researcher')
            AND j.payload->>'executionLocation' = $2
            AND ($2 = 'hosted' OR p.local_processing_state = 'automatic')
+           ${producerOnly ? producerSubmission : ""}
            ${requireQueueDelivery ? "AND (j.state <> 'queued' OR j.payload->>'queueDeliveredAt' IS NOT NULL)" : ""}
            AND EXISTS (
              SELECT 1

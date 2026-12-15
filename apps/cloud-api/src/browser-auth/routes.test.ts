@@ -927,12 +927,13 @@ it("keeps one project reason and independent YouTube moments across replays", as
   expect((await post(lookup, alice.client, { url })).json()).toEqual({
     reason: null,
     sourceId: null,
+    reasonVersion: 0,
   });
   expect((await post(lookup, bob.client, { url })).statusCode).toBe(403);
   const blank = await post(
     path,
     alice.client,
-    capture({ kind: "general", reason: "" }),
+    capture({ kind: "general", reason: "", expectedReasonVersion: 0 }),
   );
   expect(blank.statusCode, blank.body).toBe(201);
   const receipt = blank.json<{ sourceId: string; batchId: string }>();
@@ -953,7 +954,11 @@ it("keeps one project reason and independent YouTube moments across replays", as
     reason: null,
     moments: [],
   });
-  const first = capture({ kind: "general", reason: "Look at the opening" });
+  const first = capture({
+    kind: "general",
+    reason: "Look at the opening",
+    expectedReasonVersion: 0,
+  });
   expect((await post(path, alice.client, first)).json()).toEqual(blank.json());
   expect(
     (await post(lookup, alice.client, { url: alias })).json(),
@@ -966,16 +971,57 @@ it("keeps one project reason and independent YouTube moments across replays", as
     role: "editor",
   });
   expect(grant.statusCode, grant.body).toBe(204);
-  const unchanged = capture({ kind: "general", reason: "Look at the opening" });
+  const unchanged = capture({
+    kind: "general",
+    reason: "Look at the opening",
+    expectedReasonVersion: 1,
+  });
   expect((await post(path, bob.client, unchanged)).statusCode).toBe(201);
   expect((await read(detailsPath)).reason.updatedBy).toBe(alice.userId);
-  const edit = capture({ kind: "general", reason: "Use the interview" });
+  const edit = capture({
+    kind: "general",
+    reason: "Use the interview",
+    expectedReasonVersion: 1,
+  });
   expect(
     (await post(path, bob.client, { ...edit, url: alias })).json(),
   ).toEqual(blank.json());
   expect(
     (await post(path, alice.client, { ...first, url: alias })).json(),
   ).toEqual(blank.json());
+  const receiptsBefore = await db.query(
+    "SELECT id FROM chrome_video_submissions ORDER BY id",
+  );
+  const stale = await post(
+    path,
+    alice.client,
+    capture({
+      kind: "general",
+      reason: "Losing draft",
+      expectedReasonVersion: 1,
+    }),
+  );
+  expect(stale.statusCode, stale.body).toBe(409);
+  expect(stale.body).toContain("Researcher Bob");
+  expect(
+    await db.query("SELECT id FROM chrome_video_submissions ORDER BY id"),
+  ).toEqual(receiptsBefore);
+  expect(
+    (
+      await post(
+        path,
+        alice.client,
+        capture({
+          kind: "general",
+          reason: "Old client without revision",
+        }),
+      )
+    ).statusCode,
+  ).toBe(409);
+  expect((await post(lookup, alice.client, { url })).json()).toMatchObject({
+    reasonVersion: 2,
+    reason: { text: "Use the interview" },
+  });
   const untouched = await post(
     path,
     alice.client,
@@ -993,12 +1039,14 @@ it("keeps one project reason and independent YouTube moments across replays", as
     timecodeMs: 252345,
     note: "Interview",
   });
+  const timeOnly = capture({ kind: "moment", timecodeMs: 0, note: "" });
   const replies = await Promise.all([
     post(path, alice.client, moment),
     post(path, alice.client, { ...moment, url: alias }),
   ]);
   for (const reply of replies) expect(reply.json()).toEqual(blank.json());
-  const timeOnly = capture({ kind: "moment", timecodeMs: 0, note: "" });
+  // Cut scope (#398): Bob's time-only save is sent after Alice's pair, so a
+  // noted and a time-only Moment arriving together is not covered here yet.
   expect((await post(path, bob.client, timeOnly)).json()).toEqual(blank.json());
   expect(
     (
@@ -1046,6 +1094,7 @@ it("keeps one project reason and independent YouTube moments across replays", as
   ).toEqual({
     reason: null,
     sourceId: null,
+    reasonVersion: 0,
   });
   expect(
     (
@@ -1074,11 +1123,13 @@ it("keeps one project reason and independent YouTube moments across replays", as
   );
   expect((await read(detailsPath, bob.cookie)).reason).toEqual(reason);
   expect((await post(lookup, bob.client, { url })).statusCode).toBe(403);
-  expect((await post(path, bob.client, edit)).statusCode).toBe(403);
+  const denied = await post(path, bob.client, edit);
+  expect(denied.statusCode).toBe(403);
+  expect(denied.body).not.toContain("Researcher Alice");
   const cleared = await post(
     path,
     alice.client,
-    capture({ kind: "general", reason: "" }),
+    capture({ kind: "general", reason: "", expectedReasonVersion: 2 }),
   );
   expect(cleared.statusCode, cleared.body).toBe(201);
   expect((await read(detailsPath)).reason).toBeNull();

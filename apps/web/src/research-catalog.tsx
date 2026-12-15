@@ -535,6 +535,7 @@ export function ResearchCatalog({
     } catch (caught) {
       if (controller.signal.aborted) return;
       if (!undo) setUndoSource(undefined);
+      setRetry((value) => value + 1);
       setNote(
         researchError(
           caught,
@@ -556,8 +557,9 @@ export function ResearchCatalog({
   }
   async function hideItem(item: LibraryItem, hide: boolean) {
     const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
+    let saved: LibraryItem;
     try {
-      await setItemHidden(request, item, hide);
+      saved = await setItemHidden(request, item, hide);
     } catch (caught) {
       return hideFailed(caught, hide);
     }
@@ -566,7 +568,7 @@ export function ResearchCatalog({
         ? `${kindName} hidden from Library and Authoring pickers.`
         : `${kindName} is back in Library.`,
     );
-    setUndoItem(hide ? item : undefined);
+    setUndoItem(hide ? saved : undefined);
     const closes = hide !== libHidden;
     if (closes) {
       selectedId.current = "";
@@ -586,7 +588,7 @@ export function ResearchCatalog({
     const item = undoItem;
     if (!item) return;
     try {
-      await setItemHidden(request, item, false);
+      await setItemHidden(request, item, false, item.hiddenAt ?? undefined);
     } catch (caught) {
       return hideFailed(caught, false);
     }
@@ -1285,7 +1287,13 @@ function LibraryDetail({
                   onOriginalError={original.refresh}
                   originalChecks={original.checks}
                   player={localPlayer}
+                  durationMs={
+                    "durationMs" in source.details
+                      ? source.details.durationMs
+                      : undefined
+                  }
                   range={item.content}
+                  rangeIdentity={item.id}
                 />
               )}
             {item.kind === "audio" && (
@@ -1393,7 +1401,10 @@ function LibraryRow({
 }
 
 /** A Research picture as an object URL, fetched with the member's access. */
-function useResearchImage(request: ResearchRequest, path: string | undefined) {
+export function useResearchImage(
+  request: ResearchRequest,
+  path: string | undefined,
+) {
   const identity = useMemo(() => ({ request, path }), [request, path]);
   const [image, setImage] = useState<{
     identity: typeof identity;

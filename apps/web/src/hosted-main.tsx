@@ -12,7 +12,12 @@ import React, {
 } from "react";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { ResearchNoAccessPage } from "./research-no-access-page.tsx";
-import { useProjectAccess } from "./research-project-access.ts";
+import {
+  linkedProjectAccess,
+  useProjectAccess,
+  type ProjectAccessScope,
+} from "./research-project-access.ts";
+import { z } from "zod";
 import ReactDOM from "react-dom/client";
 
 import {
@@ -126,6 +131,15 @@ function App() {
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
     () => parseYouTubeSourceReceipt(window.location.search),
   );
+  // Only URL bootstrap needs an independent membership check. In-app source
+  // navigation already belongs to the selected, listed project.
+  const [linkedProjectId, setLinkedProjectId] = useState(() =>
+    browserMode && !explicitFixture ? sourceReceipt?.projectId : undefined,
+  );
+  const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
+    Boolean(linkedProjectId),
+  );
+  const [linkedRetry, setLinkedRetry] = useState(0);
   const [url, setUrl] = useState(explicitFixture ? demoUrl : "");
   const [videoId, setVideoId] = useState<string>();
   const [loadRequest, setLoadRequest] = useState<{
@@ -144,6 +158,8 @@ function App() {
   const [reloadNotice, setReloadNotice] = useState<{
     scope: string;
     message: string;
+    notes?: string;
+    tags?: string;
   }>();
   const [error, setError] = useState<string>();
   const [query, setQuery] = useState("");
@@ -212,6 +228,8 @@ function App() {
   }
 
   function closeSourceReceipt() {
+    latestLinkedScope.current = undefined;
+    setLinkedProjectId(undefined);
     setSourceReceipt(undefined);
     const next = new URL(window.location.href);
     next.searchParams.delete("projectId");
@@ -224,8 +242,11 @@ function App() {
   }
 
   const clearPrivateState = useCallback(() => {
+    latestLinkedScope.current = undefined;
     setResearchTab("sources");
     setProjects([]);
+    setLinkedProjectId(undefined);
+    setLinkedBootstrapOwned(false);
     setProjectId("");
     setSourceReceipt(undefined);
     setLoggedClipId(undefined);
@@ -354,6 +375,74 @@ function App() {
   const [projectId, setProjectId] = useState(
     () => sourceReceipt?.projectId ?? "",
   );
+  const sessionUserId =
+    session?.authenticated && session.registered ? session.user?.id : undefined;
+  const linkedScope = useMemo<ProjectAccessScope | undefined>(
+    () =>
+      linkedProjectId && sessionUserId && authorization
+        ? { projectId: linkedProjectId, userId: sessionUserId }
+        : undefined,
+    [linkedProjectId, sessionUserId, authorization, csrfToken, linkedRetry],
+  );
+  const latestLinkedScope = useRef(linkedScope);
+  latestLinkedScope.current = linkedScope;
+  const [linkedList, setLinkedList] = useState<{
+    scope: ProjectAccessScope;
+    status: "loaded" | "unknown";
+  }>();
+  const membershipAccess = useProjectAccess(linkedScope, {
+    authorization,
+    csrfToken,
+    onUnavailable: () => {
+      if (latestLinkedScope.current === linkedScope) loseSession();
+    },
+  });
+  useEffect(() => {
+    if (!linkedScope) return;
+    const controller = new AbortController();
+    const active = () =>
+      !controller.signal.aborted && latestLinkedScope.current === linkedScope;
+    void (async () => {
+      try {
+        const response = await cloudFetch(
+          "/cloud-api/api/projects",
+          {
+            signal: controller.signal,
+            headers: { accept: "application/json" },
+          },
+          {
+            authorization,
+            csrfToken,
+            onUnavailable: () => {
+              if (active()) loseSession();
+            },
+          },
+        );
+        if (!response.ok) throw new Error("Unable to load projects.");
+        const loaded = ProjectSchema.and(
+          z.object({ currentUserRole: ProjectRoleSchema.optional() }),
+        )
+          .array()
+          .parse(await response.json());
+        if (!active()) return;
+        setProjects(loaded);
+        setLinkedList({ scope: linkedScope, status: "loaded" });
+      } catch {
+        if (active()) setLinkedList({ scope: linkedScope, status: "unknown" });
+      }
+    })();
+    return () => controller.abort();
+  }, [linkedScope, authorization, csrfToken, loseSession]);
+  const projectAccess = linkedScope
+    ? linkedProjectAccess(
+        membershipAccess,
+        linkedList?.scope === linkedScope ? linkedList.status : "pending",
+        projects.some((project) => project.id === linkedScope.projectId),
+      )
+    : "unknown";
+  const unresolvedLinkedProject = Boolean(
+    linkedProjectId && projectAccess !== "member",
+  );
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectDescription, setNewProjectDescription] = useState("");
@@ -465,7 +554,7 @@ function App() {
   }, [videoId, loadRequest, resolvedTranscript, projectId, transcriptScope]);
 
   useEffect(() => {
-    if (!loadRequest || explicitFixture) return;
+    if (!loadRequest || explicitFixture || unresolvedLinkedProject) return;
     if (!authorization || !projectId) {
       setTranscriptStatus(
         "Connect and choose a project to load its transcript.",
@@ -628,7 +717,14 @@ function App() {
       window.clearTimeout(start);
       controller.abort();
     };
-  }, [loadRequest, projectId, authorization, csrfToken, transcriptScope]);
+  }, [
+    loadRequest,
+    projectId,
+    authorization,
+    csrfToken,
+    transcriptScope,
+    unresolvedLinkedProject,
+  ]);
   const hasDerivedCaptionEnds =
     transcript?.track.source === "youtube-auto" &&
     transcript.tokens.some((token) => token.endTiming === "derived");
@@ -841,6 +937,7 @@ function App() {
         ...current.filter((candidate) => candidate.id !== project.id),
         project,
       ]);
+      if (sourceReceipt) closeSourceReceipt();
       setProjectId(project.id);
       setNewProjectName("");
       setNewProjectDescription("");
@@ -956,6 +1053,8 @@ function App() {
           scope: videoScope,
           message:
             "Published clip evidence changed. Reselect the range after the transcript reloads.",
+          notes: clipNotes,
+          tags: clipTags,
         });
         setResolvedTranscript(undefined);
         setSelection(undefined);
@@ -1180,9 +1279,10 @@ function App() {
     seekTo(visibleSegments[next]!.startMs, "cue");
   }
 
-  const activeProject = authorization
-    ? projects.find((project) => project.id === projectId)
-    : undefined;
+  const activeProject =
+    authorization && !unresolvedLinkedProject
+      ? projects.find((project) => project.id === projectId)
+      : undefined;
   const handoff = useSourceBatchHandoff(
     projectId,
     authorization,
@@ -1240,27 +1340,12 @@ function App() {
       />
     ) : null;
 
-  // RS-DF-10 (#253): a signed-in member who opened a link to a project that
-  // is not in their list asks the server; when it says they are not a
-  // member, the app shows TL1104 r2's "Not a member" page, which names
-  // neither the project nor whether it exists.
-  const projectAccess = useProjectAccess(
-    projectId,
-    Boolean(
-      browserMode &&
-      session?.authenticated &&
-      session.registered &&
-      session.user &&
-      projectId &&
-      !activeProject,
-    ),
-    { authorization, csrfToken, onUnavailable: loseSession },
-  );
-
   async function createProjectFromHeader(command: {
     name: string;
     description: string;
   }) {
+    const scope = linkedScope;
+    const active = () => latestLinkedScope.current === scope;
     const parsed = CreateProjectRequestSchema.parse(command);
     const response = await cloudFetch(
       "/cloud-api/api/projects",
@@ -1272,16 +1357,26 @@ function App() {
         },
         body: JSON.stringify(parsed),
       },
-      { authorization, csrfToken, onUnavailable: loseSession },
+      {
+        authorization,
+        csrfToken,
+        onUnavailable: () => {
+          if (active()) loseSession();
+        },
+      },
     );
     const payload = await response.json().catch(() => undefined);
     if (!response.ok) throw new Error("Unable to create project.");
     const project = ProjectSchema.parse(payload);
+    if (!active()) return;
     // The design opens the new project in Research.
     closeSourceReceipt();
     setResearchTab("sources");
     setProjects((current) => [
-      ...current.filter((candidate) => candidate.id !== project.id),
+      ...current.filter(
+        (candidate) =>
+          candidate.id !== project.id && candidate.id !== scope?.projectId,
+      ),
       project,
     ]);
     setProjectId(project.id);
@@ -1341,18 +1436,65 @@ function App() {
       </main>
     );
   }
+  if (unresolvedLinkedProject && projectAccess !== "denied") {
+    return (
+      <main className="shell">
+        <div
+          className="panel"
+          style={{ maxWidth: 650, margin: "5rem auto", padding: 32 }}
+        >
+          <h1>Research workspace</h1>
+          {projectAccess === "pending" ? (
+            <p role="status">Checking project access…</p>
+          ) : (
+            <>
+              <p role="alert">Unable to check project access. Please retry.</p>
+              <button
+                type="button"
+                onClick={() => setLinkedRetry((value) => value + 1)}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeSourceReceipt();
+                  setLinkedBootstrapOwned(false);
+                  setProjectId("");
+                }}
+              >
+                Go to your projects
+              </button>
+            </>
+          )}
+        </div>
+      </main>
+    );
+  }
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage
         account={{ name: session.user.displayName }}
-        auth={{ authorization, csrfToken, onUnavailable: loseSession }}
-        ownProjectNames={projects.map((project) => project.name)}
+        auth={{
+          authorization,
+          csrfToken,
+          onUnavailable: () => {
+            if (latestLinkedScope.current === linkedScope) loseSession();
+          },
+        }}
+        ownProjectNames={projects
+          .filter((project) => project.id !== linkedProjectId)
+          .map((project) => project.name)}
         signOutBusy={sessionBusy}
         onGoHome={() => {
           // "Your projects": leave the link and open the member's own.
           closeSourceReceipt();
           setResearchTab("sources");
-          setProjectId(projects[0]?.id ?? "");
+          const own = projects.filter(
+            (project) => project.id !== linkedProjectId,
+          );
+          setProjects(own);
+          setProjectId(own[0]?.id ?? "");
         }}
         onSignOut={() => void signOut()}
         onCreateProject={createProjectFromHeader}
@@ -1559,7 +1701,13 @@ function App() {
       >
         <article className="panel transcript-panel">
           {reloadNotice?.scope === videoScope ? (
-            <p role="status">{reloadNotice.message}</p>
+            <div role="status">
+              <p>{reloadNotice.message}</p>
+              {reloadNotice.notes && (
+                <p>Retained notes: {reloadNotice.notes}</p>
+              )}
+              {reloadNotice.tags && <p>Retained tags: {reloadNotice.tags}</p>}
+            </div>
           ) : null}
           <div className="panel-heading">
             <div>
@@ -1661,8 +1809,16 @@ function App() {
                     selectedScope.current = transcriptScope;
                     setReloadNotice(undefined);
                     setSelection(nextSelection);
-                    setClipNotes("");
-                    setClipTags("");
+                    setClipNotes(
+                      reloadNotice?.scope === videoScope
+                        ? (reloadNotice.notes ?? "")
+                        : "",
+                    );
+                    setClipTags(
+                      reloadNotice?.scope === videoScope
+                        ? (reloadNotice.tags ?? "")
+                        : "",
+                    );
                     setSelectionCommandId(crypto.randomUUID());
                     setClipActionBusy(false);
                     setClipActionMessage(undefined);
@@ -1776,7 +1932,10 @@ function App() {
                   id="selection-project"
                   value={projectId}
                   disabled={projects.length === 0 || Boolean(loggedClipId)}
-                  onChange={(event) => setProjectId(event.target.value)}
+                  onChange={(event) => {
+                    if (sourceReceipt) closeSourceReceipt();
+                    setProjectId(event.target.value);
+                  }}
                 >
                   <option value="">Choose a project</option>
                   {projects.map((project) => (
@@ -1834,8 +1993,11 @@ function App() {
                     rows={3}
                     maxLength={20_000}
                     value={clipNotes}
-                    disabled={Boolean(loggedClipId)}
-                    onChange={(event) => setClipNotes(event.target.value)}
+                    disabled={Boolean(loggedClipId) || clipActionBusy}
+                    onChange={(event) => {
+                      setClipNotes(event.target.value);
+                      setSelectionCommandId(crypto.randomUUID());
+                    }}
                     placeholder="How might this clip support the essay?"
                   />
                 </label>
@@ -1843,8 +2005,11 @@ function App() {
                   Clip tags
                   <input
                     value={clipTags}
-                    disabled={Boolean(loggedClipId)}
-                    onChange={(event) => setClipTags(event.target.value)}
+                    disabled={Boolean(loggedClipId) || clipActionBusy}
+                    onChange={(event) => {
+                      setClipTags(event.target.value);
+                      setSelectionCommandId(crypto.randomUUID());
+                    }}
                     placeholder="topic, person, argument"
                   />
                   <span>Separate reusable project tags with commas.</span>
@@ -2158,6 +2323,7 @@ function App() {
         {...(handoff.request ? { externalInputsRequest: handoff.request } : {})}
         authorization={authorization}
         browserSession={browserMode || managedResearch}
+        autoConnect={!linkedBootstrapOwned}
         csrfToken={csrfToken}
         onAuthUnavailable={
           managedResearch ? loseManagedConnection : loseSession

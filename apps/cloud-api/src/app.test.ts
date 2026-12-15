@@ -4922,6 +4922,54 @@ describe("cloud API", () => {
       ).statusCode,
     ).toBe(409);
 
+    const detailUrl = `/api/projects/${projectId}/transcription-batches/${batchId}`;
+    const readBatch = async () =>
+      (
+        await app.inject({
+          method: "GET",
+          url: detailUrl,
+          headers: { authorization },
+        })
+      ).json();
+    const readInbox = async () =>
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/projects/${projectId}/review-inbox`,
+          headers: { authorization },
+        })
+      ).json();
+    const readySnapshot = async () => ({
+      batch: await readBatch(),
+      inbox: await readInbox(),
+      receipts: (
+        await database.query(
+          "SELECT * FROM transcription_batch_item_cancel_commands WHERE item_id = $1",
+          [reviewItem.id],
+        )
+      ).rows,
+      links: (
+        await database.query(
+          "SELECT * FROM project_videos WHERE project_id = $1 ORDER BY video_id",
+          [projectId],
+        )
+      ).rows,
+    });
+    const readyBefore = await readySnapshot();
+    for (const expectedVersion of [1, 2]) {
+      const denied = await app.inject({
+        method: "POST",
+        url: `${detailUrl}/items/${reviewItem.id}/cancel`,
+        headers: { authorization },
+        payload: {
+          idempotencyKey: `ready-cancel-${expectedVersion}`,
+          expectedVersion,
+        },
+      });
+      expect(denied.statusCode).toBe(409);
+      expect(await readySnapshot()).toEqual(readyBefore);
+    }
+
     const repeated = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/transcription-batches`,
@@ -4933,6 +4981,81 @@ describe("cloud API", () => {
       "SELECT count(*)::text AS count FROM jobs WHERE kind = 'transcription'",
     );
     expect(jobs.rows[0]?.count).toBe("1");
+    const queued = readyBefore.batch.items.find(
+      (row: { state: string }) => row.state === "queued",
+    )!;
+    const queuedCancel = {
+      method: "POST" as const,
+      url: `${detailUrl}/items/${queued.id}/cancel`,
+      headers: { authorization },
+      payload: {
+        idempotencyKey: "cancel-queued-with-sibling",
+        expectedVersion: queued.version,
+      },
+    };
+    const canceledQueued = await app.inject(queuedCancel);
+    expect(canceledQueued.statusCode).toBe(200);
+    expect(canceledQueued.json()).toMatchObject({
+      outcome: "canceled",
+      jobCancellationRequested: false,
+    });
+    expect((await app.inject(queuedCancel)).json()).toEqual(
+      canceledQueued.json(),
+    );
+    const repeatedBody = repeated.json<{
+      batch: { id: string; version: number };
+      items: { id: string; state: string; jobId?: string }[];
+    }>();
+    const sibling = repeatedBody.items.find((row) => row.state === "queued")!;
+    expect(sibling.jobId).toBe(queued.jobId);
+    expect(
+      (
+        await database.query("SELECT state FROM jobs WHERE id = $1", [
+          queued.jobId,
+        ])
+      ).rows,
+    ).toEqual([{ state: "queued" }]);
+    const blocked = readyBefore.batch.items.find(
+      (row: { state: string }) => row.state === "blocked",
+    )!;
+    const canceledBlocked = await app.inject({
+      method: "POST",
+      url: `${detailUrl}/items/${blocked.id}/cancel`,
+      headers: { authorization },
+      payload: {
+        idempotencyKey: "cancel-blocked-item",
+        expectedVersion: blocked.version,
+      },
+    });
+    expect(canceledBlocked.statusCode).toBe(200);
+    expect(canceledBlocked.json()).toMatchObject({
+      outcome: "canceled",
+      item: { id: blocked.id, state: "canceled" },
+      jobCancellationRequested: false,
+    });
+    const repeatedUrl = `/api/projects/${projectId}/transcription-batches/${repeatedBody.batch.id}`;
+    const inboxBeforeBulk = await readInbox();
+    const bulk = await app.inject({
+      method: "POST",
+      url: `${repeatedUrl}/control`,
+      headers: { authorization },
+      payload: {
+        action: "cancel_all",
+        expectedVersion: repeatedBody.batch.version,
+      },
+    });
+    expect(bulk.statusCode).toBe(200);
+    expect(bulk.json()).toMatchObject({
+      progress: { readyForReview: 2, blocked: 0, canceled: 4, queued: 0 },
+    });
+    expect(
+      bulk
+        .json()
+        .items.filter((row: { state: string }) => row.state !== "canceled"),
+    ).toEqual(
+      repeatedBody.items.filter((row) => row.state === "ready_for_review"),
+    );
+    expect(await readInbox()).toEqual(inboxBeforeBulk);
 
     const outsiderId = randomUUID();
     const outsiderAuthorization = `Bearer ${outsiderId}|fixture:batch-outsider`;
@@ -5711,6 +5834,63 @@ describe("cloud API", () => {
       ).toBe(204);
     }
 
+    const failedDetailUrl = `/api/projects/${projectId}/transcription-batches/${createdBody.batch.id}`;
+    const failedDetail = await app.inject({
+      method: "GET",
+      url: failedDetailUrl,
+      headers: { authorization },
+    });
+    const failedItems = failedDetail
+      .json<{
+        items: { id: string; state: string; version: number; jobId: string }[];
+      }>()
+      .items.filter((row) => row.state === "failed");
+    expect(failedItems).toHaveLength(2);
+    const failedSnapshot = async () => ({
+      batch: (
+        await app.inject({
+          method: "GET",
+          url: failedDetailUrl,
+          headers: { authorization },
+        })
+      ).json(),
+      jobs: (
+        await database.query(
+          "SELECT * FROM jobs WHERE project_id = $1 ORDER BY id",
+          [projectId],
+        )
+      ).rows,
+      receipts: (
+        await database.query(
+          "SELECT * FROM transcription_batch_item_cancel_commands WHERE project_id = $1",
+          [projectId],
+        )
+      ).rows,
+      requests: (
+        await database.query(
+          "SELECT * FROM transcription_job_cancel_requests WHERE project_id = $1",
+          [projectId],
+        )
+      ).rows,
+    });
+    const failedBefore = await failedSnapshot();
+    for (const row of failedItems) {
+      expect(row.version).toBeGreaterThan(1);
+      for (const expectedVersion of [1, row.version]) {
+        const denied = await app.inject({
+          method: "POST",
+          url: `${failedDetailUrl}/items/${row.id}/cancel`,
+          headers: { authorization },
+          payload: {
+            idempotencyKey: `failed-${row.id}-${expectedVersion}`,
+            expectedVersion,
+          },
+        });
+        expect(denied.statusCode).toBe(409);
+        expect(await failedSnapshot()).toEqual(failedBefore);
+      }
+    }
+
     const retried = await app.inject({
       method: "POST",
       url: controlUrl,
@@ -5824,7 +6004,7 @@ describe("cloud API", () => {
     });
     expect(cancelAll.json()).toMatchObject({
       batch: { dispatchStatus: "canceled", version: 6 },
-      progress: { canceled: 3, queued: 0, active: 0, failed: 0 },
+      progress: { canceled: 2, queued: 0, active: 0, failed: 1 },
     });
     expect(
       (
@@ -5852,55 +6032,98 @@ describe("cloud API", () => {
         })
       ).statusCode,
     ).toBe(403);
-    const archived = await app.inject({
+    const archiveDenied = await app.inject({
       method: "POST",
       url: archiveUrl,
       headers: { authorization },
       payload: archiveCommand,
     });
+    expect(archiveDenied.statusCode).toBe(409);
+    expect(
+      cancelAll
+        .json()
+        .items.find((row: { state: string }) => row.state === "failed"),
+    ).toEqual(
+      canceled
+        .json()
+        .items.find((row: { state: string }) => row.state === "failed"),
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: failedDetailUrl,
+          headers: { authorization },
+        })
+      ).json(),
+    ).toEqual(cancelAll.json());
+
+    const archiveCreated = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/transcription-batches`,
+      headers: { authorization },
+      payload: {
+        name: "All canceled archive fixture",
+        inputs: ["ArchiveVid1"],
+      },
+    });
+    expect(archiveCreated.statusCode).toBe(201);
+    const archiveBatch = archiveCreated.json<{
+      batch: { id: string; version: number };
+    }>().batch;
+    const archiveDetailUrl = `/api/projects/${projectId}/transcription-batches/${archiveBatch.id}`;
+    const archiveCanceled = await app.inject({
+      method: "POST",
+      url: `${archiveDetailUrl}/control`,
+      headers: { authorization },
+      payload: { action: "cancel_all", expectedVersion: archiveBatch.version },
+    });
+    expect(archiveCanceled.json()).toMatchObject({ progress: { canceled: 1 } });
+    const archiveRequest = {
+      method: "POST" as const,
+      url: `${archiveDetailUrl}/archive`,
+      headers: { authorization },
+      payload: {
+        idempotencyKey: "archive-all-canceled",
+        expectedVersion: archiveCanceled.json().batch.version,
+      },
+    };
+    const archived = await app.inject(archiveRequest);
     expect(archived.statusCode).toBe(200);
     expect(archived.json()).toMatchObject({
       projectId,
       outcome: "archived",
       batch: {
-        id: createdBody.batch.id,
-        dispatchStatus: "canceled",
+        id: archiveBatch.id,
         archivedBy: ownerId,
-        version: 7,
+        dispatchStatus: "canceled",
       },
     });
+    expect((await app.inject(archiveRequest)).json()).toEqual(archived.json());
+    const listed = (
+      await app.inject({
+        method: "GET",
+        url: `/api/projects/${projectId}/transcription-batches`,
+        headers: { authorization },
+      })
+    ).json<{ batches: { batch: { id: string } }[] }>();
     expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: archiveUrl,
-          headers: { authorization },
-          payload: archiveCommand,
-        })
-      ).json(),
-    ).toEqual(archived.json());
-    expect(
-      (
-        await app.inject({
-          method: "GET",
-          url: `/api/projects/${projectId}/transcription-batches`,
-          headers: { authorization },
-        })
-      )
-        .json<{ batches: { batch: { id: string } }[] }>()
-        .batches.some((entry) => entry.batch.id === createdBody.batch.id),
+      listed.batches.some((entry) => entry.batch.id === archiveBatch.id),
     ).toBe(false);
     expect(
+      listed.batches.some((entry) => entry.batch.id === createdBody.batch.id),
+    ).toBe(true);
+    expect(
       (
         await app.inject({
           method: "GET",
-          url: `/api/projects/${projectId}/transcription-batches/${createdBody.batch.id}`,
+          url: archiveDetailUrl,
           headers: { authorization },
         })
       ).json(),
     ).toMatchObject({
-      batch: { id: createdBody.batch.id, archivedBy: ownerId, version: 7 },
-      progress: { canceled: 3 },
+      batch: { id: archiveBatch.id, archivedBy: ownerId },
+      progress: { canceled: 1 },
     });
 
     const exactCreated = await app.inject({

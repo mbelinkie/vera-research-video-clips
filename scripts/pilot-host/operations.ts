@@ -59,6 +59,8 @@ const run = promisify(execFile);
 export type HostSettings = {
   home: string;
   pgUrl: string;
+  transcriptionEnabled?: boolean;
+  producerSubject?: string;
   objectRoot: string;
   operatorPort: number;
   publicPort: number;
@@ -99,6 +101,10 @@ export function hostSettings(
     home: absolute("PILOT_HOME"),
     monitor: monitorConfig(env),
     pgUrl: need("PILOT_PG_URL"),
+    transcriptionEnabled: env.PILOT_TRANSCRIPTION_ENABLED === "true",
+    ...(env.PILOT_PEOPLE_PRODUCER_SUBJECT
+      ? { producerSubject: env.PILOT_PEOPLE_PRODUCER_SUBJECT }
+      : {}),
     objectRoot: absolute("PILOT_OBJECT_ROOT"),
     operatorPort: Number(env.OPERATOR_PORT ?? 43_114),
     publicPort: Number(env.CLOUD_API_PORT ?? 43_111),
@@ -803,6 +809,37 @@ export async function collectStatus(
   const backupAge = hoursSince(backup.lastSuccess?.at);
   const drillAge = hoursSince(drill.lastSuccess?.at);
   const problems: string[] = [];
+  let counts: { queued: number; running: number } | undefined;
+  if (s.transcriptionEnabled && database && s.producerSubject) {
+    const pool = new Pool({
+      connectionString: s.pgUrl,
+      max: 1,
+      connectionTimeoutMillis: 2000,
+      statement_timeout: 2000,
+    });
+    try {
+      const { SharedProjectCatalog } = await import("@research-video/catalog");
+      const { ConnectionAffineDatabase } =
+        await import("@research-video/db-cloud");
+      const { LocalTranscriptObjectStore } =
+        await import("@research-video/storage");
+      const catalog = new SharedProjectCatalog(
+        new ConnectionAffineDatabase(pool),
+        new LocalTranscriptObjectStore(s.objectRoot),
+      );
+      counts = await catalog.producerTranscriptionCounts(s.producerSubject);
+    } catch {
+      /* Unknown is distinct from an empty queue. */
+    } finally {
+      await pool.end();
+    }
+  }
+  if (s.transcriptionEnabled && access.intent.api && !jobs.worker.running)
+    problems.push(
+      "Local transcription is enabled but the worker is not running.",
+    );
+  if (jobs.worker.loaded && (!s.transcriptionEnabled || !access.intent.api))
+    problems.push("The transcription worker is unexpectedly loaded.");
   if (
     backup.lastFailure &&
     (!backup.lastSuccess || backup.lastFailure.at > backup.lastSuccess.at)
@@ -910,6 +947,11 @@ export async function collectStatus(
 
   return {
     checkedAt: now.toISOString(),
+    transcription: {
+      enabled: s.transcriptionEnabled ?? false,
+      queued: counts?.queued ?? null,
+      running: counts?.running ?? null,
+    },
     publicOrigin: s.publicOrigin ?? null,
     access,
     monitor: {
@@ -1010,6 +1052,7 @@ export function formatStatus(status: PilotStatus): string {
     ...(status.api.running && status.api.release
       ? [`Research API release: ${status.api.release}`]
       : []),
+    `Local transcription: ${status.transcription.enabled ? (status.jobs.worker.running ? "running" : "stopped") : "disabled"} (queued: ${status.transcription.queued ?? "unknown"}, claimed or processing: ${status.transcription.running ?? "unknown"})`,
     `PostgreSQL reachable: ${yes(status.database.reachable)}`,
     `Tunnel: ${status.tunnel.loaded ? (status.tunnel.connected ? "connected" : "loaded, NOT connected") : "disconnected (not loaded)"}`,
     `API starts (including intentional) in last 24h: ${status.restartsLast24h}`,

@@ -1,9 +1,20 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createPostgresDatabase } from "@research-video/db-cloud";
+import {
+  reconcileLedger,
+  seededRandom,
+  type LedgerRecord,
+  type LedgerEvent,
+} from "./concurrency-ledger.ts";
 import {
   expect,
   test,
+  request as playwrightRequest,
   type BrowserContext,
-  type Locator,
+  type Browser,
   type Page,
+  type Locator,
+  type Request,
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
@@ -730,6 +741,1405 @@ test("hosted translated publication logging uses native, English and preferred e
   }
 });
 
+// The ordinary auth walkthrough can use PGlite. This acceptance group cannot.
+// All member writes below go through the production HTTPS API (no mocked routes).
+type Actor = {
+  name: FakeCode;
+  context: BrowserContext;
+  page: Page;
+  id: string;
+};
+type SharedSource = {
+  id: string;
+  version: number;
+  kind: string;
+  bibliography: { title?: { value: string } };
+  hidden?: boolean;
+};
+type SharedItem = {
+  id: string;
+  version: number;
+  kind: string;
+  sourceId: string;
+  notes: string;
+  topics: string[];
+  content: Record<string, unknown>;
+  createdBy: string;
+};
+type SharedComment = { id: string; authorName: string; body: string };
+type Reply = { status: number; body: unknown };
+const confirmed274 = (value: string) => ({ value, state: "confirmed" });
+const sourceRecord = (r: SharedSource): LedgerRecord => ({
+  kind: "source",
+  id: r.id,
+  version: r.version,
+  value: JSON.stringify([
+    r.kind,
+    r.bibliography.title?.value ?? "",
+    r.hidden ?? false,
+  ]),
+});
+const itemRecord = (r: SharedItem): LedgerRecord => ({
+  kind: "item",
+  id: r.id,
+  version: r.version,
+  value: JSON.stringify([r.kind, r.sourceId, r.notes, r.content, r.createdBy]),
+  topics: r.topics,
+});
+const commentRecord = (r: SharedComment): LedgerRecord => ({
+  kind: "comment",
+  id: r.id,
+  version: 1,
+  value: JSON.stringify([r.authorName, r.body]),
+});
+async function browserWrite(
+  actor: Actor,
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<Reply> {
+  const csrf = (await session(actor.context)).csrfToken;
+  return actor.page.evaluate(
+    async ({ path, method, body, csrf }) => {
+      const response = await fetch(path, {
+        method,
+        headers: { "content-type": "application/json", "x-vera-csrf": csrf },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const raw = await response.text();
+      return { status: response.status, body: raw ? JSON.parse(raw) : null };
+    },
+    { path, method, body, csrf },
+  );
+}
+function accepted<T>(reply: Reply, status: number): T {
+  expect(reply.status, JSON.stringify(reply.body)).toBe(status);
+  return reply.body as T;
+}
+// The API allows each account 10 member invitations per 10 minutes, and one run
+// of these tests needs more, so later tests have bob own the project.
+async function sharedProject(
+  browser: Browser,
+  count = 2,
+  owner: "alice" | "bob" = "alice",
+) {
+  const actors: Actor[] = [];
+  try {
+    // Open the independent login contexts sequentially; only the logging writes race.
+    const names = (["alice", "bob", "carol"] as const).slice(0, count);
+    for (const name of [owner, ...names.filter((n) => n !== owner)]) {
+      const context = await browser.newContext({
+        baseURL: "https://127.0.0.1:43177",
+        ignoreHTTPSErrors: true,
+      });
+      const page = await signIn(context, name);
+      actors.push({
+        name,
+        context,
+        page,
+        id: (await session(context)).user!.id,
+      });
+    }
+    const name = "Concurrency " + randomUUID();
+    const project = accepted<{ id: string }>(
+      await browserWrite(actors[0]!, "/cloud-api/api/projects", "POST", {
+        name,
+      }),
+      201,
+    );
+    const root = "/cloud-api/api/projects/" + project.id;
+    for (const actor of actors.slice(1)) {
+      accepted(
+        await browserWrite(actors[0]!, root + "/members/by-email", "POST", {
+          email: actor.name + "@example.test",
+          role: "editor",
+        }),
+        204,
+      );
+    }
+    for (const actor of actors) {
+      await actor.page
+        .getByRole("button", { name: "Refresh projects" })
+        .click();
+      await actor.page.getByLabel("Target project").selectOption(project.id);
+    }
+    return {
+      actors,
+      root,
+      id: project.id,
+      name,
+      close: () => Promise.all(actors.map((a) => a.context.close())),
+    };
+  } catch (error) {
+    await Promise.all(actors.map((a) => a.context.close()));
+    throw error;
+  }
+}
+async function createSource274(
+  actor: Actor,
+  root: string,
+  kind: string,
+  title: string,
+  key = randomUUID(),
+) {
+  return accepted<SharedSource>(
+    await browserWrite(actor, root + "/sources", "POST", {
+      kind,
+      idempotencyKey: key,
+      bibliography: { title: confirmed274(title) },
+    }),
+    201,
+  );
+}
+/** Publish a bounded synthetic PCM preview via the real file import route. */
+async function createAudio274(actor: Actor, root: string, title: string) {
+  const durationMs = 1000;
+  const size = durationMs * 16;
+  const bytes = Buffer.alloc(44 + size);
+  bytes.write("RIFF", 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24);
+  bytes.writeUInt32LE(16000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(size, 40);
+  bytes.writeInt16LE(100, 44);
+  const input = {
+    title,
+    role: "ambience",
+    idempotencyKey: randomUUID(),
+    durationMs,
+    peaks: Array(256).fill(0.01),
+    originalSha256: createHash("sha256").update(bytes).digest("hex"),
+    previewBase64: bytes.toString("base64"),
+  };
+  const result = accepted<SharedSource>(
+    await browserWrite(actor, root + "/audio/from-file", "POST", input),
+    201,
+  );
+  expect(
+    accepted<SharedSource>(
+      await browserWrite(actor, root + "/audio/from-file", "POST", input),
+      201,
+    ),
+  ).toEqual(result);
+  expect(
+    (
+      await browserWrite(actor, root + "/audio/from-file", "POST", {
+        ...input,
+        title: "changed",
+      })
+    ).status,
+  ).toBe(409);
+  return result;
+}
+async function publishStill274(
+  actor: Actor,
+  root: string,
+  title: string,
+  key: string,
+) {
+  const csrf = (await session(actor.context)).csrfToken;
+  return actor.page.evaluate(
+    async ({ path, title, key, csrf }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 8;
+      canvas.height = 8;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#aabbcc";
+      context.fillRect(0, 0, 8, 8);
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob(
+          (blob) =>
+            blob ? resolve(blob) : reject(Error("PNG fixture failed")),
+          "image/png",
+        ),
+      );
+      const form = new FormData();
+      form.append(
+        "metadata",
+        JSON.stringify({
+          title,
+          idempotencyKey: key,
+          topics: ["shared", title],
+        }),
+      );
+      form.append("image", blob, "synthetic.png");
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "x-vera-csrf": csrf },
+        body: form,
+        signal: AbortSignal.timeout(15_000),
+      });
+      return { status: response.status, body: await response.json() };
+    },
+    { path: root + "/stills/from-file", title, key, csrf },
+  );
+}
+
+async function paged<T>(actor: Actor, path: string) {
+  const result: T[] = [];
+  for (let offset = 0; offset <= 100_000; offset += 100) {
+    const page = accepted<T[]>(
+      await browserWrite(actor, path + "?limit=100&offset=" + offset),
+      200,
+    );
+    result.push(...page);
+    if (page.length < 100) return result;
+  }
+  throw Error("Pagination bound exceeded");
+}
+async function discussion(actor: Actor, path: string) {
+  const result: SharedComment[] = [];
+  for (let offset = 0; offset <= 100_000; offset += 50) {
+    const page = accepted<{ comments: SharedComment[]; more: boolean }>(
+      await browserWrite(actor, path + "?offset=" + offset),
+      200,
+    );
+    result.push(...page.comments);
+    if (!page.more) return result;
+  }
+  throw Error("Discussion pagination bound exceeded");
+}
+function itemIntent(
+  kind: string,
+  sourceId: string,
+  marker: string,
+  key: string,
+) {
+  return {
+    kind,
+    sourceId,
+    idempotencyKey: key,
+    notes: marker,
+    topics: ["shared", marker],
+    content:
+      kind === "quote"
+        ? { text: marker }
+        : kind === "still"
+          ? { title: marker }
+          : kind === "audio"
+            ? { title: marker, startMs: 100, endMs: 500, role: "ambience" }
+            : { text: marker, startMs: 100, endMs: 500 },
+  };
+}
+async function assertRace(
+  a: Actor,
+  b: Actor,
+  path: string,
+  version: number,
+  patch: (marker: string) => Record<string, unknown>,
+) {
+  const outcomes = await Promise.all(
+    [a, b].map((actor) =>
+      browserWrite(actor, path, "PATCH", {
+        expectedVersion: version,
+        ...patch(actor.name),
+      }),
+    ),
+  );
+  const winner = outcomes.findIndex((r) => r.status === 200);
+  expect(winner).toBeGreaterThanOrEqual(0);
+  const loser = 1 - winner;
+  expect(outcomes[loser]!.status, JSON.stringify(outcomes[loser]!.body)).toBe(
+    409,
+  );
+  expect(JSON.stringify(outcomes[loser]!.body)).toContain([a, b][winner]!.name);
+  const saved = accepted<{ version: number }>(await browserWrite(a, path), 200);
+  expect(saved.version).toBe(version + 1);
+  expect(saved).toEqual(outcomes[winner]!.body);
+  return { winner: [a, b][winner]!, saved };
+}
+
+test.describe("Research #274 native PostgreSQL", () => {
+  test.describe.configure({ timeout: 120_000 });
+  test.skip(
+    process.env.VERA274_NATIVE !== "1",
+    "Explicit native PostgreSQL acceptance only",
+  );
+  test.beforeEach(() => {
+    expect(
+      process.env.VERA48_TEST_PG_URL,
+      "Disposable native PostgreSQL is mandatory",
+    ).toBeTruthy();
+  });
+  test("canonical source reuse, distinct source creates, bibliography and hide CAS", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const inputs = [a, b].map((actor) => ({
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: {
+          title: confirmed274(actor.name),
+          url: confirmed274("https://fixture.example.test/same"),
+        },
+      }));
+      const replies = await Promise.all(
+        [a, b].map((actor, i) =>
+          browserWrite(actor, p.root + "/sources", "POST", inputs[i]),
+        ),
+      );
+      expect(replies.map((r) => r.status).sort()).toEqual([200, 201]);
+      const winner = replies.findIndex((r) => r.status === 201);
+      const source = replies[winner]!.body as SharedSource;
+      expect(source.bibliography.title?.value).toBe([a, b][winner]!.name);
+      expect(replies[1 - winner]!.body).toEqual(source);
+      const replay = await browserWrite(
+        [a, b][1 - winner]!,
+        p.root + "/sources",
+        "POST",
+        inputs[1 - winner],
+      );
+      expect(replay).toEqual(replies[1 - winner]);
+      const distinct = await Promise.all(
+        [a, b].map((actor) =>
+          createSource274(actor, p.root, "offline", actor.name),
+        ),
+      );
+      expect(new Set(distinct.map((r) => r.id)).size).toBe(2);
+      const path = p.root + "/sources/" + source.id;
+      const edit = await assertRace(a, b, path, source.version, (marker) => ({
+        bibliography: { title: confirmed274(marker + " edited") },
+      }));
+      const hidden = accepted<SharedSource>(
+        await browserWrite(a, path, "PATCH", {
+          expectedVersion: edit.saved.version,
+          hidden: true,
+        }),
+        200,
+      );
+      expect(hidden.hidden).toBe(true);
+      expect(
+        (
+          await browserWrite(b, path, "PATCH", {
+            expectedVersion: hidden.version,
+            hidden: false,
+          })
+        ).status,
+      ).toBe(403);
+      const stale = await browserWrite(a, path, "PATCH", {
+        expectedVersion: edit.saved.version,
+        hidden: false,
+      });
+      expect(stale.status).toBe(409);
+      expect(JSON.stringify(stale.body)).toContain("alice");
+      const restored = accepted<SharedSource>(
+        await browserWrite(a, path, "PATCH", {
+          expectedVersion: hidden.version,
+          hidden: false,
+        }),
+        200,
+      );
+      expect(restored.hidden).not.toBe(true);
+      expect(await paged<SharedSource>(b, p.root + "/sources")).toHaveLength(3);
+    } finally {
+      await p.close();
+    }
+  });
+  for (const kind of ["quote", "still", "audio", "clip"]) {
+    test(
+      kind + " concurrent adds, exact replay, notes and Topics CAS",
+      async ({ browser }) => {
+        const p = await sharedProject(browser);
+        try {
+          const [a, b] = p.actors as [Actor, Actor];
+          const source = await createSource274(
+            a,
+            p.root,
+            kind === "audio"
+              ? "audio"
+              : kind === "clip"
+                ? "local_video"
+                : kind === "still"
+                  ? "image"
+                  : "offline",
+            "Synthetic " + kind,
+          );
+          const key = randomUUID();
+          const intents = [a, b].map((actor) =>
+            itemIntent(kind, source.id, actor.name, key),
+          );
+          const replies = await Promise.all(
+            [a, b].map((actor, i) =>
+              browserWrite(actor, p.root + "/items", "POST", intents[i]),
+            ),
+          );
+          const items = replies.map((r) => accepted<SharedItem>(r, 201));
+          expect(items[0]!.id).not.toBe(items[1]!.id);
+          for (const [i, actor] of [a, b].entries()) {
+            expect(items[i]).toMatchObject({
+              createdBy: actor.id,
+              notes: actor.name,
+              topics: expect.arrayContaining(["shared", actor.name]),
+            });
+            expect(
+              accepted<SharedItem>(
+                await browserWrite(
+                  actor,
+                  p.root + "/items",
+                  "POST",
+                  intents[i],
+                ),
+                201,
+              ),
+            ).toEqual(items[i]);
+          }
+          expect(
+            (
+              await browserWrite(a, p.root + "/items", "POST", {
+                ...intents[0],
+                notes: "changed payload",
+              })
+            ).status,
+          ).toBe(409);
+          const path = p.root + "/items/" + items[0]!.id;
+          const edit = await assertRace(
+            a,
+            b,
+            path,
+            items[0]!.version,
+            (marker) => ({
+              notes: marker + " edited",
+              topics: [marker + " topic"],
+            }),
+          );
+          expect(edit.saved).toMatchObject({
+            notes: edit.winner.name + " edited",
+            topics: [edit.winner.name + " topic"],
+          });
+          const all = await paged<SharedItem>(b, p.root + "/items");
+          expect(all).toHaveLength(2);
+          expect(all.find((r) => r.id === items[1]!.id)).toEqual(items[1]);
+          if (kind === "quote") {
+            expect(
+              (
+                await browserWrite(b, path, "DELETE", {
+                  expectedVersion: items[0]!.version,
+                })
+              ).status,
+            ).toBe(409);
+            expect(accepted(await browserWrite(a, path, "GET"), 200)).toEqual(
+              edit.saved,
+            );
+          }
+        } finally {
+          await p.close();
+        }
+      },
+    );
+  }
+  test("same hosted transcript range is logged twice through two browser UIs", async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const { videoId } = await json<{ videoId: string }>(
+        await api(
+          a.context,
+          "/__fixture/projects/" + p.id + "/transcript",
+          "POST",
+        ),
+      );
+      await Promise.all(
+        [a, b].map((actor) => openPublishedTranscript(actor.page, videoId)),
+      );
+      await Promise.all(
+        [a, b].map((actor) => selectTranscriptRange(actor.page)),
+      );
+      const responses = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/clips/hosted") &&
+              r.request().method() === "POST",
+          );
+          await actor.page
+            .getByRole("button", { name: "Queue / log only" })
+            .click();
+          return response;
+        }),
+      );
+      for (const response of responses) expect(response.status()).toBe(201);
+      const clips = await paged<SharedItem>(a, p.root + "/items");
+      expect(clips).toHaveLength(2);
+      expect(clips.map((r) => r.createdBy).sort()).toEqual([a.id, b.id].sort());
+      expect(clips[0]!.content).toEqual(clips[1]!.content);
+      const path = p.root + "/items/" + clips[0]!.id;
+      await assertRace(a, b, path, clips[0]!.version, (marker) => ({
+        notes: marker + " edit",
+        topics: [marker],
+      }));
+      const clip = accepted<{ version: number }>(
+        await browserWrite(a, p.root + "/clips/" + clips[0]!.id),
+        200,
+      );
+      const oldPath = p.root + "/clips/" + clips[0]!.id;
+      const replies = await Promise.all(
+        [a, b].map((actor) =>
+          browserWrite(actor, oldPath, "PATCH", {
+            expectedVersion: clip.version,
+            notes: actor.name + " legacy",
+            tags: [actor.name],
+          }),
+        ),
+      );
+      expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
+      const winner = replies.findIndex((r) => r.status === 200);
+      expect(JSON.stringify(replies[1 - winner]!.body)).toContain(
+        [a, b][winner]!.name,
+      );
+      expect(accepted(await browserWrite(a, oldPath), 200)).toEqual(
+        replies[winner]!.body,
+      );
+      const commentPath = oldPath + "/comments";
+      const commentInputs = [a, b].map((actor) => ({
+        idempotencyKey: randomUUID(),
+        body: actor.name + " clip comment",
+      }));
+      const comments = await Promise.all(
+        [a, b].map((actor, i) =>
+          browserWrite(actor, commentPath, "POST", commentInputs[i]),
+        ),
+      );
+      const records = comments.map((r) =>
+        accepted<{ id: string; version: number }>(r, 201),
+      );
+      expect(records[0]!.id).not.toBe(records[1]!.id);
+      expect(
+        accepted(
+          await browserWrite(a, commentPath, "POST", commentInputs[0]),
+          201,
+        ),
+      ).toEqual(records[0]);
+      const comment = commentPath + "/" + records[0]!.id;
+      const edits = await Promise.all(
+        ["first", "second"].map((body) =>
+          browserWrite(a, comment, "PATCH", {
+            idempotencyKey: randomUUID(),
+            expectedVersion: records[0]!.version,
+            body,
+          }),
+        ),
+      );
+      expect(edits.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(accepted(await browserWrite(b, comment), 200)).toEqual(
+        edits.find((r) => r.status === 200)!.body,
+      );
+    } finally {
+      await p.close();
+    }
+  });
+  test("discussion comments append independently and reject conflicting identity", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const source = await createSource274(a, p.root, "web_page", "Discussion");
+      const path = p.root + "/sources/" + source.id + "/discussion";
+      const intents = [a, b].map((actor) => ({
+        id: randomUUID(),
+        body: actor.name + " comment",
+      }));
+      const replies = await Promise.all(
+        [a, b].map((actor, i) => browserWrite(actor, path, "POST", intents[i])),
+      );
+      replies.forEach((r, i) =>
+        expect(accepted(r, 201)).toEqual({ id: intents[i]!.id }),
+      );
+      expect(
+        accepted(await browserWrite(a, path, "POST", intents[0]), 201),
+      ).toEqual(replies[0]!.body);
+      expect((await browserWrite(b, path, "POST", intents[0])).status).toBe(
+        409,
+      );
+      expect(await discussion(b, path)).toEqual(
+        expect.arrayContaining(
+          intents.map((i, n) =>
+            expect.objectContaining({ ...i, authorName: [a, b][n]!.name }),
+          ),
+        ),
+      );
+      expect(await discussion(a, path)).toHaveLength(2);
+    } finally {
+      await p.close();
+    }
+  });
+  test("web source reuse opens shared page and retains URL; citation refusal keeps draft", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const url = "https://fixture.example.test/shared-page";
+      await Promise.all(
+        [a, b].map(async (actor) => {
+          await actor.page
+            .locator('[data-restab="sources"], button:text-is("Sources")')
+            .click();
+          await actor.page
+            .getByRole("button", { name: "+ Add source" })
+            .click();
+          const dialog = actor.page.getByRole("dialog", {
+            name: "Add a source",
+          });
+          await dialog.getByLabel("Link", { exact: true }).fill(url);
+          await dialog
+            .getByRole("button", { name: "Add source", exact: true })
+            .click();
+          await expect(actor.page.getByLabel("Web page URL")).toHaveValue(url);
+        }),
+      );
+      const responses = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/sources") && r.request().method() === "POST",
+          );
+          await actor.page
+            .getByRole("button", { name: "Add web page" })
+            .click();
+          return response;
+        }),
+      );
+      expect(responses.map((r) => r.status()).sort()).toEqual([200, 201]);
+      const loser = responses.findIndex((r) => r.status() === 200);
+      await expect(
+        [a, b][loser]!.page.getByLabel("Your submitted URL"),
+      ).toHaveValue(url);
+      await expect(
+        [a, b][loser]!.page.getByText(/This page is already in the project/),
+      ).toBeVisible();
+      const sources = await paged<SharedSource>(a, p.root + "/sources");
+      expect(sources).toHaveLength(1);
+      for (const actor of [a, b]) {
+        await actor.page
+          .getByRole("button", { name: "Details & citation" })
+          .click();
+        await actor.page
+          .locator(".research-citation")
+          .getByLabel("Title", { exact: true })
+          .fill(actor.name + " draft");
+      }
+      const edits = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/sources/" + sources[0]!.id) &&
+              r.request().method() === "PATCH",
+          );
+          await actor.page
+            .getByRole("button", { name: "Save citation" })
+            .click();
+          return response;
+        }),
+      );
+      expect(edits.map((r) => r.status()).sort()).toEqual([200, 409]);
+      const failed = edits.findIndex((r) => r.status() === 409);
+      const losingActor = [a, b][failed]!;
+      const draft = losingActor.page
+        .locator(".research-citation")
+        .getByLabel("Title", { exact: true });
+      await expect(draft).toHaveValue(losingActor.name + " draft");
+      await losingActor.page
+        .getByRole("button", { name: "Reload saved citation" })
+        .click();
+      await expect(
+        losingActor.page.getByText(
+          "Saved Title: " + [a, b][1 - failed]!.name + " draft",
+        ),
+      ).toBeVisible();
+      await expect(draft).toHaveValue(losingActor.name + " draft");
+      await losingActor.page
+        .getByRole("button", {
+          name: "Keep my draft and edit reviewed version",
+        })
+        .click();
+      await losingActor.page
+        .getByRole("button", { name: "Save citation" })
+        .click();
+      await expect
+        .poll(
+          async () =>
+            accepted<SharedSource>(
+              await browserWrite(a, p.root + "/sources/" + sources[0]!.id),
+              200,
+            ).bibliography.title?.value,
+        )
+        .toBe(losingActor.name + " draft");
+    } finally {
+      await p.close();
+    }
+  });
+  test("real still file publications and audio selection metadata preserve distinct saves", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const key = randomUUID();
+      const replies = await Promise.all(
+        [a, b].map((actor) => publishStill274(actor, p.root, actor.name, key)),
+      );
+      const items = replies.map((reply) => accepted<SharedItem>(reply, 201));
+      expect(items[0]!.id).not.toBe(items[1]!.id);
+      expect(
+        accepted(await publishStill274(a, p.root, a.name, key), 201),
+      ).toEqual(items[0]);
+      expect((await publishStill274(a, p.root, "changed", key)).status).toBe(
+        409,
+      );
+      for (const [i, actor] of [a, b].entries()) {
+        expect(items[i]).toMatchObject({
+          kind: "still",
+          createdBy: actor.id,
+          content: { title: actor.name },
+          topics: expect.arrayContaining(["shared", actor.name]),
+        });
+      }
+      const audio = await createAudio274(a, p.root, "Shared PCM");
+      const path = p.root + "/sources/" + audio.id;
+      await assertRace(a, b, path, audio.version, (marker) => ({
+        details: {
+          durationMs: 1000,
+          role: marker === "alice" ? "music" : "speech",
+        },
+      }));
+      const selections = await Promise.all(
+        [a, b].map((actor) =>
+          browserWrite(
+            actor,
+            p.root + "/items",
+            "POST",
+            itemIntent("audio", audio.id, actor.name, randomUUID()),
+          ),
+        ),
+      );
+      for (const [i, reply] of selections.entries())
+        expect(accepted(reply, 201)).toMatchObject({
+          kind: "audio",
+          createdBy: [a, b][i]!.id,
+          sourceId: audio.id,
+          content: { startMs: 100, endMs: 500 },
+        });
+      expect(await paged<SharedItem>(a, p.root + "/items")).toHaveLength(4);
+    } finally {
+      await p.close();
+    }
+  });
+  test("ordinary typed quote Save and concurrent edit refusal preserve the actual browser draft", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const source = await createSource274(
+        a,
+        p.root,
+        "web_page",
+        "Quote source",
+      );
+      for (const actor of [a, b]) {
+        await actor.page.goto("/?projectId=" + p.id + "&sourceId=" + source.id);
+        await expect(
+          actor.page.getByRole("button", { name: "New quote", exact: true }),
+        ).toBeVisible();
+      }
+      await a.page
+        .getByRole("button", { name: "New quote", exact: true })
+        .click();
+      await a.page.getByLabel("Quote text").fill("Original quoted words");
+      await a.page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        a.page.getByRole("button", {
+          name: "Original quoted words",
+          exact: true,
+        }),
+      ).toBeVisible();
+      const [quote] = await paged<SharedItem>(a, p.root + "/items");
+      expect(quote?.content.text).toBe("Original quoted words");
+      await b.page.reload();
+      for (const actor of [a, b]) {
+        await actor.page
+          .getByRole("button", { name: "Original quoted words", exact: true })
+          .click();
+        await actor.page
+          .getByRole("button", { name: "Edit selected quote" })
+          .click();
+        await actor.page
+          .getByLabel("Quote text")
+          .fill(actor.name + " revised words");
+      }
+      const responses = await Promise.all(
+        [a, b].map(async (actor) => {
+          const response = actor.page.waitForResponse(
+            (r) =>
+              r.url().endsWith("/items/" + quote!.id) &&
+              r.request().method() === "PATCH",
+          );
+          await actor.page
+            .getByRole("button", { name: "Save changes" })
+            .click();
+          return response;
+        }),
+      );
+      expect(responses.map((r) => r.status()).sort()).toEqual([200, 409]);
+      const failed = responses.findIndex((r) => r.status() === 409);
+      const loser = [a, b][failed]!;
+      await expect(loser.page.getByLabel("Quote text")).toHaveValue(
+        loser.name + " revised words",
+      );
+      await expect(
+        loser.page.getByRole("button", { name: "Save changes" }),
+      ).toBeDisabled();
+      await loser.page
+        .getByRole("button", { name: "Reload latest quote" })
+        .click();
+      await expect(
+        loser.page.getByText("Saved quote (your draft is unchanged)"),
+      ).toBeVisible();
+      await expect(loser.page.getByLabel("Quote text")).toHaveValue(
+        loser.name + " revised words",
+      );
+      await loser.page
+        .getByRole("button", {
+          name: "Keep my draft and edit reviewed version",
+        })
+        .click();
+      await loser.page.getByRole("button", { name: "Save changes" }).click();
+      await expect
+        .poll(
+          async () =>
+            accepted<SharedItem>(
+              await browserWrite(a, p.root + "/items/" + quote!.id),
+              200,
+            ).content.text,
+        )
+        .toBe(loser.name + " revised words");
+      expect(await paged<SharedItem>(b, p.root + "/items")).toHaveLength(1);
+    } finally {
+      await p.close();
+    }
+  });
+  test("paired extension Why CAS and independent same-time Moments", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser, 2, "bob");
+    const clients = await Promise.all(
+      p.actors.map(() =>
+        playwrightRequest.newContext({
+          baseURL: "https://127.0.0.1:43177",
+          ignoreHTTPSErrors: true,
+        }),
+      ),
+    );
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const keys = p.actors.map(
+        () =>
+          randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", ""),
+      );
+      const origin = "chrome-extension://" + "a".repeat(32);
+      const headers = (i: number) => ({
+        origin,
+        "x-vera-capture-key": keys[i]!,
+      });
+      for (const [i, actor] of p.actors.entries()) {
+        const pair = await clients[i]!.post("/cloud-api/extension/v1/pair", {
+          headers: { origin },
+          data: {
+            digest: createHash("sha256").update(keys[i]!, "hex").digest("hex"),
+          },
+        });
+        expect(pair.status()).toBe(200);
+        accepted(
+          await browserWrite(
+            actor,
+            "/cloud-api/api/extension-connections",
+            "POST",
+            await pair.json(),
+          ),
+          200,
+        );
+      }
+      const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+      const path = "/cloud-api/extension/v1/projects/" + p.id;
+      const submit = (i: number, body: unknown) =>
+        clients[i]!.post(path + "/captures", {
+          headers: headers(i),
+          data: body,
+          timeout: 15_000,
+        });
+      const lookup = async (i: number) => {
+        const result = await clients[i]!.post(path + "/youtube-source", {
+          headers: headers(i),
+          data: { url },
+        });
+        expect(result.status()).toBe(200);
+        return result.json() as Promise<{
+          sourceId: string | null;
+          reasonVersion: number;
+        }>;
+      };
+      expect(await lookup(0)).toMatchObject({ reasonVersion: 0 });
+      expect(await lookup(1)).toMatchObject({ reasonVersion: 0 });
+      const inputs = [a, b].map((actor) => ({
+        kind: "youtube",
+        requestId: randomUUID(),
+        url,
+        youtubeDetails: {
+          kind: "general",
+          reason: actor.name + " why",
+          expectedReasonVersion: 0,
+        },
+      }));
+      const replies = await Promise.all(
+        inputs.map((body, i) => submit(i, body)),
+      );
+      expect(replies.map((r) => r.status()).sort()).toEqual([201, 409]);
+      const winner = replies.findIndex((r) => r.status() === 201);
+      expect(await replies[1 - winner]!.text()).toContain([a, b][winner]!.name);
+      const current = await lookup(0);
+      expect(current.reasonVersion).toBe(1);
+      const moments = [a, b].map((actor) => ({
+        kind: "youtube",
+        requestId: randomUUID(),
+        url,
+        youtubeDetails: {
+          kind: "moment",
+          timecodeMs: 1234,
+          note: actor.name + " moment",
+        },
+      }));
+      const momentReplies = await Promise.all(
+        moments.map((body, i) => submit(i, body)),
+      );
+      for (const r of momentReplies) expect(r.status()).toBe(201);
+      expect((await submit(0, moments[0])).status()).toBe(201);
+      expect(
+        (
+          await submit(0, {
+            ...moments[0],
+            youtubeDetails: {
+              ...moments[0]!.youtubeDetails,
+              note: "different",
+            },
+          })
+        ).status(),
+      ).toBe(409);
+      const details = accepted<{
+        reason: { text: string };
+        moments: unknown[];
+      }>(
+        await browserWrite(
+          b,
+          p.root + "/sources/" + current.sourceId + "/youtube-details",
+        ),
+        200,
+      );
+      expect(details.reason.text).toBe([a, b][winner]!.name + " why");
+      expect(details.moments).toHaveLength(2);
+      expect(details.moments).toEqual(
+        expect.arrayContaining(
+          [a, b].map((actor) =>
+            expect.objectContaining({
+              timecodeMs: 1234,
+              note: actor.name + " moment",
+              authorId: actor.id,
+            }),
+          ),
+        ),
+      );
+    } finally {
+      await Promise.all(clients.map((client) => client.dispose()));
+      await p.close();
+    }
+  });
+  test("three actor seeded 600-second logging ledger reconciles fresh API and SQL", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(780_000);
+    const p = await sharedProject(browser, 3, "bob");
+    const seed = 274;
+    const events: LedgerEvent[] = [];
+    let started = 0;
+    try {
+      const [a, b, c] = p.actors as [Actor, Actor, Actor];
+      const sources = await Promise.all(
+        ["web_page", "offline", "image", "audio", "local_video"].map((kind) =>
+          kind === "audio"
+            ? createAudio274(a, p.root, "Baseline audio")
+            : createSource274(a, p.root, kind, "Baseline " + kind),
+        ),
+      );
+      const discussionPath =
+        p.root + "/sources/" + sources[0]!.id + "/discussion";
+      const canonicalURL = "https://fixture.example.test/soak-reuse";
+      const reuseSource = accepted<SharedSource>(
+        await browserWrite(a, p.root + "/sources", "POST", {
+          kind: "web_page",
+          idempotencyKey: randomUUID(),
+          bibliography: {
+            title: confirmed274("Canonical baseline"),
+            url: confirmed274(canonicalURL),
+          },
+        }),
+        201,
+      );
+      const kinds = ["quote", "still", "audio", "clip"];
+      const baselines = await Promise.all(
+        kinds.map(async (kind, i) =>
+          accepted<SharedItem>(
+            await browserWrite(
+              a,
+              p.root + "/items",
+              "POST",
+              itemIntent(
+                kind,
+                sources[i + 1]!.id,
+                "baseline " + kind,
+                randomUUID(),
+              ),
+            ),
+            201,
+          ),
+        ),
+      );
+      const baseline = [
+        ...sources.map(sourceRecord),
+        sourceRecord(reuseSource),
+        ...baselines.map(itemRecord),
+      ];
+      const random = seededRandom(seed);
+      const add = async (actor: Actor, index: number, kindIndex: number) => {
+        const intent = actor.name + "-" + index;
+        const at = Date.now();
+        if (kindIndex === 4) {
+          const r = accepted<SharedSource>(
+            await browserWrite(actor, p.root + "/sources", "POST", {
+              kind: "offline",
+              idempotencyKey: intent,
+              bibliography: { title: confirmed274(intent) },
+            }),
+            201,
+          );
+          expect(r.bibliography.title?.value).toBe(intent);
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "created",
+            status: 201,
+            record: sourceRecord(r),
+            request: {
+              kind: "offline",
+              idempotencyKey: intent,
+              bibliography: { title: confirmed274(intent) },
+            },
+          });
+        } else if (kindIndex === 5) {
+          const id = randomUUID();
+          expect(
+            accepted(
+              await browserWrite(actor, discussionPath, "POST", {
+                id,
+                body: intent,
+              }),
+              201,
+            ),
+          ).toEqual({ id });
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "created",
+            status: 201,
+            record: commentRecord({ id, authorName: actor.name, body: intent }),
+            request: { id, body: intent },
+          });
+        } else {
+          const body = itemIntent(
+            kinds[kindIndex]!,
+            sources[kindIndex + 1]!.id,
+            intent,
+            intent,
+          );
+          const writes = await Promise.all(
+            Array.from({ length: index % 7 === 0 ? 2 : 1 }, () =>
+              browserWrite(actor, p.root + "/items", "POST", body),
+            ),
+          );
+          const r = accepted<SharedItem>(writes[0]!, 201);
+          expect(r).toMatchObject({
+            notes: intent,
+            createdBy: actor.id,
+            content: body.content,
+            topics: expect.arrayContaining(body.topics),
+          });
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "created",
+            status: 201,
+            record: itemRecord(r),
+            request: body,
+          });
+          if (index % 7 === 0) {
+            const replay = accepted<SharedItem>(writes[1]!, 201);
+            expect(replay).toEqual(r);
+            events.push({
+              actor: actor.name,
+              intent,
+              at: Date.now(),
+              outcome: "replayed",
+              status: 201,
+              record: itemRecord(replay),
+              request: body,
+            });
+            const refused = await browserWrite(
+              actor,
+              p.root + "/items",
+              "POST",
+              { ...body, notes: "different" },
+            );
+            expect(refused.status).toBe(409);
+            events.push({
+              actor: actor.name,
+              intent: intent + " changed",
+              at: Date.now(),
+              outcome: "refused",
+              status: 409,
+              reason: JSON.stringify(refused.body),
+              request: { ...body, notes: "different" },
+            });
+          }
+        }
+      };
+      const edit = async (actor: Actor, index: number, target: SharedItem) => {
+        const intent = actor.name + "-edit-" + index;
+        const at = Date.now();
+        const response = await browserWrite(
+          actor,
+          p.root + "/items/" + target.id,
+          "PATCH",
+          {
+            expectedVersion: target.version,
+            notes: intent,
+            topics: ["edited", intent],
+          },
+        );
+        if (response.status === 409) {
+          expect(JSON.stringify(response.body)).toMatch(/changed|reload/i);
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "refused",
+            status: 409,
+            expectedVersion: target.version,
+            request: {
+              id: target.id,
+              notes: intent,
+              topics: ["edited", intent],
+            },
+            reason: JSON.stringify(response.body),
+          });
+        } else {
+          const record = accepted<SharedItem>(response, 200);
+          expect(record).toMatchObject({
+            id: target.id,
+            notes: intent,
+            topics: expect.arrayContaining(["edited", intent]),
+            version: target.version + 1,
+          });
+          events.push({
+            actor: actor.name,
+            intent,
+            at,
+            outcome: "updated",
+            status: 200,
+            expectedVersion: target.version,
+            request: {
+              id: target.id,
+              notes: intent,
+              topics: ["edited", intent],
+            },
+            record: itemRecord(record),
+          });
+        }
+      };
+      started = Date.now();
+      let round = 0;
+      // At least one of every add kind is guaranteed, then seeded mixed adds and
+      // edits. Every fifth round deliberately pins all actors to the same version.
+      while (Date.now() - started < 600_000) {
+        if (round >= 2 && round % 11 === 0) {
+          await Promise.all(
+            [a, b, c].map(async (actor) => {
+              const intent = actor.name + "-reuse-" + round;
+              const request = {
+                kind: "web_page",
+                idempotencyKey: intent,
+                bibliography: {
+                  title: confirmed274(intent),
+                  url: confirmed274(canonicalURL),
+                },
+              };
+              const record = accepted<SharedSource>(
+                await browserWrite(actor, p.root + "/sources", "POST", request),
+                200,
+              );
+              expect(record.id).toBe(reuseSource.id);
+              expect(record.bibliography.title?.value).toBe(
+                "Canonical baseline",
+              );
+              events.push({
+                actor: actor.name,
+                intent,
+                at: Date.now(),
+                outcome: "reused",
+                status: 200,
+                request,
+                record: sourceRecord(record),
+              });
+            }),
+          );
+        } else if (round >= 2 && round % 13 === 0) {
+          const target = accepted<SharedSource>(
+            await browserWrite(a, p.root + "/sources/" + sources[1]!.id),
+            200,
+          );
+          const results = await Promise.all(
+            [a, b, c].map(async (actor) => {
+              const intent = actor.name + "-citation-" + round;
+              const request = {
+                expectedVersion: target.version,
+                bibliography: { title: confirmed274(intent) },
+              };
+              const reply = await browserWrite(
+                actor,
+                p.root + "/sources/" + target.id,
+                "PATCH",
+                request,
+              );
+              if (reply.status === 409) {
+                expect(JSON.stringify(reply.body)).toMatch(/changed|reload/i);
+                events.push({
+                  actor: actor.name,
+                  intent,
+                  at: Date.now(),
+                  outcome: "refused",
+                  status: 409,
+                  expectedVersion: target.version,
+                  request,
+                  reason: JSON.stringify(reply.body),
+                });
+              } else {
+                const record = accepted<SharedSource>(reply, 200);
+                expect(record.bibliography.title?.value).toBe(intent);
+                events.push({
+                  actor: actor.name,
+                  intent,
+                  at: Date.now(),
+                  outcome: "updated",
+                  status: 200,
+                  expectedVersion: target.version,
+                  request,
+                  record: sourceRecord(record),
+                });
+              }
+              return reply.status;
+            }),
+          );
+          expect(results.sort()).toEqual([200, 409, 409]);
+        } else if (round >= 2 && round % 5 === 0) {
+          const target = accepted<SharedItem>(
+            await browserWrite(
+              a,
+              p.root + "/items/" + baselines[Math.floor(random() * 4)]!.id,
+            ),
+            200,
+          );
+          const before = events.length;
+          await Promise.all(
+            [a, b, c].map((actor) => edit(actor, round, target)),
+          );
+          expect(
+            events
+              .slice(before)
+              .map((event) => event.outcome)
+              .sort(),
+          ).toEqual(["refused", "refused", "updated"]);
+        } else {
+          await Promise.all(
+            [a, b, c].map((actor, i) =>
+              add(
+                actor,
+                round,
+                round < 2 ? round * 3 + i : Math.floor(random() * 6),
+              ),
+            ),
+          );
+        }
+        round++;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      const duration = Date.now() - started;
+      expect(duration).toBeGreaterThanOrEqual(600_000);
+      const actual = [
+        ...(await paged<SharedSource>(c, p.root + "/sources")).map(
+          sourceRecord,
+        ),
+        ...(await paged<SharedItem>(c, p.root + "/items")).map(itemRecord),
+        ...(await discussion(c, discussionPath)).map(commentRecord),
+      ];
+      const reconciled = reconcileLedger(baseline, events, actual);
+      // Independent SQL enumeration: actual native rows, including legacy clips.
+      const db = createPostgresDatabase(process.env.VERA48_TEST_PG_URL!);
+      try {
+        const { rows } = await db.query<{ kind: string; id: string }>(
+          `SELECT 'source' AS kind,id::text FROM library_sources WHERE project_id=$1
+          UNION ALL SELECT 'item',id::text FROM library_items WHERE project_id=$1
+          UNION ALL SELECT 'item',id::text FROM clip_candidates WHERE project_id=$1
+          UNION ALL SELECT 'comment',id::text FROM source_discussion_comments WHERE project_id=$1`,
+          [p.id],
+        );
+        expect(rows.map((r) => r.kind + ":" + r.id).sort()).toEqual(
+          actual.map((r) => r.kind + ":" + r.id).sort(),
+        );
+      } finally {
+        await db.close();
+      }
+      await info.attach("reconciliation", {
+        body: JSON.stringify({ seed, duration, round, ...reconciled }),
+        contentType: "application/json",
+      });
+    } finally {
+      await info.attach("concurrency-ledger", {
+        body: JSON.stringify(
+          { seed, started, ended: Date.now(), events },
+          null,
+          2,
+        ),
+        contentType: "application/json",
+      });
+      await p.close();
+    }
+  });
+});
+
 test("RS280 browser People panel confirms partial retry, removal and reinvite", async ({
   browser,
 }) => {
@@ -919,151 +2329,837 @@ test("an admin's planned downtime control stays below the VERA header", async ({
   }
 });
 
-test("a link to someone else's project shows Not a member, and New project opens a new one (RS-DF-10)", async ({
+const accessListPath = "/cloud-api/api/projects";
+const noAccessHeading = "You don’t have access to this project";
+
+function watchLinkedReads(page: Page, projectId: string) {
+  const prefix = `${accessListPath}/${projectId}`;
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      (path === prefix || path.startsWith(prefix + "/")) &&
+      path !== prefix + "/my-membership"
+    )
+      reads.push(path);
+  });
+  return reads;
+}
+
+async function expectNeutralLink(page: Page, reads: string[], name: string) {
+  await expect(page.locator("[data-product-nav]")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Research" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("heading", { name: "Transcription queue" }),
+  ).toHaveCount(0);
+  await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText("Synthetic browser transcript", { exact: true }),
+  ).toHaveCount(0);
+  expect(reads).toEqual([]);
+}
+
+for (const allowed of [false, true]) {
+  for (const delayed of ["membership", "list"] as const) {
+    test(`RS-DF-10 linked workspace waits for delayed ${allowed ? "allowed" : "denied"} ${delayed}`, async ({
+      browser,
+    }) => {
+      const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+      const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        await (await signIn(owner, "alice")).close();
+        const name = `Delayed access ${crypto.randomUUID()}`;
+        const project = await json<{ id: string }>(
+          await api(owner, accessListPath, "POST", { name }),
+        );
+        const { sourceId } = await json<{ sourceId: string }>(
+          await api(
+            owner,
+            `/__fixture/projects/${project.id}/transcript`,
+            "POST",
+          ),
+        );
+        if (!allowed) {
+          await (await signIn(outsider, "bob")).close();
+          await json(
+            await api(outsider, accessListPath, "POST", {
+              name: `Own access project ${crypto.randomUUID()}`,
+            }),
+          );
+        }
+        const page = await (allowed ? owner : outsider).newPage();
+        await page.route("https://www.youtube.com/**", (route) =>
+          route.abort(),
+        );
+        const membershipPath = `${accessListPath}/${project.id}/my-membership`;
+        const targetReads = watchLinkedReads(page, project.id);
+        const delayedPath =
+          delayed === "membership" ? membershipPath : accessListPath;
+        const firstPath =
+          delayed === "membership" ? accessListPath : membershipPath;
+        let intercepted!: () => void;
+        const requested = new Promise<void>((resolve) => {
+          intercepted = resolve;
+        });
+        await page.route(
+          `**${delayedPath}`,
+          async (route) => {
+            const response = await route.fetch();
+            expect(response.status()).toBe(
+              delayed === "membership" && !allowed ? 403 : 200,
+            );
+            intercepted();
+            await held;
+            await route.fulfill({ response });
+          },
+          { times: 1 },
+        );
+        const firstResponse = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === firstPath &&
+            response.request().method() === "GET",
+        );
+        const receipt = `/?projectId=${project.id}&sourceId=${sourceId}`;
+        await page.goto(receipt, { waitUntil: "domcontentloaded" });
+        await requested;
+        const first = await firstResponse;
+        expect(first.status()).toBe(delayed === "list" && !allowed ? 403 : 200);
+        await first.finished();
+        await expect(
+          page.getByText("Checking project access…", { exact: true }),
+        ).toBeVisible();
+        await expectNeutralLink(page, targetReads, name);
+        release();
+        if (allowed) {
+          await expect(page.locator("[data-toptitle]")).toHaveText(name);
+          await expect(
+            page
+              .getByText("Synthetic browser transcript", { exact: true })
+              .first(),
+          ).toBeVisible();
+          await expect(page).toHaveURL(
+            new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+          );
+          expect(
+            targetReads.some((path) => path.endsWith(`/sources/${sourceId}`)),
+          ).toBe(true);
+        } else {
+          await expect(
+            page.getByRole("heading", { name: noAccessHeading }),
+          ).toBeVisible();
+          expect(targetReads).toEqual([]);
+          if (delayed === "list") {
+            const createdName = `Created after delayed list ${crypto.randomUUID()}`;
+            await page.locator("[data-newp-btn]").click();
+            const dialog = page.getByRole("dialog", { name: "New project" });
+            await dialog.locator("[data-np-name]").fill(createdName);
+            await dialog.getByRole("button", { name: "Create" }).click();
+            await expect(page.locator("[data-toptitle]")).toHaveText(
+              createdName,
+            );
+            const own = await json<{ id: string; name: string }[]>(
+              await api(outsider, accessListPath),
+            );
+            expect(own.some((entry) => entry.name === createdName)).toBe(true);
+          } else {
+            const own = await json<{ id: string; name: string }[]>(
+              await api(outsider, accessListPath),
+            );
+            await page
+              .getByRole("button", { name: "Go to your projects" })
+              .click();
+            await expect(page.locator("[data-toptitle]")).toHaveText(
+              own[0]!.name,
+            );
+          }
+          await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+          expect(targetReads).toEqual([]);
+        }
+      } finally {
+        release();
+        await owner.close();
+        await outsider.close();
+      }
+    });
+  }
+}
+
+test("RS-DF-10 linked refusal is identical for existing and nonexistent projects", async ({
   browser,
 }) => {
   const owner = await browser.newContext({ ignoreHTTPSErrors: true });
   const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     await signIn(owner, "alice");
+    const name = `Private access ${crypto.randomUUID()}`;
     const project = await json<{ id: string }>(
-      await api(owner, "/cloud-api/api/projects", "POST", {
-        name: "Private to Alice",
-      }),
+      await api(owner, accessListPath, "POST", { name }),
     );
-    const page = await signIn(outsider, "bob");
-    await page.goto(
-      `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
-    );
-    await expect(
-      page.getByRole("heading", {
-        name: "You don’t have access to this project",
-      }),
-    ).toBeVisible();
-    await expect(page.getByText(/You’re signed in as bob \(@/)).toBeVisible();
-    // The page names neither the project nor anything in it.
-    await expect(page.getByText("Private to Alice")).toHaveCount(0);
-    const header = page.locator("[data-product-nav]");
-    await expect(
-      header.getByRole("heading", { name: "Projects" }),
-    ).toBeVisible();
-    await expect(header.locator("[data-topline2]")).toHaveCount(0);
-
-    // New project: the design's dark dialog, focused on Name, Escape closes.
-    await page.locator("[data-newp-btn]").click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await expect(dialog.locator("[data-np-name]")).toBeFocused();
-    await dialog.getByRole("button", { name: "Create" }).click();
-    await expect(dialog.getByRole("alert")).toHaveText(
-      "Enter a name for the project.",
-    );
-    await expect(dialog.locator("[data-np-name]")).toHaveAttribute(
-      "aria-invalid",
-      "true",
-    );
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
-    await expect(page.locator("[data-newp-btn]")).toBeFocused();
-
-    await page.locator("[data-newp-btn]").click();
-    await dialog.locator("[data-np-name]").fill("Bob's own project");
-    await dialog.locator("[data-np-desc]").fill("Started from a link.");
-    await dialog.getByRole("button", { name: "Create" }).click();
-    // It opens in Research, and the link to Alice's project is gone.
-    await expect(header.locator("[data-toptitle]")).toHaveText(
-      "Bob's own project",
-    );
-    await expect(page).not.toHaveURL(/projectId=/);
-    const mine = await json<{ name: string; description: string }[]>(
-      await api(outsider, "/cloud-api/api/projects"),
-    );
-    expect(mine.map((p) => [p.name, p.description])).toContainEqual([
-      "Bob's own project",
-      "Started from a link.",
-    ]);
+    await (await signIn(outsider, "bob")).close();
+    const page = await outsider.newPage();
+    const screens: string[] = [];
+    const denials: unknown[] = [];
+    for (const id of [project.id, crypto.randomUUID()]) {
+      const reads = watchLinkedReads(page, id);
+      const response = page.waitForResponse(
+        `**${accessListPath}/${id}/my-membership`,
+      );
+      await page.goto(`/?projectId=${id}&sourceId=${crypto.randomUUID()}`);
+      const result = await response;
+      expect(result.status()).toBe(403);
+      denials.push(await result.json());
+      await expect(
+        page.getByRole("heading", { name: noAccessHeading }),
+      ).toBeVisible();
+      await expect(page.getByText(/You’re signed in as bob \(@/)).toBeVisible();
+      screens.push(await page.locator("main").innerText());
+      await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+      expect(reads).toEqual([]);
+    }
+    expect(screens[0]).toBe(screens[1]);
+    expect(denials[0]).toEqual(denials[1]);
   } finally {
     await owner.close();
     await outsider.close();
   }
 });
 
-test("the owner opens Project settings on Members from the gear; others see it is not available yet (RS-DF-10)", async ({
+for (const failure of ["membership", "list", "missing list entry"] as const) {
+  test(`RS-DF-10 linked ${failure} failure stays neutral and retries`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      await (await signIn(context, "alice")).close();
+      const page = await context.newPage();
+      const name = `Retry access ${crypto.randomUUID()}`;
+      const project = await json<{ id: string }>(
+        await api(context, accessListPath, "POST", { name }),
+      );
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(
+          context,
+          `/__fixture/projects/${project.id}/transcript`,
+          "POST",
+        ),
+      );
+      await page.route("https://www.youtube.com/**", (route) => route.abort());
+      const reads = watchLinkedReads(page, project.id);
+      const path =
+        failure === "membership"
+          ? `${accessListPath}/${project.id}/my-membership`
+          : accessListPath;
+      await page.route(
+        `**${path}`,
+        async (route) => {
+          if (failure === "missing list entry") {
+            const response = await route.fetch();
+            expect(response.ok()).toBeTruthy();
+            const projects = (await response.json()) as { id: string }[];
+            await route.fulfill({
+              response,
+              json: projects.filter((entry) => entry.id !== project.id),
+            });
+          } else {
+            await route.fulfill({
+              status: 503,
+              json: { error: { code: "unavailable" } },
+            });
+          }
+        },
+        { times: 1 },
+      );
+      await page.goto(`/?projectId=${project.id}&sourceId=${sourceId}`);
+      await expect(page.getByRole("alert")).toHaveText(
+        "Unable to check project access. Please retry.",
+      );
+      await expect(
+        page.getByRole("heading", { name: noAccessHeading }),
+      ).toHaveCount(0);
+      await expectNeutralLink(page, reads, name);
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.locator("[data-toptitle]")).toHaveText(name);
+      await expect(
+        page.getByText("Synthetic browser transcript", { exact: true }).first(),
+      ).toBeVisible();
+      await expect(page).toHaveURL(
+        new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+      );
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// Hold already-received responses in the browser, not just the network. The
+// application may abort its request, but a transport that has already resolved
+// can still deliver the old result. Exercise that race without replacing real
+// server membership/list data or depending on timers.
+type HeldLinkResponses = {
+  received: { path: string; status: number }[];
+  released: number;
+  release(): void;
+};
+
+async function holdFirstLinkResponses(page: Page, membershipPath: string) {
+  await page.addInitScript(
+    ({ membershipPath, listPath }) => {
+      const realFetch = window.fetch.bind(window);
+      const seen = new Set<string>();
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const held: HeldLinkResponses = { received: [], released: 0, release };
+      Object.assign(window, { heldLinkResponses: held });
+      window.fetch = async (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+          location.href,
+        );
+        const path = url.pathname;
+        if (
+          url.origin !== location.origin ||
+          (path !== membershipPath && path !== listPath) ||
+          seen.has(path) ||
+          (init?.method ?? "GET") !== "GET"
+        )
+          return realFetch(input, init);
+        seen.add(path);
+        // Intentionally detach only these two already-in-flight requests from
+        // AbortSignal, so the scope/abort checks must reject obsolete replies.
+        const response = await realFetch(input, { ...init, signal: null });
+        held.received.push({ path, status: response.status });
+        await wait;
+        held.released++;
+        return response;
+      };
+    },
+    { membershipPath, listPath: accessListPath },
+  );
+}
+
+async function releaseOldLinkResponses(page: Page) {
+  await page.evaluate(() => {
+    const held = (window as unknown as { heldLinkResponses: HeldLinkResponses })
+      .heldLinkResponses;
+    held.release();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { heldLinkResponses: HeldLinkResponses })
+            .heldLinkResponses.released,
+      ),
+    )
+    .toBe(2);
+  // Let the response body handlers and React render run before asserting
+  // the new session's screen. This is not a delay used to order network I/O.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
+for (const sameActor of [true, false]) {
+  test(`RS-DF-10 linked late replies cannot replace ${sameActor ? "a renewed session for the same target" : "another member's selected project"}`, async ({
+    browser,
+  }) => {
+    const oldContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const newContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    let releaseCurrent!: () => void;
+    const holdCurrent = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    try {
+      await (await signIn(oldContext, "alice")).close();
+      const page = await oldContext.newPage();
+      const name = `Old linked project ${crypto.randomUUID()}`;
+      const project = await json<{ id: string }>(
+        await api(oldContext, accessListPath, "POST", { name }),
+      );
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(
+          oldContext,
+          `/__fixture/projects/${project.id}/transcript`,
+          "POST",
+        ),
+      );
+      await (await signIn(newContext, sameActor ? "alice" : "bob")).close();
+      if (!sameActor) {
+        await json(
+          await api(newContext, accessListPath, "POST", {
+            name: `New session project ${crypto.randomUUID()}`,
+          }),
+        );
+      }
+      const own = await json<{ id: string; name: string }[]>(
+        await api(newContext, accessListPath),
+      );
+      const oldSession = await session(oldContext);
+      const newSession = await session(newContext);
+      expect(newSession.csrfToken).not.toBe(oldSession.csrfToken);
+      const membershipPath = `${accessListPath}/${project.id}/my-membership`;
+      await page.route("https://www.youtube.com/**", (route) => route.abort());
+      const reads = watchLinkedReads(page, project.id);
+      await holdFirstLinkResponses(page, membershipPath);
+      let secondMembershipRequested!: () => void;
+      const secondMembership = new Promise<void>((resolve) => {
+        secondMembershipRequested = resolve;
+      });
+      if (sameActor) {
+        let membershipReads = 0;
+        await page.route(`**${membershipPath}`, async (route) => {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          if (++membershipReads === 2) {
+            secondMembershipRequested();
+            await holdCurrent;
+          }
+          await route.fulfill({ response });
+        });
+      } else {
+        // A late 401 from the old request must not sign out the new account.
+        // The old list is still a real successful list for the previous user.
+        await page.route(
+          `**${membershipPath}`,
+          (route) =>
+            route.fulfill({
+              status: 401,
+              json: { error: { code: "unauthorized" } },
+            }),
+          { times: 1 },
+        );
+      }
+      await page.goto(`/?projectId=${project.id}&sourceId=${sourceId}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { heldLinkResponses: HeldLinkResponses })
+                .heldLinkResponses.received.length,
+          ),
+        )
+        .toBe(2);
+      await expect(page.getByText("Checking project access…")).toBeVisible();
+      await expectNeutralLink(page, reads, name);
+      // Replace only synthetic test session cookies; do not navigate/reload
+      // the page. The real focus-triggered session read observes the change.
+      await oldContext.addCookies(await newContext.cookies());
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      if (sameActor) {
+        await secondMembership;
+        await releaseOldLinkResponses(page);
+        await expect(page.getByText("Checking project access…")).toBeVisible();
+        await expectNeutralLink(page, reads, name);
+        releaseCurrent();
+        await expect(page.locator("[data-toptitle]")).toHaveText(name);
+        await expect(
+          page
+            .getByText("Synthetic browser transcript", { exact: true })
+            .first(),
+        ).toBeVisible();
+      } else {
+        await expect(signedInAs(page, "bob")).toBeVisible();
+        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await releaseOldLinkResponses(page);
+        await expect(signedInAs(page, "bob")).toBeVisible();
+        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+        expect(reads).toEqual([]);
+      }
+    } finally {
+      releaseCurrent();
+      await oldContext.close();
+      await newContext.close();
+    }
+  });
+}
+
+test("RS-DF-10 linked current session expiration does not render a refusal", async ({
   browser,
 }) => {
-  const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
-  const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
-    const owner = await signIn(ownerContext, "alice");
-    const member = await signIn(memberContext, "bob");
+    await (await signIn(context, "alice")).close();
+    const page = await context.newPage();
+    const name = `Expired access ${crypto.randomUUID()}`;
     const project = await json<{ id: string }>(
-      await api(ownerContext, "/cloud-api/api/projects", "POST", {
-        name: "Settings on Members",
-      }),
+      await api(context, accessListPath, "POST", { name }),
     );
-    expect(
-      (
-        await api(
-          ownerContext,
-          `/cloud-api/api/projects/${project.id}/members/by-email`,
-          "POST",
-          { email: "bob@example.test", role: "editor" },
-        )
-      ).ok(),
-    ).toBeTruthy();
-
-    await owner.reload();
-    await owner.getByLabel("Target project").selectOption(project.id);
-    const gear = owner.locator("[data-gear]");
-    await gear.click();
-    const panel = owner.getByRole("dialog", {
-      name: "Project settings · Settings on Members",
-    });
-    await expect(panel).toBeVisible();
-    await expect(gear).toHaveAttribute("aria-expanded", "true");
-    // Members first, from the server.
-    await expect(panel.locator('[data-set-nav="members"]')).toHaveAttribute(
-      "aria-current",
-      "true",
+    const reads = watchLinkedReads(page, project.id);
+    await page.route(
+      `**${accessListPath}/${project.id}/my-membership`,
+      (route) =>
+        route.fulfill({
+          status: 401,
+          json: { error: { code: "unauthorized" } },
+        }),
+      { times: 1 },
     );
-    await expect(panel.locator("[data-mem-summary]")).toHaveText(
-      "2 members · 1 can write the script",
+    await page.goto(
+      `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
     );
-    await expect(panel.locator("[data-mem-name]")).toHaveText([
-      "alice (you)",
-      "bob",
-    ]);
-    await expect(panel.getByText("alice@example.test")).toBeVisible();
-    await expect(panel.getByText("You: Producer · Owner")).toBeVisible();
-    // Opening focused Close, the panel's first control.
-    await expect(panel.locator("[data-set-close]")).toBeFocused();
-    // Invite is drawn but not wired: it says so only on focus.
-    const tip = owner.getByRole("tooltip", { name: "Not available yet" });
-    await expect(tip).toHaveCount(0);
-    await panel.locator("[data-invite-email]").focus();
-    await expect(tip).toBeVisible();
-    // Another section, then Escape back to the gear.
-    await panel.locator('[data-set-nav="delivery"]').click();
-    await expect(panel.getByText("Not part of this shell.")).toBeVisible();
-    await owner.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
-    await expect(gear).toBeFocused();
-    await expect(gear).toHaveAttribute("aria-expanded", "false");
-
-    // A Researcher's gear is not wired yet: no panel, the note on focus.
-    await member.reload();
-    await member.getByLabel("Target project").selectOption(project.id);
-    const memberGear = member.locator("[data-gear]");
-    await memberGear.click();
-    await expect(member.getByRole("dialog")).toHaveCount(0);
-    await memberGear.focus();
     await expect(
-      member.getByRole("tooltip", { name: "Not available yet" }),
+      page.getByRole("button", { name: "Retry connection" }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expectNeutralLink(page, reads, name);
   } finally {
-    await ownerContext.close();
-    await memberContext.close();
+    await context.close();
   }
 });
+
+// Use real sequential keyboard focus and explicit expected controls at both wrap boundaries.
+async function cycleDialogKeys(page: Page, controls: Locator[]) {
+  await expect(controls[0]!).toBeFocused();
+  for (const control of [...controls.slice(1), controls[0]!]) {
+    await page.keyboard.press("Tab");
+    await expect(control).toBeFocused();
+  }
+  for (const control of [...controls.slice(1).reverse(), controls[0]!]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(control).toBeFocused();
+  }
+}
+
+for (const { width, height } of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-DF-10 dialog New project keyboard and name at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+    const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      await signIn(owner, "alice");
+      const project = await json<{ id: string }>(
+        await api(owner, "/cloud-api/api/projects", "POST", {
+          name: `Private to Alice ${width}`,
+        }),
+      );
+      await (await signIn(outsider, "bob")).close();
+      const ownName = `Bob's existing project ${width}`;
+      await json(
+        await api(outsider, accessListPath, "POST", { name: ownName }),
+      );
+      const page = await outsider.newPage();
+      await page.setViewportSize({ width, height });
+      const posts: unknown[] = [];
+      page.on("request", (request) => {
+        if (
+          new URL(request.url()).pathname === accessListPath &&
+          request.method() === "POST"
+        )
+          posts.push(request.postDataJSON());
+      });
+      const reads = watchLinkedReads(page, project.id);
+      await page.goto(
+        `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
+      );
+      await expect(
+        page.getByRole("heading", {
+          name: "You don’t have access to this project",
+        }),
+      ).toBeVisible();
+      await expect(page.getByText(/You’re signed in as bob \(@/)).toBeVisible();
+      // The page names neither the project nor anything in it.
+      await expect(page.getByText(`Private to Alice ${width}`)).toHaveCount(0);
+      const header = page.locator("[data-product-nav]");
+      await expect(
+        header.getByRole("heading", { name: "Projects" }),
+      ).toBeVisible();
+      await expect(header.locator("[data-topline2]")).toHaveCount(0);
+
+      const trigger = page.locator("[data-newp-btn]");
+      const dialog = page.getByRole("dialog", { name: "New project" });
+      const name = dialog.locator("[data-np-name]");
+      const description = dialog.locator("[data-np-desc]");
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      const create = dialog.getByRole("button", { name: "Create" });
+      await trigger.click();
+      await expect(dialog).toHaveAttribute("aria-modal", "true");
+      await expect(name).toBeFocused();
+      await expect(name).toHaveValue("");
+      await expect(description).toHaveValue("");
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      await cycleDialogKeys(page, [name, description, cancel, create]);
+      await name.fill("discard this draft");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+
+      await trigger.click();
+      await expect(name).toHaveValue("");
+      await expect(name).toBeFocused();
+      await cancel.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+
+      await trigger.click();
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Enter a name for the project.",
+      );
+      await expect(name).toBeFocused();
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await name.fill(" " + ownName.toUpperCase() + " ");
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        `You already have a project called “${ownName.toUpperCase()}”. Choose a different name.`,
+      );
+      await expect(name).toBeFocused();
+
+      const validName = `Bob ${width} `.padEnd(160, "x");
+      const invalidName = validName + "x";
+      await name.fill(invalidName);
+      await description.fill("Started from a link.");
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Enter a name of 160 characters or fewer.",
+      );
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await expect(name).toHaveAttribute("aria-describedby", "np-err");
+      await expect(name).toBeFocused();
+      await expect(name).toHaveValue(invalidName);
+      await expect(description).toHaveValue("Started from a link.");
+      expect(posts).toEqual([]);
+
+      await name.fill(" " + validName + " ");
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      await page.route(
+        `**${accessListPath}`,
+        async (route) => {
+          expect(route.request().method()).toBe("POST");
+          await route.fulfill({
+            status: 500,
+            json: { error: { message: "Synthetic failure" } },
+          });
+        },
+        { times: 1 },
+      );
+      await create.click();
+      await expect(dialog.locator("[data-np-failed]")).toBeVisible();
+      await expect(name).toHaveValue(" " + validName + " ");
+      await expect(description).toHaveValue("Started from a link.");
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      expect(posts).toHaveLength(1);
+      await create.click();
+      await expect(header.locator("[data-toptitle]")).toHaveText(validName);
+      await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+      expect(posts).toHaveLength(2);
+      expect(posts[1]).toMatchObject({
+        name: validName,
+        description: "Started from a link.",
+      });
+      expect(reads).toEqual([]);
+      const mine = await json<{ name: string; description: string }[]>(
+        await api(outsider, "/cloud-api/api/projects"),
+      );
+      expect(mine.map((p) => [p.name, p.description])).toContainEqual([
+        validName,
+        "Started from a link.",
+      ]);
+    } finally {
+      await owner.close();
+      await outsider.close();
+    }
+  });
+
+  test(`RS-DF-10 dialog Project settings keyboard and delayed members at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      const owner = await signIn(ownerContext, "alice");
+      const member = await signIn(memberContext, "bob");
+      await owner.setViewportSize({ width, height });
+      await member.setViewportSize({ width, height });
+      const project = await json<{ id: string }>(
+        await api(ownerContext, "/cloud-api/api/projects", "POST", {
+          name: `Settings on Members ${width}`,
+        }),
+      );
+      expect(
+        (
+          await api(
+            ownerContext,
+            `/cloud-api/api/projects/${project.id}/members/by-email`,
+            "POST",
+            { email: "bob@example.test", role: "editor" },
+          )
+        ).ok(),
+      ).toBeTruthy();
+
+      const membersPath = `${accessListPath}/${project.id}/members`;
+      // The Sources catalog reads this same URL on project selection. Only
+      // ResearchProjectSettings sends an explicit JSON Accept header. Observe
+      // the real catalog read first, then hold only the Settings request,
+      // even if another catalog read happens while the gear is opening.
+      const isSettingsRead = (request: Request) =>
+        request.method() === "GET" &&
+        new URL(request.url()).pathname === membersPath &&
+        request.headers()["accept"] === "application/json";
+      const catalogResponse = owner.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === membersPath &&
+          response.request().method() === "GET" &&
+          !isSettingsRead(response.request()),
+      );
+      // Auto-connect can select the first project during reload, so register
+      // the observer before reload as well as before explicit selection.
+      await owner.reload();
+      await owner.getByLabel("Target project").selectOption(project.id);
+      const catalog = await catalogResponse;
+      expect(catalog.status()).toBe(200);
+      expect(await catalog.finished()).toBeNull();
+      const gear = owner.locator("[data-gear]");
+      const panel = owner.getByRole("dialog", {
+        name: `Project settings · Settings on Members ${width}`,
+      });
+      const originalMembers = await json(await api(ownerContext, membersPath));
+      let release!: () => void;
+      let intercepted!: () => void;
+      let settled!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const requested = new Promise<void>((resolve) => {
+        intercepted = resolve;
+      });
+      const finished = new Promise<void>((resolve) => {
+        settled = resolve;
+      });
+      await owner.route(`**${membersPath}`, async (route) => {
+        if (!isSettingsRead(route.request())) {
+          await route.fallback();
+          return;
+        }
+        try {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          intercepted();
+          await held;
+          // Chromium may reject the late fulfilment after the intentional abort.
+          await route.fulfill({ response }).catch(() => undefined);
+        } finally {
+          settled();
+        }
+      });
+      try {
+        await gear.click();
+        await requested;
+        await expect(gear).toHaveAttribute("aria-expanded", "true");
+        await expect(panel).toHaveCount(0);
+        await owner.keyboard.press("Escape");
+        await expect(gear).toBeFocused();
+        await expect(gear).toHaveAttribute("aria-expanded", "false");
+      } finally {
+        release();
+      }
+      await finished;
+      await owner.unroute(`**${membersPath}`);
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await gear.click();
+      await expect(panel).toBeVisible();
+      await expect(gear).toHaveAttribute("aria-expanded", "true");
+      // Members first, from the server.
+      await expect(panel.locator('[data-set-nav="members"]')).toHaveAttribute(
+        "aria-current",
+        "true",
+      );
+      await expect(panel.locator("[data-mem-summary]")).toHaveText(
+        "2 members · 1 can write the script",
+      );
+      await expect(panel.locator("[data-mem-name]")).toHaveText([
+        "alice (you)",
+        "bob",
+      ]);
+      await expect(panel.getByText("alice@example.test")).toBeVisible();
+      await expect(panel.getByText("You: Producer · Owner")).toBeVisible();
+      await expect(panel.getByLabel("Role for bob")).toHaveValue("R");
+      // Opening focused Close, the panel's first control.
+      await expect(panel.locator("[data-set-close]")).toBeFocused();
+      const close = panel.locator("[data-set-close]");
+      const nav = ["members", "pace", "delivery"].map((section) =>
+        panel.locator(`[data-set-nav="${section}"]`),
+      );
+      const inviteEmail = panel.locator("[data-invite-email]");
+      const tip = owner.getByRole("tooltip", { name: "Not available yet" });
+      await expect(tip).toHaveCount(0);
+      await expect(panel.locator("[data-own-pick]")).toBeDisabled();
+      await expect(panel.locator("[data-own-go]")).toBeDisabled();
+      const membersControls = [
+        close,
+        ...nav,
+        inviteEmail,
+        panel.locator("[data-invite-role]"),
+        panel.locator("[data-invite-go]"),
+        panel.getByLabel("Role for bob"),
+        panel.getByRole("button", { name: "More actions for bob" }),
+        panel.locator("[data-otj-box]"),
+      ];
+      await cycleDialogKeys(owner, membersControls);
+      await inviteEmail.focus();
+      await expect(tip).toBeVisible();
+      for (const section of ["delivery", "pace"]) {
+        await panel.locator(`[data-set-nav="${section}"]`).click();
+        await expect(panel.getByText("Not part of this shell.")).toBeVisible();
+        await expect(inviteEmail).toHaveCount(0);
+        await close.focus();
+        await cycleDialogKeys(owner, [close, ...nav]);
+      }
+      await panel.locator('[data-set-nav="members"]').click();
+      await expect(inviteEmail).toBeVisible();
+      await close.focus();
+      await cycleDialogKeys(owner, membersControls);
+      await owner.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await expect(gear).toHaveAttribute("aria-expanded", "false");
+      await gear.click();
+      await expect(close).toBeFocused();
+      await close.click();
+      await expect(panel).toHaveCount(0);
+      await expect(gear).toBeFocused();
+      await expect(gear).toHaveAttribute("aria-expanded", "false");
+      expect(await json(await api(ownerContext, membersPath))).toEqual(
+        originalMembers,
+      );
+
+      // A Researcher's gear is not wired yet: no panel, the note on focus.
+      await member.reload();
+      await member.getByLabel("Target project").selectOption(project.id);
+      const memberGear = member.locator("[data-gear]");
+      await memberGear.click();
+      await expect(member.getByRole("dialog")).toHaveCount(0);
+      await memberGear.focus();
+      await expect(
+        member.getByRole("tooltip", { name: "Not available yet" }),
+      ).toBeVisible();
+    } finally {
+      await ownerContext.close();
+      await memberContext.close();
+    }
+  });
+}
 
 test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
   browser,

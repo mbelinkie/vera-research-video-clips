@@ -53,6 +53,7 @@ import {
   TranscriptionBatchListResponseSchema,
   formatLanguageLabel,
   languagesEquivalent,
+  isTranscriptionItemCancelable,
   type BatchPreflightResponse,
   type CreateTranscriptionBatchResponse,
   type ClipSelection,
@@ -819,7 +820,12 @@ export function BatchWorkspace({
         setSelectedBatch(controlled);
         setMessage(
           action === "cancel_all"
-            ? "Cancellation requested. Remove the batch after active work reaches a safe checkpoint."
+            ? controlled.items.some(
+                (item) =>
+                  item.state !== "canceling" && item.state !== "canceled",
+              )
+              ? "Cancellation requested for incomplete work. Other items remain in the batch."
+              : "Cancellation requested. Remove the batch after active work reaches a safe checkpoint."
             : "Batch control applied.",
         );
         await refreshProject(projectId);
@@ -4451,8 +4457,8 @@ function BatchDetail({
             Cancel unstarted
           </button>
         ) : null}
-        {batch.items.some(
-          (item) => !["canceling", "canceled"].includes(item.state),
+        {batch.items.some((item) =>
+          isTranscriptionItemCancelable(item.state),
         ) ? (
           <button
             type="button"
