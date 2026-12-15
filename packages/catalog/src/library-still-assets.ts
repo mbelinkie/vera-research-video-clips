@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import {
   StillAssetManifestSchema,
   StillAssetRoleSchema,
@@ -35,6 +36,11 @@ function stillKey(
   role: StillAssetRole,
   sha256: string,
 ) {
+  if (
+    !z.uuid().safeParse(projectId).success ||
+    !z.uuid().safeParse(itemId).success
+  )
+    throw new StillBytesUnavailable();
   return `projects/${projectId.toLowerCase()}/library/stills/${itemId.toLowerCase()}/${role}/${sha256}`;
 }
 

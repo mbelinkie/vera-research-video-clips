@@ -27,6 +27,13 @@ export function articleIdentity(value: string): string {
   });
   // Preserve the spelling and order of non-tracking parameters, including repeated keys.
   if (retained.length !== query.length) url.search = retained.join("&");
+  // Treat an ordinary terminal slash as equivalent; preserve root and repeated slashes.
+  if (
+    url.pathname.length > 1 &&
+    url.pathname.endsWith("/") &&
+    !url.pathname.endsWith("//")
+  )
+    url.pathname = url.pathname.slice(0, -1);
   return url.href;
 }
 
