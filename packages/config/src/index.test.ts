@@ -460,3 +460,53 @@ describe("AWS development durability", () => {
     expect(() => loadConfig({ ...durable, ...override })).toThrow();
   });
 });
+
+describe("pilot invited transcription policy configuration", () => {
+  it("defaults off with bounded limits", () => {
+    const config = loadConfig({});
+    expect(config.pilotInvitedTranscriptionEnabled).toBe(false);
+    expect(config.pilotQueueLimits).toEqual({
+      personOutstanding: 5,
+      projectOutstanding: 20,
+      personDaily: 10,
+      projectDaily: 50,
+    });
+  });
+
+  it("parses explicit opt-in and all four independent positive limits", () => {
+    const config = loadConfig({
+      PILOT_INVITED_TRANSCRIPTION_ENABLED: "true",
+      PILOT_TRANSCRIPTION_PERSON_OUTSTANDING: "3",
+      PILOT_TRANSCRIPTION_PROJECT_OUTSTANDING: "17",
+      PILOT_TRANSCRIPTION_PERSON_DAILY: "9",
+      PILOT_TRANSCRIPTION_PROJECT_DAILY: "31",
+    });
+    expect(config.pilotInvitedTranscriptionEnabled).toBe(true);
+    expect(config.pilotQueueLimits).toEqual({
+      personOutstanding: 3,
+      projectOutstanding: 17,
+      personDaily: 9,
+      projectDaily: 31,
+    });
+  });
+
+  it.each(["", "1", "TRUE", "yes", " false"])(
+    "rejects invalid opt-in %j",
+    (value) => {
+      expect(() =>
+        loadConfig({ PILOT_INVITED_TRANSCRIPTION_ENABLED: value }),
+      ).toThrow();
+    },
+  );
+
+  it.each([
+    "PILOT_TRANSCRIPTION_PERSON_OUTSTANDING",
+    "PILOT_TRANSCRIPTION_PROJECT_OUTSTANDING",
+    "PILOT_TRANSCRIPTION_PERSON_DAILY",
+    "PILOT_TRANSCRIPTION_PROJECT_DAILY",
+  ])("rejects invalid values for %s", (key) => {
+    for (const value of ["", "0", "-1", "1.5", "NaN", "10001", "Infinity"]) {
+      expect(() => loadConfig({ [key]: value })).toThrow();
+    }
+  });
+});

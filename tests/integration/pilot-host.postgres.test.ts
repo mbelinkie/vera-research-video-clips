@@ -279,6 +279,422 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
+describe.skipIf(!adminUrl)("Pilot #277 quota serialization", () => {
+  it.each([
+    "personOutstanding",
+    "projectOutstanding",
+    "personDaily",
+    "projectDaily",
+  ] as const)(
+    "admits exactly one remaining %s slot across independent database connections",
+    async (limitKey) => {
+      const name = "vera50_test_quota_" + randomBytes(6).toString("hex");
+      const admin = new Pool({ connectionString: adminUrl, max: 1 });
+      const url = new URL(adminUrl!);
+      url.pathname = "/" + name;
+      const db = createPostgresDatabase(url.toString());
+      const db2 = createPostgresDatabase(url.toString());
+      const root = await mkdtemp(join(tmpdir(), "vera277-pg-"));
+      try {
+        await admin.query(`CREATE DATABASE "${name}"`);
+        await runCloudMigrations(db);
+        const owner = {
+          userId: randomUUID(),
+          externalSubject: "synthetic:quota-producer",
+        };
+        const guest = {
+          userId: randomUUID(),
+          externalSubject: "synthetic:quota-guest",
+        };
+        const other = {
+          userId: randomUUID(),
+          externalSubject: "synthetic:quota-other",
+        };
+        const policy = {
+          producerSubject: owner.externalSubject,
+          limits: {
+            personOutstanding: 10,
+            projectOutstanding: 10,
+            personDaily: 10,
+            projectDaily: 10,
+            [limitKey]: 1,
+          },
+        };
+        const now = () => new Date("2026-12-14T23:59:59Z");
+        const a = new SharedProjectCatalog(
+          db,
+          new LocalTranscriptObjectStore(root),
+          now,
+          undefined,
+          policy,
+        );
+        const b = new SharedProjectCatalog(
+          db2,
+          new LocalTranscriptObjectStore(root),
+          now,
+          undefined,
+          policy,
+        );
+        for (const actor of [owner, guest, other])
+          await a.registerUser(actor, "Fixture");
+        const p1 = await a.createProject(owner, { name: "First" });
+        const p2 = await a.createProject(owner, { name: "Second" });
+        for (const project of [p1, p2]) {
+          await a.addMember(owner, project.id, guest.userId, "researcher");
+          await a.addMember(owner, project.id, other.userId, "researcher");
+        }
+        const person = limitKey.startsWith("person");
+        const submit = (
+          catalog: SharedProjectCatalog,
+          actor: typeof owner,
+          projectId: string,
+          youtubeVideoId: string,
+        ) =>
+          catalog.addVideo(
+            actor,
+            projectId,
+            {
+              youtubeVideoId,
+              canonicalUrl: "https://www.youtube.com/watch?v=" + youtubeVideoId,
+              title: "Synthetic video",
+              durationMs: 1000,
+              sourceLanguage: "en",
+            },
+            { automaticLocalProcessing: true },
+          );
+        // Hold the actual scheduler row on a third independent connection.
+        // Both submissions must reach that lock before either is admitted,
+        // including the cross-project/person race (not a timing-only test).
+        const blocker = new Pool({ connectionString: url.toString(), max: 1 });
+        const lock = await blocker.connect();
+        let waiting = 0;
+        let finished = false;
+        let pending: Promise<PromiseSettledResult<unknown>[]> | undefined;
+        try {
+          await lock.query("BEGIN");
+          await lock.query(
+            "SELECT singleton FROM pilot_transcription_scheduler WHERE singleton FOR UPDATE",
+          );
+          pending = Promise.allSettled([
+            submit(a, guest, p1.id, "QuotaRace01"),
+            submit(
+              b,
+              person ? guest : other,
+              person ? p2.id : p1.id,
+              "QuotaRace02",
+            ),
+          ]).then((result) => {
+            finished = true;
+            return result;
+          });
+          const deadline = Date.now() + 10000;
+          while (!finished && Date.now() < deadline) {
+            const activity = await admin.query<{ waiting: number }>(
+              "SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE 'SELECT singleton FROM pilot_transcription_scheduler%'",
+              [name],
+            );
+            waiting = activity.rows[0]!.waiting;
+            if (waiting === 2) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        } finally {
+          await lock.query("ROLLBACK");
+          lock.release();
+          await blocker.end();
+        }
+        const result = await pending!;
+        expect(
+          waiting,
+          "both admissions must wait on the durable scheduler row",
+        ).toBe(2);
+        expect(result.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(result.filter((r) => r.status === "rejected")).toEqual([
+          {
+            status: "rejected",
+            reason: expect.objectContaining({
+              statusCode: 429,
+              limitKey,
+              limit: 1,
+            }),
+          },
+        ]);
+        for (const table of [
+          "jobs",
+          "videos",
+          "project_videos",
+          "transcription_batch_items",
+          "pilot_transcription_admissions",
+          "pilot_transcription_admission_events",
+        ]) {
+          expect((await db.query("SELECT * FROM " + table)).rows).toHaveLength(
+            1,
+          );
+        }
+        // Unrelated person or project still has capacity.
+        await expect(
+          submit(b, other, p2.id, "QuotaRace03"),
+        ).resolves.toBeDefined();
+        expect(
+          (await db.query("SELECT * FROM pilot_transcription_admission_events"))
+            .rows,
+        ).toHaveLength(2);
+      } finally {
+        await db.close();
+        await db2.close();
+        await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+        await admin.end();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    60000,
+  );
+});
+
+describe.skipIf(!adminUrl)("Pilot #277 durable fair claim", () => {
+  it("rotates across connections, preserves the lease and excludes ineligible work", async () => {
+    const name = "vera50_test_fair_" + randomBytes(6).toString("hex");
+    const admin = new Pool({ connectionString: adminUrl, max: 1 });
+    const url = new URL(adminUrl!);
+    url.pathname = "/" + name;
+    const db = createPostgresDatabase(url.toString());
+    const db2 = createPostgresDatabase(url.toString());
+    const root = await mkdtemp(join(tmpdir(), "vera277-fair-pg-"));
+    try {
+      await admin.query(`CREATE DATABASE "${name}"`);
+      await runCloudMigrations(db);
+      const actor = (name: string) => ({
+        userId: randomUUID(),
+        externalSubject: "synthetic:" + name,
+      });
+      const owner = actor("producer"),
+        guest = actor("guest"),
+        revoked = actor("revoked"),
+        disabled = actor("disabled"),
+        viewer = actor("viewer"),
+        outsider = actor("outsider");
+      const policy = {
+        producerSubject: owner.externalSubject,
+        limits: {
+          personOutstanding: 10,
+          projectOutstanding: 30,
+          personDaily: 20,
+          projectDaily: 50,
+        },
+      };
+      let tick = Date.parse("2026-12-14T12:00:00Z");
+      const now = () => new Date(tick++);
+      const a = new SharedProjectCatalog(
+        db,
+        new LocalTranscriptObjectStore(root),
+        now,
+        undefined,
+        policy,
+      );
+      const b = new SharedProjectCatalog(
+        db2,
+        new LocalTranscriptObjectStore(root),
+        now,
+        undefined,
+        policy,
+      );
+      for (const person of [owner, guest, revoked, disabled, viewer, outsider])
+        await a.registerUser(person, "Fixture");
+      const project = await a.createProject(owner, { name: "Pilot" });
+      const outside = await a.createProject(outsider, { name: "Outside" });
+      await a.addMember(outsider, outside.id, owner.userId, "researcher");
+      for (const person of [guest, revoked, disabled, viewer])
+        await a.addMember(owner, project.id, person.userId, "researcher");
+      const submit = (
+        person: typeof owner,
+        id: string,
+        projectId = project.id,
+      ) =>
+        a.addVideo(
+          person,
+          projectId,
+          {
+            youtubeVideoId: id,
+            canonicalUrl: "https://www.youtube.com/watch?v=" + id,
+            title: "Fixture",
+            durationMs: 1000,
+            sourceLanguage: "en",
+          },
+          { automaticLocalProcessing: true },
+        );
+      for (let i = 0; i < 5; i++)
+        await submit(owner, "Owner" + String(i).padStart(6, "0"));
+      for (let i = 0; i < 5; i++)
+        await submit(guest, "Guest" + String(i).padStart(6, "0"));
+      await submit(revoked, "Revoked0001");
+      await submit(disabled, "Disable0001");
+      await submit(viewer, "Viewer00001");
+      await submit(outsider, "Outside0001", outside.id);
+      await submit(owner, "Hosted00001");
+      await submit(owner, "Cloud000001");
+      await submit(owner, "Unknown0001");
+      await db.query(
+        "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [project.id, revoked.userId],
+      );
+      await db.query("UPDATE users SET admission_disabled=true WHERE id=$1", [
+        disabled.userId,
+      ]);
+      await db.query(
+        "UPDATE project_members SET role='viewer' WHERE project_id=$1 AND user_id=$2",
+        [project.id, viewer.userId],
+      );
+      await db.query(
+        "UPDATE jobs SET payload=jsonb_set(payload,'{executionLocation}',to_jsonb('hosted'::text)) WHERE payload->>'youtubeVideoId'='Hosted00001'",
+      );
+      await db.query(
+        "UPDATE jobs SET payload=jsonb_set(payload,'{transcriptionExecutionPolicy,execution}',to_jsonb('cloud'::text)) WHERE payload->>'youtubeVideoId'='Cloud000001'",
+      );
+      await db.query(
+        "UPDATE pilot_transcription_admissions SET submitter_id=NULL WHERE job_id IN (SELECT id FROM jobs WHERE payload->>'youtubeVideoId'='Unknown0001')",
+      );
+      const claim = (catalog: SharedProjectCatalog, person = owner) =>
+        catalog.claimTranscriptionJob(person, "local", 120, false, true);
+      expect(await claim(a, guest)).toBeUndefined();
+      expect(await claim(a, outsider)).toBeUndefined();
+      expect(
+        await a.claimTranscriptionJob(owner, "hosted", 120, false, true),
+      ).toBeUndefined();
+      expect(
+        await a.producerTranscriptionCounts(owner.externalSubject),
+      ).toEqual({ queued: 10, running: 0 });
+      const first = await claim(a);
+      expect(first?.job.payload.youtubeVideoId).toBe("Owner000000");
+      const second = await claim(b);
+      expect(second?.job.payload.youtubeVideoId).toBe("Guest000000");
+      expect(second?.job.id).not.toBe(first?.job.id);
+      // A second claim never steals an unexpired attempt. After lease expiry
+      // it may be reclaimed on the owner's next turn without a quota charge.
+      tick += 121000;
+      const reclaimed = await claim(b);
+      expect(reclaimed?.job.id).toBe(first?.job.id);
+      expect(reclaimed?.lease.attempt).toBe(first!.lease.attempt + 1);
+      await expect(
+        a.heartbeatTranscriptionJob(
+          owner,
+          first!.job.id,
+          first!.lease.attempt,
+          120,
+          "acquiring",
+        ),
+      ).rejects.toThrow();
+      const settle = async (
+        catalog: SharedProjectCatalog,
+        job: NonNullable<typeof first>,
+      ) =>
+        catalog.failTranscriptionJob(owner, job.job.id, {
+          attempt: job.lease.attempt,
+          code: "fixture_failure",
+          message: "Fixture",
+          retryable: false,
+        });
+      await settle(b, reclaimed!);
+      const order = [first!.job.payload.youtubeVideoId];
+      for (let i = 1; i < 10; i++) {
+        const catalog = i % 2 === 0 ? a : b;
+        const next = await claim(catalog);
+        expect(next).toBeDefined();
+        order.push(next!.job.payload.youtubeVideoId);
+        await settle(catalog, next!);
+      }
+      expect(order).toEqual(
+        Array.from(
+          { length: 10 },
+          (_, i) =>
+            (i % 2 === 0 ? "Owner" : "Guest") +
+            String(Math.floor(i / 2)).padStart(6, "0"),
+        ),
+      );
+      expect(await claim(a)).toBeUndefined();
+      expect(
+        await a.producerTranscriptionCounts(owner.externalSubject),
+      ).toEqual({ queued: 0, running: 0 });
+      expect(
+        (
+          await db.query(
+            "SELECT service_ordinal::int AS ordinal FROM pilot_transcription_scheduler",
+          )
+        ).rows,
+      ).toEqual([{ ordinal: 12 }]);
+      expect(
+        (await db.query("SELECT * FROM pilot_transcription_admission_events"))
+          .rows,
+      ).toHaveLength(17);
+      // Generic local workers retain their prior membership-based path.
+      expect(
+        await a.claimTranscriptionJob(outsider, "local", 120),
+      ).toBeDefined();
+      // A concurrent worker holding the job lock must not deadlock a private
+      // cancellation or mutate its items. Reload and retry after it releases.
+      const queue = await a.pilotTranscriptionQueue(owner.externalSubject);
+      expect(queue.jobs).toHaveLength(4);
+      expect(queue.jobs.every((job) => job.state === "ineligible")).toBe(true);
+      const target = queue.jobs[0]!;
+      const command = {
+        jobId: target.jobId,
+        expectedAttempt: target.attempt,
+        expectedGeneration: target.generation,
+        idempotencyKey: "pg-lock",
+      };
+      await db2.withTransaction(async () => {
+        await db2.query("SELECT id FROM jobs WHERE id=$1 FOR UPDATE", [
+          target.jobId,
+        ]);
+        await expect(
+          a.cancelPilotTranscription(owner.externalSubject, command),
+        ).rejects.toMatchObject({ code: "55P03" });
+      });
+      expect(
+        await b.cancelPilotTranscription(owner.externalSubject, command),
+      ).toEqual({ outcome: "canceled" });
+      expect(
+        await a.cancelPilotTranscription(owner.externalSubject, command),
+      ).toEqual({ outcome: "canceled" });
+      // An admitted running guest's cancellation still settles by lease
+      // expiry if their membership is removed before the worker returns.
+      await submit(guest, "Expire00001");
+      const active = (await claim(a))!;
+      expect(active.job.payload.youtubeVideoId).toBe("Expire00001");
+      const row = (
+        await b.pilotTranscriptionQueue(owner.externalSubject)
+      ).jobs.find((job) => job.jobId === active.job.id)!;
+      await b.cancelPilotTranscription(owner.externalSubject, {
+        jobId: row.jobId,
+        expectedAttempt: row.attempt,
+        expectedGeneration: row.generation,
+        idempotencyKey: "pg-expiry",
+      });
+      await db.query(
+        "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [project.id, guest.userId],
+      );
+      tick += 121000;
+      expect(await claim(a)).toBeUndefined();
+      expect(
+        (await db.query("SELECT state FROM jobs WHERE id=$1", [row.jobId]))
+          .rows,
+      ).toEqual([{ state: "canceled" }]);
+      expect(
+        (
+          await db.query("SELECT job_id FROM worker_leases WHERE job_id=$1", [
+            row.jobId,
+          ])
+        ).rows,
+      ).toEqual([]);
+    } finally {
+      await db.close();
+      await db2.close();
+      await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
 describe.skipIf(!adminUrl || !pgBin)("Mac pilot Producer admission", () => {
   it("leaves an invited researcher's earlier submission untouched in the shared automatic batch", async () => {
     const name = "vera50_test_worker_" + randomBytes(6).toString("hex");
