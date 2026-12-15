@@ -9,6 +9,7 @@ import {
   InvalidYouTubeUrlError,
   TranscriptSourceAcquirer,
   TranscriptSourceResolver,
+  YouTubeDataApiDurationMetadataProvider,
   YouTubeDataApiSearchProvider,
   YouTubeOEmbedMetadataProvider,
   normalizeYouTubeUrl,
@@ -452,6 +453,57 @@ describe("YouTubeOEmbedMetadataProvider", () => {
       channel: "Google Developers",
     });
     expect(String(fetcher.mock.calls[0]?.[0])).toContain("format=json");
+  });
+});
+
+describe("YouTubeDataApiDurationMetadataProvider", () => {
+  const base = {
+    resolve: async (videoId: string) => ({ videoId, title: "API demo" }),
+  };
+  const answering = (duration: string, status = 200) =>
+    vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          items: [{ id: "M7lc1UVf-VE", contentDetails: { duration } }],
+        }),
+        { status },
+      ),
+    );
+
+  it("adds the video length, sending the key in a header", async () => {
+    const fetcher = answering("PT1H2M3S");
+    const provider = new YouTubeDataApiDurationMetadataProvider(
+      base,
+      "test-key",
+      fetcher,
+    );
+
+    await expect(provider.resolve("M7lc1UVf-VE")).resolves.toEqual({
+      videoId: "M7lc1UVf-VE",
+      title: "API demo",
+      durationMs: 3_723_000,
+    });
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(String(url)).toContain("part=contentDetails&id=M7lc1UVf-VE");
+    expect(String(url)).not.toContain("test-key");
+    expect(init?.headers).toMatchObject({ "x-goog-api-key": "test-key" });
+  });
+
+  it.each([
+    ["a live or upcoming video", answering("P0D")],
+    ["a refused request", answering("PT5S", 403)],
+    ["a network failure", vi.fn<typeof fetch>().mockRejectedValue(new Error())],
+  ])("leaves the length unknown for %s", async (_case, fetcher) => {
+    const provider = new YouTubeDataApiDurationMetadataProvider(
+      base,
+      "test-key",
+      fetcher,
+    );
+
+    await expect(provider.resolve("M7lc1UVf-VE")).resolves.toEqual({
+      videoId: "M7lc1UVf-VE",
+      title: "API demo",
+    });
   });
 });
 
