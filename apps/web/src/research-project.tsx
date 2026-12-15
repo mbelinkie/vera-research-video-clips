@@ -267,12 +267,31 @@ export function ResearchProject({
       focusSource.current = sourceId;
       sourceHeading.current?.focus();
     } else if (focusSource.current) {
-      const title = document.querySelector<HTMLButtonElement>(
-        `[data-srow="${focusSource.current}"] [data-f="stitle"]`,
-      );
-      if (title) title.focus();
-      else focusAdd();
+      const selector = `[data-srow="${focusSource.current}"] [data-f="stitle"]`;
       focusSource.current = "";
+      const title = document.querySelector<HTMLButtonElement>(selector);
+      if (title) {
+        title.focus();
+        return;
+      }
+      // The list clears while a source is open and reloads on return. Focus
+      // the row when it reappears, unless the user has moved focus meanwhile.
+      const observer = new MutationObserver(() => {
+        const row = document.querySelector<HTMLButtonElement>(selector);
+        if (!row) return;
+        observer.disconnect();
+        window.clearTimeout(timer);
+        if (document.activeElement === document.body) row.focus();
+      });
+      const timer = window.setTimeout(() => {
+        observer.disconnect();
+        if (document.activeElement === document.body) focusAdd();
+      }, 3_000);
+      observer.observe(document.body, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        window.clearTimeout(timer);
+      };
     }
   }, [sourceId, tab]);
 

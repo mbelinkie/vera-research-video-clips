@@ -537,6 +537,10 @@ async function research(
     const offlineItem = /^\/items\/([^/]+)$/u.exec(path);
     if (offlineItem) {
       const item = items.find((record) => record.id === offlineItem[1]);
+      // The real API serves any authorized item by id (the selected Library
+      // record is read this way); only offline quotes are editable here.
+      if (method === "GET" && item && scope === projectId)
+        return route.fulfill({ json: item });
       if (
         item?.kind === "quote" &&
         sources.some(
@@ -2705,6 +2709,9 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   sources.unshift({
     ...sources.find((source) => source.id === articleId)!,
     id: id(900),
+    // A passive arrival is another member's save newer than the baseline.
+    addedAt: "2026-11-26T12:00:00.000Z",
+    addedBy: secondMemberId,
     bibliography: { title: confirmed("Extension arrival") },
   });
   await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
@@ -3319,8 +3326,9 @@ for (const viewport of [
     await type.focus();
     const readsBefore = offlineReadCount.value;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    // Passive reads are throttled to one per refresh interval (4 s).
     await expect
-      .poll(() => offlineReadCount.value)
+      .poll(() => offlineReadCount.value, { timeout: 12_000 })
       .toBeGreaterThan(readsBefore);
     await expect(type).toBeFocused();
     await workspace.getByRole("button", { name: "Back to Sources" }).click();

@@ -112,6 +112,14 @@ async function connectSavedStill(
           ),
         ],
       });
+    if (path === `/api/projects/${projectId}/items/${parentId}`)
+      return route.fulfill({
+        json: item(
+          parentId,
+          "Synthetic saved still",
+          options.byReference ? referenceSourceId : sourceId,
+        ),
+      });
     if (options.byReference && path.includes("/stills/"))
       // By-reference images have no retained still assets.
       return route.fulfill({
