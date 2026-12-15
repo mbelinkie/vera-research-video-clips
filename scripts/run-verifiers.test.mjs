@@ -454,3 +454,65 @@ test(
     }
   },
 );
+
+test("native verifier receipts reject skipped, missing, duplicate and wrong-file assertions despite a green run", async () => {
+  const { requireNativeAssertions } =
+    await import("./native-postgres-verifier.mjs");
+  const expected = [{ file: "native.test.ts", title: "native property" }];
+  const report = (assertions, file = "native.test.ts") => ({
+    success: true,
+    testResults: [
+      { name: join(process.cwd(), file), assertionResults: assertions },
+    ],
+  });
+  const pass = { title: "native property", status: "passed" };
+  assert.doesNotThrow(() => requireNativeAssertions(report([pass]), expected));
+  for (const status of ["skipped", "pending", "todo", "failed"])
+    assert.throws(
+      () => requireNativeAssertions(report([{ ...pass, status }]), expected),
+      /native property/u,
+    );
+  assert.throws(
+    () => requireNativeAssertions(report([]), expected),
+    /native property/u,
+  );
+  assert.throws(
+    () => requireNativeAssertions(report([pass, pass]), expected),
+    /native property/u,
+  );
+  assert.throws(
+    () => requireNativeAssertions(report([pass], "other.test.ts"), expected),
+    /native property/u,
+  );
+  assert.throws(
+    () =>
+      requireNativeAssertions({ ...report([pass]), success: false }, expected),
+    /unsuccessful/u,
+  );
+});
+
+test("native verifier receipts require every selected case including native parameterized migration", async () => {
+  const { requireNativeAssertions } =
+    await import("./native-postgres-verifier.mjs");
+  const file = "migrations.test.ts";
+  const expected = ["migration (embedded)", "migration (postgres)"].map(
+    (title) => ({ file, title }),
+  );
+  const embedded = { title: expected[0].title, status: "passed" };
+  const native = { title: expected[1].title, status: "passed" };
+  const report = {
+    success: true,
+    testResults: [
+      { name: join(process.cwd(), file), assertionResults: [embedded] },
+    ],
+  };
+  assert.throws(
+    () => requireNativeAssertions(report, expected),
+    /migration \(postgres\)/u,
+  );
+  report.testResults[0].assertionResults.push(native, {
+    title: "unselected",
+    status: "skipped",
+  });
+  assert.doesNotThrow(() => requireNativeAssertions(report, expected));
+});
