@@ -1,8 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-// Dates are local ("17 Nov"); pin the zone so the tests hold on any machine.
-process.env.TZ = "America/New_York";
-
 import {
   clipRange,
   shortDate,
@@ -11,6 +8,11 @@ import {
   type RailData,
   type RailMoment,
 } from "./video-rail-list-values.ts";
+
+const expectedDay = (instant: string) =>
+  new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(
+    new Date(instant),
+  );
 
 const me = "user-me";
 const clip = (overrides: Partial<RailClip> = {}): RailClip => ({
@@ -67,7 +69,8 @@ describe("video rail list model", () => {
     expect(clipRange(clip({ startMs: 106_650, endMs: 114_650 }))).toBe(
       "1:46.7 – 1:54.7",
     );
-    expect(shortDate("2026-11-17T12:00:00.000Z")).toBe("17 Nov");
+    const instant = moment().createdAt;
+    expect(shortDate(instant)).toBe(expectedDay(instant));
   });
 
   it.each([
@@ -91,7 +94,7 @@ describe("video rail list model", () => {
       expect
         .soft(card?.aria)
         .toBe(
-          `Clip ${start} to ${end}, logged by You, 19 Nov: “Boundary”. Enter plays it.`,
+          `Clip ${start} to ${end}, logged by You, ${expectedDay(saved.createdAt)}: “Boundary”. Enter plays it.`,
         );
       card?.open?.({} as never);
       expect(actions.playClip).toHaveBeenCalledWith(saved, "Your clip");
@@ -124,14 +127,16 @@ describe("video rail list model", () => {
     expect(list.orderNote).toBe("Newest first");
     expect(list.logged.map((item) => item.id)).toEqual(["new", "mid", "old"]);
     const [mine, theirs] = list.logged;
-    expect(mine?.meta).toBe("You · 19 Nov");
+    expect(mine?.meta).toBe(`You · ${expectedDay(clip().createdAt)}`);
     expect(mine?.text).toBe(
       "“The block with the tree canopy ran eleven degrees cooler”",
     );
     expect(mine?.swatch).toBe(
       "flex:0 0 14px;height:0;border-bottom:2px solid #c49b50",
     );
-    expect(theirs?.meta).toBe("Jun Park · 18 Nov");
+    expect(theirs?.meta).toBe(
+      `Jun Park · ${expectedDay("2026-11-18T12:00:00.000Z")}`,
+    );
     expect(theirs?.swatch).toBe(
       "flex:0 0 14px;height:0;border-bottom:2px dotted #8b929e",
     );
@@ -139,7 +144,7 @@ describe("video rail list model", () => {
     expect(theirs?.range).toBe("1:14.6 – 1:20.7");
     expect(theirs?.playGlyph).toBe("▶");
     expect(theirs?.aria).toBe(
-      "Clip 1:14.6 to 1:20.7, logged by Jun Park, 18 Nov: “Mid”. Enter plays it.",
+      `Clip 1:14.6 to 1:20.7, logged by Jun Park, ${expectedDay("2026-11-18T12:00:00.000Z")}: “Mid”. Enter plays it.`,
     );
   });
 
@@ -235,7 +240,7 @@ describe("video rail list model", () => {
     expect(list.moments.map((item) => item.id)).toEqual(["m1", "m2"]);
     const [first, second] = list.moments;
     expect(first?.time).toBe("1:43");
-    expect(first?.meta).toBe("Jun Park · 17 Nov");
+    expect(first?.meta).toBe(`Jun Park · ${expectedDay(moment().createdAt)}`);
     expect(first?.cueAria).toBe(
       "Cue the player to 1:43, Street ambience for the transition. Stays paused",
     );
@@ -252,7 +257,7 @@ describe("video rail list model", () => {
     expect(actions.cue).toHaveBeenCalledWith(127_000);
     expect(
       values({ moments: [moment({ authorId: me })] }).values.moments[0]?.meta,
-    ).toBe("You · 17 Nov");
+    ).toBe(`You · ${expectedDay(moment().createdAt)}`);
   });
 
   it("shows the design's empty states", () => {
@@ -280,8 +285,10 @@ describe("video rail list model", () => {
     const { values: list, actions } = values({
       clips: [clip({ createdBy: "user-unknown" })],
     });
-    expect(list.logged[0]?.meta).toBe("19 Nov");
-    expect(list.logged[0]?.aria).toMatch(/^Clip 1:14\.6 to 1:20\.7, 19 Nov: /);
+    expect(list.logged[0]?.meta).toBe(expectedDay(clip().createdAt));
+    expect(list.logged[0]?.aria).toBe(
+      `Clip 1:14.6 to 1:20.7, ${expectedDay(clip().createdAt)}: “${clip().text}”. Enter plays it.`,
+    );
     list.logged[0]?.open?.({} as never);
     expect(actions.playClip).toHaveBeenCalledWith(
       expect.anything(),

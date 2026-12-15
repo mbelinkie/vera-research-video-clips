@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import type {
   ItemKind,
   LibrarySource,
@@ -12,14 +13,52 @@ import {
   sourceRowData,
 } from "./source-row-data.ts";
 
+const expectedDay = (instant: string) =>
+  new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(
+    new Date(instant),
+  );
+
 const count = (kind: ItemKind, count = 1) => ({ kind, count });
 
 describe("Sources row data", () => {
   it("prints the added day as the design does, and nothing when unknown", () => {
-    expect(addedDay("2026-11-13T15:40:00.000Z")).toBe("13 Nov");
+    const instant = "2026-11-13T15:40:00.000Z";
+    expect(addedDay(instant)).toBe(expectedDay(instant));
     expect(addedDay(null)).toBe("");
     expect(addedDay(undefined)).toBe("");
   });
+
+  it.each([
+    ["UTC", ["8 Mar", "9 Mar", "13 Nov", "13 Nov"]],
+    ["America/New_York", ["7 Mar", "9 Mar", "13 Nov", "13 Nov"]],
+    ["Pacific/Chatham", ["8 Mar", "9 Mar", "13 Nov", "14 Nov"]],
+  ] as const)(
+    "formats fixed Library instants in %s across DST and quarter-hour midnight",
+    (zone, expected) => {
+      // Eastern midnight shifts from 05:00Z to 04:00Z during this DST week.
+      // Chatham's midnight in November is 10:15Z, not a whole-hour offset.
+      const instants = [
+        "2026-03-08T04:30:00.000Z",
+        "2026-03-09T04:30:00.000Z",
+        "2026-11-13T10:14:00.000Z",
+        "2026-11-13T10:15:00.000Z",
+      ];
+      const helper = new URL("./source-row-data.ts", import.meta.url).href;
+      const actual = execFileSync(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "--eval",
+          `import { addedDay } from ${JSON.stringify(helper)};
+         console.log(JSON.stringify(${JSON.stringify(instants)}.map(addedDay)));`,
+        ],
+        { env: { ...process.env, TZ: zone }, encoding: "utf8" },
+      );
+      expect(JSON.parse(actual)).toEqual(expected);
+    },
+  );
 
   it("formats ordered server counts by kind", () => {
     expect(loggedText([])).toBe("None yet");
@@ -60,7 +99,7 @@ describe("Sources row data", () => {
       sub: "R. Okafor · Riverside Press, 2019",
       length: "",
       status: { text: "", tone: "none" },
-      date: "13 Nov",
+      date: expectedDay(book.addedAt!),
       logged: "1 quote",
     });
   });
