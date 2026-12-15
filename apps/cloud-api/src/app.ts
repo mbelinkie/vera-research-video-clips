@@ -2147,12 +2147,14 @@ export function createCloudApi(
 
   app.post("/api/projects/:projectId/sources", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    const created = await catalog.library.createSource(
+    const created = await catalog.library.createSourceWithDisposition(
       await authenticate(request),
       projectId,
       CreateSourceRequestSchema.parse(request.body),
     );
-    return reply.status(201).send(created);
+    return reply
+      .status(created.disposition === "reused" ? 200 : 201)
+      .send(created.source);
   });
 
   app.get("/api/projects/:projectId/sources", async (request) => {
@@ -2358,11 +2360,15 @@ export function createCloudApi(
 
   app.put("/api/projects/:projectId/items/:itemId/hidden", async (request) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
+    const { hidden, undoHiddenAt } = SetItemHiddenRequestSchema.parse(
+      request.body,
+    );
     return catalog.library.setItemHidden(
       await authenticate(request),
       projectId,
       itemId,
-      SetItemHiddenRequestSchema.parse(request.body).hidden,
+      hidden,
+      undoHiddenAt,
     );
   });
 

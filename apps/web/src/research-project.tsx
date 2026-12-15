@@ -1,4 +1,10 @@
 import {
+  addReuseDraft,
+  dismissReuseDraft,
+  reuseDraftUrl,
+  type ReuseDrafts,
+} from "./reuse-drafts.js";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -11,7 +17,6 @@ import {
 import {
   CreateSourceRequestSchema,
   ImportWebPageRequestSchema,
-  LibrarySourceSchema,
   type LibrarySource,
   type LibraryItem,
   type Project,
@@ -19,9 +24,9 @@ import {
 } from "@research-video/contracts";
 import {
   getResearchSource,
+  createResearchSource,
   jsonWrite,
   projectPath,
-  readResearch,
   researchRequest,
   verifySource,
   type ResearchAuth,
@@ -119,6 +124,7 @@ export function ResearchProject({
     | "audio-file"
   >();
   const [intakeUrl, setIntakeUrl] = useState("");
+  const [reuseDrafts, setReuseDrafts] = useState<ReuseDrafts>({});
   const [localAudio, setLocalAudio] = useState<{
     sourceId: string;
     file: File;
@@ -398,7 +404,11 @@ export function ResearchProject({
           localImport={localImport}
           initialUrl={intakeUrl}
           onCancel={closeIntake}
-          onCreated={(id) => {
+          onCreated={(id, reusedUrl) => {
+            if (reusedUrl)
+              setReuseDrafts((drafts) =>
+                addReuseDraft(drafts, projectId, id, reusedUrl),
+              );
             closeIntake();
             onOpenSource(id);
           }}
@@ -548,6 +558,36 @@ export function ResearchProject({
           {!source && !sourceState.error && (
             <p role="status">Opening source…</p>
           )}
+          {source &&
+            reuseDraftUrl(reuseDrafts, projectId, source.id) !== undefined && (
+              <section aria-label="Reused page draft">
+                <p role="status">
+                  This page is already in the project. The shared source is
+                  open; your submitted address was not applied.
+                </p>
+                <label>
+                  Your submitted URL{" "}
+                  <input
+                    readOnly
+                    value={reuseDraftUrl(reuseDrafts, projectId, source.id)}
+                  />
+                </label>
+                <p>
+                  Copy your address or apply it in Details after reviewing the
+                  saved citation.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReuseDrafts((drafts) =>
+                      dismissReuseDraft(drafts, projectId, source.id),
+                    )
+                  }
+                >
+                  Dismiss draft
+                </button>
+              </section>
+            )}
           {source?.kind === "web_page" && (
             <WebPageWorkspace
               key={source.id}
@@ -831,7 +871,7 @@ function WebPageIntake({
   localImport: boolean;
   initialUrl?: string;
   onCancel(): void;
-  onCreated(id: string): void;
+  onCreated(id: string, reusedUrl?: string): void;
 }) {
   const [url, setUrl] = useState(initialUrl);
   const [busy, setBusy] = useState(false);
@@ -846,6 +886,7 @@ function WebPageIntake({
     const body = ImportWebPageRequestSchema.safeParse({
       mode: "public_url",
       url: url.trim(),
+      idempotencyKey: key.current,
     });
     if (
       !body.success ||
@@ -864,15 +905,14 @@ function WebPageIntake({
     setError(undefined);
     try {
       const path = projectPath(projectId);
-      const source = localImport
-        ? await readResearch(
+      const { source, reused } = localImport
+        ? await createResearchSource(
             request,
             `${path}/web-page-sources`,
-            LibrarySourceSchema,
             { ...jsonWrite("POST", body.data), signal: controller.signal },
             "local",
           )
-        : await readResearch(request, `${path}/sources`, LibrarySourceSchema, {
+        : await createResearchSource(request, `${path}/sources`, {
             ...jsonWrite(
               "POST",
               CreateSourceRequestSchema.parse({
@@ -890,7 +930,8 @@ function WebPageIntake({
             signal: controller.signal,
           });
       verifySource(source, projectId);
-      if (!controller.signal.aborted) onCreated(source.id);
+      if (!controller.signal.aborted)
+        onCreated(source.id, reused ? body.data.url : undefined);
     } catch (caught) {
       if (!controller.signal.aborted)
         setError(researchError(caught, "The page could not be added."));
