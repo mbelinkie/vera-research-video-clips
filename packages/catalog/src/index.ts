@@ -20587,7 +20587,17 @@ function assertLoggedExportRetryParentEvidence(
       : {}),
     ...(request.batchItemId ? { batchItemId: request.batchItemId } : {}),
   };
-  if (canonicalJson(payload) !== canonicalJson(expectedPayload)) {
+  // Migration 0037 predates the normalized request projection for some
+  // durable jobs. Normalize only selection; all other payload fields must
+  // still match the immutable request exactly, including unexpected keys.
+  const comparablePayload =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? {
+          ...payload,
+          selection: normalizeHistoricalSelection(payload.selection),
+        }
+      : payload;
+  if (canonicalJson(comparablePayload) !== canonicalJson(expectedPayload)) {
     throw new CatalogConflictError(
       "The retry parent job payload does not match its immutable request snapshots.",
     );
