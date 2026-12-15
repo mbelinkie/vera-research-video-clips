@@ -1,0 +1,55 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { SourceRowData } from "../source-row-data.ts";
+import { LiftedSourceRow } from "./sources-row.generated.tsx";
+import { liftedSourceRowValues } from "./sources-row-values.ts";
+
+const row: SourceRowData = {
+  id: "row",
+  title: "A source",
+  kindLabel: "Book",
+  family: "book",
+  sub: "",
+  length: "",
+  status: { text: "", tone: "none" },
+  date: "",
+  logged: "None yet",
+};
+const options = {
+  wide: false,
+  fresh: false,
+  hidden: false,
+  onOpen: () => undefined,
+  onToggleHidden: () => undefined,
+};
+
+describe("Sources row added date", () => {
+  it("omits both Added and its separator for an initially unknown date", () => {
+    const r = liftedSourceRowValues(row, options);
+    expect(r.hasDate).toBe(false);
+    const markup = renderToStaticMarkup(
+      createElement(LiftedSourceRow, { r, sWide: false, sNarrow: true }),
+    );
+    expect(markup).toContain("None yet");
+    expect(markup).not.toContain("Added ");
+    expect(markup).not.toContain(">·<");
+  });
+
+  it("keeps the known date and separator, and today for newly arrived sources", () => {
+    for (const [input, fresh, date] of [
+      [{ ...row, date: "13 Nov" }, false, "13 Nov"],
+      [row, true, "today"],
+    ] as const) {
+      const r = liftedSourceRowValues(input, { ...options, fresh });
+      expect(r.hasDate).toBe(true);
+      expect(r.date).toBe(date);
+      const markup = renderToStaticMarkup(
+        createElement(LiftedSourceRow, { r, sWide: false, sNarrow: true }),
+      );
+      expect(markup).toContain("Added ");
+      expect(markup).toContain(date);
+      expect(markup).toContain(">·<");
+    }
+  });
+});

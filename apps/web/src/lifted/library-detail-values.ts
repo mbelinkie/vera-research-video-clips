@@ -133,6 +133,9 @@ const at = (ms: number) => {
   return code.fmtL(seconds);
 };
 
+/** The design's clip time label (m:ss.d), shared with the audio card. */
+export const clipTimeLabel = at;
+
 export function liftedLibraryDetailValues(
   state: LibraryDetailState,
 ): Omit<

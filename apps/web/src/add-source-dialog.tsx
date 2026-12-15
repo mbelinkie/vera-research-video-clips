@@ -1,5 +1,7 @@
 import {
   useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
   useRef,
   useState,
   type ComponentProps,
@@ -12,10 +14,15 @@ import {
   LibrarySourceSchema,
 } from "@research-video/contracts";
 import { desktopBridge } from "./api-client.ts";
+import {
+  LocalFileAddController,
+  stagedFilePicker,
+} from "./local-file-add-controller.ts";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
 import { localFileAddValues } from "./lifted/local-file-add-values.ts";
+import { typedLocation } from "./lifted/type-quote-panel-values.ts";
 import { LiftedAddSourceLink } from "./lifted/add-source-link.generated.tsx";
 import { LiftedAddSourceWebFile } from "./lifted/add-source-web-file.generated.tsx";
 import { LiftedAddSourceWhy } from "./lifted/add-source-why.generated.tsx";
@@ -31,6 +38,7 @@ import {
   createTypedQuoteRequest,
   emptyTypedQuoteDraft,
   type OfflineSourceDraft,
+  type QuoteItem,
   type TypedQuoteDraft,
 } from "./typed-quote-model.ts";
 import {
@@ -294,7 +302,6 @@ export function AddSourceDialog({
   canWrite,
   pilot,
   canChooseFile,
-  fileBusy = false,
   authorization = "",
   onBulkAdd,
   onSearchCandidatesSelected,
@@ -307,13 +314,13 @@ export function AddSourceDialog({
   canWrite: boolean;
   pilot: boolean;
   canChooseFile: boolean;
-  fileBusy?: boolean;
   authorization?: string;
   onBulkAdd?(): void;
   onSearchCandidatesSelected?(urls: string[]): void;
   onClose(): void;
   onLaunch(action: AddAction, url: string): void;
-  onSaved(id?: string): void;
+  /** `another`: Save and add another, which continues in the source's panel. */
+  onSaved(id?: string, quote?: QuoteItem, another?: boolean): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<AddKind>("link");
@@ -334,6 +341,33 @@ export function AddSourceDialog({
   const sourceKey = useRef(crypto.randomUUID());
   const quoteKey = useRef(crypto.randomUUID());
   const operation = useRef<AbortController | null>(null);
+  const picker =
+    typeof window !== "undefined" && canWrite && canChooseFile
+      ? stagedFilePicker(desktopBridge())
+      : undefined;
+  const file = useMemo(
+    () => new LocalFileAddController(projectId, picker),
+    [projectId, request, picker],
+  );
+  const fileState = useSyncExternalStore(
+    file.subscribe,
+    file.snapshot,
+    file.snapshot,
+  );
+  const fileBusy = Boolean(fileState.pending);
+  useLayoutEffect(() => () => file.reset(), [file]);
+  useLayoutEffect(() => {
+    // An explicit registration already dispatched cannot be cancelled retroactively.
+    const cancel = root.current?.querySelector<HTMLButtonElement>(
+      '[data-f="addcancel"]',
+    );
+    if (cancel) cancel.disabled = fileState.pending === "commit";
+    for (const tab of root.current?.querySelectorAll<HTMLButtonElement>(
+      '[role="tab"]',
+    ) ?? [])
+      tab.disabled = fileBusy;
+  }, [fileBusy, fileState.pending, kind]);
+
   useLayoutEffect(() => {
     // The overlay belongs to the Sources region but covers the app viewport.
     // Inert all surrounding siblings while preserving pre-existing inertness.
@@ -388,6 +422,8 @@ export function AddSourceDialog({
     );
   }
   function close() {
+    if (file.snapshot().pending === "commit") return;
+    file.reset();
     operation.current?.abort();
     onClose();
   }
@@ -402,7 +438,7 @@ export function AddSourceDialog({
       return;
     }
     if (kind === "file") {
-      launch("file");
+      if (canChooseFile) await file.commit((id) => onSaved(id));
       return;
     }
     if (kind !== "typed") return;
@@ -418,11 +454,7 @@ export function AddSourceDialog({
         source,
         quote: {
           ...quote,
-          page: quote.page.trim()
-            ? locationKind === "Page"
-              ? quote.page
-              : `${locationKind}: ${quote.page}`
-            : "",
+          page: typedLocation(locationKind, quote.page),
         },
         sourceKey: sourceKey.current,
         quoteKey: quoteKey.current,
@@ -431,16 +463,9 @@ export function AddSourceDialog({
         onSource: setExistingSourceId,
       });
       if (!item || controller.signal.aborted) return;
-      if (another) {
-        onSaved();
-        setQuote(emptyTypedQuoteDraft());
-        quoteKey.current = crypto.randomUUID();
-        queueMicrotask(() =>
-          root.current
-            ?.querySelector<HTMLElement>('[data-f="addt-text"]')
-            ?.focus(),
-        );
-      } else onSaved(item.sourceId);
+      // r14: both close Add and open the new source; Save and add another
+      // opens its Type a quote panel there.
+      onSaved(item.sourceId, item, another);
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(
@@ -473,10 +498,19 @@ export function AddSourceDialog({
     quote,
     locationKind,
     desktopNote: "",
-    files: [],
-    selectedFileId: null,
+    files: fileState.selection
+      ? [
+          {
+            id: fileState.selection.token,
+            name: fileState.selection.name,
+            meta: "",
+          },
+        ]
+      : [],
+    selectedFileId: fileState.selection?.token ?? null,
     onKind: (next) => {
-      if (!busy) {
+      if (!busy && !file.snapshot().pending) {
+        if (next !== kind) file.reset();
         setKind(next);
         setSearch(undefined);
         setError("");
@@ -517,14 +551,14 @@ export function AddSourceDialog({
     onClose: close,
     onSubmit: (another) => void submit(another),
   });
-  const actions = (
+  const pickerAction = (
     <AddSourceActions
-      kind={kind}
+      kind="file"
       canWrite={canWrite}
-      busy={busy || (kind === "file" && fileBusy)}
-      pilot={pilot}
-      canChooseFile={canChooseFile}
-      launch={launch}
+      busy={busy || fileBusy}
+      pilot={false}
+      canChooseFile
+      launch={() => void file.pick()}
     />
   );
   useLayoutEffect(() => {
@@ -630,7 +664,9 @@ export function AddSourceDialog({
           </>
         }
         desktopFilePanel={
-          <LiftedLocalFileAdd {...localFileAddValues(actions)} />
+          <LiftedLocalFileAdd
+            {...localFileAddValues(pickerAction, fileState.selection?.name)}
+          />
         }
         webFilePanel={
           <AddFileWebPanel
@@ -648,7 +684,16 @@ export function AddSourceDialog({
               {...values}
               whyHelp={<LiftedAddSourceWhyHelp />}
             />
-            {error && <p role="alert">{error}</p>}
+            {(error || (kind === "file" && fileState.error)) && (
+              <p role="alert">{error || fileState.error}</p>
+            )}
+            {kind === "file" && fileState.pending && (
+              <p role="status">
+                {fileState.pending === "pick"
+                  ? "Choose a file in the Mac picker."
+                  : "Adding by reference and preparing the shared preview…"}
+              </p>
+            )}
             {busy && <p role="status">Saving…</p>}
             {existingSourceId && kind === "typed" && (
               <p role="status">

@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   ApiErrorSchema,
+  TranscriptionItemStateSchema,
+  cancelableTranscriptionItemStates,
+  isTranscriptionItemCancelable,
   ProjectSourceCaptionsSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
@@ -151,6 +154,10 @@ import {
   ProjectVideoWorklistQuerySchema,
   ProjectLocalProcessingStatusSchema,
   ProjectKeywordCatalogSchema,
+  CreateProjectKeywordRequestSchema,
+  CreateProjectKeywordResponseSchema,
+  RescanProjectKeywordsRequestSchema,
+  RescanProjectKeywordsResponseSchema,
   SuggestProjectKeywordRequestSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
@@ -206,6 +213,26 @@ const now = "2026-08-01T12:00:00.000Z";
 const id = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 
 describe("shared contracts", () => {
+  it("allows new batch item cancellation only for waiting and running states", () => {
+    const expected = [
+      "needs_language_confirmation",
+      "blocked",
+      "queued",
+      "resolving",
+      "acquiring",
+      "transcribing",
+      "translating",
+      "aligning",
+      "uploading",
+    ];
+    expect(cancelableTranscriptionItemStates).toEqual(expected);
+    for (const state of TranscriptionItemStateSchema.options) {
+      expect(isTranscriptionItemCancelable(state), state).toBe(
+        expected.includes(state),
+      );
+    }
+  });
+
   it("preserves explicit derived token ends without changing legacy tokens", () => {
     const token = {
       id,
@@ -1012,6 +1039,73 @@ describe("shared contracts", () => {
     ).toMatchObject({ schemaVersion: 2, sourceIdentity: tiktok });
   });
 
+  it("validates strict Producer keyword create and rescan contracts", () => {
+    const quick = { label: " Climate ", idempotencyKey: " key " };
+    expect(CreateProjectKeywordRequestSchema.parse(quick)).toEqual({
+      label: "Climate",
+      idempotencyKey: "key",
+    });
+    expect(
+      CreateProjectKeywordRequestSchema.parse({
+        ...quick,
+        aliases: [{ language: "EN_us", phrase: " blue water " }],
+      }).aliases,
+    ).toEqual([{ language: "en-US", phrase: "blue water" }]);
+    for (const input of [
+      { ...quick, label: "" },
+      { ...quick, label: "ﬃ".repeat(41) },
+      { ...quick, expectedKeywordSetVersion: 1 },
+      { ...quick, aliases: [{ language: "mul", phrase: "ﬃ".repeat(54) }] },
+      { ...quick, aliases: [{ language: "!", phrase: "water" }] },
+      {
+        ...quick,
+        aliases: [{ language: "en", phrase: "water", enabled: true }],
+      },
+      {
+        ...quick,
+        aliases: Array(21).fill({ language: "en", phrase: "water" }),
+      },
+    ])
+      expect(CreateProjectKeywordRequestSchema.safeParse(input).success).toBe(
+        false,
+      );
+    expect(
+      RescanProjectKeywordsRequestSchema.parse({ idempotencyKey: " rescan " }),
+    ).toEqual({ idempotencyKey: "rescan" });
+    expect(
+      RescanProjectKeywordsRequestSchema.safeParse({
+        idempotencyKey: "rescan",
+        limit: 500,
+      }).success,
+    ).toBe(false);
+    expect(
+      RescanProjectKeywordsRequestSchema.safeParse({ idempotencyKey: "" })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateProjectKeywordResponseSchema.safeParse({
+        projectId: id,
+        keywordSetVersion: 2,
+      }).success,
+    ).toBe(false);
+    const counts = {
+      updating: true,
+      pendingSourceCount: 501,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    };
+    expect(
+      RescanProjectKeywordsResponseSchema.parse({ projectId: id, counts }),
+    ).toEqual({ projectId: id, counts });
+    expect(
+      RescanProjectKeywordsResponseSchema.safeParse({
+        projectId: id,
+        counts: { ...counts, pendingSourceCount: -1 },
+      }).success,
+    ).toBe(false);
+  });
+
   it("normalizes and bounds project keyword governance", () => {
     const actor = {
       userId: id,
@@ -1037,6 +1131,14 @@ describe("shared contracts", () => {
     const catalog = {
       projectId: id,
       keywordSetVersion: 2,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+      phraseConflicts: [],
       keywords: [
         {
           id: keywordId,
@@ -1047,6 +1149,8 @@ describe("shared contracts", () => {
           createdBy: actor,
           createdAt: now,
           updatedAt: now,
+          matchCount: 0,
+          sourceCount: 0,
           aliases: [
             {
               id: aliasId,
@@ -1081,6 +1185,27 @@ describe("shared contracts", () => {
       ],
     };
     expect(ProjectKeywordCatalogSchema.parse(catalog)).toEqual(catalog);
+    expect(
+      ProjectKeywordCatalogSchema.safeParse({
+        ...catalog,
+        keywords: [{ ...catalog.keywords[0], matchCount: -1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectKeywordCatalogSchema.safeParse({
+        ...catalog,
+        counts: { ...catalog.counts, pendingSourceCount: 0.5 },
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectKeywordCatalogSchema.safeParse({
+        ...catalog,
+        phraseConflicts: [
+          { normalizedPhrase: "climate change", keywordIds: [keywordId] },
+        ],
+      }).success,
+    ).toBe(false);
+
     expect(
       ProjectKeywordCatalogSchema.parse({
         ...catalog,

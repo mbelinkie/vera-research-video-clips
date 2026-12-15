@@ -42,9 +42,13 @@ import {
 } from "./research-catalog.tsx";
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
+import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
+import { TypeQuotePanel } from "./type-quote-panel.tsx";
+import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
+import { stagedFilePicker } from "./local-file-add-controller.ts";
 import {
   localFilesUnavailableInPilot,
   registeredFile,
@@ -125,9 +129,6 @@ export function ResearchProject({
     sourceId: string;
     file: File;
   }>();
-  const chooseFile = useResearchMutation();
-  const [filePending, setFilePending] = useState(false);
-  const [fileError, setFileError] = useState("");
   function audioOpened(id: string, file?: File) {
     if (file) setLocalAudio({ sourceId: id, file });
     closeIntake();
@@ -137,7 +138,18 @@ export function ResearchProject({
     sourceId: string;
     quote?: Quote;
   }>();
+  // r14's Type a quote panel on an offline source (RS-DF-16).
+  const [typeQuote, setTypeQuote] = useState<{
+    request: ResearchRequest;
+    projectId: string;
+    sourceId: string;
+    receipt: string;
+  }>();
   const [recentQuote, setRecentQuote] = useState<Quote>();
+  const [offlineReceipt, setOfflineReceipt] = useState<{
+    item: Quote;
+    request: ResearchRequest;
+  }>();
   const [updatedSource, setUpdatedSource] = useState<LibrarySource>();
   const [sourceRetry, setSourceRetry] = useState(0);
   const focusSource = useRef("");
@@ -149,6 +161,33 @@ export function ResearchProject({
     document.querySelector<HTMLElement>('[data-f="addsrc"]')?.focus();
   const bump = useCallback(() => setRefresh((value) => value + 1), []);
   const projectId = project.id;
+  const activeOfflineReceipt =
+    tab === "sources" &&
+    offlineReceipt?.request === request &&
+    offlineReceipt.item.projectId === projectId &&
+    offlineReceipt.item.sourceId === sourceId
+      ? offlineReceipt.item
+      : undefined;
+  useEffect(() => {
+    if (!activeOfflineReceipt) setOfflineReceipt(undefined);
+  }, [activeOfflineReceipt, projectId, request, sourceId, tab]);
+  useEffect(() => {
+    setManualQuote(undefined);
+  }, [projectId, request, sourceId, tab, canWrite]);
+  const typeQuoteOpen =
+    canWrite &&
+    tab === "sources" &&
+    typeQuote?.request === request &&
+    typeQuote.projectId === projectId &&
+    typeQuote.sourceId === sourceId;
+  useEffect(() => {
+    if (!typeQuoteOpen) setTypeQuote(undefined);
+  }, [typeQuoteOpen]);
+  const retireOfflineReceipt = useCallback((item: Quote) => {
+    setOfflineReceipt((current) =>
+      current?.item === item ? undefined : current,
+    );
+  }, []);
   const loadTabCounts = useCallback(
     (signal: AbortSignal) => researchTabCounts(request, projectId, signal),
     [projectId, request],
@@ -180,6 +219,7 @@ export function ResearchProject({
   const loadedSource = sourceState.data;
   const source =
     loadedSource &&
+    updatedSource?.projectId === loadedSource.projectId &&
     updatedSource?.id === loadedSource.id &&
     updatedSource.version >= loadedSource.version
       ? updatedSource
@@ -225,7 +265,6 @@ export function ResearchProject({
   }, [videoId]);
 
   function closeIntake() {
-    chooseFile.current?.abort();
     setIntake(undefined);
     setIntakeUrl("");
     focusAddPending.current = true;
@@ -235,39 +274,10 @@ export function ResearchProject({
   const pilot = localFilesUnavailableInPilot();
   useEffect(() => {
     if (!canWrite || tab !== "sources" || sourceId) {
-      chooseFile.current?.abort();
       setIntake(undefined);
       setIntakeUrl("");
     }
-  }, [canWrite, tab, sourceId, chooseFile]);
-
-  async function registerFile() {
-    if (!canWrite || chooseFile.current) return;
-    const bridge = desktopBridge();
-    setIntake("file");
-    setFileError("");
-    if (pilot || !bridge?.chooseLocalFile || chooseFile.current) return;
-    const operation = new AbortController();
-    chooseFile.current = operation;
-    setFilePending(true);
-    try {
-      const saved = await bridge.chooseLocalFile({ projectId });
-      if (operation.signal.aborted) return;
-      const savedId = saved ? verifySource(saved, projectId).id : undefined;
-      closeIntake();
-      if (savedId) onOpenSource(savedId);
-    } catch (error) {
-      if (!operation.signal.aborted)
-        setFileError(
-          researchError(error, "Research could not register this file."),
-        );
-    } finally {
-      if (chooseFile.current === operation) {
-        chooseFile.current = null;
-        setFilePending(false);
-      }
-    }
-  }
+  }, [canWrite, tab, sourceId]);
 
   useEffect(() => {
     if (!focusAddPending.current || intake) return;
@@ -299,14 +309,11 @@ export function ResearchProject({
 
   function launchAdd(action: AddAction, url: string) {
     if (!canWrite) return;
-    if (action !== "file") chooseFile.current?.abort();
     focusAddPending.current = false;
     setIntakeUrl(url);
     if (action === "youtube") {
       setIntake(undefined);
       onAddYouTube(url);
-    } else if (action === "file") {
-      void registerFile();
     } else setIntake(action);
   }
 
@@ -346,7 +353,7 @@ export function ResearchProject({
         }}
         renderAddDialog={(close) => (
           <AddSourceDialog
-            key={JSON.stringify([projectId, authorization, csrfToken])}
+            key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
             onBulkAdd={() => {
@@ -364,16 +371,25 @@ export function ResearchProject({
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}
-            canChooseFile={!pilot && !!desktopBridge()?.chooseLocalFile}
-            fileBusy={filePending}
+            canChooseFile={!pilot && !!stagedFilePicker(desktopBridge())}
             onClose={close}
             onLaunch={(action, url) => {
               close(false);
               launchAdd(action, url);
             }}
-            onSaved={(id) => {
+            onSaved={(id, item, another) => {
               bump();
               if (id) {
+                if (item?.projectId === projectId && item.sourceId === id) {
+                  if (another)
+                    setTypeQuote({
+                      request,
+                      projectId,
+                      sourceId: id,
+                      receipt: addAnotherReceipt(item),
+                    });
+                  else setOfflineReceipt({ item, request });
+                }
                 close(false);
                 onOpenSource(id);
               }
@@ -412,38 +428,20 @@ export function ResearchProject({
           className="research-detail research-intake research-toolbar"
           aria-label="File type"
         >
-          {filePending ? (
-            <p role="status">
-              Choose a file in the Mac picker. Research will prepare its shared
-              preview.
-            </p>
-          ) : (
-            <>
-              {fileError && <p role="alert">{fileError}</p>}
-              {!pilot && desktopBridge()?.chooseLocalFile ? (
-                <button type="button" onClick={() => void registerFile()}>
-                  Choose file again
-                </button>
-              ) : (
-                <>
-                  <p>
-                    {pilot
-                      ? "Registering originals by reference is unavailable in the pilot."
-                      : "Open Research desktop to register an original by reference."}
-                  </p>
-                  <button type="button" onClick={() => setIntake("image-file")}>
-                    Keep an image file copy
-                  </button>
-                  <button type="button" onClick={() => setIntake("audio-file")}>
-                    Share an audio file preview
-                  </button>
-                </>
-              )}
-              <button type="button" onClick={closeIntake}>
-                Cancel
-              </button>
-            </>
-          )}
+          <p>
+            {pilot
+              ? "Registering originals by reference is unavailable in the pilot."
+              : "Open Research desktop to register an original by reference."}
+          </p>
+          <button type="button" onClick={() => setIntake("image-file")}>
+            Keep an image file copy
+          </button>
+          <button type="button" onClick={() => setIntake("audio-file")}>
+            Share an audio file preview
+          </button>
+          <button type="button" onClick={closeIntake}>
+            Cancel
+          </button>
         </div>
       )}
       {canWrite &&
@@ -614,7 +612,10 @@ export function ResearchProject({
                 });
               }}
               recentQuote={
-                recentQuote?.sourceId === source.id ? recentQuote : undefined
+                recentQuote?.projectId === projectId &&
+                recentQuote.sourceId === source.id
+                  ? recentQuote
+                  : undefined
               }
               comments={
                 <SourceDiscussion
@@ -735,7 +736,72 @@ export function ResearchProject({
                 onLogged={bump}
               />
             )}
+          {source?.kind === "offline" && (
+            <OfflineSourceWorkspace
+              key={JSON.stringify([
+                projectId,
+                source.id,
+                authorization,
+                csrfToken,
+              ])}
+              request={request}
+              source={source}
+              refresh={refresh}
+              canWrite={canWrite}
+              currentUserId={userId}
+              receipt={activeOfflineReceipt}
+              onReceiptRead={retireOfflineReceipt}
+              onSourceChange={sourceChanged}
+              onManualQuote={(quote) => {
+                // A new quote uses r14's panel; editing keeps the versioned
+                // quote editor.
+                if (quote) {
+                  setTypeQuote(undefined);
+                  setManualQuote({ sourceId: source.id, quote });
+                } else {
+                  setManualQuote(undefined);
+                  setTypeQuote({
+                    request,
+                    projectId,
+                    sourceId: source.id,
+                    receipt: "",
+                  });
+                }
+              }}
+            />
+          )}
+          {source?.kind === "offline" &&
+            typeQuoteOpen &&
+            typeQuote.sourceId === source.id && (
+              <TypeQuotePanel
+                key={JSON.stringify([projectId, source.id, typeQuote.receipt])}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                currentUserId={userId}
+                receipt={typeQuote.receipt}
+                onSaved={(item, more) => {
+                  bump();
+                  if (more) return;
+                  setTypeQuote(undefined);
+                  if (
+                    item.projectId === projectId &&
+                    item.sourceId === source.id
+                  )
+                    setOfflineReceipt({ item, request });
+                }}
+                onClose={() => {
+                  setTypeQuote(undefined);
+                  queueMicrotask(() =>
+                    document
+                      .querySelector<HTMLElement>('[data-f="type-quote"]')
+                      ?.focus(),
+                  );
+                }}
+              />
+            )}
           {source &&
+            source.kind !== "offline" &&
             source.kind !== "web_page" &&
             source.kind !== "youtube" && (
               <div className="research-detail">
@@ -746,15 +812,7 @@ export function ResearchProject({
                   canWrite={canWrite}
                   onSourceChange={sourceChanged}
                 />
-                {canWrite && source.kind === "offline" && (
-                  <button
-                    type="button"
-                    onClick={() => setManualQuote({ sourceId: source.id })}
-                  >
-                    New quote
-                  </button>
-                )}
-                {source.kind !== "offline" && source.kind !== "audio" && (
+                {source.kind !== "audio" && (
                   <p>Open Library to see logged items from this source.</p>
                 )}
               </div>
@@ -780,7 +838,14 @@ export function ResearchProject({
               onSaved={(item, continueAdding) => {
                 bump();
                 if (!continueAdding) {
-                  setRecentQuote(item);
+                  if (
+                    item.projectId === projectId &&
+                    item.sourceId === source.id
+                  ) {
+                    if (source.kind === "offline")
+                      setOfflineReceipt({ item, request });
+                    else setRecentQuote(item);
+                  }
                   setManualQuote(undefined);
                 }
               }}

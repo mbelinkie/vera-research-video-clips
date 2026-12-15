@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 
 for (const region of [
   "research.sources.hide-status",
+  "research.sources.hide-status.content",
   "research.sources.hidden-row",
   "research.sources.row",
 ]) {

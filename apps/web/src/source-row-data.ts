@@ -1,11 +1,11 @@
 /**
  * What one Sources row shows, from real catalog data (RS-DF-03, #251). The
  * r14 design ("Research App r14.dc.html") fills its rows from a fixture; this
- * derives the same fields from a LibrarySource and its logged items.
+ * derives the same fields from a LibrarySource and its ordered logged counts.
  */
 import type {
   ItemKind,
-  LibraryItem,
+  SourceLoggedCounts,
   LibrarySource,
   ProjectMemberSummary,
   SourceKind,
@@ -159,21 +159,20 @@ export function addedDay(addedAt: string | null | undefined) {
   return `${date.getDate()} ${date.toLocaleString("en-GB", { month: "short" })}`;
 }
 
-/** The design's loggedText(): counts by kind in first-logged order. */
-export function loggedText(items: readonly LibraryItem[]) {
-  if (!items.length) return "None yet";
-  const counts = new Map<ItemKind, number>();
-  for (const item of items)
-    counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
-  return [...counts]
-    .map(([kind, count]) => `${count} ${itemNames[kind][count === 1 ? 0 : 1]}`)
+/** The server supplies counts in the design's first-occurrence order. */
+export function loggedText(counts: readonly SourceLoggedCounts[number][]) {
+  if (!counts.length) return "None yet";
+  return counts
+    .map(
+      ({ kind, count }) => `${count} ${itemNames[kind][count === 1 ? 0 : 1]}`,
+    )
     .join(", ");
 }
 
 export function sourceRowData(
   source: LibrarySource,
   title: string,
-  items: readonly LibraryItem[],
+  counts: readonly SourceLoggedCounts[number][],
   creatorName?: string,
 ): SourceRowData {
   return {
@@ -185,6 +184,6 @@ export function sourceRowData(
     length: length(source),
     status: { text: "", tone: "none" },
     date: addedDay(source.addedAt),
-    logged: loggedText(items),
+    logged: loggedText(counts),
   };
 }

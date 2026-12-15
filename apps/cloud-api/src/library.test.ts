@@ -214,7 +214,7 @@ describe("project Library API", () => {
     if (!clip) throw new Error("Missing legacy fixture");
     const unlinked = clip.video_id;
     await database.query(
-      "UPDATE clip_candidates SET created_at='2019-01-01', updated_at='2025-01-01' WHERE id=$1",
+      "UPDATE clip_candidates SET created_at='2019-01-01T00:00:00Z', updated_at='2025-01-01T00:00:00Z' WHERE id=$1",
       [legacy.id],
     );
     await database.query(
@@ -292,7 +292,7 @@ describe("project Library API", () => {
       const itemId = randomUUID();
       await database.query(
         `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
-         VALUES($1,$2,$3,'quote',$4,$5,$6,'2025-01-01')`,
+         VALUES($1,$2,$3,'quote',$4,$5,$6,'2025-01-01T00:00:00Z')`,
         [
           itemId,
           projectId,
@@ -320,7 +320,7 @@ describe("project Library API", () => {
       );
     const addVideo = async (videoId: string, mediaId: string) => {
       await database.query(
-        "INSERT INTO videos(id,youtube_video_id,source_provider,provider_media_id,canonical_url,title,created_at) VALUES($1,$2,'youtube',$2,$3,'Linked fixture','2001-01-01')",
+        "INSERT INTO videos(id,youtube_video_id,source_provider,provider_media_id,canonical_url,title,created_at) VALUES($1,$2,'youtube',$2,$3,'Linked fixture','2001-01-01T00:00:00Z')",
         [videoId, mediaId, `https://www.youtube.com/watch?v=${mediaId}`],
       );
     };
@@ -335,31 +335,31 @@ describe("project Library API", () => {
       );
     };
     await addVideo(linked, "F1xTur3A-03");
-    await linkVideo(project.id, linked, "2018-01-01");
-    await linkVideo(other.id, linked, "2009-01-01");
+    await linkVideo(project.id, linked, "2018-01-01T00:00:00Z");
+    await linkVideo(other.id, linked, "2009-01-01T00:00:00Z");
     const pageReceipt = async (sourceId: string, date: string) =>
       database.query(
         `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,page_url,created_at)
          VALUES($1,$2,$3,'page',$4,$5,'https://example.org/history',$6)`,
         [project.id, randomUUID(), owner.id, "a".repeat(64), sourceId, date],
       );
-    await pageReceipt(capture, "2022-01-01");
-    await pageReceipt(old, "2024-01-01"); // earliest evidence wins across receipt types
+    await pageReceipt(capture, "2022-01-01T00:00:00Z");
+    await pageReceipt(old, "2024-01-01T00:00:00Z"); // earliest evidence wins across receipt types
     const batchId = randomUUID();
     await database.query(
       "INSERT INTO transcription_batches(id,project_id,name,execution_location,created_by) VALUES($1,$2,'Synthetic batch','local',$3)",
       [batchId, project.id, owner.id],
     );
     await database.query(
-      "INSERT INTO chrome_video_submissions(id,project_id,source_id,created_by,request_id,batch_id,created_at) VALUES($1,$2,$3,$4,$5,$6,'2023-01-01')",
+      "INSERT INTO chrome_video_submissions(id,project_id,source_id,created_by,request_id,batch_id,created_at) VALUES($1,$2,$3,$4,$5,$6,'2023-01-01T00:00:00Z')",
       [randomUUID(), project.id, submission, owner.id, randomUUID(), batchId],
     );
     await database.query(
-      "INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,created_by,created_at) VALUES($1,$2,$3,500,$4,'2017-01-01')",
+      "INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,created_by,created_at) VALUES($1,$2,$3,500,$4,'2017-01-01T00:00:00Z')",
       [randomUUID(), project.id, moment, owner.id],
     );
     await database.query(
-      "UPDATE library_sources SET youtube_reason='Fixture reason',youtube_reason_updated_by=$3,youtube_reason_updated_at='2016-01-01' WHERE project_id=$1 AND id=$2",
+      "UPDATE library_sources SET youtube_reason='Fixture reason',youtube_reason_updated_by=$3,youtube_reason_updated_at='2016-01-01T00:00:00Z' WHERE project_id=$1 AND id=$2",
       [project.id, reason, owner.id],
     );
     await migrateBefore(database, "0065_");
@@ -549,17 +549,17 @@ describe("project Library API", () => {
     expect(await listIds("sort=recent&q=recent")).toEqual([recent]);
     expect(await listIds("")).toEqual([...expected].sort());
     const dates: [string, string | null][] = [
-      [old, "2020-01-01"],
-      [recent, "2021-01-01"],
-      [tied, "2021-01-01"],
+      [old, "2020-01-01T00:00:00Z"],
+      [recent, "2021-01-01T00:00:00Z"],
+      [tied, "2021-01-01T00:00:00Z"],
       [unknown, null],
       [late, null],
-      [capture, "2022-01-01"],
-      [submission, "2023-01-01"],
-      [unlinked, "2019-01-01"],
-      [linked, "2018-01-01"],
-      [moment, "2017-01-01"],
-      [reason, "2016-01-01"],
+      [capture, "2022-01-01T00:00:00Z"],
+      [submission, "2023-01-01T00:00:00Z"],
+      [unlinked, "2019-01-01T00:00:00Z"],
+      [linked, "2018-01-01T00:00:00Z"],
+      [moment, "2017-01-01T00:00:00Z"],
+      [reason, "2016-01-01T00:00:00Z"],
     ];
     for (const [sourceId, date] of dates) {
       expect(
@@ -599,11 +599,11 @@ describe("project Library API", () => {
           `${base}/sources/${old}`,
         )
       ).addedAt,
-    ).toBe(new Date("2020-01-01").toISOString());
+    ).toBe(new Date("2020-01-01T00:00:00Z").toISOString());
     expect(
       (
         await database.query(
-          "SELECT id,recent_sort_at=CASE WHEN id=$2 THEN '2009-01-01'::timestamptz ELSE '2010-01-01'::timestamptz END AS correct FROM library_sources WHERE project_id=$1 ORDER BY id",
+          "SELECT id,recent_sort_at=CASE WHEN id=$2 THEN '2009-01-01T00:00:00Z'::timestamptz ELSE '2010-01-01T00:00:00Z'::timestamptz END AS correct FROM library_sources WHERE project_id=$1 ORDER BY id",
           [other.id, linked],
         )
       ).rows,
@@ -2002,6 +2002,313 @@ describe("project Library API", () => {
     ).toBe(404);
   }, 45_000);
 
+  it("returns exact per-source logged counts in item order only when requested", async () => {
+    let now = new Date("2026-01-01T00:00:00Z");
+    const { register, database } = await createMigratedFixture(() => now);
+    const owner = await register("counts-owner");
+    const viewer = await register("counts-viewer");
+    const outsider = await register("counts-outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Counts",
+    });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Other counts",
+    });
+    const base = `/api/projects/${project.id}`;
+    const otherBase = `/api/projects/${other.id}`;
+    expect(
+      (
+        await owner.request("POST", `${base}/members`, {
+          userId: viewer.id,
+          role: "viewer",
+        })
+      ).statusCode,
+    ).toBe(204);
+    const legacy = await owner.read(
+      "POST",
+      `${base}/clips`,
+      clipFixture("counts:legacy"),
+    );
+    const [source] = await owner.read<VersionedRecord[]>(
+      "GET",
+      `${base}/sources`,
+    );
+    if (!source) throw new Error("Missing legacy source");
+    now = new Date("2026-01-02T00:00:00Z");
+    const offline = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+      bibliography: { title: confirmed("Archive offline fixture") },
+    });
+    now = new Date("2026-01-03T00:00:00Z");
+    const empty = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+    });
+    await owner.read("POST", `${otherBase}/videos`, {
+      youtubeVideoId: sourceIdentity.providerMediaId,
+      canonicalUrl: sourceIdentity.canonicalUrl,
+      title: "Shared counts",
+    });
+    const quote = async (
+      path: string,
+      sourceId: string,
+      topics: string[] = [],
+    ) =>
+      owner.read("POST", `${path}/items`, {
+        kind: "quote",
+        sourceId,
+        content: { text: "Fixture quote" },
+        topics,
+      });
+    now = new Date("2026-01-04T00:00:00Z");
+    const first = await quote(base, source.id, ["Archive", "Opening"]);
+    const second = await quote(base, source.id);
+    const offlineQuote = await quote(base, offline.id);
+    const offlineStill = await owner.read("POST", `${base}/items`, {
+      kind: "still",
+      sourceId: offline.id,
+      content: { title: "Fixture still" },
+    });
+    const offlineAudio = await owner.read("POST", `${base}/items`, {
+      kind: "audio",
+      sourceId: offline.id,
+      content: { startMs: 0, endMs: 1000 },
+    });
+    const offlineClip = await owner.read("POST", `${base}/items`, {
+      kind: "clip",
+      sourceId: offline.id,
+      content: { startMs: 0, endMs: 1000 },
+    });
+    await quote(otherBase, source.id);
+    await database.query(
+      "UPDATE library_items SET created_at=$1 WHERE project_id=$2 AND id=ANY($3::uuid[])",
+      [now.toISOString(), project.id, [first.id, second.id]],
+    );
+    const tiedItems = [
+      { id: offlineQuote.id, kind: "quote" },
+      { id: offlineStill.id, kind: "still" },
+      { id: offlineAudio.id, kind: "audio" },
+      { id: offlineClip.id, kind: "clip" },
+    ];
+    await database.query(
+      "UPDATE library_items SET created_at=$1 WHERE project_id=$2 AND id=ANY($3::uuid[])",
+      [now.toISOString(), project.id, tiedItems.map((item) => item.id)],
+    );
+    const tiedExpected = tiedItems
+      .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ kind }) => ({ kind, count: 1 }));
+    const expected = [
+      { kind: "quote", count: 2 },
+      { kind: "clip", count: 1 },
+    ];
+    type Counted = VersionedRecord & {
+      loggedCounts?: { kind: string; count: number }[];
+    };
+    const rows = async (path: string, query = "", reader = owner) =>
+      reader.read<Counted[]>(
+        "GET",
+        `${path}/sources?includeLoggedCounts=true&limit=100${query}`,
+      );
+    const result = await rows(base);
+    expect(result.find((row) => row.id === source.id)?.loggedCounts).toEqual(
+      expected,
+    );
+    expect(result.find((row) => row.id === offline.id)?.loggedCounts).toEqual(
+      tiedExpected,
+    );
+    expect(result.find((row) => row.id === empty.id)?.loggedCounts).toEqual([]);
+    expect(
+      (await rows(otherBase)).find((row) => row.id === source.id)?.loggedCounts,
+    ).toEqual([{ kind: "quote", count: 1 }]);
+    expect(await rows(base, "&topic=Archive", viewer)).toEqual([
+      result.find((row) => row.id === source.id),
+    ]);
+    expect((await rows(base, "&kind=youtube"))[0]?.loggedCounts).toEqual(
+      expected,
+    );
+    const allItems = await owner.read<{ kind: string }[]>(
+      "GET",
+      `${base}/items?sourceId=${offline.id}`,
+    );
+    expect(allItems.map(({ kind }) => kind)).toEqual(
+      tiedExpected.map(({ kind }) => kind),
+    );
+    const page = await owner.read<Counted[]>(
+      "GET",
+      `${base}/sources?includeLoggedCounts=true&limit=1&offset=1`,
+    );
+    expect(page).toEqual(result.slice(1, 2));
+    expect(await rows(base, "&q=Archive%20offline")).toEqual([
+      result.find((row) => row.id === offline.id),
+    ]);
+    const recent = await rows(base, "&sort=recent");
+    expect(recent.map(({ id }) => id)).toEqual([
+      empty.id,
+      offline.id,
+      source.id,
+    ]);
+    const recentPage = await owner.read<Counted[]>(
+      "GET",
+      `${base}/sources?includeLoggedCounts=true&sort=recent&limit=1&offset=1`,
+    );
+    expect(recentPage).toEqual(recent.slice(1, 2));
+    const hidden = await owner.read("PATCH", `${base}/sources/${source.id}`, {
+      expectedVersion: result.find((row) => row.id === source.id)?.version,
+      hidden: true,
+    });
+    expect((await rows(base, "&hidden=only"))[0]?.loggedCounts).toEqual(
+      expected,
+    );
+    expect(
+      (await rows(base, "&hidden=exclude")).map((row) => row.id),
+    ).not.toContain(source.id);
+    expect((await rows(base, "&hidden=only"))[0]?.version).toBe(hidden.version);
+    await owner.read("PATCH", `${base}/sources/${source.id}`, {
+      expectedVersion: hidden.version,
+      hidden: false,
+    });
+    expect(await rows(base, "&hidden=only")).toEqual([]);
+    expect(
+      (await rows(base, "&hidden=exclude")).find((row) => row.id === source.id)
+        ?.loggedCounts,
+    ).toEqual(expected);
+    expect(
+      await owner.read("GET", `${base}/sources/${source.id}`),
+    ).not.toHaveProperty("loggedCounts");
+    for (const row of await owner.read<Counted[]>("GET", `${base}/sources`))
+      expect(row).not.toHaveProperty("loggedCounts");
+    expect(
+      (
+        await outsider.request(
+          "GET",
+          `${base}/sources?includeLoggedCounts=true`,
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await owner.request("DELETE", `${base}/items/${second.id}`, {
+          expectedVersion: second.version,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(
+      (await rows(base)).find((row) => row.id === source.id)?.loggedCounts,
+    ).toEqual([
+      { kind: "quote", count: 1 },
+      { kind: "clip", count: 1 },
+    ]);
+    expect(await owner.read("GET", `${base}/items/${legacy.id}`)).toMatchObject(
+      { kind: "clip" },
+    );
+    // A page limit must never cap the count of items on one returned source.
+    await database.query(
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by)
+       SELECT id,$1,$2,'quote','{"text":"Bulk fixture"}'::jsonb,$3
+       FROM unnest($4::uuid[]) AS fixture(id)`,
+      [
+        project.id,
+        empty.id,
+        owner.id,
+        Array.from({ length: 101 }, () => randomUUID()),
+      ],
+    );
+    expect(
+      (await rows(base)).find((row) => row.id === empty.id)?.loggedCounts,
+    ).toEqual([{ kind: "quote", count: 101 }]);
+  }, 120_000);
+
+  it("returns exact whole-project source totals beyond a page and after restore", async () => {
+    const { database, register } = await createMigratedFixture();
+    const owner = await register("source-totals-owner");
+    const viewer = await register("source-totals-viewer");
+    const outsider = await register("source-totals-outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Large source totals",
+    });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Other source totals",
+    });
+    const base = `/api/projects/${project.id}`;
+    const otherBase = `/api/projects/${other.id}`;
+    expect(
+      (
+        await owner.request("POST", `${base}/members`, {
+          userId: viewer.id,
+          role: "viewer",
+        })
+      ).statusCode,
+    ).toBe(204);
+    const totals = (path = base, reader = owner) =>
+      reader.read<{ visible: number; hidden: number }>(
+        "GET",
+        `${path}/source-counts`,
+      );
+    expect(await totals()).toEqual({ visible: 0, hidden: 0 });
+    const restored = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+    });
+    const hidden = await owner.read("PATCH", `${base}/sources/${restored.id}`, {
+      expectedVersion: restored.version,
+      hidden: true,
+    });
+    // Real migrated table with valid historical offline source rows. Keep the
+    // large fixture inexpensive while exercising actual hide/restore writes.
+    await database.query(
+      `INSERT INTO library_sources(project_id, id, kind, bibliography, details, hidden_at, hidden_by)
+       SELECT $1, id, 'offline', '{}'::jsonb, '{}'::jsonb,
+         CASE WHEN ord <= 102 THEN now() ELSE NULL END,
+         CASE WHEN ord <= 102 THEN $2::uuid ELSE NULL END
+       FROM unnest($3::uuid[]) WITH ORDINALITY AS fixture(id, ord)`,
+      [project.id, owner.id, Array.from({ length: 206 }, () => randomUUID())],
+    );
+    await owner.read("POST", `${otherBase}/sources`, { kind: "web_page" });
+    expect(await totals()).toEqual({ visible: 104, hidden: 103 });
+    expect(await totals(base, viewer)).toEqual({ visible: 104, hidden: 103 });
+    expect(await totals(otherBase)).toEqual({ visible: 1, hidden: 0 });
+    expect(
+      (await outsider.request("GET", `${base}/source-counts`)).statusCode,
+    ).toBe(403);
+    expect(
+      (await owner.request("GET", `${base}/source-counts?limit=1`)).statusCode,
+    ).toBe(400);
+    for (const mode of ["only", "exclude"]) {
+      expect(
+        await owner.read<VersionedRecord[]>(
+          "GET",
+          `${base}/sources?hidden=${mode}&limit=100`,
+        ),
+      ).toHaveLength(100);
+    }
+    expect(
+      await owner.read<VersionedRecord[]>(
+        "GET",
+        `${base}/sources?kind=youtube&limit=1&offset=1`,
+      ),
+    ).toEqual([]);
+    expect(await totals()).toEqual({ visible: 104, hidden: 103 });
+    expect(
+      await owner.read("GET", `${base}/sources/${restored.id}`),
+    ).toMatchObject({ version: hidden.version, hidden: true });
+    const shown = await owner.read("PATCH", `${base}/sources/${restored.id}`, {
+      expectedVersion: hidden.version,
+      hidden: false,
+    });
+    expect(shown).toMatchObject({ version: hidden.version + 1, hidden: false });
+    expect(await totals()).toEqual({ visible: 105, hidden: 102 });
+    expect(await totals(otherBase)).toEqual({ visible: 1, hidden: 0 });
+    // The project's item total comes from the server, not an item scan.
+    expect(await owner.read("GET", `${base}/item-count`)).toEqual({ total: 0 });
+    expect(await viewer.read("GET", `${base}/item-count`)).toEqual({
+      total: 0,
+    });
+    expect(
+      (await outsider.request("GET", `${base}/item-count`)).statusCode,
+    ).toBe(403);
+    expect(
+      (await owner.request("GET", `${base}/item-count?limit=1`)).statusCode,
+    ).toBe(400);
+  }, 120_000);
+
   it("shares YouTube source identity and transcript-backed clips with the legacy API", async () => {
     const { database, register } = await createMigratedFixture();
     const {
@@ -2023,7 +2330,11 @@ describe("project Library API", () => {
       ).statusCode,
     ).toBe(204);
     const clipInput = clipFixture("library-fixture:legacy-clip");
+    expect(await read("GET", `${base}/item-count`)).toEqual({ total: 0 });
     const first = await read("POST", `${base}/clips`, clipInput);
+    // The legacy clip is one logged item; the total matches the item list.
+    expect(await read("GET", `${base}/item-count`)).toEqual({ total: 1 });
+    expect(await read<unknown[]>("GET", `${base}/items`)).toHaveLength(1);
     expect(await read("POST", `${base}/clips`, clipInput)).toMatchObject({
       id: first.id,
     });
@@ -2041,6 +2352,7 @@ describe("project Library API", () => {
     expect(await read("GET", `${base}/clips/${first.id}`)).toMatchObject({
       notes: clipInput.notes,
     });
+    expect(await read("GET", `${base}/item-count`)).toEqual({ total: 1 });
     const sourcesBefore = await read<VersionedRecord[]>(
       "GET",
       `${base}/sources`,

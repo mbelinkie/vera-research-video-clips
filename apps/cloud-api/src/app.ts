@@ -16,14 +16,18 @@ import {
 import {
   CatalogConflictError,
   CatalogStaleChangeError,
+  CatalogKeywordExistsError,
+  CatalogPhraseOwnedError,
   PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
   TranscriptIntegrityError,
   type SharedProjectCatalog,
+  type PageEvidenceProvider,
 } from "@research-video/catalog";
 import {
   deterministicProviderOperationId,
+  MonthlyLimitReachedError,
   type LanguageServiceControlPlane,
 } from "@research-video/catalog/language-services";
 import {
@@ -87,6 +91,8 @@ import {
   UpdateProjectLocalProcessingRequestSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   SuggestProjectKeywordRequestSchema,
+  CreateProjectKeywordRequestSchema,
+  RescanProjectKeywordsRequestSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
@@ -199,6 +205,7 @@ import {
 } from "./audio-import.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { registerPageRoutes } from "./page-routes.ts";
 import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
@@ -214,6 +221,8 @@ import { registerLibraryReferencePictureRoutes } from "./library-reference-pictu
 
 export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
+  /** Server-owned evidence adapter; absent in the current production wiring. */
+  pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: BrowserAuth;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
@@ -381,8 +390,13 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
+        ...(error instanceof MonthlyLimitReachedError
+          ? { details: error.details }
+          : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
-        ...(error instanceof CatalogStaleChangeError
+        ...(error instanceof CatalogStaleChangeError ||
+        error instanceof CatalogKeywordExistsError ||
+        error instanceof CatalogPhraseOwnedError
           ? { current: error.current }
           : {}),
         ...(error instanceof PaidServiceNotAllowedError
@@ -555,6 +569,7 @@ export function createCloudApi(
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);
+  registerPageRoutes(app, dependencies);
 
   // The browser BFF registers its own session route.
   if (!browserAuth)
@@ -1743,6 +1758,25 @@ export function createCloudApi(
     return catalog.listProjectKeywords(await authenticate(request), projectId);
   });
 
+  app.post("/api/projects/:projectId/keywords", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const result = await catalog.createProjectKeyword(
+      await authenticate(request),
+      projectId,
+      CreateProjectKeywordRequestSchema.parse(request.body),
+    );
+    return reply.status(201).send(result);
+  });
+
+  app.post("/api/projects/:projectId/keywords/rescan", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.rescanProjectKeywords(
+      await authenticate(request),
+      projectId,
+      RescanProjectKeywordsRequestSchema.parse(request.body),
+    );
+  });
+
   app.post("/api/projects/:projectId/keyword-suggestions", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.suggestProjectKeyword(
@@ -2140,6 +2174,20 @@ export function createCloudApi(
       projectId,
       SourceListQuerySchema.parse(request.query),
     );
+  });
+
+  app.get("/api/projects/:projectId/source-counts", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    z.strictObject({}).parse(request.query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.sourceCounts(await authenticate(request), projectId);
+  });
+
+  app.get("/api/projects/:projectId/item-count", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    z.strictObject({}).parse(request.query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemCount(await authenticate(request), projectId);
   });
 
   app.get(
@@ -3036,11 +3084,16 @@ export function createCloudApi(
       body.attempt,
       body.consent.provider,
     );
+    const estimatedQuantity = source.segments.reduce(
+      (total, segment) => total + segment.text.length,
+      0,
+    );
     const operation = {
       operationId,
       jobId,
       projectId,
       grantId,
+      estimatedQuantity,
       providerId: body.consent.provider,
       service: "translation" as const,
       attempt: body.attempt,
@@ -3090,10 +3143,7 @@ export function createCloudApi(
         attempt: body.attempt,
         state: "succeeded",
         cleanup: "completed",
-        quantity: source.segments.reduce(
-          (total, segment) => total + segment.text.length,
-          0,
-        ),
+        quantity: estimatedQuantity,
       });
     } catch (error) {
       await languageServices.finishProviderOperation({

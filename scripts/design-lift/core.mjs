@@ -359,9 +359,15 @@ function emitImport(node, context) {
 // ---- value code ---------------------------------------------------------------
 
 /** One JavaScript statement or expression, scanned to its end. */
-export function scanCode(source, startText, { expression: asExpression } = {}) {
+export function scanCode(
+  source,
+  startText,
+  { expression: asExpression, from = '"' } = {},
+) {
   const at = uniqueIndex(source, startText, "code start");
-  let index = asExpression ? at + startText.indexOf('"') : at;
+  // An expression begins at its first string, or at `from` when it starts
+  // with a condition (`ok ? GOLD : OFF`).
+  let index = asExpression ? at + startText.indexOf(from) : at;
   const begin = index;
   const closers = [];
   for (; index < source.length; index += 1) {
@@ -556,9 +562,10 @@ export function ${region.component}({ ${lifted.props.map(([name]) => name).join(
     ]);
     if (region.code) {
       const pieces = region.code.map(
-        ({ name, start, expression: parameter }) => {
+        ({ name, start, expression: parameter, from }) => {
           const code = scanCode(html, start, {
             expression: Boolean(parameter),
+            ...(from ? { from } : {}),
           });
           const line = lineOf(html, start);
           return parameter

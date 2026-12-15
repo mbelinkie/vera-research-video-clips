@@ -1,3 +1,4 @@
+import { MonthlyLimitReachedError } from "@research-video/catalog/language-services";
 import { describe, expect, it, vi } from "vitest";
 
 import { AuthorizationError } from "@research-video/auth";
@@ -158,6 +159,91 @@ describe("claimed transcription translation route", () => {
         segments: [{ text: "Hello", startMs: 0, endMs: 1_000 }],
       },
     });
+    await app.close();
+  });
+
+  it("reserves the character estimate and refuses over-budget work without Producer-only spend", async () => {
+    const multi = {
+      ...source,
+      segments: [
+        { ...source.segments[0]!, text: "Bună ziua" },
+        {
+          ...source.segments[0]!,
+          id: "019fbb95-cd76-7920-93fa-e23ba755ee36",
+          ordinal: 1,
+          text: "Mulțumesc",
+        },
+      ],
+    };
+    const translate = vi.fn(async (input: TranslationRequest) => ({
+      provider: "amazon-translate",
+      segments: input.segments.map((segment) => ({
+        sourceSegmentId: segment.id,
+        text: "Hi",
+      })),
+    }));
+    const finishProviderOperation = vi.fn(async () => undefined);
+    let refuse = false;
+    const beginProviderOperation = vi.fn(async () => {
+      if (refuse)
+        throw new MonthlyLimitReachedError("monthly_limit_reached", 18, 5);
+    });
+    const app = createCloudApi({
+      catalog: {
+        loadClaimedTranscriptTranslationSource: async () => multi,
+        getClaimedTranscriptTranslationPublication: async () => undefined,
+        requireClaimedTranslationGrant: async () => ({ grantId, projectId }),
+        publishClaimedTranscriptTranslation: async (
+          _actor: AuthenticatedActor,
+          _jobId: string,
+          input: { transcript: NormalizedTranscript },
+        ) => ({
+          transcript: input.transcript,
+          normalizedArtifact,
+          subtitleArtifact,
+        }),
+      } as unknown as SharedProjectCatalog,
+      authenticate: async () => actor,
+      translationProvider: { translate },
+      languageServices: {
+        beginProviderOperation,
+        checkProviderOperation: async () => undefined,
+        finishProviderOperation,
+      } as unknown as LanguageServiceControlPlane,
+    });
+    const request = {
+      method: "POST" as const,
+      url: `/api/transcription-jobs/${jobId}/translate`,
+      payload: {
+        attempt: 1,
+        consent,
+        uploadId,
+        sourceArtifact,
+        targetLanguage: "en",
+      },
+    };
+    expect((await app.inject(request)).statusCode).toBe(200);
+    expect(beginProviderOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ estimatedQuantity: 18 }),
+    );
+    expect(finishProviderOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ state: "succeeded", quantity: 18 }),
+    );
+
+    refuse = true;
+    translate.mockClear();
+    const refused = await app.inject(request);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error).toMatchObject({
+      code: "monthly_limit_reached",
+      details: {
+        freeRoute: "local",
+        estimateMicros: 18,
+        fits: false,
+        remainingMicros: 5,
+      },
+    });
+    expect(translate).not.toHaveBeenCalled();
     await app.close();
   });
 

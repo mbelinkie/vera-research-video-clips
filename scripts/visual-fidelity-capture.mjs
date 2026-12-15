@@ -737,6 +737,67 @@ async function openSources(page, app, search = "") {
     .waitFor(APP_WAIT);
 }
 
+const NOT_A_MEMBER_PROJECT = "00000000-0000-4000-8000-00000000f253";
+const NOT_A_MEMBER_SOURCE = "00000000-0000-4000-8000-00000000f254";
+
+async function openNotMember(page, app) {
+  await page.goto(
+    `${app.origin}/?projectId=${NOT_A_MEMBER_PROJECT}&sourceId=${NOT_A_MEMBER_SOURCE}`,
+    { waitUntil: "load" },
+  );
+  await page
+    .getByRole("heading", { name: "You don’t have access to this project" })
+    .waitFor(APP_WAIT);
+}
+
+// Serialized by page.evaluate, after the hosted renderer has booted. This is
+// only a capture fixture: no native dialog, file access, or registration.
+export function installDesktopFileCaptureBridge(origin) {
+  if (window.location.origin !== origin || window.researchVideoDesktop)
+    throw new Error("Desktop File capture requires the isolated hosted page");
+  let selected;
+  window.researchVideoDesktop = {
+    async pickLocalFile({ projectId }) {
+      selected = {
+        projectId,
+        token: "00000000-0000-4000-8000-00000000f264",
+      };
+      return { token: selected.token, name: "Fairmount walk.mov" };
+    },
+    async discardLocalFile({ projectId, token }) {
+      if (selected?.projectId === projectId && selected.token === token)
+        selected = undefined;
+    },
+    async commitLocalFile() {
+      throw new Error("Desktop File capture must not register a source");
+    },
+    async request({ target, path, method }) {
+      // Research reads switch to the bridge when it is present. Retain the
+      // host's real authenticated cookie-based API; never proxy writes or
+      // local-agent requests through this fixture.
+      const url = new URL(`/cloud-api${path}`, origin);
+      if (
+        target !== "cloud" ||
+        !["GET", "HEAD"].includes(method) ||
+        !path.startsWith("/api/") ||
+        url.origin !== origin ||
+        !url.pathname.startsWith("/cloud-api/api/")
+      )
+        throw new Error("Desktop File capture only permits cloud reads");
+      const response = await window.fetch(url.href, {
+        method,
+        credentials: "same-origin",
+        redirect: "error",
+      });
+      return {
+        status: response.status,
+        body: await response.text(),
+        contentType: response.headers.get("content-type") ?? "application/json",
+      };
+    },
+  };
+}
+
 /**
  * How the gate reaches each app state, using the app's own controls on the
  * host's sample project (tests/fidelity/sample-data.ts). Each opener ends when
@@ -767,6 +828,18 @@ export const APP_STATE_OPENERS = {
       .locator('[data-f="srctitle"][title^="Cooling cities"]')
       .waitFor(APP_WAIT);
   },
+  // The design's audio source, the Ortiz interview (r14 #card-audio, RS-DF-18,
+  // #261), open in Sources with its waveform and the selection card shown.
+  "source-audio": async (page, app) => {
+    await openSources(page, app);
+    await page
+      .getByRole("button", { name: /^Interview, Dr\. Lena Ortiz/ })
+      .click();
+    await page
+      .getByRole("region", { name: "Audio workspace" })
+      .locator("#card-audio")
+      .waitFor(APP_WAIT);
+  },
   // The design's still S-0003 open in Library (r14 jump detail-still): the
   // Thermal map still, its kept copy decoded (the app sets the picture only
   // once it has decoded, so the img is the last thing to appear).
@@ -782,6 +855,29 @@ export const APP_STATE_OPENERS = {
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
       .waitFor(APP_WAIT);
   },
+  // TL1104 r2 "Not a member" (RS-DF-10, #253): a link to a project the
+  // signed-in member is not in. The server answers the same for a project
+  // that exists without them and one that doesn't, so a fixed id no project
+  // has stands for both.
+  "not-member": async (page, app) => {
+    await openNotMember(page, app);
+  },
+  // TL1104 r2 Project settings (dark), open on Members from the gear, with
+  // the sample project's members loaded.
+  "project-settings": async (page, app) => {
+    await openSources(page, app);
+    await page.locator("[data-gear]").click();
+    await page
+      .locator('[data-pop="settings"] [data-mem-row]')
+      .first()
+      .waitFor(APP_WAIT);
+  },
+  // TL1104 r2 New project (dark), opened from that page's header.
+  "new-project": async (page, app) => {
+    await openNotMember(page, app);
+    await page.locator("[data-newp-btn]").click();
+    await page.locator('[data-pop="newp"] [data-np-name]').waitFor(APP_WAIT);
+  },
   // The Sources toolbar's Add a source dialog, open on Link.
   add: async (page, app) => {
     await openSources(page, app);
@@ -790,6 +886,38 @@ export const APP_STATE_OPENERS = {
       .getByRole("dialog", { name: "Add a source" })
       .locator('[data-f="addurl"]')
       .waitFor(APP_WAIT);
+  },
+  // The r14 Desktop File state starts with the first fixture selected. Pick
+  // its basename through the actual staged-selection UI, never confirm Add.
+  "add-file-desktop": async (page, app) => {
+    await APP_STATE_OPENERS.library(page, app);
+    await page.evaluate(installDesktopFileCaptureBridge, app.origin);
+    // Re-render ResearchProject with the bridge present by returning to
+    // Sources through its own navigation, not by reloading into Electron.
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"]')
+      .click();
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await sources.waitFor(APP_WAIT);
+    await sources.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = sources.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    const panel = dialog.getByRole("group", {
+      name: "Choose a file on this Mac",
+      exact: true,
+    });
+    await panel.waitFor(APP_WAIT);
+    const confirm = dialog.getByRole("button", {
+      name: "Add by reference",
+      exact: true,
+    });
+    invariant(await confirm.isDisabled(), "File Add enabled before pick");
+    await panel.getByRole("button", { name: "File from this Mac" }).click();
+    await panel
+      .getByText("Selected: Fairmount walk.mov", { exact: true })
+      .waitFor(APP_WAIT);
+    invariant(await confirm.isEnabled(), "File Add not enabled after pick");
   },
 };
 
@@ -883,7 +1011,13 @@ export function evidenceImages(source, candidate) {
 function compareCaptures(
   left,
   right,
-  { rectangles = [], ignoreProperties = [], ignore = [], sizes = [] } = {},
+  {
+    rectangles = [],
+    ignoreProperties = [],
+    ignore = [],
+    sizes = [],
+    elementCounts = [],
+  } = {},
 ) {
   // A size difference is compared only when an exception names both exact
   // sizes; then the top-left of the larger side is compared with the other.
@@ -904,6 +1038,7 @@ function compareCaptures(
       ? compareStructure(left.base.structure, right.base.structure, {
           ignoreProperties,
           ignore,
+          elementCounts,
         })
       : {
           match: false,

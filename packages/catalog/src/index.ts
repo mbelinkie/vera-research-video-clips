@@ -1,3 +1,8 @@
+export type {
+  PageEvidenceProvider,
+  RegionEvidence,
+  EvidenceScope,
+} from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { ZodError } from "zod";
@@ -33,6 +38,8 @@ import {
   AcceptLoggedExportDeliveryRequestSchema,
   CancelLoggedExportRequestSchema,
   CancelLoggedExportResponseSchema,
+  cancelableTranscriptionItemStates,
+  isTranscriptionItemCancelable,
   CancelTranscriptionBatchItemRequestSchema,
   CancelTranscriptionBatchItemResponseSchema,
   RetryTranscriptionBatchItemRequestSchema,
@@ -141,6 +148,10 @@ import {
   ProjectSourceCaptionsSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   ProjectKeywordCatalogSchema,
+  CreateProjectKeywordRequestSchema,
+  CreateProjectKeywordResponseSchema,
+  RescanProjectKeywordsRequestSchema,
+  RescanProjectKeywordsResponseSchema,
   SuggestProjectKeywordRequestSchema,
   SuggestProjectKeywordResponseSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
@@ -294,9 +305,11 @@ import {
   type LoggedExportProgressStage,
   type LoggedExportSuccess,
   type LoggedExportSuccessResult,
+  type ClipLanguageEvidenceV2,
   type NormalizedTranscript,
   type PublishedClipEvidenceTracks,
   type ReconcileLoggedExportFailureRequest,
+  type TranscriptSelection,
   type ReconcileLoggedExportSuccessRequest,
   type ReconcileLoggedExportCanceledRequest,
   type RetryLoggedExportRequest,
@@ -328,6 +341,10 @@ import {
   type UpdateProjectSourceCaptionsRequest,
   type ProjectKeyword,
   type ProjectKeywordCatalog,
+  type CreateProjectKeywordRequest,
+  type CreateProjectKeywordResponse,
+  type RescanProjectKeywordsRequest,
+  type RescanProjectKeywordsResponse,
   type ProjectKeywordSuggestion,
   type SuggestProjectKeywordRequest,
   type SuggestProjectKeywordResponse,
@@ -440,7 +457,9 @@ import {
 import {
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
+  derivePlayerRangeTranscriptAttachment,
   normalizeManualTimedBilingualImport,
+  normalizeSelectionText,
 } from "@research-video/transcript";
 
 import {
@@ -448,6 +467,9 @@ import {
   CatalogConflictError,
   editorialConflict,
   CatalogStaleChangeError,
+  CatalogPhraseOwnedError,
+  CatalogKeywordExistsError,
+  CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
@@ -459,6 +481,9 @@ export {
   CatalogNotFoundError,
   CatalogConflictError,
   CatalogStaleChangeError,
+  CatalogPhraseOwnedError,
+  CatalogKeywordExistsError,
+  CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
 
 export * from "./extension-assets.ts";
@@ -798,6 +823,23 @@ const LoggedExportProgressStageRank: Record<LoggedExportProgressStage, number> =
     local_complete: 10,
   };
 
+/**
+ * The track a user reads: native when it is their language, English when they
+ * prefer English, otherwise the published translation. Shared by hosted
+ * logging and range revisions so both honor the same preference rule.
+ */
+function selectDisplayTrack(
+  tracks: PublishedClipEvidenceTracks,
+): NormalizedTranscript | undefined {
+  const original = tracks.original;
+  if (!original) return undefined;
+  return languagesEquivalent(tracks.preferredLanguage, original.track.language)
+    ? original
+    : languagesEquivalent(tracks.preferredLanguage, "en")
+      ? tracks.english
+      : tracks.preferred;
+}
+
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
 const loggedExportRequestSelect = `SELECT er.*, j.state,
    export_success.result_json AS export_success_result_json
@@ -900,6 +942,21 @@ const batchItemWithComment = `SELECT bi.*, b.name AS batch_name, preview.total A
       FROM (SELECT ${videoCommentColumns},count(*) OVER () AS total ${videoCommentSource}
         AND s.project_id=b.project_id AND s.source_id=bi.catalog_video_id ORDER BY s.created_at,s.id LIMIT 3) c
     ) preview ON true`;
+
+// Automatic local batches can contain submissions from several people.
+// Ownership of the batch alone does not establish who submitted a video.
+const producerSubmission = `AND pm.role = 'owner'
+  AND EXISTS (
+    SELECT 1 FROM project_videos pv JOIN videos v ON v.id = pv.video_id
+    WHERE pv.project_id = j.project_id AND pv.video_id::text = j.payload->>'catalogVideoId'
+      AND pv.added_by = pm.user_id AND v.youtube_video_id IS NOT NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM transcription_batch_items item
+    JOIN transcription_batches batch ON batch.id = item.batch_id
+    WHERE item.job_id = j.id AND batch.processing_origin <> 'project_local'
+      AND batch.created_by <> pm.user_id
+  )`;
 
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
@@ -4607,14 +4664,20 @@ export class SharedProjectCatalog {
           "This clip has an export in progress or awaiting retry. Wait for it to finish or cancel it before saving a new range.",
         );
       }
-      const selection = parsed.selection;
-      if (
-        selection.selectionType !== "player_time_range" ||
-        selection.transcriptAttachment ||
-        parsed.languageEvidence
-      ) {
+      const selection =
+        parsed.selection.selectionType === "player_time_range"
+          ? parsed.selection
+          : {
+              ...parsed.selection,
+              selectionType: "transcript_range" as const,
+            };
+      const requestedTranscript =
+        selection.selectionType === "player_time_range"
+          ? selection.transcriptAttachment
+          : selection;
+      if (Boolean(requestedTranscript) !== Boolean(parsed.languageEvidence)) {
         throw new CatalogValidationError(
-          "Transcript-backed range revisions are not available yet; save a player range without transcript evidence.",
+          "Transcript selection and language evidence must be present together.",
         );
       }
       const duration = await this.database.query<DbRow>(
@@ -4631,7 +4694,14 @@ export class SharedProjectCatalog {
           "The saved range must end inside the source video.",
         );
       }
-      if (selection.speechStatus === "no_speech") {
+      const speechStatus =
+        selection.selectionType === "player_time_range"
+          ? selection.speechStatus
+          : "speech";
+      if (
+        selection.selectionType === "player_time_range" &&
+        speechStatus === "no_speech"
+      ) {
         const attester = selection.noSpeechAttestation?.actor;
         if (
           attester?.id !== user.id ||
@@ -4643,7 +4713,7 @@ export class SharedProjectCatalog {
           );
         }
       }
-      if (selection.speechStatus !== "speech" && !String(row.notes).trim()) {
+      if (speechStatus !== "speech" && !String(row.notes).trim()) {
         const comments = await this.database.query(
           "SELECT 1 FROM clip_comments WHERE project_id = $1 AND clip_id = $2 AND deleted_at IS NULL LIMIT 1",
           [projectId, clipId],
@@ -4654,6 +4724,23 @@ export class SharedProjectCatalog {
           );
         }
       }
+      // Evidence is derived from the active published bundle; the request's
+      // copy is only compared against it, never stored.
+      const verified = requestedTranscript
+        ? await this.verifyRevisionTranscript(
+            actor,
+            projectId,
+            row,
+            requestedTranscript,
+            parsed.languageEvidence!,
+            durationMs === null || durationMs === undefined
+              ? undefined
+              : Number(durationMs),
+            selection.selectionType === "player_time_range"
+              ? selection
+              : undefined,
+          )
+        : undefined;
       const [tags, evidence] = await Promise.all([
         this.loadClipTags(clipId),
         this.loadClipLanguageEvidence(clipId),
@@ -4687,18 +4774,29 @@ export class SharedProjectCatalog {
         "DELETE FROM clip_language_evidence WHERE clip_id = $1",
         [clipId],
       );
-      const attestation = selection.noSpeechAttestation;
+      const evidenceV2 = verified?.evidence;
+      const legacy =
+        selection.selectionType === "transcript_range" ? selection : undefined;
+      const stored = verified
+        ? selection.selectionType === "transcript_range"
+          ? verified.selection
+          : { ...selection, transcriptAttachment: verified.selection }
+        : selection;
+      const attestation =
+        selection.selectionType === "player_time_range"
+          ? selection.noSpeechAttestation
+          : undefined;
       const updated = await this.database.query<DbRow>(
         `UPDATE clip_candidates
-         SET transcript_track_id = NULL, transcript_version = NULL,
-             first_segment_id = NULL, last_segment_id = NULL,
-             first_token_id = NULL, last_token_id = NULL,
-             transcript_start_ms = NULL, transcript_end_ms = NULL,
-             timing_precision = NULL, end_timing = NULL,
-             english_text = NULL, original_text = NULL, selection_text = NULL,
-             language_evidence_schema_version = 3,
+         SET transcript_track_id = $14, transcript_version = $15,
+             first_segment_id = $16, last_segment_id = $17,
+             first_token_id = $18, last_token_id = $19,
+             transcript_start_ms = $20, transcript_end_ms = $21,
+             timing_precision = $22, end_timing = $23,
+             english_text = $24, original_text = $25, selection_text = $26,
+             language_evidence_schema_version = $27,
              export_start_ms = $3, export_end_ms = $4,
-             selection_kind = 'player_time_range', speech_status = $5,
+             selection_kind = $28, speech_status = $5,
              selection_snapshot = $6,
              no_speech_attested_by = $7, no_speech_attested_handle = $8,
              no_speech_attested_display_name = $9, no_speech_attested_at = $10,
@@ -4714,8 +4812,10 @@ export class SharedProjectCatalog {
           clipId,
           selection.exportStartMs,
           selection.exportEndMs,
-          selection.speechStatus,
-          JSON.stringify(selection),
+          selection.selectionType === "player_time_range"
+            ? selection.speechStatus
+            : null,
+          JSON.stringify(stored),
           attestation?.actor.id ?? null,
           attestation?.actor.handle ?? null,
           attestation?.actor.displayName ?? null,
@@ -4723,8 +4823,49 @@ export class SharedProjectCatalog {
           attestation?.schemaVersion ?? null,
           actor.userId,
           now,
+          legacy ? verified!.selection.trackId : null,
+          legacy ? verified!.selection.transcriptVersion : null,
+          legacy ? verified!.selection.firstSegmentId : null,
+          legacy ? verified!.selection.lastSegmentId : null,
+          legacy ? (verified!.selection.firstTokenId ?? null) : null,
+          legacy ? (verified!.selection.lastTokenId ?? null) : null,
+          legacy ? verified!.selection.transcriptStartMs : null,
+          legacy ? verified!.selection.transcriptEndMs : null,
+          legacy ? verified!.selection.timingPrecision : null,
+          legacy ? (verified!.selection.endTiming ?? null) : null,
+          evidenceV2?.english.text ?? null,
+          evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
+            ? null
+            : (evidenceV2?.native.text ?? null),
+          verified?.selection.text ?? null,
+          evidenceV2 ? 2 : 3,
+          selection.selectionType,
         ],
       );
+      for (const snapshot of evidenceV2
+        ? [
+            evidenceV2.native,
+            evidenceV2.english,
+            ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
+          ]
+        : []) {
+        await this.database.query(
+          `INSERT INTO clip_language_evidence
+             (clip_id, role, language, text, track_id, track_version,
+              source_track_id, timing_precision)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            clipId,
+            snapshot.role,
+            snapshot.language,
+            snapshot.text,
+            snapshot.trackId,
+            snapshot.trackVersion,
+            snapshot.sourceTrackId ?? null,
+            snapshot.timingPrecision,
+          ],
+        );
+      }
       await this.database.query(
         `INSERT INTO sync_events
            (project_id, event_type, entity_id, server_version, payload, created_at)
@@ -4742,6 +4883,118 @@ export class SharedProjectCatalog {
       );
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /**
+   * Validates a revision's transcript selection and role evidence against the
+   * project's active published transcript (design E1-E4). Everything stored is
+   * derived server-side; any mismatch fails closed with a validation error.
+   */
+  private async verifyRevisionTranscript(
+    actor: AuthenticatedActor,
+    projectId: string,
+    row: DbRow,
+    requested: TranscriptSelection,
+    languageEvidence: ClipLanguageEvidenceV2,
+    sourceDurationMs: number | undefined,
+    player?: {
+      sourceStartMs: number;
+      sourceEndMs: number;
+      exportStartMs: number;
+      exportEndMs: number;
+    },
+  ): Promise<{
+    selection: TranscriptSelection;
+    evidence: ClipLanguageEvidenceV2;
+  }> {
+    const invalid = (reason: string) =>
+      new CatalogValidationError(
+        `Range evidence does not match the published transcript: ${reason}`,
+      );
+    if (row.source_provider !== "youtube") throw invalid("unsupported source.");
+    // Hold the active-publication pointer so a publish cannot interleave.
+    await this.database.query(
+      `SELECT 1 FROM project_videos
+       WHERE project_id = $1 AND video_id = $2 FOR SHARE`,
+      [projectId, row.video_id],
+    );
+    let tracks: PublishedClipEvidenceTracks;
+    try {
+      tracks = await this.readPublishedClipEvidenceTracks(
+        actor,
+        projectId,
+        String(row.youtube_video_id),
+      );
+    } catch (error) {
+      if (
+        error instanceof CatalogNotFoundError ||
+        error instanceof TranscriptIntegrityError
+      ) {
+        throw invalid("no verified published transcript.");
+      }
+      throw error;
+    }
+    const display = selectDisplayTrack(tracks);
+    if (!tracks.original || !display) throw invalid("tracks unavailable.");
+    try {
+      // A player attachment is derived from the player marks alone, by the
+      // same clipping helper the desktop client uses.
+      const derived = player
+        ? derivePlayerRangeTranscriptAttachment({
+            transcript: display,
+            ...player,
+          })
+        : deriveTranscriptSelection({
+            transcript: display,
+            anchor: {
+              segmentId: requested.firstSegmentId,
+              ...(requested.firstTokenId
+                ? { tokenId: requested.firstTokenId }
+                : {}),
+            },
+            focus: {
+              segmentId: requested.lastSegmentId,
+              ...(requested.lastTokenId
+                ? { tokenId: requested.lastTokenId }
+                : {}),
+            },
+            paddingBeforeMs:
+              requested.transcriptStartMs - requested.exportStartMs,
+            paddingAfterMs: requested.exportEndMs - requested.transcriptEndMs,
+            ...(sourceDurationMs ? { sourceDurationMs } : {}),
+          });
+      if (!derived) throw invalid("no transcript overlaps the player range.");
+      // Text is compared after whitespace normalization; every other field
+      // must equal the server-derived interval exactly.
+      const selection = {
+        ...derived,
+        text:
+          normalizeSelectionText(requested.text) ===
+          normalizeSelectionText(derived.text)
+            ? requested.text
+            : derived.text,
+      };
+      if (
+        canonicalJson(selection) !==
+        canonicalJson({ ...requested, selectionType: "transcript_range" })
+      ) {
+        throw invalid("selection is not the exact transcript interval.");
+      }
+      const evidence = buildClipLanguageEvidence({
+        original: tracks.original,
+        english: tracks.english,
+        ...(tracks.preferred ? { preferred: tracks.preferred } : {}),
+        startMs: derived.transcriptStartMs,
+        endMs: derived.transcriptEndMs,
+      });
+      if (canonicalJson(evidence) !== canonicalJson(languageEvidence)) {
+        throw invalid("language evidence differs from the published tracks.");
+      }
+      return { selection, evidence };
+    } catch (error) {
+      if (error instanceof CatalogValidationError) throw error;
+      throw invalid("selection could not be derived.");
+    }
   }
 
   /** Every saved range of a clip, oldest first, from one consistent snapshot. */
@@ -7732,11 +7985,16 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
   ): Promise<ProjectKeywordCatalog> {
-    await this.authorize(actor, projectId, "read");
-    return ProjectKeywordCatalogSchema.parse({
-      ...(await this.loadProjectKeywordCatalog(projectId)),
-      currentUserId: actor.userId,
-    });
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return ProjectKeywordCatalogSchema.parse({
+          ...(await this.loadProjectKeywordCatalog(projectId)),
+          currentUserId: actor.userId,
+        });
+      },
+      { repeatableRead: true },
+    );
   }
 
   async getProjectKeywordScanSummary(
@@ -8536,6 +8794,244 @@ export class SharedProjectCatalog {
     });
   }
 
+  // This lookup deliberately includes disabled keywords and aliases. A legacy
+  // multi-owner phrase is reported deterministically, not reassigned.
+  private async findProjectKeywordPhraseOwner(
+    projectId: string,
+    normalizedPhrase: string,
+    exceptKeywordId?: string,
+  ): Promise<CatalogPhraseOwnedError["current"] | undefined> {
+    const result = await this.database.query<DbRow>(
+      `SELECT a.phrase, k.id AS keyword_id, k.label
+       FROM project_keyword_aliases a
+       JOIN project_keywords k ON k.project_id = a.project_id AND k.id = a.keyword_id
+       WHERE a.project_id = $1 AND a.normalized_phrase = $2
+         AND ($3::uuid IS NULL OR a.keyword_id <> $3)
+       ORDER BY k.id, a.id LIMIT 1`,
+      [projectId, normalizedPhrase, exceptKeywordId ?? null],
+    );
+    const owner = result.rows[0];
+    return owner
+      ? {
+          phrase: String(owner.phrase),
+          keywordId: String(owner.keyword_id),
+          label: String(owner.label),
+        }
+      : undefined;
+  }
+
+  async createProjectKeyword(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: CreateProjectKeywordRequest,
+  ): Promise<CreateProjectKeywordResponse> {
+    await this.requireRegistered(actor);
+    const command = CreateProjectKeywordRequestSchema.parse(input);
+    const requestSha256 = createHash("sha256")
+      .update(canonicalJson({ commandKind: "keyword_create", ...command }))
+      .digest("hex");
+    const normalizedLabel = normalizeProjectKeywordPhrase(command.label);
+    const aliases = new Map<
+      string,
+      { language: string; phrase: string; normalizedPhrase: string }
+    >();
+    for (const alias of [
+      { language: "mul", phrase: command.label },
+      ...(command.aliases ?? []),
+    ]) {
+      const normalizedPhrase = normalizeProjectKeywordPhrase(alias.phrase);
+      const key = JSON.stringify([alias.language, normalizedPhrase]);
+      if (!aliases.has(key)) aliases.set(key, { ...alias, normalizedPhrase });
+    }
+    const now = this.now().toISOString();
+    try {
+      return await this.transaction(async () => {
+        const membership = await this.database.query<{ role: ProjectRole }>(
+          `SELECT role FROM project_members
+           WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
+          [projectId, actor.userId],
+        );
+        requirePermission(membership.rows[0]?.role, "manage_project");
+        const project = await this.database.query<DbRow>(
+          "SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE",
+          [projectId],
+        );
+        if (!project.rows[0])
+          throw new CatalogNotFoundError("Project not found.");
+        const replay = await this.loadProjectKeywordCommandReplay(
+          projectId,
+          actor.userId,
+          command.idempotencyKey,
+          requestSha256,
+        );
+        if (replay) return CreateProjectKeywordResponseSchema.parse(replay);
+
+        const count = await this.database.query<{ count: number }>(
+          "SELECT count(*)::integer AS count FROM project_keywords WHERE project_id = $1",
+          [projectId],
+        );
+        if (Number(count.rows[0]?.count) >= 200)
+          throw new CatalogKeywordLimitError();
+        const duplicate = await this.database.query<DbRow>(
+          "SELECT id FROM project_keywords WHERE project_id = $1 AND normalized_label = $2",
+          [projectId, normalizedLabel],
+        );
+        if (duplicate.rows[0]) {
+          const catalog = await this.loadProjectKeywordCatalog(projectId);
+          throw new CatalogKeywordExistsError(
+            catalog.keywords.find(
+              (keyword) => keyword.id === String(duplicate.rows[0]!.id),
+            )!,
+          );
+        }
+
+        for (const alias of aliases.values()) {
+          const owner = await this.findProjectKeywordPhraseOwner(
+            projectId,
+            alias.normalizedPhrase,
+          );
+          if (owner) throw new CatalogPhraseOwnedError(owner);
+        }
+        const keywordId = randomUUID();
+        await this.database.query(
+          `INSERT INTO project_keywords
+             (id, project_id, label, normalized_label, description,
+              enabled, version, created_by, updated_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, true, 1, $6, $6, $7, $7)`,
+          [
+            keywordId,
+            projectId,
+            command.label,
+            normalizedLabel,
+            command.description ?? null,
+            actor.userId,
+            now,
+          ],
+        );
+        for (const alias of aliases.values()) {
+          await this.database.query(
+            `INSERT INTO project_keyword_aliases
+               (id, project_id, keyword_id, language, phrase, normalized_phrase,
+                enabled, version, created_by, updated_by, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, true, 1, $7, $7, $8, $8)`,
+            [
+              randomUUID(),
+              projectId,
+              keywordId,
+              alias.language,
+              alias.phrase,
+              alias.normalizedPhrase,
+              actor.userId,
+              now,
+            ],
+          );
+        }
+        const keywordSetVersion =
+          Number(project.rows[0].keyword_set_version) + 1;
+        await this.database.query(
+          "UPDATE projects SET keyword_set_version = $1, updated_at = $2 WHERE id = $3",
+          [keywordSetVersion, now, projectId],
+        );
+        await this.enqueueCurrentProjectKeywordScans(projectId, now);
+        const catalog = await this.loadProjectKeywordCatalog(projectId);
+        const response = CreateProjectKeywordResponseSchema.parse({
+          projectId,
+          keywordSetVersion,
+          keyword: catalog.keywords.find((keyword) => keyword.id === keywordId),
+        });
+        await this.recordProjectKeywordCommand(
+          projectId,
+          actor.userId,
+          "keyword_create",
+          command.idempotencyKey,
+          requestSha256,
+          response,
+          now,
+        );
+        return response;
+      });
+    } catch (error) {
+      // PostgreSQL aborts the transaction after a constraint error; only look
+      // up the owner after rollback, and never classify unrelated uniqueness errors.
+      if (isProjectKeywordPhraseOwnerViolation(error)) {
+        for (const alias of aliases.values()) {
+          const owner = await this.findProjectKeywordPhraseOwner(
+            projectId,
+            alias.normalizedPhrase,
+          );
+          if (owner) throw new CatalogPhraseOwnedError(owner);
+        }
+      }
+      throw error;
+    }
+  }
+
+  async rescanProjectKeywords(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: RescanProjectKeywordsRequest,
+  ): Promise<RescanProjectKeywordsResponse> {
+    await this.requireRegistered(actor);
+    const command = RescanProjectKeywordsRequestSchema.parse(input);
+    const requestSha256 = createHash("sha256")
+      .update(canonicalJson({ commandKind: "keyword_rescan", ...command }))
+      .digest("hex");
+    const now = this.now().toISOString();
+    return this.transaction(async () => {
+      const membership = await this.database.query<{ role: ProjectRole }>(
+        `SELECT role FROM project_members
+         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
+        [projectId, actor.userId],
+      );
+      requirePermission(membership.rows[0]?.role, "manage_project");
+      const project = await this.database.query(
+        "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
+        [projectId],
+      );
+      if (!project.rows[0])
+        throw new CatalogNotFoundError("Project not found.");
+      const replay = await this.loadProjectKeywordCommandReplay(
+        projectId,
+        actor.userId,
+        command.idempotencyKey,
+        requestSha256,
+      );
+      if (replay) return RescanProjectKeywordsResponseSchema.parse(replay);
+
+      // Unlike ordinary keyword mutations, explicit rescan covers the entire
+      // project. Existing exact jobs, including failed/completed jobs, stay intact.
+      await this.database.query(
+        `INSERT INTO project_keyword_scans
+           (id, project_id, video_id, transcript_version_id, keyword_set_version,
+            scanner_schema_version, state, attempt, approved_keyword_count, created_at, updated_at)
+         SELECT gen_random_uuid(), pv.project_id, pv.video_id, pv.active_transcript_version_id,
+                p.keyword_set_version, $2, 'queued', 0,
+                (SELECT count(*)::integer FROM project_keywords k WHERE k.project_id = p.id AND k.enabled),
+                $3::timestamptz, $3::timestamptz
+         FROM project_videos pv JOIN projects p ON p.id = pv.project_id
+         WHERE pv.project_id = $1 AND pv.active_transcript_version_id IS NOT NULL
+         ON CONFLICT (project_id, video_id, transcript_version_id, keyword_set_version,
+                      scanner_schema_version) DO NOTHING`,
+        [projectId, ProjectKeywordScannerSchemaVersion, now],
+      );
+      const { counts } = await this.loadProjectKeywordCatalog(projectId);
+      const response = RescanProjectKeywordsResponseSchema.parse({
+        projectId,
+        counts,
+      });
+      await this.recordProjectKeywordCommand(
+        projectId,
+        actor.userId,
+        "keyword_rescan",
+        command.idempotencyKey,
+        requestSha256,
+        response,
+        now,
+      );
+      return response;
+    });
+  }
+
   async suggestProjectKeyword(
     actor: AuthenticatedActor,
     projectId: string,
@@ -8664,6 +9160,8 @@ export class SharedProjectCatalog {
       .update(canonicalJson({ suggestionId, ...command }))
       .digest("hex");
     const now = this.now().toISOString();
+    let attemptedPhrase: string | undefined;
+    let attemptedKeywordId: string | undefined;
     return this.transaction(async () => {
       const membership = await this.database.query<{ role: ProjectRole }>(
         `SELECT role FROM project_members
@@ -8716,6 +9214,14 @@ export class SharedProjectCatalog {
             "The project keyword set changed; reload before approving.",
           );
         }
+        attemptedPhrase = String(suggestion.normalized_phrase);
+        attemptedKeywordId = keywordId;
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          attemptedPhrase,
+          keywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
         if (!keywordId) {
           const label = String(suggestion.proposed_label);
           const normalizedLabel = normalizeProjectKeywordPhrase(label);
@@ -8734,7 +9240,14 @@ export class SharedProjectCatalog {
               "A project keyword with that display label already exists; suggest this phrase as an alias for it.",
             );
           }
+          const keywordCount = await this.database.query<{ count: number }>(
+            "SELECT count(*)::integer AS count FROM project_keywords WHERE project_id = $1",
+            [projectId],
+          );
+          if (Number(keywordCount.rows[0]?.count) >= 200)
+            throw new CatalogKeywordLimitError();
           keywordId = randomUUID();
+          attemptedKeywordId = keywordId;
           await this.database.query(
             `INSERT INTO project_keywords
                (id, project_id, label, normalized_label, description,
@@ -8856,6 +9369,17 @@ export class SharedProjectCatalog {
         now,
       );
       return response;
+    }).catch(async (error: unknown) => {
+      // Resolve a constraint conflict only after the transaction rolls back.
+      if (attemptedPhrase && isProjectKeywordPhraseOwnerViolation(error)) {
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          attemptedPhrase,
+          attemptedKeywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
+      }
+      throw error;
     });
   }
 
@@ -8978,14 +9502,6 @@ export class SharedProjectCatalog {
         requestSha256,
       );
       if (replay) return UpdateProjectKeywordResponseSchema.parse(replay);
-      if (
-        Number(project.rows[0].keyword_set_version) !==
-        command.expectedKeywordSetVersion
-      ) {
-        throw new CatalogConflictError(
-          "The project keyword set changed; reload before updating it.",
-        );
-      }
       const selected = await this.database.query<DbRow>(
         `SELECT * FROM project_keywords
          WHERE project_id = $1 AND id = $2 FOR UPDATE`,
@@ -8995,8 +9511,10 @@ export class SharedProjectCatalog {
       if (!keyword)
         throw new CatalogNotFoundError("Project keyword not found.");
       if (Number(keyword.version) !== command.expectedKeywordVersion) {
-        throw new CatalogConflictError(
+        const catalog = await this.loadProjectKeywordCatalog(projectId);
+        throw new CatalogStaleChangeError(
           "The project keyword changed; reload before updating it.",
+          catalog.keywords.find((entry) => entry.id === keywordId)!,
         );
       }
       const label = command.label ?? String(keyword.label);
@@ -9060,7 +9578,7 @@ export class SharedProjectCatalog {
         }
         throw error;
       }
-      const keywordSetVersion = command.expectedKeywordSetVersion + 1;
+      const keywordSetVersion = Number(project.rows[0].keyword_set_version) + 1;
       await this.database.query(
         `UPDATE projects SET keyword_set_version = $1, updated_at = $2
          WHERE id = $3`,
@@ -9099,6 +9617,7 @@ export class SharedProjectCatalog {
       .update(canonicalJson({ keywordId, aliasId, ...command }))
       .digest("hex");
     const now = this.now().toISOString();
+    let attemptedPhrase: string | undefined;
     return this.transaction(async () => {
       const membership = await this.database.query<{ role: ProjectRole }>(
         `SELECT role FROM project_members
@@ -9119,14 +9638,6 @@ export class SharedProjectCatalog {
         requestSha256,
       );
       if (replay) return UpdateProjectKeywordAliasResponseSchema.parse(replay);
-      if (
-        Number(project.rows[0].keyword_set_version) !==
-        command.expectedKeywordSetVersion
-      ) {
-        throw new CatalogConflictError(
-          "The project keyword set changed; reload before updating it.",
-        );
-      }
       const selected = await this.database.query<DbRow>(
         `SELECT a.*, k.enabled AS keyword_enabled
          FROM project_keyword_aliases a
@@ -9140,13 +9651,25 @@ export class SharedProjectCatalog {
       if (!alias)
         throw new CatalogNotFoundError("Project keyword alias not found.");
       if (Number(alias.version) !== command.expectedAliasVersion) {
-        throw new CatalogConflictError(
+        const catalog = await this.loadProjectKeywordCatalog(projectId);
+        throw new CatalogStaleChangeError(
           "The project keyword alias changed; reload before updating it.",
+          catalog.keywords.find((entry) => entry.id === keywordId)!,
         );
       }
       const language = command.language ?? String(alias.language);
       const phrase = command.phrase ?? String(alias.phrase);
       const normalizedPhrase = normalizeProjectKeywordPhrase(phrase);
+      // Do not re-claim unchanged legacy phrases when toggling an alias.
+      if (normalizedPhrase !== String(alias.normalized_phrase)) {
+        attemptedPhrase = normalizedPhrase;
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          normalizedPhrase,
+          keywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
+      }
       const enabled = command.enabled ?? Boolean(alias.enabled);
       if (
         Boolean(alias.keyword_enabled) &&
@@ -9195,6 +9718,7 @@ export class SharedProjectCatalog {
           ],
         );
       } catch (error) {
+        if (isProjectKeywordPhraseOwnerViolation(error)) throw error;
         if (isUniqueViolation(error)) {
           throw new CatalogConflictError(
             "That normalized language-specific alias is already reserved in this project.",
@@ -9202,7 +9726,7 @@ export class SharedProjectCatalog {
         }
         throw error;
       }
-      const keywordSetVersion = command.expectedKeywordSetVersion + 1;
+      const keywordSetVersion = Number(project.rows[0].keyword_set_version) + 1;
       await this.database.query(
         `UPDATE projects SET keyword_set_version = $1, updated_at = $2
          WHERE id = $3`,
@@ -9227,6 +9751,16 @@ export class SharedProjectCatalog {
         now,
       );
       return response;
+    }).catch(async (error: unknown) => {
+      if (attemptedPhrase && isProjectKeywordPhraseOwnerViolation(error)) {
+        const owner = await this.findProjectKeywordPhraseOwner(
+          projectId,
+          attemptedPhrase,
+          keywordId,
+        );
+        if (owner) throw new CatalogPhraseOwnedError(owner);
+      }
+      throw error;
     });
   }
 
@@ -12121,9 +12655,13 @@ export class SharedProjectCatalog {
             "The transcription batch item changed; reload it before canceling.",
           );
         }
-        const active = transcriptionActiveStates.has(
-          String(item.state) as TranscriptionBatchItem["state"],
-        );
+        const state = String(item.state) as TranscriptionBatchItem["state"];
+        if (state !== "canceling" && !isTranscriptionItemCancelable(state)) {
+          throw new CatalogConflictError(
+            "Only waiting or running transcription batch items can be canceled.",
+          );
+        }
+        const active = transcriptionActiveStates.has(state);
         if (active && item.job_id) {
           item = (
             await this.database.query<DbRow>(
@@ -12556,9 +13094,9 @@ export class SharedProjectCatalog {
                  ELSE 'canceled'
                END,
                version = version + 1, updated_at = $1
-           WHERE batch_id = $2 AND state NOT IN ('canceling', 'canceled')
+           WHERE batch_id = $2 AND state = ANY($3::text[])
            RETURNING id, job_id, state`,
-          [updatedAt, batchId],
+          [updatedAt, batchId, [...cancelableTranscriptionItemStates]],
         );
         const jobIds = [
           ...new Set(
@@ -12873,11 +13411,30 @@ export class SharedProjectCatalog {
     return Boolean(result.rows[0]);
   }
 
+  async producerTranscriptionCounts(subject: string) {
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT count(*) FILTER (WHERE j.state='queued') AS queued,
+              count(*) FILTER (WHERE j.state IN ('claimed','processing')) AS running
+       FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
+       JOIN users u ON u.id = pm.user_id
+       JOIN projects p ON p.id = j.project_id
+       WHERE u.external_subject = $1 AND NOT u.admission_disabled
+         AND j.kind = 'transcription' AND j.payload->>'executionLocation' = 'local'
+         AND p.local_processing_state = 'automatic' ${producerSubmission}`,
+      [subject],
+    );
+    return {
+      queued: Number(rows[0]!.queued),
+      running: Number(rows[0]!.running),
+    };
+  }
+
   async claimTranscriptionJob(
     actor: AuthenticatedActor,
     executionLocation: "local" | "hosted",
     leaseSeconds: number,
     requireQueueDelivery = false,
+    producerOnly = false,
   ): Promise<ClaimedTranscriptionJob | undefined> {
     await this.requireRegistered(actor);
     const claimedAt = this.now();
@@ -12892,8 +13449,18 @@ export class SharedProjectCatalog {
            AND request.revoked_at IS NULL AND request.completed_at IS NULL
            AND job.state IN ('claimed', 'processing')
            AND (lease.job_id IS NULL OR lease.expires_at <= $1)
+           ${
+             producerOnly
+               ? `AND EXISTS (
+             SELECT 1 FROM jobs j JOIN project_members pm ON pm.project_id = j.project_id
+             WHERE j.id = job.id AND pm.user_id = $2 AND j.payload->>'executionLocation' = 'local'
+             ${producerSubmission})`
+               : ""
+           }
          FOR UPDATE OF request, job`,
-        [claimedAt.toISOString()],
+        producerOnly
+          ? [claimedAt.toISOString(), actor.userId]
+          : [claimedAt.toISOString()],
       );
       for (const cancellation of expiredCancellations.rows) {
         const cancellationJobId = String(cancellation.job_id);
@@ -12940,6 +13507,7 @@ export class SharedProjectCatalog {
            AND pm.role IN ('owner', 'administrator', 'researcher')
            AND j.payload->>'executionLocation' = $2
            AND ($2 = 'hosted' OR p.local_processing_state = 'automatic')
+           ${producerOnly ? producerSubmission : ""}
            ${requireQueueDelivery ? "AND (j.state <> 'queued' OR j.payload->>'queueDeliveredAt' IS NOT NULL)" : ""}
            AND EXISTS (
              SELECT 1
@@ -15249,14 +15817,7 @@ export class SharedProjectCatalog {
         ))
     )
       throw stale();
-    const display = languagesEquivalent(
-      tracks.preferredLanguage,
-      tracks.original.track.language,
-    )
-      ? tracks.original
-      : languagesEquivalent(tracks.preferredLanguage, "en")
-        ? tracks.english
-        : tracks.preferred;
+    const display = selectDisplayTrack(tracks);
     if (!display) throw stale();
 
     try {
@@ -16835,6 +17396,51 @@ export class SharedProjectCatalog {
        LIMIT 200`,
       [projectId],
     );
+    const totals = await this.database.query<DbRow>(
+      `SELECT counts.entry->>'keywordId' AS keyword_id,
+              sum((counts.entry->>'occurrenceCount')::bigint) AS match_count,
+              count(DISTINCT latest.video_id) FILTER (
+                WHERE (counts.entry->>'occurrenceCount')::bigint > 0
+              ) AS source_count
+       FROM project_keyword_latest_scans latest
+       CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
+       WHERE latest.project_id = $1
+       GROUP BY counts.entry->>'keywordId'`,
+      [projectId],
+    );
+    const totalsByKeyword = new Map(
+      totals.rows.map((row) => [String(row.keyword_id), row]),
+    );
+    const freshness = await this.database.query<DbRow>(
+      `SELECT
+         count(*) FILTER (WHERE exact.state IN ('queued','scanning')) AS pending,
+         count(*) FILTER (WHERE exact.state = 'failed') AS failed,
+         count(*) FILTER (WHERE exact.id IS NULL OR
+           (latest.scan_id IS NOT NULL AND latest.keyword_counts IS NULL)) AS not_current,
+         count(*) FILTER (WHERE latest.keyword_counts IS NOT NULL) AS counted
+       FROM project_videos pv
+       JOIN projects p ON p.id = pv.project_id
+       LEFT JOIN project_keyword_scans exact
+         ON exact.project_id = pv.project_id AND exact.video_id = pv.video_id
+        AND exact.transcript_version_id = pv.active_transcript_version_id
+        AND exact.keyword_set_version = p.keyword_set_version
+        AND exact.scanner_schema_version = $2
+       LEFT JOIN project_keyword_latest_scans latest
+         ON latest.project_id = pv.project_id AND latest.video_id = pv.video_id
+       WHERE pv.project_id = $1 AND pv.active_transcript_version_id IS NOT NULL`,
+      [projectId, ProjectKeywordScannerSchemaVersion],
+    );
+    const counts = freshness.rows[0]!;
+    const conflicts = await this.database.query<DbRow>(
+      `SELECT normalized_phrase,
+              array_agg(DISTINCT keyword_id ORDER BY keyword_id) AS keyword_ids
+       FROM project_keyword_aliases
+       WHERE project_id = $1
+       GROUP BY normalized_phrase
+       HAVING count(DISTINCT keyword_id) > 1
+       ORDER BY normalized_phrase`,
+      [projectId],
+    );
     const actor = (userId: unknown, handle: unknown, displayName: unknown) => ({
       userId: String(userId),
       handle: handle === null ? "former_member" : String(handle),
@@ -16866,6 +17472,17 @@ export class SharedProjectCatalog {
     return ProjectKeywordCatalogSchema.parse({
       projectId,
       keywordSetVersion: Number(project.rows[0].keyword_set_version),
+      counts: {
+        updating: Number(counts.pending) > 0,
+        pendingSourceCount: Number(counts.pending),
+        failedSourceCount: Number(counts.failed),
+        notCurrentSourceCount: Number(counts.not_current),
+        countedSourceCount: Number(counts.counted),
+      },
+      phraseConflicts: conflicts.rows.map((row) => ({
+        normalizedPhrase: String(row.normalized_phrase),
+        keywordIds: row.keyword_ids,
+      })),
       keywords: keywords.rows.map((row) => ({
         id: String(row.id),
         projectId: String(row.project_id),
@@ -16887,6 +17504,12 @@ export class SharedProjectCatalog {
         ),
         createdAt: iso(row.created_at),
         updatedAt: iso(row.updated_at),
+        matchCount: Number(
+          totalsByKeyword.get(String(row.id))?.match_count ?? 0,
+        ),
+        sourceCount: Number(
+          totalsByKeyword.get(String(row.id))?.source_count ?? 0,
+        ),
         aliases: mappedAliases.filter(
           (entry) => entry.keywordId === String(row.id),
         ),
@@ -16963,14 +17586,36 @@ export class SharedProjectCatalog {
         "This project-keyword command key was already used for another request.",
       );
     }
-    return jsonRecord(replay.rows[0].response_json);
+    const response = jsonRecord(replay.rows[0].response_json);
+    // Pre-count receipts are immutable historical responses. They have no
+    // recorded aggregates; project stable zero values rather than live counts.
+    if (
+      response?.keyword &&
+      typeof response.keyword === "object" &&
+      !Array.isArray(response.keyword)
+    ) {
+      const keyword = response.keyword as Record<string, unknown>;
+      if (!("matchCount" in keyword) && !("sourceCount" in keyword)) {
+        return {
+          ...response,
+          keyword: { ...keyword, matchCount: 0, sourceCount: 0 },
+        };
+      }
+    }
+    return response;
   }
 
   private async recordProjectKeywordCommand(
     projectId: string,
     actorId: string,
     commandKind:
-      "suggest" | "review" | "withdraw" | "keyword_update" | "alias_update",
+      | "suggest"
+      | "review"
+      | "withdraw"
+      | "keyword_update"
+      | "alias_update"
+      | "keyword_create"
+      | "keyword_rescan",
     idempotencyKey: string,
     requestSha256: string,
     response: unknown,
@@ -19791,6 +20436,16 @@ function parseBookmarkCursor(value: string): {
   } catch {
     throw new CatalogInvalidRequestError("Bookmark cursor is invalid.");
   }
+}
+
+function isProjectKeywordPhraseOwnerViolation(error: unknown): boolean {
+  return (
+    isUniqueViolation(error) &&
+    typeof error === "object" &&
+    error !== null &&
+    "constraint" in error &&
+    error.constraint === "project_keyword_aliases_single_owner"
+  );
 }
 
 function isUniqueViolation(error: unknown): boolean {

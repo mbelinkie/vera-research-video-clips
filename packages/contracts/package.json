@@ -3,5 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts"
+  "exports": {
+    ".": "./src/index.ts",
+    "./page-revision": {
+      "node": "./src/page-revision.ts"
+    },
+    "./page-library": {
+      "node": "./src/page-library.ts"
+    }
+  }
 }

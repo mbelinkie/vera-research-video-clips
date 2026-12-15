@@ -155,7 +155,9 @@ export function liftedAddSourceValues(
     (link
       ? Boolean(state.url.trim())
       : file
-        ? !state.web && state.canChooseFile
+        ? !state.web &&
+          state.canChooseFile &&
+          state.files.some((choice) => choice.id === state.selectedFileId)
         : typed
           ? need.length === 0
           : false);
@@ -294,7 +296,13 @@ export function liftedAddSourceValues(
     addOff: !ok,
     addGoStyle: ok ? code.GOLD : code.OFF,
     addMoreStyle: ok ? MORE : code.OFF,
-    addGoLabel: file ? "Add file" : typed ? "Save" : "Add source",
+    addGoLabel: file
+      ? state.web
+        ? "Add file"
+        : "Add by reference"
+      : typed
+        ? "Save"
+        : "Add source",
     whyHelp: null,
   };
   return {

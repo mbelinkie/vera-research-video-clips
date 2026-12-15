@@ -7,9 +7,10 @@
  * run on a calendar at reduced CPU and I/O priority.
  */
 export const LABEL_PREFIX = "com.vera-research.pilot";
-export type PilotJob = "api" | "tunnel" | "backup" | "drill";
+export type PilotJob = "api" | "tunnel" | "worker" | "backup" | "drill";
 export const PILOT_JOBS: readonly PilotJob[] = [
   "api",
+  "worker",
   "tunnel",
   "backup",
   "drill",
@@ -21,7 +22,7 @@ export const labelFor = (job: PilotJob) => `${LABEL_PREFIX}.${job}`;
  * not an explicit enable override. */
 export function hasEnabledOverride(
   output: string,
-  job: "api" | "tunnel",
+  job: "api" | "tunnel" | "worker",
 ): boolean {
   const label = labelFor(job);
   const matches = output
@@ -96,9 +97,9 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   // The tunnel also runs under our supervisor: it only forwards while the
   // pilot API is confirmed behind it, and its logs are size-capped.
   const program = host(
-    job === "api" ? "run-api" : job === "tunnel" ? "run-tunnel" : job,
+    job === "backup" || job === "drill" ? job : `run-${job}`,
   );
-  const always = job === "api" || job === "tunnel";
+  const always = job !== "backup" && job !== "drill";
   // No first-login access without an explicit persistent enable override.
   const disabled = always ? "<key>Disabled</key><true/>" : "";
   const schedule =

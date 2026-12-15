@@ -184,6 +184,14 @@ test("an expression ends at the comma or brace that closes it", () => {
   );
 });
 
+test("an expression can begin before its first string, at `from` (RS-DF-16)", () => {
+  const source = '{ off: ok ? "a" : OFF, next: 2 }';
+  assert.equal(
+    scanCode(source, "off: ok ?", { expression: true, from: "ok" }),
+    'ok ? "a" : OFF',
+  );
+});
+
 test("an explicit close tag on a void element is ignored, as HTML does (RS-DF-10)", () => {
   const html =
     '<label data-x="1"><input type="checkbox" checked="{{ on }}"></input><span>Text</span></label>';

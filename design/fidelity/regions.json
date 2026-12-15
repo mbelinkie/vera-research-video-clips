@@ -1358,7 +1358,7 @@
     {
       "id": "research.stills.detail",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -1481,7 +1481,10 @@
           ]
         }
       },
-      "app": null
+      "app": {
+        "state": "add-file-desktop",
+        "selector": "[role=\"group\"][aria-label=\"Choose a file on this Mac\"]"
+      }
     },
     {
       "id": "research.local-files.web",
@@ -1637,7 +1640,7 @@
     {
       "id": "research.sources.hide-status",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -2377,6 +2380,746 @@
           }
         ]
       },
+      "routes": []
+    },
+    {
+      "id": "research.source.offline.status",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 div:has(> [data-f=\"other-pill\"])",
+          "1024x768": "#F1024 div:has(> [data-f=\"other-pill\"])"
+        },
+        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "div:has(> [data-f=\"other-pill\"])",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": { "selector": "[data-f=\"addt-title\"]" }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": { "selector": "[data-f=\"addt-text\"]" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addgo\"]" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.source.offline.quotes",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"other-logged\"]",
+          "1024x768": "#F1024 [data-f=\"other-logged\"]"
+        },
+        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "[data-f=\"other-logged\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": { "selector": "[data-f=\"addt-title\"]" }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": { "selector": "[data-f=\"addt-text\"]" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[data-f=\"addgo\"]" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.add.typed.filled",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [role=\"dialog\"][aria-modal=\"true\"]",
+          "1024x768": "#F1024 [role=\"dialog\"][aria-modal=\"true\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": {
+              "selector": "[data-f=\"addt-title\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": {
+              "selector": "[data-f=\"addt-text\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.source.audio.selection",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "#card-audio",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": []
+      },
+      "app": {
+        "state": "source-audio",
+        "selector": "#card-audio",
+        "setup": []
+      },
+      "routes": []
+    },
+    {
+      "id": "research.sources.hide-status.content",
+      "kind": "region",
+      "status": "locked",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": [
+          "[role=\"status\"]:has(> [data-f=\"undohide\"]) > span",
+          "[role=\"status\"] > [data-f=\"undohide\"]"
+        ],
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "sources",
+        "selector": [
+          "[role=\"status\"]:has(> [data-f=\"undohide\"]) > span",
+          "[role=\"status\"] > [data-f=\"undohide\"]"
+        ],
+        "setup": [
+          {
+            "action": "press",
+            "key": "b",
+            "target": {
+              "selector": "[data-f=\"skind\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.source.offline.typequote",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"tq\"]",
+          "1024x768": "#F1024 [data-f=\"tq\"]"
+        },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1280 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"addgo-more\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: add-typed\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "A",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-title\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "Q",
+              "target": {
+                "selector": "#F1024 [data-f=\"addt-text\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"addgo-more\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "add",
+        "selector": "[data-f=\"tq\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "A",
+            "target": {
+              "selector": "[data-f=\"addt-title\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Q",
+            "target": {
+              "selector": "[data-f=\"addt-text\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"addgo-more\"]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "research.frame.not-member",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-app] > main > div",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "research-not-member",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Research",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "research-not-member",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "not-member",
+        "selector": ".research-frame-page > main > div"
+      },
+      "routes": []
+    },
+    {
+      "id": "research.frame.project-settings",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Authoring",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "authoring-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-gear]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Header in Authoring",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "authoring-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-gear]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "project-settings",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": []
+    },
+    {
+      "id": "research.frame.new-project",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-project",
+        "selector": "[data-pop=\"newp\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#np-h"
+            }
+          }
+        ]
+      },
+      "routes": []
+    },
+    {
+      "id": "research.page.workspace",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"picwrap\"]",
+        "setup": []
+      },
+      "app": null,
       "routes": []
     }
   ]

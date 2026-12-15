@@ -7,9 +7,10 @@ import type {
   AuthenticatedActor,
   CloudProviderDescriptor,
 } from "@research-video/contracts";
-import { runCloudMigrations } from "@research-video/db-cloud";
+import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { SharedProjectCatalog } from "./index.ts";
+import { readSpending, updateMonthlyLimit } from "./paid-service-limit.ts";
 
 import {
   deterministicProviderOperationId,
@@ -363,6 +364,7 @@ describe("language-service control plane", () => {
         fallback: "local",
       },
       inputMode: "text_segments" as const,
+      estimatedQuantity: 10_000,
     };
     await expect(
       catalog.beginProviderOperation(operation),
@@ -420,7 +422,74 @@ describe("language-service control plane", () => {
       code: "paid_service_not_allowed",
       decision: "not_for_viewers",
     });
+    const db = asCloudDatabase(database);
+    const now = new Date("2026-08-26T15:00:00.000Z");
+    await updateMonthlyLimit(
+      db,
+      projectId,
+      user.userId,
+      { limitMicros: 149_999, expectedVersion: 0 },
+      now.toISOString(),
+    );
+    // Check-only must still work at the cap and must not reserve.
+    await catalog.checkProviderOperation(operation);
+    await expect(
+      catalog.beginProviderOperation(operation),
+    ).rejects.toMatchObject({
+      code: "monthly_limit_reached",
+      details: {
+        estimateMicros: 150_000,
+        remainingMicros: 149_999,
+        fits: false,
+        freeRoute: "local",
+      },
+    });
+    expect(
+      (await database.query("SELECT id FROM cloud_provider_operations")).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT operation_id FROM cloud_provider_operation_attempts",
+        )
+      ).rows,
+    ).toEqual([]);
+    await expect(
+      catalog.beginProviderOperation({
+        ...operation,
+        estimatedQuantity: Number.NaN,
+      }),
+    ).rejects.toMatchObject({
+      code: "paid_estimate_unavailable",
+    });
+    await updateMonthlyLimit(
+      db,
+      projectId,
+      user.userId,
+      { limitMicros: 150_000, expectedVersion: 1 },
+      now.toISOString(),
+    );
     await catalog.beginProviderOperation(operation);
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 150_000,
+      spentMicros: 0,
+      remainingMicros: 0,
+    });
+    await updateMonthlyLimit(
+      db,
+      projectId,
+      user.userId,
+      { limitMicros: 0, expectedVersion: 2 },
+      now.toISOString(),
+    );
+    await catalog.beginProviderOperation({
+      ...operation,
+      attempt: 2,
+      estimatedQuantity: 99_999,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 150_000,
+    });
     await database.query(
       "UPDATE project_paid_service_policies SET policy='off' WHERE project_id=$1",
       [projectId],
@@ -482,6 +551,22 @@ describe("language-service control plane", () => {
       quantity: 250,
     });
 
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 0,
+      spentMicros: 3_750,
+      remainingMicros: -3_750,
+    });
+    await catalog.finishProviderOperation({
+      operationId,
+      attempt: 1,
+      state: "succeeded",
+      cleanup: "completed",
+      quantity: 100_000,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 0,
+      spentMicros: 3_750,
+    });
     await expect(
       catalog.beginProviderOperation(operation),
     ).rejects.toMatchObject({

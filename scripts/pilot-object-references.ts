@@ -189,6 +189,18 @@ const objectSources = [
     SELECT mirrored_artifact_id AS object_key, artifact_sha256 AS sha256,
            artifact_byte_size AS byte_size FROM local_model_versions`,
   ),
+  {
+    table: "library_page_captures",
+    columns: directObjectColumns,
+    read: async (db: Database) =>
+      (
+        await db.query<PilotObjectReference>(`
+          SELECT object_key, object_version_id,
+                 substring(raster_digest FROM 8) AS sha256, byte_size::text,
+                 'image/png' AS mime_type
+          FROM library_page_captures ORDER BY object_key, object_version_id`)
+      ).rows,
+  },
 ];
 
 const excludedColumns = [
