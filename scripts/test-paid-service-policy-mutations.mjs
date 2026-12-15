@@ -94,7 +94,7 @@ const cases = [
     'if (code === "paid_service_not_allowed") throw error;',
     'if (code === "different_error") throw error;',
     workerTests,
-    "cloud translation failure: policy, available",
+    "cloud translation failure: 'policy', 'available'",
   ],
   [
     migration,
