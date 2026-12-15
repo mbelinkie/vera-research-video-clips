@@ -215,14 +215,15 @@ export function ResearchProject({
   const sourceState = useResearchRead(
     loadSource,
     tab === "sources" && Boolean(sourceId),
-    sourceRetry,
+    sourceRetry + refresh,
+    true,
   );
   const loadedSource = sourceState.data;
   const source =
     loadedSource &&
     updatedSource?.projectId === loadedSource.projectId &&
     updatedSource?.id === loadedSource.id &&
-    updatedSource.version >= loadedSource.version
+    updatedSource.version > loadedSource.version
       ? updatedSource
       : loadedSource;
   const video = source?.kind === "youtube" ? source : undefined;
@@ -698,6 +699,7 @@ export function ResearchProject({
                 projectName={project.name}
                 onClose={onCloseSource}
                 onDetails={setVideoDetails}
+                refresh={refresh}
                 durationMs={
                   "durationMs" in source.details
                     ? source.details.durationMs
@@ -770,6 +772,8 @@ export function ResearchProject({
               request={request}
               source={source}
               canWrite={canWrite}
+              userId={userId}
+              refreshFromProject={refresh}
               localSpeech={localImport}
               file={
                 localAudio?.sourceId === source.id ? localAudio.file : undefined
@@ -789,6 +793,8 @@ export function ResearchProject({
                 source={source}
                 request={request}
                 canWrite={canWrite}
+                userId={userId}
+                refreshFromProject={refresh}
                 onLogged={bump}
               />
             )}

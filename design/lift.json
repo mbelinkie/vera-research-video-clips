@@ -274,6 +274,7 @@
       "file": "Capture Frame r13.dc.html",
       "start": "<div ref=\"{{ listRef }}\" data-f=\"list\"",
       "component": "LiftedVideoRailList",
+      "listKeys": { "logged": "id", "moments": "id" },
       "code": [
         {
           "name": "fmt",
@@ -632,6 +633,7 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"min-height:0;overflow:auto;display:grid;align-content:start;justify-items:center;gap:16px;padding:32px 24px\">",
       "component": "LiftedWebPageFailed",
+      "listKeys": { "other.logged": "id" },
       "code": [
         {
           "name": "pill",
@@ -679,6 +681,7 @@
       "file": "Capture Frame r13.dc.html",
       "start": "<div style=\"{{ bodyGrid }}\">",
       "component": "LiftedWebPageBody",
+      "listKeys": { "logged": "id" },
       "slots": {
         "videoText": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"display:grid;gap:18px;max-width:68ch\">",
         "player": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div data-keep=\"1\" data-f=\"playerblock\"",
@@ -752,6 +755,7 @@
       "file": "Research App r14.dc.html",
       "start": "<sc-if value=\"{{ other.hasLogged }}\" hint-placeholder-val=\"{{ false }}\">",
       "component": "LiftedOfflineSourceQuotes",
+      "listKeys": { "other.logged": "id" },
       "code": [
         {
           "name": "whoStyle",

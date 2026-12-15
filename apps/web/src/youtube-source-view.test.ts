@@ -6,6 +6,7 @@ import {
   draftWithMark,
   emptyCaptureDraft,
   sourceReceiptReturnTo,
+  verifyVideoDetails,
 } from "./youtube-source-view.tsx";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -66,5 +67,45 @@ describe("source capture draft", () => {
     expect(draftWithMark(draft, "out", 2000).selection).toBe(selection);
     expect(draftWithMark(draft, "out", 1900).selection).toBeUndefined();
     expect(draft.selection).toBe(selection);
+  });
+});
+
+describe("refreshed YouTube details", () => {
+  const original = {
+    sourceId,
+    title: "Video",
+    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    reason: null,
+    moments: [],
+  };
+  it("allows new saved moments without changing provider identity", () => {
+    const initial = verifyVideoDetails(original, sourceId);
+    const next = {
+      ...original,
+      moments: [
+        {
+          id: projectId,
+          timecodeMs: 1000,
+          note: "New moment",
+          authorId: "bob",
+          authorName: "Bob",
+          createdAt: "2026-12-15T00:00:00.000Z",
+        },
+      ],
+    };
+    expect(verifyVideoDetails(next, sourceId, initial.videoId)).toEqual({
+      details: next,
+      videoId: initial.videoId,
+    });
+  });
+  it("refuses a different source or video identity", () => {
+    expect(() => verifyVideoDetails(original, projectId)).toThrow();
+    expect(() =>
+      verifyVideoDetails(
+        { ...original, url: "https://www.youtube.com/watch?v=abcdefghijk" },
+        sourceId,
+        "dQw4w9WgXcQ",
+      ),
+    ).toThrow();
   });
 });

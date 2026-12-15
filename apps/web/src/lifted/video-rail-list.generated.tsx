@@ -25,7 +25,7 @@ export type LiftedVideoRailListProps = {
     hasRange: unknown;
     range: ReactNode;
     playGlyph: ReactNode;
-    id: string | number | boolean;
+    id: string | number;
     open: ComponentProps<"div">["onClick"];
     key: ComponentProps<"div">["onKeyDown"];
     aria: ComponentProps<"div">["aria-label"];
@@ -50,7 +50,7 @@ export type LiftedVideoRailListProps = {
     hasClip: unknown;
     clipLabel: ReactNode;
     openClip: ComponentProps<"button">["onClick"];
-    id: string | number | boolean;
+    id: string | number;
     rowStyle: string;
   }[];
   noMoments: unknown;
@@ -132,8 +132,8 @@ export function LiftedVideoRailList({
           {fill(orderNote)}
         </span>
       </div>
-      {list(logged).map((l, index) => (
-        <Fragment key={index}>
+      {list(logged).map((l) => (
+        <Fragment key={l.id}>
           <div data-item={l.id} style={css(l.cardStyle)}>
             <div
               role="button"
@@ -226,8 +226,8 @@ export function LiftedVideoRailList({
             >
               {fill(momSub)}
             </span>
-            {list(moments).map((m, index) => (
-              <Fragment key={index}>
+            {list(moments).map((m) => (
+              <Fragment key={m.id}>
                 <div data-mom={m.id} style={css(m.rowStyle)}>
                   <button
                     type="button"
