@@ -622,9 +622,9 @@ describe("provider-neutral language-service API", () => {
     const created = await create();
     expect(created.statusCode).toBe(201);
     expect((await counts())[0]).toMatchObject({
-      operations: before[0].operations,
-      attempts: before[0].attempts,
-      usage: before[0].usage,
+      operations: before[0]!.operations,
+      attempts: before[0]!.attempts,
+      usage: before[0]!.usage,
     });
     expect(created.json().batch.transcriptionExecutionPolicy).toEqual({
       schemaVersion: 1,
@@ -645,9 +645,9 @@ describe("provider-neutral language-service API", () => {
     expect((await setLimit(null, 5)).statusCode).toBe(200);
     expect((await create(unknown)).statusCode).toBe(201);
     expect((await counts())[0]).toMatchObject({
-      operations: before[0].operations,
-      attempts: before[0].attempts,
-      usage: before[0].usage,
+      operations: before[0]!.operations,
+      attempts: before[0]!.attempts,
+      usage: before[0]!.usage,
     });
     expect(admin.userId).not.toBe(user.userId);
   });
