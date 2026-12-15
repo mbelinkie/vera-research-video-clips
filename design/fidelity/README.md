@@ -10,7 +10,7 @@ formats, the same zero-tolerance comparison and the same evidence.
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `references.json`                  | Every accepted design: who accepted it, the link, its role, and the size and SHA-256 of every file.       |
 | `regions.json`                     | The region map: each region of the app, the one design that owns it, and how to find it on both sides.    |
-| `exceptions.json`                  | Differences the Producer has accepted. Every entry links to the Producer's comment. Empty today.          |
+| `exceptions.json`                  | Differences the Producer has accepted. Every entry links to the Producer's comment.                       |
 | `fonts/Inter.ttc`, `fonts/OFL.txt` | Inter 4.001 (the same file the Timeline gate bundles) and its licence. Nothing loads Google Fonts.        |
 | `runtime/react.js`, `react-dom.js` | The React builds the designs load from unpkg, locked by hash and served to the design instead of the CDN. |
 
@@ -102,18 +102,108 @@ that differs comes from outside it, measured on 2026-12-09:
 Each is listed for the Producer in the RS-DF-12 PR; none is in
 `exceptions.json`.
 
+**Add Link remeasurement (2026-12-14, after #372).** The hosted app now
+mounts the shell r2 frame. The preceding 2026-12-09 measurement describes the
+older frame, not today's Link baseline. Against r14, the whole-overlay Link
+regions differ by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
+with four structure differences at each size: the Link field's four focused
+border colors. The 480×387 dialog alone differs by 6,325 pixels at each size,
+with zero structure differences. The focus-Link route has matching focus and
+ARIA but still differs by 6,325 and 6,331 pixels, respectively. The design
+self-captures are identical. Frame/backdrop, review-page pixel-grid and corner
+differences remain pending; the focused-border difference is measured, not
+approved. All three Link regions remain `pending`, with no new exception.
+This measurement does not revise the Typed or File evidence.
+
 Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
 state book gives it. `research.local-files.web` is VERA Web's File panel
 (r14 review, Web, `add-file`; in the app, Add a source on File in any window
 without the desktop bridge). It is the lifted `add-source-web-file` panel and
-stays `pending` for one reason, measured on 2026-12-10: the review page's
-sub-pixel offset above. The design's panel sits at y = 1308.640625 and the
-app's at 344.375 (1280×800), so the second text line and the Open in Desktop
-button land on different pixel rows (3,787 px at both sizes). Moved by that
-0.265625 px in a scratch run, the app matched with 0 px at both sizes.
+is `locked` at 0 px at both sizes. It names its review frame
+(`design.frame`: `#F1280`, `#F1024`), and the gate moves that frame to the
+nearest whole pixel before capturing. Without that, the review page's
+sub-pixel offset above put the second text line and the Open in Desktop
+button on other pixel rows (3,787 px, measured on 2026-12-10).
 `research.local-files.add` is the desktop panel (`local-file-add`) and has no
 app side: the gate's app is the browser, and the design's fixture picker list
-needs a pick-then-add Mac flow the app does not have yet.
+needs a pick-then-add Mac flow the app does not have yet. The ticket's other
+states (original missing, the relink prompt, relink refused for a different
+file, and the shared preview other members see) have no region: neither the
+state book nor any accepted design draws them (r14's map lists them only as
+the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the
+app's existing behaviour, covered by the stubbed e2e cases in
+`tests/e2e/research-catalog.spec.ts`.
+
+**The VERA header (RS-DF-10, #253).** `tl1104-shell-r2` (TL1104 VERA shell
+r2, the same bytes vera-script-to-timeline locks) governs header row 1, Research
+row 2 (Sources | Library), the account menu and the dark panels. Its
+`tl1104.*` states are the TL state book's own, reached with the design's
+harness and its `select` step. The header is lifted by `design/lift.json`
+(`vera-header`, with the three popovers as slots, and `vera-account-menu`).
+Six header and account regions are `locked`: `research.frame.row1`,
+`research.frame.row2`, `research.frame.row1.home`, `.role`, `.end` and
+`research.frame.account-menu`. They retain the five explicit exceptions in
+`exceptions.json` approved in
+[the Producer's #253 comment](https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570).
+The refusal page, Project settings and New project are separate `pending`
+regions. Their sample account, project/member data and corner-background
+differences (A/B/C) are not covered by those approvals. Re-measure both
+viewports and obtain explicit Producer acceptance of any residual before
+locking them; do not substitute the design sample for real app data.
+
+The gate promotes a region to its own layer and lets the compositor commit it
+before the first screenshot: screenshotting at the moment of promotion fixed
+the layer's raster phase at one of two values for a region at a fractional
+offset, so TL1104 at 1024×768 did not render the same three times.
+
+Source comments and hiding (RS-DF-20, #263) has two regions, both measured
+against r14 `app`, like the Sources row. The review page's frames draw the
+view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
+margin (Producer, 2026-12-07, #251), so in the review frames the app is
+always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
+in Show hidden, with "Show in Sources" (Owner and Producers only). It is
+`locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
+interview, so Shade is not the last row: the design frame (radius 10) rounds
+the corners of whatever comes last. `research.sources.hide-status` is the
+note after Hide with Undo. The whole note is `locked` at both sizes: the
+Sources-only radius-10 frame
+uses the complete 1px border and r14's content-box origin. Measured raw pairs
+at 1264×47 and 1008×47 have zero structure differences and zero differing
+corner pixels. The only 2,177 raw differences at each size are inside the
+already approved text rectangle, translated to x=21, y=17, width=473,
+height=14; no corner or structure exception was added.
+`research.sources.hide-status.content` is the same note's text
+and Undo, which leave the corners out. It is `locked` with one named
+difference, `hide-status-subpixel-text`: the r14 top bar's fractional height
+puts the text half a pixel away from the app's, masked over the text rows
+only (x 1–473, y 6–19 of the 539×26 box). r14 draws no comment
+thread, mention or draft for a source (its comments belong to Library items,
+RS-DF-19) and no confirmation before Hide (the note and Undo are the
+confirmation), so those states have no region. They stay as the app's
+existing behaviour, covered by the RS-DF-20 e2e cases.
+
+`research.stills.detail` is the still detail (RS-DF-17, #260), the r14
+`review` frames' detail after "jump: detail-still", against the app's
+`library-still` state. It is `locked` at both sizes with the seven
+`rs-df-17-*` differences the Producer accepted (2026-12-09), each pinned by a
+test. The design's trailing comments block (five elements; Library comments
+are another slice) is accepted by `rs-df-17-still-comments` at exactly 40
+design and 35 app elements (Producer, 2026-12-10, #413).
+
+Typed quotes and offline sources (RS-DF-16, #259, slice 1) has three regions,
+all `pending`, each reached on both sides with the design's own steps (Add,
+Typed, `A` in the title, `Q` in the quote) and the review frame snapped to
+whole pixels. `research.add.typed.filled` is the filled Typed Add; it
+matches structurally and differs only where `research.add.typed` does: the
+r14 top bar over the dialog's top 65 px and the four corners.
+`research.source.offline.status` and `research.source.offline.quotes` are
+the offline source after Save, with the new quote focused. The status
+differs by 15 px on the pill's top corners: inside the snapped frame the r14
+top bar still puts the design at y = 1101.9375, the app at a whole pixel. The
+quotes differ only in the meta line and label: the design's short item code
+(`Q-0012`, not in the catalog yet) and its sample date (20 Nov; the host's
+clock says 4 Dec), and `aria-disabled` on the unwired View in Library. Each is
+listed for the Producer in the RS-DF-16 PR; none is in `exceptions.json`.
 
 There are also three overview regions, all `pending`:
 
@@ -141,7 +231,8 @@ replaced by a ReactNode prop, by its start text), `imports` (prop name for a
 `<dc-import>`, default the PascalCase name), `fills` (unique literal markup
 lifted as the same markup with a `{{ fill }}`, for a value the design
 hard-codes, such as its video's length) and `code` / `codeParameters`
-(design code copied verbatim). A region may start at an `<sc-if>`; its
+(design code copied verbatim; an `expression` starts at its first string, or
+at its `from` text when it begins with a condition). A region may start at an `<sc-if>`; its
 blocks render as one fragment. Every other value is a prop typed from how the
 template reads it. A text fill renders the design's `sc-interp` span, or the
 React node the app passes in. An imported component renders the design's
@@ -186,9 +277,15 @@ A region (`regions.json`):
 }
 ```
 
-`selector: null` means the whole window. The design side's `selector` and
+`selector: null` means the whole window. `design.frame` (optional, a
+selector or one per viewport) names the design element that stands for the
+app's window on a page that shows several, such as `#F1280`; the gate moves
+it to the nearest whole pixel (a relative offset, never a transform) after
+setup, so it lands on the same pixel grid as a real window. The design side's `selector` and
 `setup` may instead be objects keyed by viewport, as in the state book, for a
-design that shows each width in its own frame; route steps take `viewport`. `app: null` means the screen is not in
+design that shows each width in its own frame; route steps take `viewport`.
+State-book entries with `alignFrame: true` also align their captured frame
+to the whole-pixel grid (as the named TL1104 regions do). `app: null` means the screen is not in
 the app yet; the gate still checks the design against itself. App states are
 named in `scripts/visual-fidelity.mjs` (`APP_STATES`): `sources`, `library`,
 `source-video` (the design's video source, "Cooling cities") and `add` (the Add menu, open).
@@ -216,6 +313,21 @@ An exception (`exceptions.json`):
 ```
 
 There are no tolerances. An exception's rectangles are the only masks.
+
+Three narrower forms (RS-DF-10, #253):
+
+- `structure.ignore`: `[{ "path": "div>h1:2", "subtree": true, "properties": ["text"] }]`
+  ignores those properties on one element (its structure path) or, with
+  `subtree`, on it and everything inside it. `ignoreProperties` ignores a
+  property on every element of the region.
+- `size`: `{ "design": { "width": 1250, "height": 42 }, "app": { "width": 1252, "height": 42 } }`,
+  with a `viewport`. Only when both sides measure exactly these sizes are the
+  top-left pixels of the larger side compared with the other; any other size
+  still fails.
+- `applies`: one accepted difference that spans several regions or sizes
+  lists each `{ region, viewport?, difference?, pixels?, structure?, size? }`
+  in place of a top-level `region`; `difference`, `reason` and `approval`
+  stay at the top.
 
 ## The three levels
 
@@ -278,6 +390,11 @@ Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 npm run build:web
 npm run fidelity:gate -- --region research.sources.overview --viewport 1280x800
 ```
+
+`--region` accepts a comma-separated list of exact region IDs, not glob
+patterns. For example, `--region research.frame.row1,research.frame.row2`
+selects both header rows. `--viewport` likewise accepts comma-separated exact
+viewport IDs; omit it to run both sizes.
 
 `--no-app` checks only the designs. The evidence goes to `out/fidelity`
 (`--evidence <dir>` to change it).

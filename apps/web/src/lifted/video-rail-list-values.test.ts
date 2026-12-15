@@ -70,6 +70,38 @@ describe("video rail list model", () => {
     expect(shortDate("2026-11-17T12:00:00.000Z")).toBe("17 Nov");
   });
 
+  it.each([
+    [9_960, 14_000, "0:10.0", "0:14.0"],
+    [59_970, 65_000, "1:00.0", "1:05.0"],
+    [119_980, 125_000, "2:00.0", "2:05.0"],
+    [3_599_960, 3_605_000, "60:00.0", "60:05.0"],
+    [9_949, 9_950, "0:09.9", "0:10.0"],
+    [59_949, 59_950, "0:59.9", "1:00.0"],
+    [9_960, 59_970, "0:10.0", "1:00.0"],
+    [1_150, 2_000, "0:01.1", "0:02.0"],
+    [7_199_960, 7_205_000, "120:00.0", "120:05.0"],
+  ] as const)(
+    "formats %i–%i in the range and spoken label",
+    (startMs, endMs, start, end) => {
+      const saved = clip({ startMs, endMs, text: "Boundary" });
+      const { values: list, actions } = values({ clips: [saved] });
+      const card = list.logged[0];
+      expect.soft(clipRange(saved)).toBe(`${start} – ${end}`);
+      expect.soft(card?.range).toBe(`${start} – ${end}`);
+      expect
+        .soft(card?.aria)
+        .toBe(
+          `Clip ${start} to ${end}, logged by You, 19 Nov: “Boundary”. Enter plays it.`,
+        );
+      card?.open?.({} as never);
+      expect(actions.playClip).toHaveBeenCalledWith(saved, "Your clip");
+      expect(actions.playClip.mock.calls[0]?.[0]).toMatchObject({
+        startMs,
+        endMs,
+      });
+    },
+  );
+
   it("lists logged clips newest first, with who and when", () => {
     const { values: list } = values({
       clips: [

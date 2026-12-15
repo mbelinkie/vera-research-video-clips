@@ -76,7 +76,7 @@ export async function readProjectLibrary(
       count(*) FILTER (WHERE kind = 'still')::text AS still,
       count(*) FILTER (WHERE kind = 'audio')::text AS audio,
       (SELECT count(*)::text FROM project_library_sources WHERE project_id = $1) AS sources
-    FROM project_library_items WHERE project_id = $1`,
+    FROM project_library_items WHERE project_id = $1 AND kind <> 'page'`,
     [projectId],
   );
   const expectedCounts = {

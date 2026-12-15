@@ -10,6 +10,14 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ResearchFrameHeader } from "./research-frame-header.tsx";
+import { ResearchNoAccessPage } from "./research-no-access-page.tsx";
+import {
+  linkedProjectAccess,
+  useProjectAccess,
+  type ProjectAccessScope,
+} from "./research-project-access.ts";
+import { z } from "zod";
 import ReactDOM from "react-dom/client";
 
 import {
@@ -24,6 +32,7 @@ import {
   ExportPresetSnapshotSchema,
   ExportSourceRightsSnapshotSchema,
   ExportRequestSchema,
+  ProjectRoleSchema,
   ProjectSchema,
   PublishedClipEvidenceTracksSchema,
   CreateHostedClipCandidateRequestSchema,
@@ -115,9 +124,22 @@ function formatPreciseTime(milliseconds: number) {
 
 function App() {
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
+  const [tabCounts, setTabCounts] = useState<{
+    projectId: string;
+    counts: { sources: number; library: number };
+  }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
     () => parseYouTubeSourceReceipt(window.location.search),
   );
+  // Only URL bootstrap needs an independent membership check. In-app source
+  // navigation already belongs to the selected, listed project.
+  const [linkedProjectId, setLinkedProjectId] = useState(() =>
+    browserMode && !explicitFixture ? sourceReceipt?.projectId : undefined,
+  );
+  const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
+    Boolean(linkedProjectId),
+  );
+  const [linkedRetry, setLinkedRetry] = useState(0);
   const [url, setUrl] = useState(explicitFixture ? demoUrl : "");
   const [videoId, setVideoId] = useState<string>();
   const [loadRequest, setLoadRequest] = useState<{
@@ -204,6 +226,8 @@ function App() {
   }
 
   function closeSourceReceipt() {
+    latestLinkedScope.current = undefined;
+    setLinkedProjectId(undefined);
     setSourceReceipt(undefined);
     const next = new URL(window.location.href);
     next.searchParams.delete("projectId");
@@ -216,8 +240,11 @@ function App() {
   }
 
   const clearPrivateState = useCallback(() => {
+    latestLinkedScope.current = undefined;
     setResearchTab("sources");
     setProjects([]);
+    setLinkedProjectId(undefined);
+    setLinkedBootstrapOwned(false);
     setProjectId("");
     setSourceReceipt(undefined);
     setLoggedClipId(undefined);
@@ -346,6 +373,74 @@ function App() {
   const [projectId, setProjectId] = useState(
     () => sourceReceipt?.projectId ?? "",
   );
+  const sessionUserId =
+    session?.authenticated && session.registered ? session.user?.id : undefined;
+  const linkedScope = useMemo<ProjectAccessScope | undefined>(
+    () =>
+      linkedProjectId && sessionUserId && authorization
+        ? { projectId: linkedProjectId, userId: sessionUserId }
+        : undefined,
+    [linkedProjectId, sessionUserId, authorization, csrfToken, linkedRetry],
+  );
+  const latestLinkedScope = useRef(linkedScope);
+  latestLinkedScope.current = linkedScope;
+  const [linkedList, setLinkedList] = useState<{
+    scope: ProjectAccessScope;
+    status: "loaded" | "unknown";
+  }>();
+  const membershipAccess = useProjectAccess(linkedScope, {
+    authorization,
+    csrfToken,
+    onUnavailable: () => {
+      if (latestLinkedScope.current === linkedScope) loseSession();
+    },
+  });
+  useEffect(() => {
+    if (!linkedScope) return;
+    const controller = new AbortController();
+    const active = () =>
+      !controller.signal.aborted && latestLinkedScope.current === linkedScope;
+    void (async () => {
+      try {
+        const response = await cloudFetch(
+          "/cloud-api/api/projects",
+          {
+            signal: controller.signal,
+            headers: { accept: "application/json" },
+          },
+          {
+            authorization,
+            csrfToken,
+            onUnavailable: () => {
+              if (active()) loseSession();
+            },
+          },
+        );
+        if (!response.ok) throw new Error("Unable to load projects.");
+        const loaded = ProjectSchema.and(
+          z.object({ currentUserRole: ProjectRoleSchema.optional() }),
+        )
+          .array()
+          .parse(await response.json());
+        if (!active()) return;
+        setProjects(loaded);
+        setLinkedList({ scope: linkedScope, status: "loaded" });
+      } catch {
+        if (active()) setLinkedList({ scope: linkedScope, status: "unknown" });
+      }
+    })();
+    return () => controller.abort();
+  }, [linkedScope, authorization, csrfToken, loseSession]);
+  const projectAccess = linkedScope
+    ? linkedProjectAccess(
+        membershipAccess,
+        linkedList?.scope === linkedScope ? linkedList.status : "pending",
+        projects.some((project) => project.id === linkedScope.projectId),
+      )
+    : "unknown";
+  const unresolvedLinkedProject = Boolean(
+    linkedProjectId && projectAccess !== "member",
+  );
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectDescription, setNewProjectDescription] = useState("");
@@ -457,7 +552,7 @@ function App() {
   }, [videoId, loadRequest, resolvedTranscript, projectId, transcriptScope]);
 
   useEffect(() => {
-    if (!loadRequest || explicitFixture) return;
+    if (!loadRequest || explicitFixture || unresolvedLinkedProject) return;
     if (!authorization || !projectId) {
       setTranscriptStatus(
         "Connect and choose a project to load its transcript.",
@@ -620,7 +715,14 @@ function App() {
       window.clearTimeout(start);
       controller.abort();
     };
-  }, [loadRequest, projectId, authorization, csrfToken, transcriptScope]);
+  }, [
+    loadRequest,
+    projectId,
+    authorization,
+    csrfToken,
+    transcriptScope,
+    unresolvedLinkedProject,
+  ]);
   const hasDerivedCaptionEnds =
     transcript?.track.source === "youtube-auto" &&
     transcript.tokens.some((token) => token.endTiming === "derived");
@@ -833,6 +935,7 @@ function App() {
         ...current.filter((candidate) => candidate.id !== project.id),
         project,
       ]);
+      if (sourceReceipt) closeSourceReceipt();
       setProjectId(project.id);
       setNewProjectName("");
       setNewProjectDescription("");
@@ -1172,9 +1275,10 @@ function App() {
     seekTo(visibleSegments[next]!.startMs, "cue");
   }
 
-  const activeProject = authorization
-    ? projects.find((project) => project.id === projectId)
-    : undefined;
+  const activeProject =
+    authorization && !unresolvedLinkedProject
+      ? projects.find((project) => project.id === projectId)
+      : undefined;
   const handoff = useSourceBatchHandoff(
     projectId,
     authorization,
@@ -1191,6 +1295,88 @@ function App() {
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
   const hideResearchTools =
     researchTab !== "sources" || Boolean(activeProject && activeReceipt);
+
+  // RS-DF-10 (#253): the VERA header from TL1104 r2 replaces the interim top
+  // bar, Sign out line and tabs once a signed-in member has a project open.
+  const frameRole =
+    (activeProject &&
+      "currentUserRole" in activeProject &&
+      ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
+    "owner";
+  const frameHeader =
+    browserMode && session?.authenticated && session.user && activeProject ? (
+      <ResearchFrameHeader
+        projectName={activeProject.name}
+        role={frameRole}
+        // Project settings opens on Members, which the server lets only the
+        // Owner read; for everyone else the gear is not wired yet.
+        settings={
+          frameRole === "owner"
+            ? {
+                projectId: activeProject.id,
+                projectName: activeProject.name,
+                selfUserId: session.user.id,
+                openToJoin: activeProject.visibility === "open_to_join",
+                auth: { authorization, csrfToken, onUnavailable: loseSession },
+              }
+            : undefined
+        }
+        account={{
+          name: session.user.displayName,
+        }}
+        tab={researchTab}
+        counts={
+          tabCounts?.projectId === activeProject.id ? tabCounts.counts : {}
+        }
+        sync={sessionIssue ? "failed" : "synced"}
+        signOutBusy={sessionBusy}
+        onTab={(tab) => setResearchTab(tab)}
+        onSyncRetry={() => window.location.reload()}
+        onSignOut={() => void signOut()}
+      />
+    ) : null;
+
+  async function createProjectFromHeader(command: {
+    name: string;
+    description: string;
+  }) {
+    const scope = linkedScope;
+    const active = () => latestLinkedScope.current === scope;
+    const parsed = CreateProjectRequestSchema.parse(command);
+    const response = await cloudFetch(
+      "/cloud-api/api/projects",
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(parsed),
+      },
+      {
+        authorization,
+        csrfToken,
+        onUnavailable: () => {
+          if (active()) loseSession();
+        },
+      },
+    );
+    const payload = await response.json().catch(() => undefined);
+    if (!response.ok) throw new Error("Unable to create project.");
+    const project = ProjectSchema.parse(payload);
+    if (!active()) return;
+    // The design opens the new project in Research.
+    closeSourceReceipt();
+    setResearchTab("sources");
+    setProjects((current) => [
+      ...current.filter(
+        (candidate) =>
+          candidate.id !== project.id && candidate.id !== scope?.projectId,
+      ),
+      project,
+    ]);
+    setProjectId(project.id);
+  }
 
   if (browserMode && (!session?.authenticated || !session.registered)) {
     return (
@@ -1246,49 +1432,124 @@ function App() {
       </main>
     );
   }
+  if (unresolvedLinkedProject && projectAccess !== "denied") {
+    return (
+      <main className="shell">
+        <div
+          className="panel"
+          style={{ maxWidth: 650, margin: "5rem auto", padding: 32 }}
+        >
+          <h1>Research workspace</h1>
+          {projectAccess === "pending" ? (
+            <p role="status">Checking project access…</p>
+          ) : (
+            <>
+              <p role="alert">Unable to check project access. Please retry.</p>
+              <button
+                type="button"
+                onClick={() => setLinkedRetry((value) => value + 1)}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeSourceReceipt();
+                  setLinkedBootstrapOwned(false);
+                  setProjectId("");
+                }}
+              >
+                Go to your projects
+              </button>
+            </>
+          )}
+        </div>
+      </main>
+    );
+  }
+  if (projectAccess === "denied" && session?.authenticated && session.user)
+    return (
+      <ResearchNoAccessPage
+        account={{ name: session.user.displayName }}
+        auth={{
+          authorization,
+          csrfToken,
+          onUnavailable: () => {
+            if (latestLinkedScope.current === linkedScope) loseSession();
+          },
+        }}
+        ownProjectNames={projects
+          .filter((project) => project.id !== linkedProjectId)
+          .map((project) => project.name)}
+        signOutBusy={sessionBusy}
+        onGoHome={() => {
+          // "Your projects": leave the link and open the member's own.
+          closeSourceReceipt();
+          setResearchTab("sources");
+          const own = projects.filter(
+            (project) => project.id !== linkedProjectId,
+          );
+          setProjects(own);
+          setProjectId(own[0]?.id ?? "");
+        }}
+        onSignOut={() => void signOut()}
+        onCreateProject={createProjectFromHeader}
+      />
+    );
   return (
     <main className="shell">
-      {browserMode && session?.authenticated && (
-        <div className="session-panel" role="status">
-          Signed in as {session.user?.displayName ?? "Invited member"}.
-          <button
-            type="button"
-            disabled={sessionBusy}
-            onClick={() => void signOut()}
-          >
-            Sign out
-          </button>
-          {session.user && session.plannedDowntime && (
-            <PlannedDowntimeAccount
-              key={session.user.id}
-              projection={session.plannedDowntime}
-              save={async (command) => {
-                const updated = await savePlannedDowntime(command, {
-                  authorization,
-                  csrfToken,
-                  onUnavailable: loseSession,
-                });
-                sessionRead.current++;
-                setSession((current) =>
-                  current?.authenticated &&
-                  current.user?.id === session.user?.id &&
-                  current.csrfToken === session.csrfToken
-                    ? { ...current, plannedDowntime: updated }
-                    : current,
-                );
-              }}
-            />
-          )}
-          {sessionIssue && <p role="alert">{sessionIssue}</p>}
-        </div>
+      {frameHeader}
+      {browserMode &&
+        session?.authenticated &&
+        (!frameHeader ||
+          (session.user && session.plannedDowntime) ||
+          sessionIssue) && (
+          <div className="session-panel" role="status">
+            {!frameHeader && (
+              <>
+                Signed in as {session.user?.displayName ?? "Invited member"}.
+                <button
+                  type="button"
+                  disabled={sessionBusy}
+                  onClick={() => void signOut()}
+                >
+                  Sign out
+                </button>
+              </>
+            )}
+            {session.user && session.plannedDowntime && (
+              <PlannedDowntimeAccount
+                key={session.user.id}
+                projection={session.plannedDowntime}
+                save={async (command) => {
+                  const updated = await savePlannedDowntime(command, {
+                    authorization,
+                    csrfToken,
+                    onUnavailable: loseSession,
+                  });
+                  sessionRead.current++;
+                  setSession((current) =>
+                    current?.authenticated &&
+                    current.user?.id === session.user?.id &&
+                    current.csrfToken === session.csrfToken
+                      ? { ...current, plannedDowntime: updated }
+                      : current,
+                  );
+                }}
+              />
+            )}
+            {sessionIssue && <p role="alert">{sessionIssue}</p>}
+          </div>
+        )}
+      {!frameHeader && (
+        <header className="topbar">
+          <div>
+            <h1>
+              {explicitFixture ? "Navigate video by transcript" : "Research"}
+            </h1>
+          </div>
+        </header>
       )}
-      <header className="topbar">
-        <div>
-          <h1>
-            {explicitFixture ? "Navigate video by transcript" : "Research"}
-          </h1>
-        </div>
-      </header>
       {browserMode &&
         session?.authenticated &&
         session.user &&
@@ -1328,28 +1589,31 @@ function App() {
           </select>
         </label>
       )}
-      <nav className="research-tabs" aria-label="Research">
-        <button
-          type="button"
-          aria-current={researchTab === "sources" ? "page" : undefined}
-          onClick={() => setResearchTab("sources")}
-        >
-          Sources
-        </button>
-        <button
-          type="button"
-          disabled={!activeProject}
-          aria-current={researchTab === "library" ? "page" : undefined}
-          onClick={() => setResearchTab("library")}
-        >
-          Library
-        </button>
-      </nav>
+      {!frameHeader && (
+        <nav className="research-tabs" aria-label="Research">
+          <button
+            type="button"
+            aria-current={researchTab === "sources" ? "page" : undefined}
+            onClick={() => setResearchTab("sources")}
+          >
+            Sources
+          </button>
+          <button
+            type="button"
+            disabled={!activeProject}
+            aria-current={researchTab === "library" ? "page" : undefined}
+            onClick={() => setResearchTab("library")}
+          >
+            Library
+          </button>
+        </nav>
+      )}
       {activeProject && (
         <ResearchProject
           key={JSON.stringify([projectId, authorization, csrfToken])}
           project={activeProject}
           userId={session?.authenticated ? session.user?.id : undefined}
+          onCounts={(counts) => setTabCounts({ projectId, counts })}
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}
@@ -1650,7 +1914,10 @@ function App() {
                   id="selection-project"
                   value={projectId}
                   disabled={projects.length === 0 || Boolean(loggedClipId)}
-                  onChange={(event) => setProjectId(event.target.value)}
+                  onChange={(event) => {
+                    if (sourceReceipt) closeSourceReceipt();
+                    setProjectId(event.target.value);
+                  }}
                 >
                   <option value="">Choose a project</option>
                   {projects.map((project) => (
@@ -2032,6 +2299,7 @@ function App() {
         {...(handoff.request ? { externalInputsRequest: handoff.request } : {})}
         authorization={authorization}
         browserSession={browserMode || managedResearch}
+        autoConnect={!linkedBootstrapOwned}
         csrfToken={csrfToken}
         onAuthUnavailable={
           managedResearch ? loseManagedConnection : loseSession

@@ -1,0 +1,756 @@
+{
+  "description": "Consumer records beside a Page: a Build pinned to revision 8, a separate Quote and a shared source thread. Refresh never touches them.",
+  "sourceId": "00000000-0000-4000-8000-000000000002",
+  "history": {
+    "revisions": [
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 1,
+        "parentRevision": null,
+        "parentHash": null,
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:00:00.000Z",
+        "revisionHash": "sha256:95c66301cbf98ba5fef224bd97b32f27a08d3591a912e79a29ac56979f775c8c"
+      },
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 2,
+        "parentRevision": 1,
+        "parentHash": "sha256:95c66301cbf98ba5fef224bd97b32f27a08d3591a912e79a29ac56979f775c8c",
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [
+          {
+            "id": "00000000-0000-4000-8000-000000000100",
+            "name": "Revenue",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000200",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 190,
+                  "width": 620,
+                  "height": 82
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 200,
+                    "width": 600,
+                    "height": 30
+                  },
+                  {
+                    "x": 100,
+                    "y": 232,
+                    "width": 420,
+                    "height": 30
+                  }
+                ],
+                "wordRange": {
+                  "start": 12,
+                  "end": 31
+                }
+              }
+            ]
+          }
+        ],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:01:00.000Z",
+        "revisionHash": "sha256:5fae77e1a742cab59595de046d72105c797c58434aa171c834dcc5ae05bb8964"
+      },
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 3,
+        "parentRevision": 2,
+        "parentHash": "sha256:5fae77e1a742cab59595de046d72105c797c58434aa171c834dcc5ae05bb8964",
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [
+          {
+            "id": "00000000-0000-4000-8000-000000000100",
+            "name": "Revenue",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000200",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 190,
+                  "width": 620,
+                  "height": 82
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 200,
+                    "width": 600,
+                    "height": 30
+                  },
+                  {
+                    "x": 100,
+                    "y": 232,
+                    "width": 420,
+                    "height": 30
+                  }
+                ],
+                "wordRange": {
+                  "start": 12,
+                  "end": 31
+                }
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000201",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 800,
+                  "y": 200,
+                  "width": 300,
+                  "height": 200
+                }
+              }
+            ]
+          }
+        ],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:02:00.000Z",
+        "revisionHash": "sha256:15dea6712ce1e4eddf51c79567d979e06f8d3d5968da6477cd9b9fd6fd7770f8"
+      },
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 4,
+        "parentRevision": 3,
+        "parentHash": "sha256:15dea6712ce1e4eddf51c79567d979e06f8d3d5968da6477cd9b9fd6fd7770f8",
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [
+          {
+            "id": "00000000-0000-4000-8000-000000000100",
+            "name": "Revenue",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000200",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 190,
+                  "width": 620,
+                  "height": 82
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 200,
+                    "width": 600,
+                    "height": 30
+                  },
+                  {
+                    "x": 100,
+                    "y": 232,
+                    "width": 420,
+                    "height": 30
+                  }
+                ],
+                "wordRange": {
+                  "start": 12,
+                  "end": 31
+                }
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000201",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 800,
+                  "y": 200,
+                  "width": 300,
+                  "height": 200
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000101",
+            "name": "Qualification",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000202",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 500,
+                  "width": 640,
+                  "height": 73
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 510,
+                    "width": 620,
+                    "height": 25
+                  },
+                  {
+                    "x": 100,
+                    "y": 538,
+                    "width": 400,
+                    "height": 25
+                  }
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
+              }
+            ]
+          }
+        ],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:03:00.000Z",
+        "revisionHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8"
+      },
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 5,
+        "parentRevision": 4,
+        "parentHash": "sha256:826954b66701979ce508ede3dc64f5e3ef4004b63376375a22b7e2c00a7ed8c8",
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [
+          {
+            "id": "00000000-0000-4000-8000-000000000100",
+            "name": "Revenue",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000200",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 190,
+                  "width": 620,
+                  "height": 82
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 200,
+                    "width": 600,
+                    "height": 30
+                  },
+                  {
+                    "x": 100,
+                    "y": 232,
+                    "width": 420,
+                    "height": 30
+                  }
+                ],
+                "wordRange": {
+                  "start": 12,
+                  "end": 31
+                }
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000201",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 800,
+                  "y": 200,
+                  "width": 300,
+                  "height": 200
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000101",
+            "name": "Qualification",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000202",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 500,
+                  "width": 640,
+                  "height": 73
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 510,
+                    "width": 620,
+                    "height": 25
+                  },
+                  {
+                    "x": 100,
+                    "y": 538,
+                    "width": 400,
+                    "height": 25
+                  }
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000102",
+            "name": "Top comment",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000203",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 100,
+                  "y": 900,
+                  "width": 700,
+                  "height": 120
+                }
+              }
+            ]
+          }
+        ],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:04:00.000Z",
+        "revisionHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0"
+      },
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 6,
+        "parentRevision": 5,
+        "parentHash": "sha256:b5d3838c3e9562e58941d8158068610502786a857f31374c954de5a27d52aaa0",
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [
+          {
+            "id": "00000000-0000-4000-8000-000000000100",
+            "name": "Revenue figures",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000200",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 190,
+                  "width": 620,
+                  "height": 82
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 200,
+                    "width": 600,
+                    "height": 30
+                  },
+                  {
+                    "x": 100,
+                    "y": 232,
+                    "width": 420,
+                    "height": 30
+                  }
+                ],
+                "wordRange": {
+                  "start": 12,
+                  "end": 31
+                }
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000201",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 800,
+                  "y": 200,
+                  "width": 300,
+                  "height": 200
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000101",
+            "name": "Qualification",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000202",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 500,
+                  "width": 640,
+                  "height": 73
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 510,
+                    "width": 620,
+                    "height": 25
+                  },
+                  {
+                    "x": 100,
+                    "y": 538,
+                    "width": 400,
+                    "height": 25
+                  }
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000102",
+            "name": "Top comment",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000203",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 100,
+                  "y": 900,
+                  "width": 700,
+                  "height": 120
+                }
+              }
+            ]
+          }
+        ],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:05:00.000Z",
+        "revisionHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833"
+      },
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 7,
+        "parentRevision": 6,
+        "parentHash": "sha256:d161d85c202b3c3f3036005038426d8997515b2d5e1653b9c89e676ea4b4c833",
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [
+          {
+            "id": "00000000-0000-4000-8000-000000000102",
+            "name": "Top comment",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000203",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 100,
+                  "y": 900,
+                  "width": 700,
+                  "height": 120
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000100",
+            "name": "Revenue figures",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000200",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 190,
+                  "width": 620,
+                  "height": 82
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 200,
+                    "width": 600,
+                    "height": 30
+                  },
+                  {
+                    "x": 100,
+                    "y": 232,
+                    "width": 420,
+                    "height": 30
+                  }
+                ],
+                "wordRange": {
+                  "start": 12,
+                  "end": 31
+                }
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000201",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 800,
+                  "y": 200,
+                  "width": 300,
+                  "height": 200
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000101",
+            "name": "Qualification",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000202",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 500,
+                  "width": 640,
+                  "height": 73
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 510,
+                    "width": 620,
+                    "height": 25
+                  },
+                  {
+                    "x": 100,
+                    "y": 538,
+                    "width": 400,
+                    "height": 25
+                  }
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
+              }
+            ]
+          }
+        ],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:06:00.000Z",
+        "revisionHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60"
+      },
+      {
+        "schema": "vera.page-revision.v1",
+        "pageId": "00000000-0000-4000-8000-000000000001",
+        "sourceId": "00000000-0000-4000-8000-000000000002",
+        "revision": 8,
+        "parentRevision": 7,
+        "parentHash": "sha256:975772acaf2ff92f3c57f61bbda6d6273074366dca714358917afe97cb060b60",
+        "capture": {
+          "captureId": "00000000-0000-4000-8000-000000000010",
+          "rasterDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 1920,
+          "height": 1200
+        },
+        "groups": [
+          {
+            "id": "00000000-0000-4000-8000-000000000100",
+            "name": "Revenue figures",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000200",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 190,
+                  "width": 620,
+                  "height": 82
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 200,
+                    "width": 600,
+                    "height": 30
+                  },
+                  {
+                    "x": 100,
+                    "y": 232,
+                    "width": 420,
+                    "height": 30
+                  }
+                ],
+                "wordRange": {
+                  "start": 12,
+                  "end": 31
+                }
+              },
+              {
+                "id": "00000000-0000-4000-8000-000000000201",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 800,
+                  "y": 200,
+                  "width": 300,
+                  "height": 200
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000101",
+            "name": "Qualification",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000202",
+                "kind": "text",
+                "shape": "lines",
+                "box": {
+                  "x": 90,
+                  "y": 500,
+                  "width": 640,
+                  "height": 73
+                },
+                "lineBoxes": [
+                  {
+                    "x": 100,
+                    "y": 510,
+                    "width": 620,
+                    "height": 25
+                  },
+                  {
+                    "x": 100,
+                    "y": 538,
+                    "width": 400,
+                    "height": 25
+                  }
+                ],
+                "wordRange": {
+                  "start": 70,
+                  "end": 88
+                }
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000102",
+            "name": "Top comment",
+            "regions": [
+              {
+                "id": "00000000-0000-4000-8000-000000000203",
+                "kind": "box",
+                "shape": "box",
+                "box": {
+                  "x": 100,
+                  "y": 900,
+                  "width": 700,
+                  "height": 120
+                }
+              }
+            ]
+          }
+        ],
+        "removals": [],
+        "restores": [],
+        "savedAt": "2026-12-01T10:07:00.000Z",
+        "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082"
+      }
+    ]
+  },
+  "build": {
+    "buildId": "00000000-0000-4000-8000-0000000009b1",
+    "pagePin": {
+      "schema": "vera.page-placement-pin.v1",
+      "placementId": "00000000-0000-4000-8000-000000000300",
+      "pageId": "00000000-0000-4000-8000-000000000001",
+      "revision": 8,
+      "revisionHash": "sha256:6cdc2bcbebc712dbffaf54ecc8fb3133859f6b22564162d298a7c83e9a0a9082",
+      "captureId": "00000000-0000-4000-8000-000000000010",
+      "cuedGroupIds": [
+        "00000000-0000-4000-8000-000000000102"
+      ],
+      "placementVersion": 1
+    }
+  },
+  "quotes": [
+    {
+      "id": "00000000-0000-4000-8000-0000000007a1",
+      "sourceId": "00000000-0000-4000-8000-000000000002",
+      "text": "A separate quote logged in Text view."
+    }
+  ],
+  "threads": [
+    {
+      "sourceId": "00000000-0000-4000-8000-000000000002",
+      "comments": [
+        {
+          "id": "c1",
+          "author": "Maya",
+          "text": "Check the revenue figure."
+        }
+      ]
+    }
+  ],
+  "afterRefresh": 9
+}

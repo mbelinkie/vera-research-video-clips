@@ -223,7 +223,11 @@ export function registerChromeConnection(
             const options = {
               targetLanguage: "en",
               transcriptionProfile: "default",
-              sourcePolicy: "prefer-existing",
+              sourcePolicy: (
+                await catalog.getProjectSourceCaptions(actor, projectId)
+              ).preferred
+                ? "prefer-existing"
+                : "force-generate",
               executionLocation: "local",
               priority: "high",
             } as const;

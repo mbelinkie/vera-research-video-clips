@@ -366,7 +366,7 @@ function fakeSnapshot(
         rows = missing ? [] : [{ id: projectId, name: "Sample" }];
       } else if (sql.includes("count(*) FILTER")) {
         expect(sql).toContain(
-          "FROM project_library_items WHERE project_id = $1",
+          "FROM project_library_items WHERE project_id = $1 AND kind <> 'page'",
         );
         expect(sql).toContain(
           "FROM project_library_sources WHERE project_id = $1",
@@ -382,6 +382,8 @@ function fakeSnapshot(
           params?.[5],
           false,
           null,
+          // The export is never keyword-filtered.
+          null,
         ]);
         const offset = Number(params?.[5]);
         sourceOffsets.push(offset);
@@ -396,6 +398,7 @@ function fakeSnapshot(
         }));
       } else if (sql.includes("FROM project_library_items i")) {
         expect(sql).toContain("WHERE i.project_id = $1");
+        // The export reads every item, hidden or not (hidden: null).
         expect(params?.slice(1)).toEqual([
           null,
           null,
@@ -403,6 +406,7 @@ function fakeSnapshot(
           null,
           100,
           params?.[6],
+          null,
           null,
         ]);
         const offset = Number(params?.[6]);

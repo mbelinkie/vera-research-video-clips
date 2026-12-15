@@ -25,6 +25,11 @@ import {
   type AudioRole,
 } from "./audio-player.tsx";
 import { prepareLocalAudio } from "./audio-waveform.ts";
+import { LiftedAudioSelectionCard } from "./lifted/audio-selection-card.generated.tsx";
+import {
+  audioSelectionCardValues,
+  plainCardText,
+} from "./lifted/audio-selection-card-values.ts";
 import {
   researchError,
   useResearchMutation,
@@ -830,6 +835,27 @@ export function AudioWorkspace({
                   ))}
                 </datalist>
               </label>
+              <div className="audio-card-context">
+                <LiftedAudioSelectionCard
+                  {...plainCardText(
+                    audioSelectionCardValues({
+                      durationMs: manifest.durationMs,
+                      range: selection,
+                      name,
+                      sourceRole,
+                      role,
+                      transcript: transcript.error
+                        ? "error"
+                        : transcript.data
+                          ? "ready"
+                          : transcript.loaded
+                            ? "absent"
+                            : "loading",
+                      excerpt: selectionText,
+                    }),
+                  )}
+                />
+              </div>
               <button type="submit" disabled={Boolean(busy) || !validRange}>
                 {busy === "save" ? "Saving…" : "Save selection"}
               </button>

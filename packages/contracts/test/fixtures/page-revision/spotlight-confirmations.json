@@ -1,0 +1,117 @@
+{
+  "description": "Real #41 author confirmations (packages/spotlight-evidence SpotlightEvidenceService: confirm on capture A, assessRemap + decideRemap accept_remap onto capture B). Generated once; the Page refresh adapter must accept these unchanged.",
+  "revenue": {
+    "recordId": "00000000-0000-4000-8000-000000004112",
+    "schemaVersion": "spotlight-evidence/v1",
+    "projectId": "11111111-1111-4111-8111-111111111111",
+    "createdAt": "2026-12-02T08:00:00.000Z",
+    "payloadDigest": "sha256:5fe96dd0bc661bdaf07d0786385ea6d1b71d6e0a3ec4b6384fb2c83e307c39df",
+    "recordType": "author_confirmation",
+    "proposalId": "00000000-0000-4000-8000-000000004111",
+    "raster": {
+      "projectId": "11111111-1111-4111-8111-111111111111",
+      "captureRevisionId": "00000000-0000-4000-8000-000000000011",
+      "rasterArtifactId": "artifact-b",
+      "rasterDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "width": 1920,
+      "height": 1200
+    },
+    "source": "ocr_proposal",
+    "actorId": "editor-1",
+    "authorizationDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "expectedBindingSequence": 2,
+    "geometry": [
+      {
+        "id": "sha256:0a3b47c4865f906d87ea9c7f3324262e826c628fa25eaabe3bfca62df843e9f3",
+        "granularity": "line",
+        "x": 100,
+        "y": 190,
+        "width": 600,
+        "height": 30
+      },
+      {
+        "id": "sha256:24cab598e8b738e198523312f87c58d4b11feca0eafabe57112915f47d9ccd1b",
+        "granularity": "line",
+        "x": 100,
+        "y": 222,
+        "width": 420,
+        "height": 30
+      }
+    ],
+    "geometryDigest": "sha256:f4edbf076ae4f3b7904b4d1248b4d54addb213ae69184b1b435cf583dfdcf794",
+    "selectedText": [
+      "Revenue grew 12%",
+      "to $4.1M in Q3"
+    ],
+    "context": {
+      "before": [
+        "Quarterly report"
+      ],
+      "after": [
+        "Qualified leads"
+      ],
+      "atStart": false,
+      "atEnd": false
+    },
+    "batchId": "00000000-0000-4000-8000-000000004108",
+    "remapProposalId": "00000000-0000-4000-8000-000000004109",
+    "remapDecisionId": "00000000-0000-4000-8000-000000004110"
+  },
+  "qualification": {
+    "recordId": "00000000-0000-4000-8000-000000004116",
+    "schemaVersion": "spotlight-evidence/v1",
+    "projectId": "11111111-1111-4111-8111-111111111111",
+    "createdAt": "2026-12-02T08:00:00.000Z",
+    "payloadDigest": "sha256:734f098b3f960f29e00030407b1d078f5072e227e92f692539759eb6f878b7df",
+    "recordType": "author_confirmation",
+    "proposalId": "00000000-0000-4000-8000-000000004115",
+    "raster": {
+      "projectId": "11111111-1111-4111-8111-111111111111",
+      "captureRevisionId": "00000000-0000-4000-8000-000000000011",
+      "rasterArtifactId": "artifact-b",
+      "rasterDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "width": 1920,
+      "height": 1200
+    },
+    "source": "ocr_proposal",
+    "actorId": "editor-1",
+    "authorizationDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "expectedBindingSequence": 3,
+    "geometry": [
+      {
+        "id": "sha256:5ea9bf140fe6b775be586be0dd26ef97831c136cad9ad7fe5362cfc056984683",
+        "granularity": "line",
+        "x": 100,
+        "y": 510,
+        "width": 620,
+        "height": 25
+      },
+      {
+        "id": "sha256:ecb42a031c57a88ac85c2022d974885c607f1b8322f54a3f320cdb7abbc6c748",
+        "granularity": "line",
+        "x": 100,
+        "y": 538,
+        "width": 400,
+        "height": 25
+      }
+    ],
+    "geometryDigest": "sha256:b3dac014c169536d1ccf059d35c8fee2f83ee1d9477c493b9d0ccd5c28721b44",
+    "selectedText": [
+      "Qualified leads",
+      "rose to 900"
+    ],
+    "context": {
+      "before": [
+        "to $4.1M in Q3"
+      ],
+      "after": [
+        "Footer"
+      ],
+      "atStart": false,
+      "atEnd": false
+    },
+    "batchId": "00000000-0000-4000-8000-000000004108",
+    "remapProposalId": "00000000-0000-4000-8000-000000004113",
+    "remapDecisionId": "00000000-0000-4000-8000-000000004114"
+  }
+}

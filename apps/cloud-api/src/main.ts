@@ -70,6 +70,7 @@ import {
   guardPilotRelease,
   OperatorCounters,
   PilotWriteGate,
+  readPilotPeopleToken,
 } from "./pilot-operations.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
@@ -531,6 +532,29 @@ app.addHook("onClose", async () => {
   s3?.destroy();
 });
 
+const peopleTokenFile = pilot ? process.env.PILOT_PEOPLE_TOKEN_FILE : undefined;
+const peopleProducerSubject = pilot
+  ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
+  : undefined;
+const people =
+  peopleTokenFile &&
+  peopleProducerSubject &&
+  browserAuth &&
+  config.cognitoIssuer &&
+  config.browserPublicOrigin &&
+  config.cloudflareAccessAud
+    ? {
+        token: await readPilotPeopleToken(peopleTokenFile),
+        issuer: config.cognitoIssuer,
+        publicOrigin: config.browserPublicOrigin,
+        audience: config.cloudflareAccessAud,
+        producerSubject: peopleProducerSubject,
+        catalog,
+        sessions: browserAuth,
+        releasePending: awaitingPilotUpdate,
+      }
+    : undefined;
+
 try {
   if (browserAuth) {
     // In browser mode, serve the built frontend from the SAME BFF origin. Never
@@ -552,6 +576,7 @@ const operator = pilot
       port: config.operatorPort,
       ...(gate ? { gate } : {}),
       ...(disk ? { disk } : {}),
+      ...(people ? { people } : {}),
       counters,
       publicPort: config.cloudApiPort,
       checkDatabase: () => database.query("SELECT 1"),

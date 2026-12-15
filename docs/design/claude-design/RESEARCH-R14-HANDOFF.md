@@ -29,6 +29,14 @@ The files above are committed byte for byte under `docs/design/claude-design/r14
 | `Pages Spotlight Research App r5.dc.html`   | `654185a4bd8acc7d4f3710f6349fff06e33d7ac5ce3f3f2e7cac83c8c81d2ab7` |
 | `Pages Spotlight Page workspace r5.dc.html` | `eaf15546b73d32872741f744318de6b4c950146fc62be7f5ea352ae3add78d8c` |
 
+## VERA shell r2 (TL1104)
+
+`TL1104 VERA shell r2.dc.html` and its `support.js` (the same bytes as r14's) are committed byte for byte under `docs/design/claude-design/tl1104-r2/`, copied from the approved handoff ZIP `docs/prototypes/issue-1104/tl1104-shell-r2-approved.zip` (`exports/TL1104-ticket/source/`). They govern header row 1 in both modes, Research row 2 (Sources | Library), the account menu and the dark panels (RS-DF-10, #253). The hashes are the ones vera-script-to-timeline locks for the same design. The Producer approved r2 on December 7, 2026. [Approval on TL#1104](https://github.com/mbelinkie/vera-script-to-timeline/issues/1104#issuecomment-7488878094)
+
+| File                           | SHA-256                                                            |
+| ------------------------------ | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2.dc.html` | `acab0fe7ff376aef95acee92cca81bb705c920b84225a05295afed3f7c77fb11` |
+
 The design-fidelity gate (`design/fidelity/README.md`) checks every committed file against these tables: a changed byte, or a file missing from a table, fails `npm test`.
 
 ## Approved workflow and downstream scope

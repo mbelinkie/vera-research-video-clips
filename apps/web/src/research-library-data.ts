@@ -3,11 +3,15 @@ import {
   ApiErrorSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
+  ItemCountSchema,
+  SourceCountsSchema,
+  type SourceLoggedCounts,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
 import { cloudFetch } from "./browser-api.ts";
+import { verifyHiddenReceipt } from "./source-action-guards.ts";
 
 export type ResearchAuth = Parameters<typeof cloudFetch>[2];
 export type ResearchRequest = (
@@ -34,7 +38,7 @@ export function researchCloudFetch(
 }
 
 export function jsonWrite(
-  method: "POST" | "PATCH",
+  method: "POST" | "PATCH" | "PUT",
   body: unknown,
 ): RequestInit {
   return {
@@ -117,6 +121,53 @@ export async function listSources(
   return rows.map((row) => verifySource(row, projectId));
 }
 
+/** Sources list rows must carry the requested server aggregate, including []. */
+export type CountedSource = LibrarySource & {
+  loggedCounts: SourceLoggedCounts;
+};
+
+export async function listCountedSources(
+  request: ResearchRequest,
+  projectId: string,
+  query: URLSearchParams,
+  signal: AbortSignal,
+): Promise<CountedSource[]> {
+  const params = new URLSearchParams(query);
+  params.set("includeLoggedCounts", "true");
+  const rows = await listSources(request, projectId, params, signal);
+  return rows.map((row) => {
+    if (row.loggedCounts === undefined)
+      throw new Error("Logged counts were missing from the Sources response.");
+    return { ...row, loggedCounts: row.loggedCounts };
+  });
+}
+
+export function readItemCount(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  return readResearch(
+    request,
+    `${projectPath(projectId)}/item-count`,
+    ItemCountSchema,
+    { signal },
+  );
+}
+
+export function readSourceCounts(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  return readResearch(
+    request,
+    `${projectPath(projectId)}/source-counts`,
+    SourceCountsSchema,
+    { signal },
+  );
+}
+
 export async function listItems(
   request: ResearchRequest,
   projectId: string,
@@ -160,14 +211,36 @@ export async function setSourceHidden(
   request: ResearchRequest,
   source: { id: string; projectId: string; version: number },
   hidden: boolean,
+  signal: AbortSignal,
 ) {
   const saved = await readResearch(
     request,
     `${projectPath(source.projectId)}/sources/${source.id}`,
     LibrarySourceSchema,
-    jsonWrite("PATCH", { expectedVersion: source.version, hidden }),
+    {
+      ...jsonWrite("PATCH", { expectedVersion: source.version, hidden }),
+      signal,
+    },
   );
-  return verifySource(saved, source.projectId, source.id);
+  return verifyHiddenReceipt(
+    verifySource(saved, source.projectId, source.id),
+    hidden,
+  );
+}
+
+/** Hide an item from the default Library view for the whole project, or show it. */
+export async function setItemHidden(
+  request: ResearchRequest,
+  item: { id: string; projectId: string },
+  hidden: boolean,
+) {
+  const saved = await readResearch(
+    request,
+    `${projectPath(item.projectId)}/items/${item.id}/hidden`,
+    LibraryItemSchema,
+    jsonWrite("PUT", { hidden }),
+  );
+  return verifyItem(saved, item.projectId);
 }
 
 export async function getResearchSource(

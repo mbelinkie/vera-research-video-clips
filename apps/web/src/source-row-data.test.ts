@@ -1,5 +1,5 @@
 import type {
-  LibraryItem,
+  ItemKind,
   LibrarySource,
   ProjectMemberSummary,
 } from "@research-video/contracts";
@@ -12,7 +12,7 @@ import {
   sourceRowData,
 } from "./source-row-data.ts";
 
-const item = (kind: LibraryItem["kind"]) => ({ kind }) as LibraryItem;
+const count = (kind: ItemKind, count = 1) => ({ kind, count });
 
 describe("Sources row data", () => {
   it("prints the added day as the design does, and nothing when unknown", () => {
@@ -21,12 +21,20 @@ describe("Sources row data", () => {
     expect(addedDay(undefined)).toBe("");
   });
 
-  it("counts logged items by kind in first-logged order", () => {
+  it("formats ordered server counts by kind", () => {
     expect(loggedText([])).toBe("None yet");
-    expect(loggedText([item("quote")])).toBe("1 quote");
-    expect(loggedText([item("clip"), item("still"), item("clip")])).toBe(
+    expect(loggedText([count("quote")])).toBe("1 quote");
+    expect(loggedText([count("clip", 2), count("still")])).toBe(
       "2 clips, 1 still",
     );
+    expect(
+      loggedText([
+        count("audio", 3),
+        count("quote", 2),
+        count("still", 1),
+        count("clip", 101),
+      ]),
+    ).toBe("3 audio, 2 quotes, 1 still, 101 clips");
   });
 
   it("shows a book as a Book with author, then press and year", () => {
@@ -43,7 +51,7 @@ describe("Sources row data", () => {
       addedAt: "2026-11-13T18:40:00.000Z",
     } as unknown as LibrarySource;
     expect(
-      sourceRowData(book, "Shade: A Civic History", [item("quote")], "you"),
+      sourceRowData(book, "Shade: A Civic History", [count("quote")], "you"),
     ).toEqual({
       id: "s7",
       title: "Shade: A Civic History",
@@ -105,7 +113,7 @@ describe("persisted source attribution", () => {
     return sourceRowData(
       record,
       "Title",
-      [item("quote")],
+      [count("quote")],
       sourceCreatorName(record, userId, members),
     ).sub;
   }

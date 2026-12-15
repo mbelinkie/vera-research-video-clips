@@ -25,7 +25,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Pool } from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { withPilotWorkerWrite } from "../../scripts/pilot-host/worker-gate.ts";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
@@ -278,6 +279,75 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
+describe.skipIf(!adminUrl || !pgBin)("Mac pilot Producer admission", () => {
+  it("leaves an invited researcher's earlier submission untouched in the shared automatic batch", async () => {
+    const name = "vera50_test_worker_" + randomBytes(6).toString("hex");
+    const admin = new Pool({ connectionString: adminUrl, max: 1 });
+    const url = new URL(adminUrl!);
+    url.pathname = "/" + name;
+    const db = createPostgresDatabase(url.toString());
+    const root = await mkdtemp(join(tmpdir(), "vera270-pg-"));
+    try {
+      await admin.query(`CREATE DATABASE "${name}"`);
+      await runCloudMigrations(db);
+      const catalog = new SharedProjectCatalog(
+        db,
+        new LocalTranscriptObjectStore(root),
+      );
+      const owner = {
+        userId: randomUUID(),
+        externalSubject: "synthetic:producer",
+      };
+      const guest = {
+        userId: randomUUID(),
+        externalSubject: "synthetic:guest",
+      };
+      await catalog.registerUser(owner, "Producer fixture");
+      await catalog.registerUser(guest, "Guest fixture");
+      const project = await catalog.createProject(owner, {
+        name: "Pilot worker",
+      });
+      await catalog.addMember(owner, project.id, guest.userId, "researcher");
+      const submit = (actor: typeof owner, youtubeVideoId: string) =>
+        catalog.addVideo(
+          actor,
+          project.id,
+          {
+            youtubeVideoId,
+            canonicalUrl: "https://www.youtube.com/watch?v=" + youtubeVideoId,
+            title: "Fixture",
+            durationMs: 4000,
+            sourceLanguage: "en",
+          },
+          { automaticLocalProcessing: true },
+        );
+      await submit(guest, "Fixture270G");
+      await submit(owner, "Fixture270P");
+      const counts = () =>
+        catalog.producerTranscriptionCounts(owner.externalSubject);
+      expect(await counts()).toEqual({ queued: 1, running: 0 });
+      const claim = (actor: typeof owner) =>
+        catalog.claimTranscriptionJob(actor, "local", 120, false, true);
+      expect(await claim(guest)).toBeUndefined();
+      expect(await claim(owner)).toBeDefined();
+      expect(await counts()).toEqual({ queued: 0, running: 1 });
+      expect(await claim(owner)).toBeUndefined();
+      expect(
+        (
+          await db.query(
+            "SELECT id FROM jobs WHERE kind='transcription' AND state='queued'",
+          )
+        ).rows,
+      ).toHaveLength(1);
+    } finally {
+      await db.close();
+      await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
 describe.skipIf(!adminUrl || !pgBin)(
   "Mac pilot encrypted backup and restore drill (real PostgreSQL)",
   () => {
@@ -487,7 +557,57 @@ describe.skipIf(!adminUrl || !pgBin)(
         });
         await mkdir(join(root, "keys"), { mode: 0o700 });
         await createKeyFile(settings.keyFile);
-        const backup = await runBackup(settings);
+        // A publication admitted before the backup must drain. The next
+        // publication must wait for the backup marker to disappear.
+        const worker = new Pool({ connectionString: sourceUrl.toString() });
+        const backup = await (async () => {
+          let release!: () => void;
+          const hold = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          let entered = false;
+          const active = withPilotWorkerWrite(worker, objectRoot, async () => {
+            entered = true;
+            await hold;
+          });
+          try {
+            await vi.waitFor(() => expect(entered).toBe(true), {
+              timeout: 10000,
+            });
+            const pending = runBackup(settings);
+            try {
+              await vi.waitFor(
+                async () => {
+                  const waiting = await worker.query(
+                    "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())",
+                  );
+                  expect(waiting.rowCount).toBe(1);
+                },
+                { timeout: 15000 },
+              );
+              const later = withPilotWorkerWrite(
+                worker,
+                objectRoot,
+                async () => {
+                  expect((await gate.status()).writesBlocked).toBe(false);
+                  return "published";
+                },
+              );
+              release();
+              await active;
+              const [result, publication] = await Promise.all([pending, later]);
+              expect(publication).toBe("published");
+              return result;
+            } finally {
+              release();
+              await pending;
+            }
+          } finally {
+            release();
+            await active;
+            await worker.end();
+          }
+        })();
         expect(await readdir(offsite)).toEqual([backup.name]);
         // The write gate was released after the backup.
         expect(await gate.status()).toMatchObject({
@@ -645,9 +765,23 @@ describe.skipIf(!adminUrl || !pgBin)(
           };
           const catalog = new SharedProjectCatalog(database, store);
           await catalog.registerUser(actor, "Synthetic fixture");
-          const project = await catalog.createProject(actor, {
-            name: "Synthetic backup fixture",
-          });
+          // The pre-0062 fixture predates admission_disabled (0073).
+          // Seed that version's project without invoking today's admission API.
+          const project = hasPictures
+            ? await catalog.createProject(actor, {
+                name: "Synthetic backup fixture",
+              })
+            : { id: randomUUID() };
+          if (!hasPictures) {
+            await database.query(
+              "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Synthetic backup fixture',$2,'shared','invitation_only')",
+              [project.id, actor.userId],
+            );
+            await database.query(
+              "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'owner')",
+              [project.id, actor.userId],
+            );
+          }
           const source = randomUUID();
           const quote = randomUUID();
           const still = randomUUID();

@@ -33,6 +33,7 @@ import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-mu
 import {
   createTranscriptPipelineExecutor,
   LocalTranslationUnavailableError,
+  PaidServiceDeniedError,
   executeDerivedTranslation,
   HttpTranscriptPublicationClient,
   type ClaimedTranslationClient,
@@ -925,84 +926,97 @@ describe("transcript pipeline", () => {
     expect(publication.finalize).toHaveBeenCalledOnce();
   });
 
-  it("discards a failed cloud translation and retries the whole source through the local provider only", async () => {
-    const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
-    temporaryDirectories.add(scratchRoot);
-    const publication = publicationFixture();
-    const claimed = claimedJob();
-    claimed.job.payload = {
-      ...claimed.job.payload,
-      translationConsent: {
-        provider: "provider-alpha",
-        disclosureVersion: 3,
-        transcriptTextTransferAccepted: true,
-      },
-    };
-    const cloudTranslate = vi.fn(async () => {
-      throw new ProviderExecutionError("fixture cloud failure");
-    });
-    const localTranslate = vi.fn(async (request) => ({
-      provider: "argos-local",
-      model: "fixture-es-en",
-      segments: request.segments.map(
-        (segment: { id: string; text: string }) => ({
-          sourceSegmentId: segment.id,
-          text: "Local English.",
-        }),
-      ),
-    }));
-    const executor = createTranscriptPipelineExecutor({
-      scratchRoot,
-      publication: publication.client,
-      captions: {
-        discover: async () => [
-          {
-            id: "fixture:manual:es",
-            language: "es",
-            kind: "manual",
-            translatable: false,
-            downloadAccess: "available",
-          },
-        ],
-        acquire: async (videoId, track, scratch) => {
-          const path = join(scratch, "caption.vtt");
-          const contents =
-            "WEBVTT\n\n00:00.000 --> 00:00:01.000\nHola mundo.\n";
-          await writeFile(path, contents);
-          return {
-            videoId,
-            track,
-            path,
-            format: "vtt",
-            byteSize: Buffer.byteLength(contents),
-            provider: "fixture",
-          };
+  it.each([false, true])(
+    "cloud translation failure: policy denial=%s (only execution failure may fall back)",
+    async (denied) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        translationConsent: {
+          provider: "provider-alpha",
+          disclosureVersion: 3,
+          transcriptTextTransferAccepted: true,
         },
-      },
-      media: { acquireAuthorizedSource: vi.fn() },
-      speechToText: { transcribe: vi.fn() },
-      claimedTranslation: { translate: cloudTranslate },
-      translation: { translate: localTranslate },
-    });
-
-    await executor(claimed, executionContext());
-
-    expect(cloudTranslate).toHaveBeenCalledOnce();
-    expect(localTranslate).toHaveBeenCalledOnce();
-    expect(localTranslate).toHaveBeenCalledWith(
-      expect.objectContaining({ sourceLanguage: "es", targetLanguage: "en" }),
-    );
-    expect(
-      NormalizedTranscriptSchema.parse(
-        JSON.parse(
-          new TextDecoder().decode(
-            publication.uploaded.get("english-normalized"),
-          ),
+      };
+      const cloudTranslate = vi.fn(async () => {
+        if (denied) throw new PaidServiceDeniedError();
+        throw new ProviderExecutionError("fixture cloud failure");
+      });
+      const localTranslate = vi.fn(async (request) => ({
+        provider: "argos-local",
+        model: "fixture-es-en",
+        segments: request.segments.map(
+          (segment: { id: string; text: string }) => ({
+            sourceSegmentId: segment.id,
+            text: "Local English.",
+          }),
         ),
-      ).track,
-    ).toMatchObject({ provider: "argos-local", model: "fixture-es-en" });
-    expect(publication.finalize).toHaveBeenCalledOnce();
-  });
+      }));
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: {
+          discover: async () => [
+            {
+              id: "fixture:manual:es",
+              language: "es",
+              kind: "manual",
+              translatable: false,
+              downloadAccess: "available",
+            },
+          ],
+          acquire: async (videoId, track, scratch) => {
+            const path = join(scratch, "caption.vtt");
+            const contents =
+              "WEBVTT\n\n00:00.000 --> 00:00:01.000\nHola mundo.\n";
+            await writeFile(path, contents);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: Buffer.byteLength(contents),
+              provider: "fixture",
+            };
+          },
+        },
+        media: { acquireAuthorizedSource: vi.fn() },
+        speechToText: { transcribe: vi.fn() },
+        claimedTranslation: { translate: cloudTranslate },
+        translation: { translate: localTranslate },
+      });
+
+      if (denied) {
+        await expect(
+          executor(claimed, executionContext()),
+        ).rejects.toMatchObject({ code: "paid_service_not_allowed" });
+        expect(cloudTranslate).toHaveBeenCalledOnce();
+        expect(localTranslate).not.toHaveBeenCalled();
+        expect(publication.finalize).not.toHaveBeenCalled();
+        return;
+      }
+      await executor(claimed, executionContext());
+
+      expect(cloudTranslate).toHaveBeenCalledOnce();
+      expect(localTranslate).toHaveBeenCalledOnce();
+      expect(localTranslate).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceLanguage: "es", targetLanguage: "en" }),
+      );
+      expect(
+        NormalizedTranscriptSchema.parse(
+          JSON.parse(
+            new TextDecoder().decode(
+              publication.uploaded.get("english-normalized"),
+            ),
+          ),
+        ).track,
+      ).toMatchObject({ provider: "argos-local", model: "fixture-es-en" });
+      expect(publication.finalize).toHaveBeenCalledOnce();
+    },
+  );
 
   it("uses local translation by default even when a cloud client is configured", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
@@ -1275,36 +1289,140 @@ describe("transcript pipeline", () => {
     expect(await readdir(scratchRoot)).toEqual([]);
   });
 
-  it("resolves an opaque cloud transcription provider and falls back only to local ASR", async () => {
+  it.each([false, true])(
+    "cloud transcription start after capability lookup: policy denial=%s",
+    async (denied) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const localTranscribe = vi.fn(async () =>
+        normalizeGeneratedTranscript({
+          videoId: "M7lc1UVf-VE",
+          language: "en",
+          provider: "whisper-local",
+          model: "fixture-local",
+          segments: [{ startMs: 0, endMs: 1_000, text: "Local fallback." }],
+        }),
+      );
+      const cloudTranscribe = vi.fn(async () => {
+        throw new ProviderExecutionError("fixture cloud failure");
+      });
+      const resolveCloudSpeechToText = vi.fn(
+        (providerId: string, context: { start: boolean }) => {
+          if (denied && context.start) throw new PaidServiceDeniedError();
+          return providerId === "provider-beta"
+            ? {
+                checkLanguageSupport: () => ({
+                  state: "supported" as const,
+                  provider: providerId,
+                  operation: "speech_to_text" as const,
+                  sourceLanguage: "en",
+                  version: "fixture-v1",
+                }),
+                transcribe: cloudTranscribe,
+              }
+            : undefined;
+        },
+      );
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        sourcePolicy: "force-generate",
+        languageDecision: languageDecision("en", 4),
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "provider-beta",
+          fallback: "local",
+        },
+        transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
+      };
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        media: {
+          acquireAuthorizedSource: async (videoId, scratch) => {
+            const scratchPath = join(scratch, "audio.flac");
+            await writeFile(scratchPath, "fixture audio");
+            return {
+              videoId,
+              scratchPath,
+              byteSize: 13,
+              format: "flac",
+              provider: "fixture",
+              contentSha256: "0".repeat(64),
+            };
+          },
+        },
+        speechToText: {
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: "whisper-local",
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+            version: "fixture-local-v1",
+          }),
+          transcribe: localTranscribe,
+        },
+        resolveCloudSpeechToText,
+      });
+
+      if (denied) {
+        await expect(
+          executor(claimed, executionContext()),
+        ).rejects.toMatchObject({ code: "paid_service_not_allowed" });
+        expect(cloudTranscribe).not.toHaveBeenCalled();
+        expect(localTranscribe).not.toHaveBeenCalled();
+      } else {
+        await executor(claimed, executionContext());
+        expect(cloudTranscribe).toHaveBeenCalledOnce();
+        expect(localTranscribe).toHaveBeenCalledOnce();
+      }
+      expect(resolveCloudSpeechToText).toHaveBeenNthCalledWith(
+        1,
+        "provider-beta",
+        expect.objectContaining({
+          start: false,
+          projectId: claimed.job.projectId,
+        }),
+      );
+      expect(resolveCloudSpeechToText).toHaveBeenNthCalledWith(
+        2,
+        "provider-beta",
+        expect.objectContaining({
+          start: true,
+          projectId: claimed.job.projectId,
+        }),
+      );
+
+      expect(resolveCloudSpeechToText).toHaveBeenCalledWith(
+        "provider-beta",
+        expect.objectContaining({
+          grantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
+          operationId: claimed.job.id,
+          attempt: claimed.lease.attempt,
+        }),
+      );
+    },
+  );
+
+  it("passes measured seconds and leaves the cloud operation open when transcription fails without fallback", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
     temporaryDirectories.add(scratchRoot);
     const publication = publicationFixture();
-    const localTranscribe = vi.fn(async () =>
-      normalizeGeneratedTranscript({
-        videoId: "M7lc1UVf-VE",
-        language: "en",
-        provider: "whisper-local",
-        model: "fixture-local",
-        segments: [{ startMs: 0, endMs: 1_000, text: "Local fallback." }],
+    const finishCloudSpeechToText = vi.fn(async () => undefined);
+    const resolveCloudSpeechToText = vi.fn((providerId: string) => ({
+      checkLanguageSupport: () => ({
+        state: "supported" as const,
+        provider: providerId,
+        operation: "speech_to_text" as const,
+        sourceLanguage: "en",
+        version: "fixture-v1",
       }),
-    );
-    const cloudTranscribe = vi.fn(async () => {
-      throw new ProviderExecutionError("fixture cloud failure");
-    });
-    const resolveCloudSpeechToText = vi.fn((providerId: string) =>
-      providerId === "provider-beta"
-        ? {
-            checkLanguageSupport: () => ({
-              state: "supported" as const,
-              provider: providerId,
-              operation: "speech_to_text" as const,
-              sourceLanguage: "en",
-              version: "fixture-v1",
-            }),
-            transcribe: cloudTranscribe,
-          }
-        : undefined,
-    );
+      transcribe: async () => {
+        throw new ProviderExecutionError("fixture cloud failure");
+      },
+    }));
     const claimed = claimedJob();
     claimed.job.payload = {
       ...claimed.job.payload,
@@ -1314,7 +1432,7 @@ describe("transcript pipeline", () => {
         schemaVersion: 1,
         execution: "cloud",
         providerId: "provider-beta",
-        fallback: "local",
+        fallback: "none",
       },
       transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
     };
@@ -1324,42 +1442,40 @@ describe("transcript pipeline", () => {
       media: {
         acquireAuthorizedSource: async (videoId, scratch) => {
           const scratchPath = join(scratch, "audio.flac");
-          await writeFile(scratchPath, "fixture audio");
+          const header = Buffer.alloc(42);
+          header.write("fLaC", 0, "latin1");
+          header[4] = 0x80;
+          header.writeUIntBE(34, 5, 3);
+          // 16 kHz, 90 s of samples.
+          header[18] = 16_000 >> 12;
+          header[19] = (16_000 >> 4) & 0xff;
+          header[20] = ((16_000 & 0x0f) << 4) | 0x02;
+          header.writeUInt32BE(16_000 * 90, 22);
+          await writeFile(scratchPath, header);
           return {
             videoId,
             scratchPath,
-            byteSize: 13,
+            byteSize: 42,
             format: "flac",
             provider: "fixture",
             contentSha256: "0".repeat(64),
           };
         },
       },
-      speechToText: {
-        checkLanguageSupport: () => ({
-          state: "supported",
-          provider: "whisper-local",
-          operation: "speech_to_text",
-          sourceLanguage: "en",
-          version: "fixture-local-v1",
-        }),
-        transcribe: localTranscribe,
-      },
       resolveCloudSpeechToText,
+      finishCloudSpeechToText,
     });
 
-    await executor(claimed, executionContext());
-
-    expect(resolveCloudSpeechToText).toHaveBeenCalledWith(
-      "provider-beta",
-      expect.objectContaining({
-        grantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
-        operationId: claimed.job.id,
-        attempt: claimed.lease.attempt,
-      }),
+    await expect(executor(claimed, executionContext())).rejects.toBeInstanceOf(
+      ProviderExecutionError,
     );
-    expect(cloudTranscribe).toHaveBeenCalledOnce();
-    expect(localTranscribe).toHaveBeenCalledOnce();
+    expect(resolveCloudSpeechToText).toHaveBeenLastCalledWith(
+      "provider-beta",
+      expect.objectContaining({ start: true, audioSeconds: 90 }),
+    );
+    // A non-definitive failure leaves the operation open so Retry failed can
+    // recover the result; the hold is not released here.
+    expect(finishCloudSpeechToText).not.toHaveBeenCalled();
   });
 
   it("observes conflicting Korean automatic caption evidence before any provider work", async () => {

@@ -781,6 +781,259 @@ describe("cloud API", () => {
       error: { code: "invalid_request" },
     });
   });
+  it("enforces Producer keyword create and rescan HTTP contracts and current conflicts", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:keyword-create-" + label,
+      };
+      await catalog.registerUser(actor, label);
+      return {
+        actor,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+      };
+    };
+    const owner = await user("owner");
+    const admin = await user("admin");
+    const researcher = await user("researcher");
+    const editor = await user("editor");
+    const viewer = await user("viewer");
+    const outsider = await user("outsider");
+    const project = await catalog.createProject(owner.actor, {
+      name: "Keyword route fixture",
+    });
+    for (const [member, role] of [
+      [admin, "administrator"],
+      [researcher, "researcher"],
+      [editor, "editor"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(
+        owner.actor,
+        project.id,
+        member.actor.userId,
+        role,
+      );
+    }
+    const url = `/api/projects/${project.id}/keywords`;
+    const post = (payload: object, headers = owner.headers, suffix = "") =>
+      app.inject({ method: "POST", url: url + suffix, payload, headers });
+    const command = { label: "Climate", idempotencyKey: "quick" };
+    expect(
+      (await app.inject({ method: "POST", url, payload: command })).statusCode,
+    ).toBe(401);
+    for (const member of [researcher, editor, viewer, outsider]) {
+      expect((await post(command, member.headers)).statusCode).toBe(403);
+      expect(
+        (await post({ idempotencyKey: "rescan" }, member.headers, "/rescan"))
+          .statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (await post({ ...command, expectedKeywordSetVersion: 1 })).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await post(
+          { idempotencyKey: "rescan", extra: true },
+          owner.headers,
+          "/rescan",
+        )
+      ).statusCode,
+    ).toBe(400);
+    const created = await post(command);
+    expect(created.statusCode).toBe(201);
+    const body = created.json();
+    expect(body).toMatchObject({
+      projectId: project.id,
+      keywordSetVersion: 2,
+      keyword: {
+        label: "Climate",
+        matchCount: 0,
+        sourceCount: 0,
+        aliases: [{ language: "mul", phrase: "Climate" }],
+      },
+    });
+    const replay = await post(command);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(body);
+    const duplicate = await post({
+      label: " CLIMATE ",
+      idempotencyKey: "duplicate",
+    });
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json().error).toMatchObject({
+      code: "keyword_exists",
+      current: body.keyword,
+    });
+    const conflict = await post(
+      {
+        label: "Another label",
+        aliases: [{ language: "fr", phrase: "climate" }],
+        idempotencyKey: "conflict",
+      },
+      admin.headers,
+    );
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error).toMatchObject({
+      code: "phrase_owned",
+      current: {
+        phrase: "Climate",
+        keywordId: body.keyword.id,
+        label: "Climate",
+      },
+    });
+    const changed = await post({ ...command, label: "Other" });
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().error.code).toBe("idempotency_conflict");
+    const scan = await post(
+      { idempotencyKey: "rescan" },
+      admin.headers,
+      "/rescan",
+    );
+    expect(scan.statusCode).toBe(200);
+    expect(scan.json()).toEqual({
+      projectId: project.id,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+    });
+    const listed = await app.inject({
+      method: "GET",
+      url,
+      headers: viewer.headers,
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toMatchObject({
+      keywordSetVersion: 2,
+      keywords: [body.keyword],
+    });
+    const other = await post(
+      { label: "Ocean", idempotencyKey: "other" },
+      admin.headers,
+    );
+    expect(other.statusCode).toBe(201);
+    const otherKeyword = other.json().keyword;
+    const patch = (suffix: string, payload: object, headers = owner.headers) =>
+      app.inject({ method: "PATCH", url: url + suffix, payload, headers });
+    const edit = {
+      description: "Updated description",
+      expectedKeywordVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit",
+    };
+    const keywordPath = "/" + body.keyword.id;
+    const edited = await patch(keywordPath, edit);
+    expect(edited.statusCode).toBe(200);
+    const otherEdit = await patch(
+      "/" + otherKeyword.id,
+      {
+        ...edit,
+        enabled: false,
+        idempotencyKey: "disable-other",
+      },
+      admin.headers,
+    );
+    expect(otherEdit.statusCode).toBe(200);
+    expect(otherEdit.json().keywordSetVersion).toBe(5);
+    const stale = await patch(
+      keywordPath,
+      { ...edit, idempotencyKey: "stale" },
+      admin.headers,
+    );
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toMatchObject({
+      code: "stale_change",
+      current: edited.json().keyword,
+    });
+    const aliasPath = keywordPath + "/aliases/" + body.keyword.aliases[0].id;
+    const aliasEdit = {
+      language: "fr",
+      phrase: "Ocean",
+      expectedAliasVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit-alias",
+    };
+    const owned = await patch(aliasPath, aliasEdit);
+    expect(owned.statusCode).toBe(409);
+    expect(owned.json().error).toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: otherKeyword.id, label: "Ocean" },
+    });
+    const aliasEdited = await patch(aliasPath, {
+      ...aliasEdit,
+      phrase: "Atmosphere",
+    });
+    expect(aliasEdited.statusCode).toBe(200);
+    expect(aliasEdited.json().keywordSetVersion).toBe(6);
+    const staleAlias = await patch(
+      aliasPath,
+      { ...aliasEdit, idempotencyKey: "stale-alias" },
+      admin.headers,
+    );
+    expect(staleAlias.statusCode).toBe(409);
+    expect(staleAlias.json().error).toMatchObject({
+      code: "stale_change",
+      current: aliasEdited.json().keyword,
+    });
+    expect(
+      (await patch(aliasPath, aliasEdit, researcher.headers)).statusCode,
+    ).toBe(403);
+    const suggestion = await catalog.suggestProjectKeyword(
+      researcher.actor,
+      project.id,
+      {
+        keywordId: body.keyword.id,
+        language: "de",
+        phrase: "Ocean",
+        idempotencyKey: "suggest-owned",
+      },
+    );
+    if (suggestion.resolution === "already_approved")
+      throw new Error("Expected pending suggestion");
+    const review = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/keyword-suggestions/${suggestion.suggestion.id}/review`,
+      headers: owner.headers,
+      payload: {
+        action: "approve",
+        expectedSuggestionVersion: 1,
+        expectedKeywordSetVersion: 6,
+        idempotencyKey: "review-owned",
+      },
+    });
+    expect(review.statusCode).toBe(409);
+    expect(review.json().error).toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: otherKeyword.id },
+    });
+    await database.query(
+      `INSERT INTO project_keywords (id, project_id, label, normalized_label, created_by, updated_by)
+       SELECT gen_random_uuid(), $1, 'Fixture ' || n, 'fixture ' || n, $2, $2
+       FROM generate_series(1,198) n`,
+      [project.id, owner.actor.userId],
+    );
+    const limit = await post({ label: "Keyword 201", idempotencyKey: "limit" });
+    expect(limit.statusCode).toBe(409);
+    expect(limit.json().error.code).toBe("keyword_limit");
+  });
+
   it("routes strict project keyword catalog, suggestion, and review commands", async () => {
     const actor = {
       userId: randomUUID(),
@@ -791,6 +1044,14 @@ describe("cloud API", () => {
     const catalogResponse = {
       projectId,
       keywordSetVersion: 1,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+      phraseConflicts: [],
       keywords: [],
       suggestions: [],
     };
@@ -4756,6 +5017,54 @@ describe("cloud API", () => {
       ).statusCode,
     ).toBe(409);
 
+    const detailUrl = `/api/projects/${projectId}/transcription-batches/${batchId}`;
+    const readBatch = async () =>
+      (
+        await app.inject({
+          method: "GET",
+          url: detailUrl,
+          headers: { authorization },
+        })
+      ).json();
+    const readInbox = async () =>
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/projects/${projectId}/review-inbox`,
+          headers: { authorization },
+        })
+      ).json();
+    const readySnapshot = async () => ({
+      batch: await readBatch(),
+      inbox: await readInbox(),
+      receipts: (
+        await database.query(
+          "SELECT * FROM transcription_batch_item_cancel_commands WHERE item_id = $1",
+          [reviewItem.id],
+        )
+      ).rows,
+      links: (
+        await database.query(
+          "SELECT * FROM project_videos WHERE project_id = $1 ORDER BY video_id",
+          [projectId],
+        )
+      ).rows,
+    });
+    const readyBefore = await readySnapshot();
+    for (const expectedVersion of [1, 2]) {
+      const denied = await app.inject({
+        method: "POST",
+        url: `${detailUrl}/items/${reviewItem.id}/cancel`,
+        headers: { authorization },
+        payload: {
+          idempotencyKey: `ready-cancel-${expectedVersion}`,
+          expectedVersion,
+        },
+      });
+      expect(denied.statusCode).toBe(409);
+      expect(await readySnapshot()).toEqual(readyBefore);
+    }
+
     const repeated = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/transcription-batches`,
@@ -4767,6 +5076,81 @@ describe("cloud API", () => {
       "SELECT count(*)::text AS count FROM jobs WHERE kind = 'transcription'",
     );
     expect(jobs.rows[0]?.count).toBe("1");
+    const queued = readyBefore.batch.items.find(
+      (row: { state: string }) => row.state === "queued",
+    )!;
+    const queuedCancel = {
+      method: "POST" as const,
+      url: `${detailUrl}/items/${queued.id}/cancel`,
+      headers: { authorization },
+      payload: {
+        idempotencyKey: "cancel-queued-with-sibling",
+        expectedVersion: queued.version,
+      },
+    };
+    const canceledQueued = await app.inject(queuedCancel);
+    expect(canceledQueued.statusCode).toBe(200);
+    expect(canceledQueued.json()).toMatchObject({
+      outcome: "canceled",
+      jobCancellationRequested: false,
+    });
+    expect((await app.inject(queuedCancel)).json()).toEqual(
+      canceledQueued.json(),
+    );
+    const repeatedBody = repeated.json<{
+      batch: { id: string; version: number };
+      items: { id: string; state: string; jobId?: string }[];
+    }>();
+    const sibling = repeatedBody.items.find((row) => row.state === "queued")!;
+    expect(sibling.jobId).toBe(queued.jobId);
+    expect(
+      (
+        await database.query("SELECT state FROM jobs WHERE id = $1", [
+          queued.jobId,
+        ])
+      ).rows,
+    ).toEqual([{ state: "queued" }]);
+    const blocked = readyBefore.batch.items.find(
+      (row: { state: string }) => row.state === "blocked",
+    )!;
+    const canceledBlocked = await app.inject({
+      method: "POST",
+      url: `${detailUrl}/items/${blocked.id}/cancel`,
+      headers: { authorization },
+      payload: {
+        idempotencyKey: "cancel-blocked-item",
+        expectedVersion: blocked.version,
+      },
+    });
+    expect(canceledBlocked.statusCode).toBe(200);
+    expect(canceledBlocked.json()).toMatchObject({
+      outcome: "canceled",
+      item: { id: blocked.id, state: "canceled" },
+      jobCancellationRequested: false,
+    });
+    const repeatedUrl = `/api/projects/${projectId}/transcription-batches/${repeatedBody.batch.id}`;
+    const inboxBeforeBulk = await readInbox();
+    const bulk = await app.inject({
+      method: "POST",
+      url: `${repeatedUrl}/control`,
+      headers: { authorization },
+      payload: {
+        action: "cancel_all",
+        expectedVersion: repeatedBody.batch.version,
+      },
+    });
+    expect(bulk.statusCode).toBe(200);
+    expect(bulk.json()).toMatchObject({
+      progress: { readyForReview: 2, blocked: 0, canceled: 4, queued: 0 },
+    });
+    expect(
+      bulk
+        .json()
+        .items.filter((row: { state: string }) => row.state !== "canceled"),
+    ).toEqual(
+      repeatedBody.items.filter((row) => row.state === "ready_for_review"),
+    );
+    expect(await readInbox()).toEqual(inboxBeforeBulk);
 
     const outsiderId = randomUUID();
     const outsiderAuthorization = `Bearer ${outsiderId}|fixture:batch-outsider`;
@@ -4795,6 +5179,281 @@ describe("cloud API", () => {
         })
       ).statusCode,
     ).toBe(403);
+  });
+
+  it("uses the versioned source captions setting for omitted manual batch policy and preserves explicit choices", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const resolve = vi.fn(async (videoId: string) => ({
+      videoId,
+      title: `Fixture ${videoId}`,
+      channel: "Fixture channel",
+      durationMs: 90_000,
+      sourceLanguage: "en",
+    }));
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: { resolve },
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: `fixture:captions-${label}`,
+      };
+      await catalog.registerUser(actor, label);
+      return {
+        actor,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+      };
+    };
+    const owner = await user("owner");
+    const administrator = await user("administrator");
+    const editor = await user("editor");
+    const researcher = await user("researcher");
+    const viewer = await user("viewer");
+    const outsider = await user("outsider");
+    const project = await catalog.createProject(owner.actor, {
+      name: "Captions fixture",
+    });
+    const other = await catalog.createProject(owner.actor, {
+      name: "Other captions fixture",
+    });
+    for (const [member, role] of [
+      [administrator, "administrator"],
+      [editor, "editor"],
+      [researcher, "researcher"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(
+        owner.actor,
+        project.id,
+        member.actor.userId,
+        role,
+      );
+    }
+    const settings = `/api/projects/${project.id}/settings/source-captions`;
+    const read = (headers = owner.headers) =>
+      app.inject({ method: "GET", url: settings, headers });
+    const patch = (payload: object, headers = owner.headers) =>
+      app.inject({ method: "PATCH", url: settings, headers, payload });
+    const off = { preferred: false, expectedVersion: 1, idempotencyKey: "off" };
+    const initial = { preferred: true, version: 1 };
+    expect((await read()).json()).toEqual(initial);
+    expect((await read(viewer.headers)).json()).toEqual(initial);
+    expect((await read(outsider.headers)).statusCode).toBe(403);
+    expect(
+      (await app.inject({ method: "GET", url: settings })).statusCode,
+    ).toBe(401);
+    expect(
+      (await app.inject({ method: "PATCH", url: settings, payload: off }))
+        .statusCode,
+    ).toBe(401);
+    expect((await patch(off, editor.headers)).statusCode).toBe(403);
+    expect((await patch(off, researcher.headers)).statusCode).toBe(403);
+    expect((await patch(off, viewer.headers)).statusCode).toBe(403);
+    expect((await patch(off, outsider.headers)).statusCode).toBe(403);
+    expect((await patch({ ...off, extra: true })).statusCode).toBe(400);
+    expect((await patch({ ...off, expectedVersion: 0 })).statusCode).toBe(400);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/projects/not-a-uuid/settings/source-captions",
+          headers: owner.headers,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect((await read()).json()).toEqual(initial);
+    const videoId = "Existing001";
+    const existing = await catalog.addVideo(owner.actor, project.id, {
+      youtubeVideoId: videoId,
+      canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      title: "Existing fixture",
+    });
+    const transcriptVersionId = randomUUID();
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_sha256, finalized_at)
+       VALUES ($1, $2, $3, $4, 1, 1, 'en', 'en', 'cue', $5, $6, now())`,
+      [
+        transcriptVersionId,
+        project.id,
+        existing.id,
+        randomUUID(),
+        "fixture/manifest.json",
+        "a".repeat(64),
+      ],
+    );
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3`,
+      [transcriptVersionId, project.id, existing.id],
+    );
+    const preflight = (
+      payload: object = {},
+      projectId = project.id,
+      headers = owner.headers,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/videos/preflight`,
+        headers,
+        payload: { inputs: [videoId], ...payload },
+      });
+    const create = (
+      name: string,
+      payload: object = {},
+      projectId = project.id,
+      headers = owner.headers,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/transcription-batches`,
+        headers,
+        payload: { name, inputs: [videoId], ...payload },
+      });
+    const expectPreflight = async (
+      response: Awaited<ReturnType<typeof preflight>>,
+      policy: string,
+      status: string,
+    ) => {
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        options: { sourcePolicy: policy },
+        items: [{ status }],
+      });
+    };
+    await expectPreflight(
+      await preflight(),
+      "prefer-existing",
+      "existing-transcript",
+    );
+    const before = await create("Default on");
+    expect(before.statusCode).toBe(201);
+    expect(before.json()).toMatchObject({
+      batch: { sourcePolicy: "prefer-existing" },
+      items: [
+        {
+          state: "ready_for_review",
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+      ],
+    });
+    const changed = await patch(off, administrator.headers);
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({
+      preferred: false,
+      version: 2,
+      updatedBy: { userId: administrator.actor.userId },
+      updatedAt: expect.any(String),
+    });
+    expect((await read()).json()).toEqual(changed.json());
+    const stale = await patch({
+      preferred: true,
+      expectedVersion: 1,
+      idempotencyKey: "stale",
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({
+      error: {
+        code: "stale_change",
+        retryable: false,
+        current: changed.json(),
+      },
+    });
+    expect((await read()).json()).toEqual(changed.json());
+    expect((await patch(off, administrator.headers)).json()).toEqual(
+      changed.json(),
+    );
+    await expectPreflight(await preflight(), "force-generate", "ready");
+    await expectPreflight(
+      await preflight({ sourcePolicy: "prefer-existing" }),
+      "prefer-existing",
+      "existing-transcript",
+    );
+    await expectPreflight(
+      await preflight({ sourcePolicy: "captions-then-generate" }),
+      "captions-then-generate",
+      "existing-transcript",
+    );
+    await expectPreflight(
+      await preflight({}, other.id),
+      "prefer-existing",
+      "ready",
+    );
+    expect((await preflight({}, project.id, outsider.headers)).statusCode).toBe(
+      403,
+    );
+    expect(
+      (await create("Forbidden", {}, project.id, outsider.headers)).statusCode,
+    ).toBe(403);
+    const forced = await create("Default off");
+    expect(forced.statusCode).toBe(201);
+    expect(forced.json()).toMatchObject({
+      batch: { sourcePolicy: "force-generate" },
+      items: [{ state: "queued", status: "ready" }],
+    });
+    const override = await create("Explicit reuse", {
+      sourcePolicy: "prefer-existing",
+    });
+    expect(override.statusCode).toBe(201);
+    expect(override.json()).toMatchObject({
+      batch: { sourcePolicy: "prefer-existing" },
+      items: [{ state: "ready_for_review" }],
+    });
+    const enabled = await patch({
+      preferred: true,
+      expectedVersion: 2,
+      idempotencyKey: "on",
+    });
+    expect(enabled.statusCode).toBe(200);
+    await expectPreflight(
+      await preflight({ sourcePolicy: "force-generate" }),
+      "force-generate",
+      "ready",
+    );
+    const explicitForce = await create("Explicit force", {
+      sourcePolicy: "force-generate",
+    });
+    expect(explicitForce.statusCode).toBe(201);
+    expect(explicitForce.json()).toMatchObject({
+      batch: { sourcePolicy: "force-generate" },
+      items: [{ state: "queued" }],
+    });
+    const persisted = await database.query<{
+      source_policy: string;
+      job_policy: string;
+    }>(
+      `SELECT b.source_policy, j.payload->>'sourcePolicy' AS job_policy
+       FROM transcription_batches b JOIN transcription_batch_items i ON i.batch_id=b.id
+       JOIN jobs j ON j.id=i.job_id WHERE b.id=$1`,
+      [forced.json().batch.id],
+    );
+    expect(persisted.rows).toEqual([
+      { source_policy: "force-generate", job_policy: "force-generate" },
+    ]);
+    const historical = await app.inject({
+      method: "GET",
+      url: `/api/projects/${project.id}/transcription-batches/${before.json().batch.id}`,
+      headers: owner.headers,
+    });
+    expect(historical.json()).toMatchObject({
+      batch: { sourcePolicy: "prefer-existing" },
+      items: [{ state: "ready_for_review" }],
+    });
+    const receipts = await database.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM project_settings_commands WHERE project_id=$1",
+      [project.id],
+    );
+    expect(receipts.rows[0]?.count).toBe("2");
   });
 
   it("queues work when verified preflight rejects a stale active transcript pointer", async () => {
@@ -5270,6 +5929,63 @@ describe("cloud API", () => {
       ).toBe(204);
     }
 
+    const failedDetailUrl = `/api/projects/${projectId}/transcription-batches/${createdBody.batch.id}`;
+    const failedDetail = await app.inject({
+      method: "GET",
+      url: failedDetailUrl,
+      headers: { authorization },
+    });
+    const failedItems = failedDetail
+      .json<{
+        items: { id: string; state: string; version: number; jobId: string }[];
+      }>()
+      .items.filter((row) => row.state === "failed");
+    expect(failedItems).toHaveLength(2);
+    const failedSnapshot = async () => ({
+      batch: (
+        await app.inject({
+          method: "GET",
+          url: failedDetailUrl,
+          headers: { authorization },
+        })
+      ).json(),
+      jobs: (
+        await database.query(
+          "SELECT * FROM jobs WHERE project_id = $1 ORDER BY id",
+          [projectId],
+        )
+      ).rows,
+      receipts: (
+        await database.query(
+          "SELECT * FROM transcription_batch_item_cancel_commands WHERE project_id = $1",
+          [projectId],
+        )
+      ).rows,
+      requests: (
+        await database.query(
+          "SELECT * FROM transcription_job_cancel_requests WHERE project_id = $1",
+          [projectId],
+        )
+      ).rows,
+    });
+    const failedBefore = await failedSnapshot();
+    for (const row of failedItems) {
+      expect(row.version).toBeGreaterThan(1);
+      for (const expectedVersion of [1, row.version]) {
+        const denied = await app.inject({
+          method: "POST",
+          url: `${failedDetailUrl}/items/${row.id}/cancel`,
+          headers: { authorization },
+          payload: {
+            idempotencyKey: `failed-${row.id}-${expectedVersion}`,
+            expectedVersion,
+          },
+        });
+        expect(denied.statusCode).toBe(409);
+        expect(await failedSnapshot()).toEqual(failedBefore);
+      }
+    }
+
     const retried = await app.inject({
       method: "POST",
       url: controlUrl,
@@ -5383,7 +6099,7 @@ describe("cloud API", () => {
     });
     expect(cancelAll.json()).toMatchObject({
       batch: { dispatchStatus: "canceled", version: 6 },
-      progress: { canceled: 3, queued: 0, active: 0, failed: 0 },
+      progress: { canceled: 2, queued: 0, active: 0, failed: 1 },
     });
     expect(
       (
@@ -5411,55 +6127,98 @@ describe("cloud API", () => {
         })
       ).statusCode,
     ).toBe(403);
-    const archived = await app.inject({
+    const archiveDenied = await app.inject({
       method: "POST",
       url: archiveUrl,
       headers: { authorization },
       payload: archiveCommand,
     });
+    expect(archiveDenied.statusCode).toBe(409);
+    expect(
+      cancelAll
+        .json()
+        .items.find((row: { state: string }) => row.state === "failed"),
+    ).toEqual(
+      canceled
+        .json()
+        .items.find((row: { state: string }) => row.state === "failed"),
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: failedDetailUrl,
+          headers: { authorization },
+        })
+      ).json(),
+    ).toEqual(cancelAll.json());
+
+    const archiveCreated = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/transcription-batches`,
+      headers: { authorization },
+      payload: {
+        name: "All canceled archive fixture",
+        inputs: ["ArchiveVid1"],
+      },
+    });
+    expect(archiveCreated.statusCode).toBe(201);
+    const archiveBatch = archiveCreated.json<{
+      batch: { id: string; version: number };
+    }>().batch;
+    const archiveDetailUrl = `/api/projects/${projectId}/transcription-batches/${archiveBatch.id}`;
+    const archiveCanceled = await app.inject({
+      method: "POST",
+      url: `${archiveDetailUrl}/control`,
+      headers: { authorization },
+      payload: { action: "cancel_all", expectedVersion: archiveBatch.version },
+    });
+    expect(archiveCanceled.json()).toMatchObject({ progress: { canceled: 1 } });
+    const archiveRequest = {
+      method: "POST" as const,
+      url: `${archiveDetailUrl}/archive`,
+      headers: { authorization },
+      payload: {
+        idempotencyKey: "archive-all-canceled",
+        expectedVersion: archiveCanceled.json().batch.version,
+      },
+    };
+    const archived = await app.inject(archiveRequest);
     expect(archived.statusCode).toBe(200);
     expect(archived.json()).toMatchObject({
       projectId,
       outcome: "archived",
       batch: {
-        id: createdBody.batch.id,
-        dispatchStatus: "canceled",
+        id: archiveBatch.id,
         archivedBy: ownerId,
-        version: 7,
+        dispatchStatus: "canceled",
       },
     });
+    expect((await app.inject(archiveRequest)).json()).toEqual(archived.json());
+    const listed = (
+      await app.inject({
+        method: "GET",
+        url: `/api/projects/${projectId}/transcription-batches`,
+        headers: { authorization },
+      })
+    ).json<{ batches: { batch: { id: string } }[] }>();
     expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: archiveUrl,
-          headers: { authorization },
-          payload: archiveCommand,
-        })
-      ).json(),
-    ).toEqual(archived.json());
-    expect(
-      (
-        await app.inject({
-          method: "GET",
-          url: `/api/projects/${projectId}/transcription-batches`,
-          headers: { authorization },
-        })
-      )
-        .json<{ batches: { batch: { id: string } }[] }>()
-        .batches.some((entry) => entry.batch.id === createdBody.batch.id),
+      listed.batches.some((entry) => entry.batch.id === archiveBatch.id),
     ).toBe(false);
     expect(
+      listed.batches.some((entry) => entry.batch.id === createdBody.batch.id),
+    ).toBe(true);
+    expect(
       (
         await app.inject({
           method: "GET",
-          url: `/api/projects/${projectId}/transcription-batches/${createdBody.batch.id}`,
+          url: archiveDetailUrl,
           headers: { authorization },
         })
       ).json(),
     ).toMatchObject({
-      batch: { id: createdBody.batch.id, archivedBy: ownerId, version: 7 },
-      progress: { canceled: 3 },
+      batch: { id: archiveBatch.id, archivedBy: ownerId },
+      progress: { canceled: 1 },
     });
 
     const exactCreated = await app.inject({

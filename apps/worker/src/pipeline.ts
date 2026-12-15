@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { flacDurationSeconds } from "./flac-duration.ts";
+
 import {
   ActiveTranscriptBundleSchema,
   FinalizedObjectSchema,
@@ -88,9 +90,13 @@ export type TranscriptPipelineOptions = {
     providerId: string,
     context: {
       grantId?: string;
+      projectId: string;
+      start: boolean;
       operationId: string;
       attempt: number;
       policy: TranscriptionExecutionPolicy;
+      /** Measured from the acquired audio; absent when unreadable. */
+      audioSeconds?: number;
     },
   ) =>
     | SpeechToTextProvider
@@ -104,6 +110,11 @@ export type TranscriptPipelineOptions = {
     sanitizedFailureCode?: string;
   }) => Promise<void>;
   translation?: TranslationProvider;
+  cloudTranslationCapability?: (
+    providerId: string,
+    sourceLanguage: string,
+    targetLanguage: string,
+  ) => LanguageCapabilityResult | undefined;
   claimedTranslation?: ClaimedTranslationClient;
   publication: TranscriptPublicationClient;
   scratchRoot: string;
@@ -196,6 +207,14 @@ export async function executeDerivedTranslation(input: {
 export class TranscriptPipelineError extends Error {
   readonly code = "transcript_pipeline_failed";
   readonly retryable = true;
+}
+
+export class PaidServiceDeniedError extends Error {
+  readonly code = "paid_service_not_allowed";
+  readonly retryable = false;
+  constructor() {
+    super("This project does not allow this paid service for your role.");
+  }
 }
 
 export class LocalRecognizerUnavailableError extends Error {
@@ -435,6 +454,7 @@ async function resolveSourceTranscript(
       plan.sourceLanguage,
       payload.targetLanguage,
       payload.languageDecision,
+      payload.translationConsent,
     );
     await context.recordSourcePlan(plan);
     const observed = await observeLanguageEvidence(
@@ -541,7 +561,12 @@ async function resolveSourceTranscript(
     );
     throw new ActionableLanguageGateError();
   } else {
-    const speechToText = await speechToTextForPolicy(options, claimed, payload);
+    const speechToText = await speechToTextForPolicy(
+      options,
+      claimed,
+      payload,
+      false,
+    );
     const speechCapability = speechCapabilityFor(
       speechToText,
       confirmedLanguage,
@@ -576,6 +601,8 @@ async function resolveSourceTranscript(
     options,
     claimed,
     payload,
+    true,
+    await flacDurationSeconds(media.scratchPath).catch(() => undefined),
   );
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
@@ -620,6 +647,7 @@ async function resolveSourceTranscript(
     transcript.track.language,
     payload.targetLanguage,
     payload.languageDecision,
+    payload.translationConsent,
   );
   const observed = await observeLanguageEvidence(
     context,
@@ -656,6 +684,8 @@ async function speechToTextForPolicy(
   options: TranscriptPipelineOptions,
   claimed: ClaimedTranscriptionJob,
   payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
+  start: boolean,
+  audioSeconds?: number,
 ): Promise<SpeechToTextProvider> {
   const policy = payload.transcriptionExecutionPolicy;
   if (!policy || policy.execution === "local") {
@@ -667,13 +697,22 @@ async function speechToTextForPolicy(
       "The cloud transcription policy is missing its provider identifier.",
     );
   }
-  const provider = await options.resolveCloudSpeechToText?.(policy.providerId, {
+  if (
+    !claimed.job.projectId ||
+    !payload.transcriptionGrantId ||
+    !options.resolveCloudSpeechToText
+  )
+    throw new PaidServiceDeniedError();
+  const provider = await options.resolveCloudSpeechToText(policy.providerId, {
+    projectId: claimed.job.projectId,
+    start,
     ...(payload.transcriptionGrantId
       ? { grantId: payload.transcriptionGrantId }
       : {}),
     operationId: claimed.job.id,
     attempt: claimed.lease.attempt,
     policy,
+    ...(audioSeconds !== undefined ? { audioSeconds } : {}),
   });
   if (!provider) {
     throw new TranscriptPipelineError(
@@ -739,7 +778,8 @@ async function resolveEnglishTranscript(
   ) {
     return { transcript: source, serverArtifacts: [] };
   }
-  if (payload.translationConsent && options.claimedTranslation) {
+  if (payload.translationConsent) {
+    if (!options.claimedTranslation) throw new PaidServiceDeniedError();
     await context.setStage("translating");
     if (!uploadedSource) {
       throw new TranscriptPipelineError(
@@ -764,7 +804,14 @@ async function resolveEnglishTranscript(
         ],
       };
     } catch (error) {
-      if (context.signal?.aborted || !options.translation) throw error;
+      if (
+        (error instanceof Error &&
+          "code" in error &&
+          error.code === "paid_service_not_allowed") ||
+        context.signal?.aborted ||
+        !options.translation
+      )
+        throw error;
       // A cloud failure discards all remote partial output and makes exactly one
       // local attempt. It never selects a second cloud provider.
       return {
@@ -824,8 +871,15 @@ function translationCapabilityFor(
   decision: ReturnType<
     typeof TranscriptionJobPayloadSchema.parse
   >["languageDecision"],
+  consent?: CloudTranslationConsent,
 ): LanguageCapabilityResult | undefined {
   if (languagesEquivalent(sourceLanguage, targetLanguage)) return undefined;
+  if (consent)
+    return options.cloudTranslationCapability?.(
+      consent.provider,
+      sourceLanguage,
+      targetLanguage,
+    );
   if (options.translation?.checkLanguagePair) {
     return options.translation.checkLanguagePair(
       sourceLanguage,

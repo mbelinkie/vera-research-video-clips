@@ -9,6 +9,7 @@ import {
 
 import {
   TranscriptPipelineError,
+  PaidServiceDeniedError,
   type ClaimedTranslationClient,
 } from "./pipeline.ts";
 
@@ -62,6 +63,11 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
     const payload = await response.json().catch(() => undefined);
     if (!response.ok) {
       const parsed = ApiErrorSchema.safeParse(payload);
+      if (
+        parsed.success &&
+        parsed.data.error.code === "paid_service_not_allowed"
+      )
+        throw new PaidServiceDeniedError();
       throw new TranscriptPipelineError(
         parsed.success
           ? parsed.data.error.message

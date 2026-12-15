@@ -1528,6 +1528,36 @@ export const ProjectLocalProcessingPolicySchema = z
     }
   });
 
+export const ProjectSourceCaptionsSchema = z
+  .object({
+    preferred: z.boolean(),
+    version: z.number().int().positive(),
+    updatedBy: ProjectVideoReviewActorSchema.optional(),
+    updatedAt: UtcTimestampSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if ((value.updatedBy === undefined) !== (value.updatedAt === undefined)) {
+      context.addIssue({
+        code: "custom",
+        message: "Source captions actor and time must appear together.",
+      });
+    }
+  });
+
+export const UpdateProjectSourceCaptionsRequestSchema = z
+  .object({
+    preferred: z.boolean(),
+    expectedVersion: z.number().int().positive(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+
+export type ProjectSourceCaptions = z.infer<typeof ProjectSourceCaptionsSchema>;
+export type UpdateProjectSourceCaptionsRequest = z.infer<
+  typeof UpdateProjectSourceCaptionsRequestSchema
+>;
+
 export const ProjectLocalProcessingWorkloadSchema = z
   .object({
     queuedJobs: z.number().int().nonnegative(),
@@ -1597,6 +1627,21 @@ export const ProjectKeywordAliasSchema = z
   })
   .strict();
 
+const ProjectKeywordCountSchema = z.number().int().nonnegative();
+
+export const ProjectKeywordCountsSchema = z.strictObject({
+  updating: z.boolean(),
+  pendingSourceCount: ProjectKeywordCountSchema,
+  failedSourceCount: ProjectKeywordCountSchema,
+  notCurrentSourceCount: ProjectKeywordCountSchema,
+  countedSourceCount: ProjectKeywordCountSchema,
+});
+
+export const ProjectKeywordPhraseConflictSchema = z.strictObject({
+  normalizedPhrase: ProjectKeywordPhraseSchema,
+  keywordIds: z.array(IdSchema).min(2).max(200),
+});
+
 export const ProjectKeywordSchema = z
   .object({
     id: IdSchema,
@@ -1609,6 +1654,8 @@ export const ProjectKeywordSchema = z
     updatedBy: ProjectVideoReviewActorSchema.optional(),
     createdAt: UtcTimestampSchema,
     updatedAt: UtcTimestampSchema,
+    matchCount: ProjectKeywordCountSchema,
+    sourceCount: ProjectKeywordCountSchema,
     aliases: z.array(ProjectKeywordAliasSchema).min(1).max(100),
   })
   .strict();
@@ -1689,10 +1736,67 @@ export const ProjectKeywordCatalogSchema = z
     projectId: IdSchema,
     currentUserId: IdSchema.optional(),
     keywordSetVersion: z.number().int().positive(),
+    counts: ProjectKeywordCountsSchema,
+    phraseConflicts: z.array(ProjectKeywordPhraseConflictSchema),
     keywords: z.array(ProjectKeywordSchema).max(200),
     suggestions: z.array(ProjectKeywordSuggestionSchema).max(200),
   })
   .strict();
+
+// Preserve display text while validating the normalized database value.
+function validKeywordPhrase(value: string, maxLength: number): boolean {
+  try {
+    return normalizeProjectKeywordPhrase(value).length <= maxLength;
+  } catch {
+    return false;
+  }
+}
+
+export const CreateProjectKeywordRequestSchema = z.strictObject({
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine(
+      (value) => validKeywordPhrase(value, 120),
+      "Keyword label must contain 1–120 normalized characters.",
+    ),
+  description: z.string().trim().max(1_000).optional(),
+  aliases: z
+    .array(
+      z.strictObject({
+        language: LanguageTagSchema,
+        phrase: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .refine(
+            (value) => validKeywordPhrase(value, 160),
+            "Keyword phrase must contain 1–160 normalized characters.",
+          ),
+      }),
+    )
+    .max(20)
+    .optional(),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+
+export const CreateProjectKeywordResponseSchema = z.strictObject({
+  projectId: IdSchema,
+  keywordSetVersion: z.number().int().positive(),
+  keyword: ProjectKeywordSchema,
+});
+
+export const RescanProjectKeywordsRequestSchema = z.strictObject({
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+
+export const RescanProjectKeywordsResponseSchema = z.strictObject({
+  projectId: IdSchema,
+  counts: ProjectKeywordCountsSchema,
+});
 
 export const SuggestProjectKeywordRequestSchema = z
   .object({
@@ -1956,6 +2060,27 @@ export const TranscriptionItemStateSchema = z.enum([
   "failed",
   "canceled",
 ]);
+
+// Waiting (including language/remediation gates) and running work can be canceled.
+export const cancelableTranscriptionItemStates = [
+  "needs_language_confirmation",
+  "blocked",
+  "queued",
+  "resolving",
+  "acquiring",
+  "transcribing",
+  "translating",
+  "aligning",
+  "uploading",
+] as const satisfies readonly z.infer<typeof TranscriptionItemStateSchema>[];
+
+export function isTranscriptionItemCancelable(
+  state: z.infer<typeof TranscriptionItemStateSchema>,
+): boolean {
+  return cancelableTranscriptionItemStates.some(
+    (eligible) => eligible === state,
+  );
+}
 
 export const OfflineProjectBookmarkCommandTypeSchema = z.enum([
   "bookmark.create.v1",
@@ -5375,6 +5500,143 @@ export const CloudProviderDescriptorSchema = z
     }
   });
 
+export const PaidServiceSchema = z.enum([
+  "transcription",
+  "translation",
+  "narration",
+]);
+export const PaidServicePolicySchema = z.enum([
+  "off",
+  "approval_required",
+  "producers",
+  "producers_and_editors",
+  "everyone_except_viewers",
+]);
+export const PaidServiceDenialSchema = z.enum([
+  "approval_required",
+  "off",
+  "not_set_up",
+  "not_for_viewers",
+]);
+export const PaidServiceDecisionSchema = z.enum([
+  "allowed",
+  ...PaidServiceDenialSchema.options,
+]);
+const PaidServiceVersionSchema = z.number().int().min(0).max(2147483647);
+export const PaidServiceEntrySchema = z
+  .object({
+    service: PaidServiceSchema,
+    policy: PaidServicePolicySchema,
+    version: PaidServiceVersionSchema,
+    provider: CloudProviderDescriptorSchema.nullable(),
+    forYou: PaidServiceDecisionSchema,
+  })
+  .strict()
+  .refine(
+    (entry) =>
+      entry.provider === null || entry.provider.service === entry.service,
+    { path: ["provider"], message: "Provider must match the paid service." },
+  );
+export const UpdatePaidServicePolicySchema = z
+  .object({
+    policy: PaidServicePolicySchema,
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+const PaidMicrosSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const RemainingPaidMicrosSchema = z
+  .number()
+  .int()
+  .min(Number.MIN_SAFE_INTEGER)
+  .max(Number.MAX_SAFE_INTEGER);
+export const UpdatePaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    expectedVersion: PaidServiceVersionSchema,
+  })
+  .strict();
+export const MonthlyPaidServiceLimitSchema = z
+  .object({
+    limitMicros: PaidMicrosSchema.nullable(),
+    currency: z.literal("USD"),
+    version: PaidServiceVersionSchema,
+    canEdit: z.boolean(),
+  })
+  .strict();
+const PaidServiceAmountsSchema = z
+  .object({
+    spentMicros: PaidMicrosSchema,
+    heldMicros: PaidMicrosSchema,
+  })
+  .strict();
+export const PaidServiceSpendingSchema = PaidServiceAmountsSchema.extend({
+  limitMicros: PaidMicrosSchema.nullable(),
+  remainingMicros: RemainingPaidMicrosSchema.nullable(),
+  warning: z.boolean(),
+  byService: z
+    .object({
+      transcription: PaidServiceAmountsSchema,
+      translation: PaidServiceAmountsSchema,
+      narration: PaidServiceAmountsSchema,
+    })
+    .strict()
+    .optional(),
+}).strict();
+export const PaidServiceEstimateSchema = z
+  .object({
+    currency: z.literal("USD"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.boolean(),
+    // Aggregate warning is Producer-only.
+    warning: z.boolean().optional(),
+  })
+  .strict();
+export const PaidServiceBudgetDenialDetailsSchema = z
+  .object({
+    freeRoute: z.literal("local"),
+    estimateMicros: PaidMicrosSchema.nullable(),
+    fits: z.literal(false),
+    remainingMicros: RemainingPaidMicrosSchema.optional(),
+  })
+  .strict();
+
+export const ProjectPaidServicesSchema = z
+  .object({
+    services: z
+      .array(PaidServiceEntrySchema)
+      .length(3)
+      .refine(
+        (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
+      ),
+    canEdit: z.boolean(),
+    monthlyLimit: MonthlyPaidServiceLimitSchema.optional(),
+    spending: PaidServiceSpendingSchema.optional(),
+  })
+  .strict();
+export const AccountPaidServiceProjectSchema = z
+  .object({
+    projectId: IdSchema,
+    name: z.string(),
+    role: ProjectRoleSchema,
+    services: z
+      .array(
+        z
+          .object({
+            service: PaidServiceSchema,
+            forYou: PaidServiceDecisionSchema,
+          })
+          .strict(),
+      )
+      .length(3)
+      .refine(
+        (entries) => new Set(entries.map((entry) => entry.service)).size === 3,
+      ),
+  })
+  .strict();
+export const AccountPaidServicesSchema = z.array(
+  AccountPaidServiceProjectSchema,
+);
+
 /** Server-only configuration: it intentionally contains a protected reference,
  * never a credential value, and is never nested in a public descriptor. */
 export const CloudProviderServerConfigurationSchema = z
@@ -6242,6 +6504,8 @@ export const BatchOptionsSchema = z.object({
 });
 
 export const BatchPreflightRequestSchema = BatchOptionsSchema.extend({
+  // Only requests may omit policy; the server resolves it from the project.
+  sourcePolicy: BatchSourcePolicySchema.optional(),
   inputs: BatchInputListSchema,
 });
 
@@ -6282,6 +6546,9 @@ export const BatchPreflightResponseSchema = z.object({
   options: BatchOptionsSchema,
   items: z.array(BatchPreflightItemSchema),
   summary: BatchPreflightSummarySchema,
+  paidEstimate: PaidServiceEstimateSchema.nullable().optional(),
+  limitMicros: PaidMicrosSchema.nullable().optional(),
+  spending: PaidServiceSpendingSchema.optional(),
 });
 
 export const SourceSearchRequestSchema = z
@@ -9152,12 +9419,25 @@ export const ClaimedTranscriptionJobSchema = z.object({
 });
 
 export const ApiErrorSchema = z.object({
-  error: z.object({
-    code: z.string().min(1),
-    message: z.string().min(1),
-    retryable: z.boolean(),
-    details: z.record(z.string(), z.unknown()).optional(),
-  }),
+  error: z
+    .object({
+      code: z.string().min(1),
+      message: z.string().min(1),
+      retryable: z.boolean(),
+      details: z.record(z.string(), z.unknown()).optional(),
+      decision: PaidServiceDenialSchema.optional(),
+      current: z.unknown().optional(),
+    })
+    .refine(
+      (error) =>
+        error.code === "paid_service_not_allowed"
+          ? error.decision !== undefined
+          : error.decision === undefined,
+      {
+        path: ["decision"],
+        message: "Decision is required only for paid service denial.",
+      },
+    ),
 });
 
 export const HealthResponseSchema = z.object({
@@ -9764,6 +10044,18 @@ export type ProjectKeywordSuggestion = z.infer<
   typeof ProjectKeywordSuggestionSchema
 >;
 export type ProjectKeywordCatalog = z.infer<typeof ProjectKeywordCatalogSchema>;
+export type CreateProjectKeywordRequest = z.infer<
+  typeof CreateProjectKeywordRequestSchema
+>;
+export type CreateProjectKeywordResponse = z.infer<
+  typeof CreateProjectKeywordResponseSchema
+>;
+export type RescanProjectKeywordsRequest = z.infer<
+  typeof RescanProjectKeywordsRequestSchema
+>;
+export type RescanProjectKeywordsResponse = z.infer<
+  typeof RescanProjectKeywordsResponseSchema
+>;
 export type SuggestProjectKeywordRequest = z.infer<
   typeof SuggestProjectKeywordRequestSchema
 >;
@@ -9969,6 +10261,30 @@ export type ProtectedCredentialReference = z.infer<
 export type CloudProviderDescriptor = z.infer<
   typeof CloudProviderDescriptorSchema
 >;
+export type PaidService = z.infer<typeof PaidServiceSchema>;
+export type PaidServicePolicy = z.infer<typeof PaidServicePolicySchema>;
+export type PaidServiceDenial = z.infer<typeof PaidServiceDenialSchema>;
+export type PaidServiceDecision = z.infer<typeof PaidServiceDecisionSchema>;
+export type PaidServiceEntry = z.infer<typeof PaidServiceEntrySchema>;
+export type ProjectPaidServices = z.infer<typeof ProjectPaidServicesSchema>;
+export type UpdatePaidServicePolicy = z.infer<
+  typeof UpdatePaidServicePolicySchema
+>;
+export type UpdatePaidServiceLimit = z.infer<
+  typeof UpdatePaidServiceLimitSchema
+>;
+export type MonthlyPaidServiceLimit = z.infer<
+  typeof MonthlyPaidServiceLimitSchema
+>;
+export type PaidServiceSpending = z.infer<typeof PaidServiceSpendingSchema>;
+export type PaidServiceEstimate = z.infer<typeof PaidServiceEstimateSchema>;
+export type PaidServiceBudgetDenialDetails = z.infer<
+  typeof PaidServiceBudgetDenialDetailsSchema
+>;
+export type AccountPaidServiceProject = z.infer<
+  typeof AccountPaidServiceProjectSchema
+>;
+export type AccountPaidServices = z.infer<typeof AccountPaidServicesSchema>;
 export type CloudProviderServerConfiguration = z.infer<
   typeof CloudProviderServerConfigurationSchema
 >;

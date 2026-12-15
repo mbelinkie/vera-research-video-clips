@@ -2,12 +2,18 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AudioUrlImportSchema,
+  ImportWebPageRequestSchema,
+  StillUrlImportSchema,
+} from "@research-video/contracts";
+import {
   AddFileWebPanel,
   AddSourceActions,
   AddSourceDialog,
   dispatchAddAction,
   emptyOfflineDraft,
   linkAction,
+  linkHandoffUrl,
   saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
@@ -123,6 +129,106 @@ describe("Add source controller", () => {
     expect(linkAction("")).toBe("search");
   });
 
+  it.each([
+    [
+      "example.org/news/cooling-centers",
+      "web",
+      "https://example.org/news/cooling-centers",
+    ],
+    [
+      "  example.org/map.PNG?size=2#part  ",
+      "image",
+      "https://example.org/map.PNG?size=2#part",
+    ],
+    [
+      "example.org/a/interview.m4a?download=1",
+      "audio-url",
+      "https://example.org/a/interview.m4a?download=1",
+    ],
+    ["http://example.org/news", "web", "http://example.org/news"],
+    [
+      "https://Example.org/map.png?x=%2F#A",
+      "image",
+      "https://Example.org/map.png?x=%2F#A",
+    ],
+    [
+      "http://example.org/audio.m4a",
+      "audio-url",
+      "http://example.org/audio.m4a",
+    ],
+    ["M7lc1UVf-VE", "youtube", "M7lc1UVf-VE"],
+    ["https://youtu.be/M7lc1UVf-VE", "youtube", "https://youtu.be/M7lc1UVf-VE"],
+  ] as const)(
+    "hands off %s as %s without losing the scheme",
+    (text, action, expected) => {
+      expect(linkAction(text)).toBe(action);
+      const launch = vi.fn();
+      dispatchAddAction(
+        true,
+        false,
+        action,
+        launch,
+        linkHandoffUrl(action, text),
+      );
+      expect(launch.mock.calls).toEqual([[action, expected]]);
+    },
+  );
+
+  it("leaves unrelated actions and malformed candidates unchanged", () => {
+    expect(linkHandoffUrl("file", " example.org/a.png ")).toBe(
+      "example.org/a.png",
+    );
+    expect(linkHandoffUrl("quote", "example.org/story")).toBe(
+      "example.org/story",
+    );
+    expect(linkHandoffUrl("web", "two words")).toBe("two words");
+    expect(linkHandoffUrl("web", "not-a-host")).toBe("not-a-host");
+    expect(linkHandoffUrl("web", "ftp://example.org/story")).toBe(
+      "ftp://example.org/story",
+    );
+    expect(linkHandoffUrl("web", "user:fixture@example.org/story")).toBe(
+      "user:fixture@example.org/story",
+    );
+    expect(linkHandoffUrl("web", "//example.org/story")).toBe(
+      "//example.org/story",
+    );
+  });
+
+  it("hands off URLs accepted by the unchanged intake contracts", () => {
+    const web = "example.org/news/cooling-centers";
+    const image = "example.org/map.png";
+    const audio = "example.org/a.m4a";
+    const fields = { title: "Fixture", idempotencyKey: "fixture-375" };
+    expect(
+      ImportWebPageRequestSchema.safeParse({ mode: "public_url", url: web })
+        .success,
+    ).toBe(false);
+    expect(
+      ImportWebPageRequestSchema.safeParse({
+        mode: "public_url",
+        url: linkHandoffUrl("web", web),
+      }).success,
+    ).toBe(true);
+    expect(
+      StillUrlImportSchema.safeParse({ ...fields, url: image }).success,
+    ).toBe(false);
+    expect(
+      StillUrlImportSchema.safeParse({
+        ...fields,
+        url: linkHandoffUrl("image", image),
+      }).success,
+    ).toBe(true);
+    expect(
+      AudioUrlImportSchema.safeParse({ ...fields, url: audio }).success,
+    ).toBe(false);
+    expect(
+      AudioUrlImportSchema.safeParse({
+        ...fields,
+        url: linkHandoffUrl("audio-url", audio),
+      }).success,
+    ).toBe(true);
+  });
+
   it("routes actual explicit branch actions only for writable, idle sessions", () => {
     const actions: AddAction[] = [
       "web",
@@ -233,11 +339,16 @@ describe("Add source controller", () => {
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json(source))
       .mockResolvedValueOnce(Response.json(item))
-      .mockResolvedValueOnce(Response.json(item));
+      .mockImplementation(async (path) =>
+        Response.json(path.endsWith("/sources") ? source : item),
+      );
     const input = options(request);
     await expect(saveAddTyped(input)).resolves.toMatchObject({
       id: itemId,
       sourceId,
+      projectId,
+      version: 1,
+      content: { text: item.content.text },
     });
     expect(input.onSource).toHaveBeenCalledExactlyOnceWith(sourceId);
     expect(request.mock.calls.map(([path]) => path)).toEqual([
@@ -270,7 +381,9 @@ describe("Add source controller", () => {
   });
 
   it("refuses writes without permission or after cancellation; validates both bodies before any POST", async () => {
-    const request = vi.fn<ResearchRequest>();
+    const request = vi.fn<ResearchRequest>(async (path) =>
+      Response.json(path.endsWith("/sources") ? source : item),
+    );
     const input = options(request);
     await saveAddTyped({ ...input, canWrite: false });
     const abort = new AbortController();
@@ -301,6 +414,20 @@ describe("Add source controller", () => {
       saveAddTyped({ ...options(cancelled), signal: abort.signal }),
     ).resolves.toBeUndefined();
     expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not return a late quote receipt after cancellation", async () => {
+    const abort = new AbortController();
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(source))
+      .mockImplementationOnce(async () => {
+        abort.abort();
+        return Response.json(item);
+      });
+    await expect(
+      saveAddTyped({ ...options(request), signal: abort.signal }),
+    ).resolves.toBeUndefined();
   });
 
   it("rejects mismatched quote responses and preserves the verified source on quote failure", async () => {

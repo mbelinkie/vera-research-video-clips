@@ -6,6 +6,7 @@
  */
 import type { KeyboardEvent, RefObject } from "react";
 
+import { clipDisplaySeconds } from "./clip-display-time.ts";
 import type { LiftedVideoRailListProps } from "./video-rail-list.generated.tsx";
 import { liftedCode } from "./video-rail-list-code.generated.ts";
 
@@ -84,9 +85,11 @@ export function momentTime(timecodeMs: number) {
   return design.fmtShort(timecodeMs / 1_000);
 }
 
+const fmtClip = (ms: number) => design.fmt(clipDisplaySeconds(ms));
+
 /** "1:14.6 – 1:20.7": a clip's In and Out, as the design writes them. */
 export function clipRange(clip: Pick<RailClip, "startMs" | "endMs">) {
-  return `${design.fmt(clip.startMs / 1_000)} – ${design.fmt(clip.endMs / 1_000)}`;
+  return `${fmtClip(clip.startMs)} – ${fmtClip(clip.endMs)}`;
 }
 
 const newestFirst = (a: RailClip, b: RailClip) =>
@@ -134,7 +137,6 @@ export function videoRailListValues(
       };
       const long = shown.length > 200;
       const expanded = Boolean(data.expanded[clip.id]);
-      const fmt = design.fmt;
       return {
         id: clip.id,
         text: shown,
@@ -142,7 +144,7 @@ export function videoRailListValues(
         hasRange: true,
         range: clipRange(clip),
         playGlyph: playing ? "■" : "▶",
-        aria: `Clip ${fmt(clip.startMs / 1_000)} to ${fmt(clip.endMs / 1_000)}, ${by ? `logged by ${by}, ` : ""}${date}: ${shown.slice(0, 90)}. Enter plays it.`,
+        aria: `Clip ${fmtClip(clip.startMs)} to ${fmtClip(clip.endMs)}, ${by ? `logged by ${by}, ` : ""}${date}: ${shown.slice(0, 90)}. Enter plays it.`,
         open,
         key: (event: KeyboardEvent<HTMLDivElement>) => {
           if (event.target !== event.currentTarget) return;

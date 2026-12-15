@@ -54,6 +54,13 @@ describe("Library row values", () => {
     expect(row.style).toContain("background:transparent");
   });
 
+  it("marks a hidden item with the design's Hidden tag", () => {
+    expect(liftedLibraryRowValues(quote, options).isHid).toBe(false);
+    expect(
+      liftedLibraryRowValues({ ...quote, hidden: true }, options).isHid,
+    ).toBe(true);
+  });
+
   it("marks the open row the way the design does", () => {
     const row = liftedLibraryRowValues(quote, {
       ...options,

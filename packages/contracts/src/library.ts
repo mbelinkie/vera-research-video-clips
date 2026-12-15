@@ -52,6 +52,33 @@ export const SourceKindSchema = z.enum([
 
 export const ItemKindSchema = z.enum(["clip", "quote", "still", "audio"]);
 
+/** Positive counts, in first-occurrence order of the source's newest-first items. */
+export const SourceLoggedCountsSchema = z
+  .array(
+    z.strictObject({
+      kind: ItemKindSchema,
+      count: z.number().int().positive(),
+    }),
+  )
+  .max(ItemKindSchema.options.length)
+  .refine(
+    (counts) => new Set(counts.map(({ kind }) => kind)).size === counts.length,
+    "Duplicate logged item kind.",
+  );
+export type SourceLoggedCounts = z.infer<typeof SourceLoggedCountsSchema>;
+
+export const SourceCountsSchema = z.strictObject({
+  visible: z.number().int().nonnegative(),
+  hidden: z.number().int().nonnegative(),
+});
+export type SourceCounts = z.infer<typeof SourceCountsSchema>;
+
+/** Every logged item in a project (hidden ones included), counted by the server. */
+export const ItemCountSchema = z.strictObject({
+  total: z.number().int().nonnegative(),
+});
+export type ItemCount = z.infer<typeof ItemCountSchema>;
+
 const CitationStateSchema = z.enum(["automatic", "confirmed"]);
 function citationField<T extends z.ZodType>(value: T) {
   return z.strictObject({ value, state: CitationStateSchema });
@@ -300,6 +327,8 @@ export const LibrarySourceSchema = z
     addedBy: IdSchema.nullable().optional(),
     /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
     hidden: z.boolean().optional(),
+    /** Returned only on opted-in list reads; [] means no logged items. */
+    loggedCounts: SourceLoggedCountsSchema.optional(),
   })
   .refine(
     ({ kind, sourceIdentity, providerMediaId }) =>
@@ -589,6 +618,11 @@ export const UpdateItemRequestSchema = z.union([
   }),
 ]);
 
+/** Hide an item from the default Library view for the whole team, or show it. */
+export const SetItemHiddenRequestSchema = z.strictObject({
+  hidden: z.boolean(),
+});
+
 export const DeleteQuoteRequestSchema = z.strictObject({
   expectedVersion: VersionSchema,
 });
@@ -603,6 +637,8 @@ const ItemReadFields = {
   version: VersionSchema,
   createdAt: TimestampSchema,
   updatedAt: TimestampSchema,
+  /** Hidden from the default Library view for the whole team. Optional so payloads from older servers still parse. */
+  hidden: z.boolean().optional(),
 };
 
 export const LibraryItemSchema = z.discriminatedUnion("kind", [
@@ -631,10 +667,12 @@ const ListQueryFields = {
 
 export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
+  keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),
   sort: z.literal("recent").optional(),
   /** Leave hidden sources out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
+  includeLoggedCounts: z.literal("true").optional(),
 });
 
 export const ItemListQuerySchema = z.strictObject({
@@ -642,6 +680,8 @@ export const ItemListQuerySchema = z.strictObject({
   kind: ItemKindSchema.optional(),
   logger: IdSchema.optional(),
   sourceId: IdSchema.optional(),
+  /** Leave hidden items out, or list only them. Omitted: list both. */
+  hidden: z.enum(["exclude", "only"]).optional(),
 });
 
 export type SourceIdentityV1 = z.infer<typeof SourceIdentityV1Schema>;
@@ -652,6 +692,7 @@ export type UpdateSourceRequest = z.infer<typeof UpdateSourceRequestSchema>;
 export type LibrarySource = z.infer<typeof LibrarySourceSchema>;
 export type CreateItemRequest = z.infer<typeof CreateItemRequestSchema>;
 export type UpdateItemRequest = z.infer<typeof UpdateItemRequestSchema>;
+export type SetItemHiddenRequest = z.infer<typeof SetItemHiddenRequestSchema>;
 export type LibraryItem = z.infer<typeof LibraryItemSchema>;
 export type SourceListQuery = z.infer<typeof SourceListQuerySchema>;
 export type ItemListQuery = z.infer<typeof ItemListQuerySchema>;

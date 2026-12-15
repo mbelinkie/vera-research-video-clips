@@ -361,8 +361,14 @@ export function videoTranscriptValues(
   },
   s: TranscriptState,
   actions: Handlers & {
-    /** Go to match or keyword occurrence `[a, b]` and say `message`. */
+    /** Jump to a keyword occurrence without seeking. */
     jump(
+      range: [number, number],
+      patch: Partial<TranscriptState>,
+      message: string,
+    ): void;
+    /** Navigate a Find occurrence, including its playback position. */
+    jumpMatch(
       range: [number, number],
       patch: Partial<TranscriptState>,
       message: string,
@@ -378,9 +384,11 @@ export function videoTranscriptValues(
     }),
   );
   const M = searchMatches(W, s.q);
+  // A refreshed transcript can have fewer occurrences than the old one.
+  const mi = M.length ? Math.min(Math.max(s.mi, 0), M.length - 1) : 0;
   const mIdx = new Array<number>(W.length).fill(0);
   M.forEach(([a, b], k) => {
-    for (let i = a; i <= b; i++) mIdx[i] = k === s.mi ? 2 : 1;
+    for (let i = a; i <= b; i++) mIdx[i] = Math.max(mIdx[i]!, k === mi ? 2 : 1);
   });
   const lgOf = new Array<Logged | null>(W.length).fill(null);
   for (const clip of input.clips ?? []) {
@@ -415,8 +423,12 @@ export function videoTranscriptValues(
   const none = input.keywords.filter((_, k) => !kwOcc[k]!.length);
   const goMatch = (step: number) => {
     if (!M.length) return;
-    const mi = (s.mi + step + M.length) % M.length;
-    actions.jump(M[mi]!, { mi }, `Match ${mi + 1} of ${M.length}`);
+    const next = (mi + step + M.length) % M.length;
+    actions.jumpMatch(
+      M[next]!,
+      { mi: next },
+      `Match ${next + 1} of ${M.length}`,
+    );
   };
   return {
     ...actions,
@@ -424,7 +436,7 @@ export function videoTranscriptValues(
     searchPh: "Search transcript",
     matchLabel: s.q.trim()
       ? M.length
-        ? `${s.mi + 1} of ${M.length}`
+        ? `${mi + 1} of ${M.length}`
         : "None"
       : "",
     noMatches: !M.length,
@@ -432,7 +444,8 @@ export function videoTranscriptValues(
     prevMatch: () => goMatch(-1),
     nextMatch: () => goMatch(1),
     searchKey: (event) => {
-      if (event.key !== "Enter") return actions.searchKey?.(event);
+      if (event.key !== "Enter" || event.nativeEvent.isComposing)
+        return actions.searchKey?.(event);
       event.preventDefault();
       goMatch(event.shiftKey ? -1 : 1);
     },

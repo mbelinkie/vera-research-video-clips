@@ -122,6 +122,27 @@ const awsTranslateLanguageCodes = new Set([
   "zh",
 ]);
 
+/** Static advertised capability; does not construct a client or invoke AWS. */
+export function checkAwsTranslationLanguagePair(
+  sourceLanguage: string,
+  targetLanguage: string,
+): LanguageCapabilityResult {
+  const source = normalizeLanguageTag(sourceLanguage);
+  const target = normalizeLanguageTag(targetLanguage);
+  const supported =
+    awsTranslateLanguageCodes.has(primaryLanguage(source)) &&
+    awsTranslateLanguageCodes.has(primaryLanguage(target));
+  return LanguageCapabilityResultSchema.parse({
+    state: supported ? "supported" : "unsupported",
+    provider: "amazon-translate",
+    operation: "translation",
+    sourceLanguage: source,
+    targetLanguage: target,
+    version: awsTranslateLanguageCapabilityVersion,
+    ...(supported ? {} : { reason: "language_not_supported" }),
+  });
+}
+
 export class AwsTranslationProvider implements TranslationProvider {
   readonly #send: AwsTranslateSender;
   readonly #terminologyName: string | undefined;
@@ -145,20 +166,7 @@ export class AwsTranslationProvider implements TranslationProvider {
     sourceLanguage: string,
     targetLanguage: string,
   ): LanguageCapabilityResult {
-    const source = normalizeLanguageTag(sourceLanguage);
-    const target = normalizeLanguageTag(targetLanguage);
-    const supported =
-      awsTranslateLanguageCodes.has(primaryLanguage(source)) &&
-      awsTranslateLanguageCodes.has(primaryLanguage(target));
-    return LanguageCapabilityResultSchema.parse({
-      state: supported ? "supported" : "unsupported",
-      provider: "amazon-translate",
-      operation: "translation",
-      sourceLanguage: source,
-      targetLanguage: target,
-      version: awsTranslateLanguageCapabilityVersion,
-      ...(supported ? {} : { reason: "language_not_supported" }),
-    });
+    return checkAwsTranslationLanguagePair(sourceLanguage, targetLanguage);
   }
 
   async translate(input: TranslationRequest): Promise<TranslationResult> {

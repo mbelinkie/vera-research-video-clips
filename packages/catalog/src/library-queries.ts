@@ -1,6 +1,8 @@
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  ItemCountSchema,
+  SourceCountsSchema,
   type ItemListQuery,
   type SourceListQuery,
 } from "@research-video/contracts";
@@ -29,6 +31,9 @@ function mapSource(row: DbRow) {
         : new Date(row.added_at as string | Date).toISOString(),
     addedBy: row.added_by ?? null,
     hidden: row.hidden === true,
+    ...(row.logged_counts === undefined
+      ? {}
+      : { loggedCounts: row.logged_counts }),
   });
 }
 
@@ -45,6 +50,7 @@ function mapItem(row: DbRow) {
     version: row.version,
     createdAt: new Date(row.created_at as string | Date).toISOString(),
     updatedAt: new Date(row.updated_at as string | Date).toISOString(),
+    hidden: row.hidden === true,
   });
 }
 
@@ -86,8 +92,7 @@ export async function listLibrarySources(
   projectId: string,
   query: SourceListQuery,
 ) {
-  const { rows } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+  const pageSql = `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1
@@ -104,20 +109,81 @@ export async function listLibrarySources(
        AND ($8::text IS NULL
          OR ($8 = 'exclude' AND record.hidden_at IS NULL)
          OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
+       AND ($9::uuid IS NULL OR EXISTS (
+         SELECT 1
+         FROM project_keyword_latest_scans latest
+         CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
+         JOIN project_keywords k ON k.project_id = latest.project_id AND k.id = $9
+         WHERE latest.project_id = s.project_id
+           AND latest.video_id = record.legacy_video_id
+           AND counts.entry->>'keywordId' = $9::uuid::text
+           AND (counts.entry->>'occurrenceCount')::bigint > 0
+       ))
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
-     LIMIT $5 OFFSET $6`,
-    [
-      projectId,
-      query.kind ?? null,
-      query.topic ? normalizeTagName(query.topic) : null,
-      query.q ?? null,
-      query.limit,
-      query.offset,
-      query.sort === "recent",
-      query.hidden ?? null,
-    ],
-  );
+     LIMIT $5 OFFSET $6`;
+  // Count only items belonging to the returned page's sources, including
+  // legacy clips. Ranking before grouping preserves the existing list order
+  // without returning item bodies or joining topic rows.
+  const sql =
+    query.includeLoggedCounts === "true"
+      ? `WITH page AS (${pageSql})
+       SELECT page.*, COALESCE((
+         SELECT jsonb_agg(jsonb_build_object('kind', counts.kind, 'count', counts.n)
+                          ORDER BY counts.first_pos)
+         FROM (
+           SELECT ranked.kind, count(*)::integer AS n, min(ranked.pos) AS first_pos
+           FROM (
+             SELECT i.kind, row_number() OVER (ORDER BY i.created_at DESC, i.id) AS pos
+             FROM project_library_items i
+             WHERE i.project_id = page.project_id AND i.source_id = page.id
+               AND i.kind <> 'page'
+           ) ranked
+           GROUP BY ranked.kind
+         ) counts
+       ), '[]'::jsonb) AS logged_counts
+       FROM page
+       ORDER BY CASE WHEN $7::boolean THEN page.added_at END DESC NULLS LAST, page.id`
+      : pageSql;
+  const { rows } = await db.query(sql, [
+    projectId,
+    query.kind ?? null,
+    query.topic ? normalizeTagName(query.topic) : null,
+    query.q ?? null,
+    query.limit,
+    query.offset,
+    query.sort === "recent",
+    query.hidden ?? null,
+    query.keywordId ?? null,
+  ]);
   return rows.map(mapSource);
+}
+
+export async function readLibrarySourceCounts(
+  db: LibraryQueryDatabase,
+  projectId: string,
+) {
+  const {
+    rows: [row],
+  } = await db.query(
+    `SELECT count(*) FILTER (WHERE hidden_at IS NULL)::integer AS visible,
+            count(*) FILTER (WHERE hidden_at IS NOT NULL)::integer AS hidden
+     FROM library_sources WHERE project_id = $1`,
+    [projectId],
+  );
+  return SourceCountsSchema.parse(row);
+}
+
+export async function readLibraryItemCount(
+  db: LibraryQueryDatabase,
+  projectId: string,
+) {
+  const {
+    rows: [row],
+  } = await db.query(
+    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1 AND kind <> 'page'`,
+    [projectId],
+  );
+  return ItemCountSchema.parse(row);
 }
 
 const itemWithTopics = `SELECT i.*, ARRAY(
@@ -126,7 +192,10 @@ const itemWithTopics = `SELECT i.*, ARRAY(
   JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id
   WHERE it.item_id = i.id
   ORDER BY t.normalized_name, t.id
-) AS topics FROM project_library_items i`;
+) AS topics, EXISTS (
+  SELECT 1 FROM library_item_hides h
+  WHERE h.project_id = i.project_id AND h.item_id = i.id
+) AS hidden FROM project_library_items i`;
 
 export async function readLibraryItemRow(
   db: LibraryQueryDatabase,
@@ -136,7 +205,7 @@ export async function readLibraryItemRow(
   const {
     rows: [row],
   } = await db.query(
-    `${itemWithTopics} WHERE i.project_id = $1 AND i.id = $2`,
+    `${itemWithTopics} WHERE i.project_id = $1 AND i.id = $2 AND i.kind <> 'page'`,
     [projectId, id],
   );
   if (!row) throw new CatalogNotFoundError("Library item not found.");
@@ -152,6 +221,7 @@ export async function listLibraryItems(
     `${itemWithTopics}
      JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
      WHERE i.project_id = $1
+       AND i.kind <> 'page'
        AND ($2::text IS NULL OR i.kind = $2)
        AND ($3::text IS NULL OR EXISTS (
          SELECT 1
@@ -172,6 +242,10 @@ export async function listLibraryItems(
        ) OR ${sourceTextMatches})
        AND ($5::uuid IS NULL OR i.created_by = $5)
        AND ($8::uuid IS NULL OR i.source_id = $8)
+       AND ($9::text IS NULL OR (EXISTS (
+         SELECT 1 FROM library_item_hides h
+         WHERE h.project_id = i.project_id AND h.item_id = i.id
+       ) = ($9 = 'only')))
      ORDER BY i.created_at DESC, i.id
      LIMIT $6 OFFSET $7`,
     [
@@ -183,6 +257,7 @@ export async function listLibraryItems(
       query.limit,
       query.offset,
       query.sourceId ?? null,
+      query.hidden ?? null,
     ],
   );
   return rows.map(mapItem);

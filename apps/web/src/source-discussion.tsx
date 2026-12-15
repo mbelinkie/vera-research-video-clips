@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -23,6 +24,7 @@ import {
   readResearch,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { verifyDiscussionReceipt } from "./source-action-guards.ts";
 
 const countMapSchema = z.record(z.uuid(), SourceDiscussionCountSchema);
 const emptyCount = { total: 0, unread: 0 };
@@ -47,12 +49,14 @@ export function SourceDiscussion({
   projectId,
   sourceId,
   refresh,
+  canWrite,
   onChanged,
 }: {
   request: ResearchRequest;
   projectId: string;
   sourceId: string;
   refresh: number;
+  canWrite: boolean;
   onChanged(): void;
 }) {
   const [open, setOpen] = useState(false);
@@ -65,6 +69,13 @@ export function SourceDiscussion({
   const [savedCount, setSavedCount] =
     useState<z.infer<typeof SourceDiscussionCountSchema>>();
   const write = useResearchMutation();
+  useLayoutEffect(() => {
+    setBusy(false);
+    return () => {
+      write.current?.abort();
+      write.current = null;
+    };
+  }, [request, projectId, sourceId, canWrite, write]);
   const draftKey = useRef(crypto.randomUUID());
   const loadedUnread = useRef(new Set<string>());
   const trigger = useRef<HTMLButtonElement>(null);
@@ -136,9 +147,11 @@ export function SourceDiscussion({
             },
           );
           if (controller.signal.aborted) return;
+          const saved = counts[sourceId];
+          if (!saved) throw new Error("Read receipt did not match the source.");
           for (const id of batch) loadedUnread.current.delete(id);
           acknowledged = true;
-          setSavedCount(counts[sourceId] ?? emptyCount);
+          setSavedCount(saved);
         }
         setReadError(undefined);
       } catch {
@@ -147,7 +160,7 @@ export function SourceDiscussion({
           "Unable to mark comments as read. Close the thread again to retry.",
         );
       } finally {
-        write.current = null;
+        if (write.current === controller) write.current = null;
         if (!controller.signal.aborted) {
           setBusy(false);
           if (acknowledged) onChanged();
@@ -161,17 +174,25 @@ export function SourceDiscussion({
 
   async function reply(event: FormEvent) {
     event.preventDefault();
-    if (!draft.trim() || !page.data?.canReply || write.current) return;
+    if (!draft.trim() || !canWrite || !page.data?.canReply || write.current)
+      return;
+    const expectedId = draftKey.current;
     const controller = new AbortController();
     write.current = controller;
     setBusy(true);
     setError(undefined);
     try {
-      await readResearch(request, base, z.object({ id: z.uuid() }), {
-        ...jsonWrite("POST", { id: draftKey.current, body: draft }),
-        signal: controller.signal,
-      });
+      const receipt = await readResearch(
+        request,
+        base,
+        z.object({ id: z.uuid() }),
+        {
+          ...jsonWrite("POST", { id: expectedId, body: draft }),
+          signal: controller.signal,
+        },
+      );
       if (controller.signal.aborted) return;
+      verifyDiscussionReceipt(expectedId, receipt);
       setDraft("");
       draftKey.current = crypto.randomUUID();
       setRetry((value) => value + 1);
@@ -180,7 +201,7 @@ export function SourceDiscussion({
       if (!controller.signal.aborted)
         setError(researchError(caught, "Unable to post your reply."));
     } finally {
-      write.current = null;
+      if (write.current === controller) write.current = null;
       if (!controller.signal.aborted) setBusy(false);
     }
   }
@@ -257,7 +278,7 @@ export function SourceDiscussion({
               </button>
             </div>
           )}
-          {page.data?.canReply && (
+          {canWrite && page.data?.canReply && (
             <form onSubmit={(event) => void reply(event)}>
               <label>
                 Reply{" "}

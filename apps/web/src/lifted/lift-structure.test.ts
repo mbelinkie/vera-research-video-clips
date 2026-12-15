@@ -3,7 +3,7 @@
  * structure. Each region is rendered with sample values (every branch shown,
  * every list once) and compared, line by line, with the locked design.
  */
-import { createElement, type ComponentType } from "react";
+import { createElement, Fragment, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 
@@ -27,8 +27,17 @@ import { LiftedCaptureFrameTools } from "./capture-frame-tools.generated.tsx";
 import { LiftedLocalFileAdd } from "./local-file-add.generated.tsx";
 import { LiftedStillDetail } from "./still-detail.generated.tsx";
 import { LiftedResearchApp } from "./research-app.generated.tsx";
+import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
+import { LiftedPageWorkspace } from "./page-workspace.generated.tsx";
+import { LiftedWebPageArticle } from "./web-page-article.generated.tsx";
+import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
+import { LiftedAudioSelectionCard } from "./audio-selection-card.generated.tsx";
+import { audioSelectionCardValues } from "./audio-selection-card-values.ts";
 
 const components: Record<string, ComponentType<Record<string, unknown>>> = {
+  "page-workspace": LiftedPageWorkspace as unknown as ComponentType<
+    Record<string, unknown>
+  >,
   "still-detail": LiftedStillDetail as unknown as ComponentType<
     Record<string, unknown>
   >,
@@ -89,7 +98,17 @@ describe("lifted regions match the design's page structure", async () => {
         });
       }
       const markup = renderToStaticMarkup(createElement(Component, props));
-      const expected = designStructure(html, fullRegion);
+      let reference = html;
+      // Fill substitutions keep the same design nodes with live text in place
+      // of the prototype's hard-coded copy.
+      if (id === "page-workspace") {
+        const fills = (
+          region as typeof region & { fills: Record<string, string> }
+        ).fills;
+        for (const [literal, replacement] of Object.entries(fills))
+          reference = reference.replace(literal, replacement);
+      }
+      const expected = designStructure(reference, fullRegion);
       expect(expected.length).toBeGreaterThan(100);
       expect(markupStructure(markup)).toEqual(expected);
     });
@@ -173,4 +192,143 @@ test("local-file-add lifts the desktop panel with operational semantics and a pi
       } as never),
     ),
   ).toBe("");
+});
+
+test("web-page article reading region matches the locked article structure", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "web-page-article",
+  );
+  if (!region) throw new Error("no web-page-article region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const props = sampleValues(liftRegion(html, region).shape);
+  // Literal hard-coded title/byline are fills in production; supplying the
+  // locked literals as React fragments preserves the independent design markup.
+  const markup = renderToStaticMarkup(
+    createElement(LiftedWebPageArticle, {
+      ...props,
+      articleTitle: createElement(
+        Fragment,
+        null,
+        "The block where the shade came back",
+      ),
+      articleByline: createElement(
+        Fragment,
+        null,
+        "Priya Natarajan · Heat Island Weekly · 12 Aug 2026",
+      ),
+    } as never),
+  );
+  const expected = designStructure(html, region);
+  expect(expected.length).toBeGreaterThan(12);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain("data-c=");
+  expect(markup).not.toContain('data-f="player"');
+  expect(markup).not.toContain('data-f="scrub"');
+});
+
+test("web-page failed region matches the independent status and logged layout", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find((entry) => entry.id === "web-page-failed");
+  if (!region) throw new Error("no web-page-failed region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const props = sampleValues(liftRegion(html, region).shape);
+  const expected = designStructure(html, region);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedWebPageFailed, props as never),
+  );
+  expect(expected.length).toBeGreaterThan(30);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain('data-f="other-pill"');
+  expect(markup).toContain('data-f="retry-extract"');
+  expect(markup).toContain('data-f="type-quote"');
+  expect(markup).toContain('data-f="other-logged"');
+  expect(markup).not.toContain('data-f="tq"');
+  expect(markup).not.toContain('data-text="1"');
+});
+
+test("offline quote list matches the complete conditional design subtree", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "offline-source-quotes",
+  );
+  if (!region) throw new Error("no offline-source-quotes region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const props = sampleValues(liftRegion(html, region).shape);
+  const expected = designStructure(html, region);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedOfflineSourceQuotes, props as never),
+  );
+  expect(expected.length).toBeGreaterThan(20);
+  expect(markupStructure(markup)).toEqual(expected);
+  expect(markup).toContain('data-f="other-logged"');
+  expect(markup).toContain('tabindex="-1"');
+});
+
+test("audio-selection-card preserves the complete locked fixture with live text fills", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "audio-selection-card",
+  );
+  if (!region) throw new Error("no audio-selection-card region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const lifted = liftRegion(html, region);
+  let filled = html;
+  // The generator supports fills; its shared declaration omits this field.
+  const fills = (region as typeof region & { fills: Record<string, string> })
+    .fills;
+  for (const [literal, replacement] of Object.entries(fills)) {
+    expect(filled.split(literal)).toHaveLength(2);
+    filled = filled.replace(literal, replacement);
+  }
+  const props = sampleValues(lifted.shape);
+  const markup = renderToStaticMarkup(
+    createElement(LiftedAudioSelectionCard, props as never),
+  );
+  expect(markupStructure(markup)).toEqual(designStructure(filled, region));
+  expect(markup).toContain('id="card-audio"');
+  expect(
+    [...markup.matchAll(/<dt[^>]*>(.*?)<\/dt>/g)].map((match) => match[1]),
+  ).toEqual(["Range", "Name", "Audio role", "Speaker", "Transcript"]);
+  expect(markup.match(/<dd[ >]/g)).toHaveLength(5);
+
+  const actual = renderToStaticMarkup(
+    createElement(
+      LiftedAudioSelectionCard,
+      audioSelectionCardValues({
+        durationMs: 12000,
+        range: { startMs: 1000, endMs: 2500 },
+        name: "Room tone",
+        sourceRole: "ambience",
+        role: undefined,
+        transcript: "absent",
+      }),
+    ),
+  );
+  expect(actual).toContain("0:01.0 – 0:02.5");
+  expect(actual).toContain("Room tone");
+  expect(actual).toContain("Ambience");
+  expect(actual).not.toMatch(
+    /Uneven heat|Lena Ortiz|12:40|proposal P-B|design fixture/,
+  );
 });

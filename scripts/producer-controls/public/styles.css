@@ -695,3 +695,62 @@ dialog p {
     grid-column: 1 / -1;
   }
 }
+
+.people-panel {
+  display: grid;
+  gap: 14px;
+}
+.people-fields {
+  display: grid;
+  grid-template-columns: minmax(100px, 140px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+.people-fields input,
+.people-fields select {
+  width: 100%;
+  min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 8px;
+}
+.people-fields > button,
+.people-fields > .people-actions {
+  grid-column: 2;
+  justify-self: start;
+}
+.people-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.people-scroll {
+  overflow-x: auto;
+}
+.people-table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+.people-table td,
+.people-table th {
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.people-record {
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .people-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .people-fields > button,
+  .people-fields > .people-actions {
+    grid-column: 1;
+  }
+}

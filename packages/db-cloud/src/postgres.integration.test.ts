@@ -77,6 +77,141 @@ describe.skipIf(!permitted)(
       const found = await secondCatalog.listProjects(actor);
       expect(found.some((item) => item.id === project.id)).toBe(true);
 
+      // Independent pools prove that the project lock serializes writes without
+      // rejecting edits to distinct items from the same starting set version.
+      const admin = {
+        userId: randomUUID(),
+        externalSubject: "vera50-synthetic-keyword-admin",
+      };
+      await secondCatalog.registerUser(admin, "Keyword Admin");
+      await catalog.addMember(actor, project.id, admin.userId, "administrator");
+      const alpha = await catalog.createProjectKeyword(actor, project.id, {
+        label: "Alpha",
+        idempotencyKey: "alpha",
+      });
+      const beta = await secondCatalog.createProjectKeyword(admin, project.id, {
+        label: "Beta",
+        idempotencyKey: "beta",
+      });
+      const update = {
+        description: "Revised",
+        expectedKeywordVersion: 1,
+        expectedKeywordSetVersion: 3,
+        idempotencyKey: "edit",
+      };
+      const distinct = await Promise.all([
+        catalog.updateProjectKeyword(
+          actor,
+          project.id,
+          alpha.keyword.id,
+          update,
+        ),
+        secondCatalog.updateProjectKeyword(
+          admin,
+          project.id,
+          beta.keyword.id,
+          update,
+        ),
+      ]);
+      expect(distinct.map((result) => result.keywordSetVersion).sort()).toEqual(
+        [4, 5],
+      );
+      const sameItem = await Promise.allSettled([
+        catalog.updateProjectKeyword(actor, project.id, alpha.keyword.id, {
+          ...update,
+          description: "Left",
+          expectedKeywordVersion: 2,
+          idempotencyKey: "same-item",
+        }),
+        secondCatalog.updateProjectKeyword(
+          admin,
+          project.id,
+          alpha.keyword.id,
+          {
+            ...update,
+            description: "Right",
+            expectedKeywordVersion: 2,
+            idempotencyKey: "same-item",
+          },
+        ),
+      ]);
+      const winner = sameItem.find((result) => result.status === "fulfilled");
+      const loser = sameItem.find((result) => result.status === "rejected");
+      expect(winner?.value.keywordSetVersion).toBe(6);
+      expect(loser?.reason).toMatchObject({
+        code: "stale_change",
+        current: winner?.value.keyword,
+      });
+      const ownership = await Promise.allSettled([
+        catalog.updateProjectKeywordAlias(
+          actor,
+          project.id,
+          alpha.keyword.id,
+          alpha.keyword.aliases[0]!.id,
+          {
+            language: "en",
+            phrase: "Common",
+            expectedAliasVersion: 1,
+            expectedKeywordSetVersion: 3,
+            idempotencyKey: "ownership",
+          },
+        ),
+        secondCatalog.updateProjectKeywordAlias(
+          admin,
+          project.id,
+          beta.keyword.id,
+          beta.keyword.aliases[0]!.id,
+          {
+            language: "fr",
+            phrase: "Common",
+            expectedAliasVersion: 1,
+            expectedKeywordSetVersion: 3,
+            idempotencyKey: "ownership",
+          },
+        ),
+      ]);
+      const aliasWinner = ownership.find(
+        (result) => result.status === "fulfilled",
+      );
+      const aliasLoser = ownership.find(
+        (result) => result.status === "rejected",
+      );
+      expect(aliasWinner?.value.keywordSetVersion).toBe(7);
+      expect(aliasLoser?.reason).toMatchObject({
+        code: "phrase_owned",
+        current: { keywordId: aliasWinner?.value.keyword.id },
+      });
+
+      // Exercise the defensive database trigger directly in separate sessions,
+      // independent of the catalog's precheck and same-language UNIQUE.
+      const insert = (
+        db: ConnectionAffineDatabase,
+        keywordId: string,
+        language: string,
+      ) =>
+        db.query(
+          `INSERT INTO project_keyword_aliases (id, project_id, keyword_id, language, phrase, normalized_phrase, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,'Direct phrase','direct phrase',$5,$5)`,
+          [randomUUID(), project.id, keywordId, language, actor.userId],
+        );
+      const direct = await Promise.allSettled([
+        insert(first, alpha.keyword.id, "en"),
+        insert(second, beta.keyword.id, "fr"),
+      ]);
+      expect(
+        direct.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      expect(
+        direct.find((result) => result.status === "rejected")?.reason,
+      ).toMatchObject({
+        code: "23505",
+        constraint: "project_keyword_aliases_single_owner",
+      });
+      expect(
+        (await catalog.listProjectKeywords(actor, project.id))
+          .keywordSetVersion,
+      ).toBe(7);
+
       const webSource = (url: string) => ({
         kind: "web_page" as const,
         bibliography: { url: { value: url, state: "automatic" as const } },

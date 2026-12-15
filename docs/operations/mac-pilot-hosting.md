@@ -60,6 +60,117 @@ test with membership comparison, portable project export, and the #48 acceptance
 [Research #107](../../specs/completed/research-107-producer-controls.md).
 `npm run controls -- --demo` shows the same screens with example data.
 
+### People: invitation and removal (#280)
+
+People is a separate, private Mac-only panel. It does not change the Open/Pause
+access gates or the existing project sharing panel. The default installation
+does **not** enable People administration. Configure it only after the new
+release and matching Producer Controls have been installed, with the pilot
+operator's explicit approval. Do not create new credentials or broaden the
+existing pilot permissions just to make this panel work.
+
+The existing private `pilot.env` must identify the same Cognito issuer,
+HTTPS public origin and Cloudflare Access audience as the running browser
+service. The following additional settings are opt-in; values below are
+descriptions, not credentials.
+
+| Private setting                 | Meaning                                                                                                                                                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PILOT_PEOPLE_PRODUCER_SUBJECT` | Exact existing Producer subject, `cognito:<configured issuer>#<immutable sub>`, owning the selected shared project.                                                                                                          |
+| `PILOT_PEOPLE_TOKEN_FILE`       | Absolute path to a separate owner-private regular file (0600), containing a random base64url token of 43–128 characters. The service and controls read it independently; never use a browser token or Cognito client secret. |
+| `PILOT_PEOPLE_AWS_ACCOUNT`      | Expected 12-digit AWS account for the configured Cognito pool.                                                                                                                                                               |
+| `PILOT_PEOPLE_AWS_PROFILE`      | Existing named, authorized AWS CLI profile on the Mac. The profile must be usable from the Finder-launched process; no automatic login or credential discovery.                                                              |
+| `PILOT_PEOPLE_AWS_CLI`          | Absolute path to the installed AWS CLI v2 executable.                                                                                                                                                                        |
+| `PILOT_PEOPLE_CF_ACCOUNT`       | Expected Cloudflare account ID.                                                                                                                                                                                              |
+| `PILOT_PEOPLE_CF_APP`           | Exact self-hosted Access application ID matching the HTTPS hostname and configured audience.                                                                                                                                 |
+| `PILOT_PEOPLE_CF_POLICY`        | Existing single application-specific explicit-email Allow policy ID.                                                                                                                                                         |
+| `PILOT_PEOPLE_CF_TOKEN_FILE`    | Absolute path to an owner-private regular file (0600) holding the existing scoped management API token. This is not the tunnel credential.                                                                                   |
+| `PILOT_PEOPLE_SOLE_WRITER`      | Set to `yes` only when the Producer agrees that no other panel, console, automation or operator edits this policy during People operations. Otherwise the panel refuses mutations.                                           |
+
+Leave both token files outside the repository, and do not paste their contents
+into the panel, issue, acceptance comment, logs or shell arguments. The local
+operator endpoint is separately authenticated on the existing loopback operator
+port (default 43114); never tunnel it. The private token and Producer subject
+must also be read by the running Mac pilot service. Configuration changes
+require the normal operator-approved service update/restart, not a build-lane
+deployment.
+
+The AWS profile must already have the appropriate authority for the exact
+pool: identity/pool and user reads, admin-create, enable/disable and global
+sign-out. The Cloudflare token must already be authorized to read the exact
+application and its policies and update the designated application-specific
+policy. Incomplete pagination, malformed results, conflicting identities,
+unknown policy fields, alternate Allow/Bypass/service-token rules, missing
+credentials and provider failures fail closed. Consult the current provider
+documentation before configuring:
+
+- [AWS Cognito admin-create-user](https://docs.aws.amazon.com/cli/latest/reference/cognito-idp/admin-create-user.html)
+- [AWS Cognito admin-user-global-sign-out](https://docs.aws.amazon.com/cli/latest/reference/cognito-idp/admin-user-global-sign-out.html)
+- [Cloudflare list application policies](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/list/)
+- [Cloudflare update application policy](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/update/)
+
+The application-specific policy update API is deprecated and updates the
+whole policy rather than a conditional email patch. The panel rereads and
+compares before and after each write, preserves the other policy fields and
+email ordering, and refuses ambiguous or unsupported topology. There is no
+provider atomic compare-and-swap guarantee. Do not edit the policy concurrently.
+If the API no longer supports the designated application-specific policy,
+stop and reconcile it manually rather than adapting a broader reusable policy.
+
+Open People, press **Refresh** to load the eligible shared projects, choose
+one, then refresh its roster. Ordinary status polling does not contact either
+management provider. The roster is a dated private observation, not an
+authorization token. Unknown is not absent; a mismatch is not proof that a
+grant should be created or removed. Choose the exact email and role, check
+the project and deployment in the confirmation, then Invite or Remove.
+Editor and Researcher both currently store Researcher; Viewer is read-only.
+No owner/admin invitation, password reset, automatic resend or self-sign-up
+is offered. The initial Cognito account may require an initial password
+change; the panel does not claim that the invitation email was received.
+
+Removal fences catalog membership and browser admission first, then disables
+the account and confirms Cognito global sign-out, then removes its exact
+Access email. It retains research history and immutable account identity.
+An account with another project membership, a pending invitation, a protected
+role or an ambiguous identity is refused. The panel never revokes all
+Cloudflare application tokens or all user sessions across unrelated
+applications. An existing edge token may remain valid until expiry; the VERA
+catalog/session fence is what rejects the removed subject on its next request.
+Already admitted work is not promised to be cancelled mid-request.
+
+A failed operation stops at the recorded layer. Refresh and inspect the
+recorded operation; Retry uses the exact original target and confirmed
+baseline, and Undo reverses only the changes proven to belong to that invite.
+If an account was created but grant failed, Undo first attempts the local
+admission fence. A response lost after a provider write without independent
+ownership proof, or a concurrent external edit, requires manual reconciliation;
+never start a new invitation to circumvent an unresolved journal entry.
+Only a previously confirmed, locally fenced disabled account with matching
+recorded identity/revision is eligible for re-enable.
+
+The private journal lives in `state/people/journal.json` under the pilot home
+(0700 directory, 0600 file). It records personal identifiers and durable intent
+but no credentials or raw responses. Do not share it or copy it into an
+acceptance report. If a process crashes while holding `state/people/operation.lock`,
+close the controls and establish that no People operation is still running
+before removing **only the empty lock directory**. Do not delete or rewrite the
+journal to clear a conflict; inspect the three providers and retain the evidence.
+If a record is corrupt, missing required evidence or the journal is full,
+stop for operator reconciliation. The demo has an in-memory roster and
+journal only; `partial@example.test` simulates a one-time account failure,
+`unknown@example.test` is refused as unknown, and
+`producer@example.test` is protected.
+
+**Separate live acceptance:** after merge and operator-approved deployment,
+use a dedicated consenting guest and disposable shared project with synthetic
+data. Verify an invite from another network, log a synthetic clip, keep two
+tabs signed in, remove once, and confirm each tab's next protected request
+is denied while unrelated guests remain unaffected. Reconcile all three
+layers and clean up the dedicated guest using the confirmed removal flow.
+Do not use an owner, existing collaborator, or account with other project
+grants. The automated tests use synthetic providers and do not establish
+live credentials, provider availability or real invitation delivery.
+
 ## Commands (`npm run pilot -- <command>`)
 
 All commands read the private env file at
@@ -67,22 +178,22 @@ All commands read the private env file at
 `PILOT_ENV_FILE`). It must be `chmod 600`; secrets never go in a plist,
 command line or log.
 
-| Command                                | What it does                                                                                                                                                                                                        |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                        |
-| `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, tunnel, restarts in 24h, Access/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
-| `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the four LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                             |
-| `connect`                              | Saves open-access intent and requests the tunnel (requires the exact pilot API). Check status for observed reachability.                                                                                            |
-| `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                         |
-| `stop` / `start`                       | Stops tunnel and API / starts the API. Remote access follows saved consent; a stopped or paused tunnel stays closed.                                                                                                |
-| `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                               |
-| `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                             |
-| `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                          |
-| `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                      |
-| `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                       |
-| `install [--load\|--dry-run]`          | Writes four LaunchAgents; `--load` starts the API and schedules backup/drill. Remote access follows saved consent; never implicitly adopts a legacy tunnel.                                                         |
-| `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                             |
-| `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                       |
+| Command                                | What it does                                                                                                                                                                                                                          |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                                          |
+| `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, worker and queue, tunnel, restarts in 24h, Access/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
+| `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the pilot LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                                              |
+| `connect`                              | Saves open-access intent and requests the tunnel (requires the exact pilot API). Check status for observed reachability.                                                                                                              |
+| `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                                           |
+| `stop` / `start`                       | Stops the tunnel, worker and API / starts the API and configured worker. Remote access follows saved consent; a stopped or paused tunnel stays closed.                                                                                |
+| `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                                                 |
+| `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                                               |
+| `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                                            |
+| `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                                        |
+| `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                                         |
+| `install [--load\|--dry-run]`          | Writes the pilot LaunchAgents. `--load` starts the API and configured worker and schedules backup/drill. Remote access follows saved consent; never implicitly adopts a legacy tunnel.                                                |
+| `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                                               |
+| `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                                         |
 
 ## Portable project export (#272)
 
@@ -139,7 +250,7 @@ npm run controls -- install-app
 ```
 
 The app otherwise keeps running its old worktree, whose **Install services**
-button would point all four LaunchAgents back at that old code. The reinstall
+button would point all pilot LaunchAgents back at that old code. The reinstall
 also stops a Producer Controls panel still running from the old copy.
 
 After the move, the current Producer Controls offers **Start Research**, not
@@ -188,7 +299,7 @@ that journal, both releases and the named backup until recovery finishes.
 
 ## Supervision, restarts, sleep and disk
 
-- Per-user LaunchAgents (`com.vera-research.pilot.{api,tunnel,backup,drill}`),
+- Per-user LaunchAgents (`com.vera-research.pilot.{api,worker,tunnel,backup,drill}`),
   no root. The API and tunnel start at login only when durable intent and
   explicit launchd enable overrides permit them. Enabled services restart
   after crashes (15 s throttle). The API start count includes deliberate
@@ -214,9 +325,66 @@ that journal, both releases and the named backup until recovery finishes.
 - **Disk guard:** when free space on the transcript volume drops below
   `PILOT_DISK_PAUSE_BELOW_MB` (default 2 GB), saving is refused with a clear
   message while reading keeps working. `status` reports it.
-- **Transcription worker:** not run on the pilot. Friends can view, search
-  and log against existing transcripts. New transcription happens on the
-  Producer's own setup. `status` never claims a worker is running.
+
+### Producer transcription on this Mac
+
+The fifth LaunchAgent, `com.vera-research.pilot.worker`, uses the same
+PostgreSQL catalog and private object store as the API. It opens no port.
+Only the configured Producer's submissions are eligible. Keep the existing
+browser restrictions and tunnel rules. Invited researchers' submissions
+and per-person scheduling belong to #277.
+
+Existing installations default to disabled. To enable local transcription
+in a reviewed release, first confirm that `PILOT_PEOPLE_PRODUCER_SUBJECT`
+identifies the intended Producer under the configured Cognito issuer.
+In the private `pilot.env`, configure the installed tools with absolute
+paths. LaunchAgents do not inherit the interactive shell’s search path.
+
+```dotenv
+PILOT_TRANSCRIPTION_ENABLED=true
+CAPTION_PROVIDER=yt-dlp
+YT_DLP_PATH=/absolute/path/to/yt-dlp
+```
+
+For local speech recognition, configure `MEDIA_PROVIDER=yt-dlp-audio`,
+`FFMPEG_PATH`, `FFPROBE_PATH`, `SPEECH_TO_TEXT_PROVIDER=whisper-cpp`,
+`WHISPER_CPP_PATH`, `WHISPER_CPP_MODEL_PATH` and `WHISPER_CPP_MODEL_NAME`
+for the installed model. Use `VERA_WORD_TIMING_PYTHON` for the configured
+local aligner. Keep hosted providers disabled. No worker bearer token
+is required for the pilot.
+
+Use the normal reviewed update procedure. Check `npm run pilot -- status --json`
+for `jobs.worker` and `transcription`. A null count means the queue could not be read. Check actual completion with the acceptance steps below.
+`disconnect` pauses remote access while local work continues. Use `stop`
+to stop local processing too. Leave both the worker and API stopped during
+offline backup and recovery.
+
+### Mac transcription acceptance (#270)
+
+Run this on a reviewed release during an approved maintenance window.
+Use a disposable Producer project, an approved public test video and a
+separate backup destination. Record the release SHA, worker status, queue
+counts and results. Keep credentials, transcript contents and private URLs
+out of the evidence. Streaming a test video, changing the installed release
+or opening access requires separate authorization.
+
+1. Verify the active release and a successful restore drill before the
+   update. Keep the current remote access settings. Inspect the generated
+   tunnel configuration and test its 404 rules with disposable fixtures.
+   Verify that a browser session cannot claim a job or publish a transcript.
+2. Paste the link as the Producer. Track it from queued work through an
+   available, selectable transcript. If language confirmation is required,
+   confirm it in Research. Log a short clip, restart the approved installation
+   and reopen the same project. Check the saved range and transcript.
+3. With a second job processing, start a backup. Check that publication
+   waits while writes drain. After the barrier clears, verify a single
+   finished transcript. Restore the backup into an isolated drill database
+   and verify all referenced objects. Never restore over the running pilot
+   for this check.
+4. In a disposable configuration with the required tool absent, verify
+   that Research explains what is missing and stops showing progress.
+   Repeat with an unavailable video. Do not remove installed tools or
+   change a live project to simulate these failures.
 
 ## Reachability and operator acceptance (#279)
 
@@ -301,7 +469,7 @@ the host is actually offline.
 After reviewed deployment, with explicit permission and a maintenance
 window, no active backup/update, and an approved test identity:
 
-- [ ] Record full release SHA, desired/observed access, four jobs, backup
+- [ ] Record full release SHA, desired/observed access, configured jobs, backup
       health, FileVault and current configured worker state. Confirm
       `npm run pilot -- status --json` and the external dashboard; no secrets
       in evidence. In a disposable label/test config first, verify
@@ -330,10 +498,9 @@ window, no active backup/update, and an approved test identity:
 - [ ] Reboot/login with FileVault enabled, no auto-login: before login
       unavailable; after login previously authorized API/tunnel and schedules
       return, exact release and data unchanged. Repeat while paused and while
-      stopped: no unexpected reopen/start. The pilot does not run a separate
-      transcription worker; verify actual configured API-owned work, record
-      separate worker not applicable if absent. Restore the original approved
-      access state.
+      stopped: no unexpected reopen/start. Check worker state against the
+      installed release and repeat the transcription checks below when
+      enabled. Restore the original approved access state.
 - [ ] With authorized synthetic admin/member browsers, check the notice
       action, validation, strip, independent dismissal, revised notice,
       remove/expiry and reload/reboot persistence; reject non-admin writes.

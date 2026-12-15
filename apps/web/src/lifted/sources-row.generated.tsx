@@ -227,11 +227,15 @@ export function LiftedSourceRow({ r, sWide, sNarrow }: LiftedSourceRowProps) {
               )}
             >
               <span style={css(r.statusStyle)}>{fill(r.status)}</span>
-              <span style={css("white-space:nowrap")}>
-                {"Added "}
-                {fill(r.date)}
-              </span>
-              <span style={css("color:#8b929e")}>{"·"}</span>
+              {r.hasDate ? (
+                <>
+                  <span style={css("white-space:nowrap")}>
+                    {"Added "}
+                    {fill(r.date)}
+                  </span>
+                  <span style={css("color:#8b929e")}>{"·"}</span>
+                </>
+              ) : null}
               <span style={css("white-space:nowrap")}>{fill(r.logged)}</span>
             </span>
           </>

@@ -1151,6 +1151,8 @@ Quote `content.text` is the exact original text. Optional content fields include
 
 Delete a quote with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library.
 
+Hide an item from the default Library view for the whole project with `PUT /api/projects/:projectId/items/:itemId/hidden` and `{ "hidden": true }` (`false` shows it again). Only the project's Owner or a Producer (`administrator`) may hide or show an item; every member sees the result. The request is idempotent and leaves the item's `version` unchanged, so it never conflicts with an edit. Items carry `hidden`, and `GET .../items` takes `hidden=exclude` or `hidden=only` (omitted lists both). Hiding keeps the item, its source and any existing use.
+
 For a transcript-backed YouTube clip, POST an item with `kind`, `sourceId` and `clip`. The `clip` field takes the established clip logging request with its transcript evidence, notes, tags and idempotency key. Both clip routes return the same persisted clip UUID. Original evidence and export bounds remain available through the existing clip endpoint. Library edits to the log share its optimistic version and Topic assignments.
 
 Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when at least one of its logged items carries it. The request and response schemas are exported from `@research-video/contracts`.

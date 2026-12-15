@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+<template id="__bundler_thumbnail"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#171a20"/><rect x="30" y="40" width="40" height="20" rx="4" fill="none" stroke="#c49b50" stroke-width="3"/><text x="50" y="55" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="11" fill="#f4e1b9">VERA</text></svg></template>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+:root{--gold:#c49b50;--gold-hover:#d8bd86;--gold-border:#d1ad67;--gold-text-strong:#f4e1b9;--gold-surface:#262117;--gold-surface-strong:#3a3016;--gold-ink:#17120a;
+--type-h2-size:21px;--type-transcript-size:14.5px;--type-control-size:13px;--type-micro-size:11.5px;--type-micro-family:var(--font-ui);--type-micro-leading:1.4;--type-micro-weight:400;
+--font-ui:Inter,sans-serif;--font-mono:ui-monospace,Menlo,monospace;
+--type-control-sm-family:var(--font-ui);--type-control-sm-size:11.5px;--type-control-sm-weight:500;
+--type-body-sm-family:var(--font-ui);--type-body-sm-size:12px;--type-body-sm-weight:400;
+--type-micro-flat-family:var(--font-ui);--type-micro-flat-size:11.5px;--type-micro-flat-weight:400;
+--type-subhead-family:var(--font-ui);--type-subhead-size:12.5px;--type-subhead-leading:1.3;--type-subhead-weight:600;
+--type-pill-family:var(--font-ui);--type-pill-size:10.5px;--type-pill-leading:1.2;--type-pill-weight:600;
+--type-eyebrow-admin-family:var(--font-ui);--type-eyebrow-admin-size:10.5px;--type-eyebrow-admin-leading:1.4;--type-eyebrow-admin-weight:600;--type-eyebrow-admin-tracking:.06em;
+--type-timecode-family:var(--font-mono);--type-timecode-size:11.5px;--type-timecode-weight:400;--type-timecode-weight-strong:600;
+--type-action-family:var(--font-ui);--type-action-size:13.5px;--type-action-weight:700;--type-action-sm-family:var(--font-ui);--type-action-sm-size:12px;--type-action-sm-weight:700;
+--type-card-title-family:var(--font-ui);--type-card-title-size:13px;--type-card-title-leading:1.3;--type-card-title-weight:600;
+--type-counter-family:var(--type-timecode-family);--type-counter-weight-strong:var(--type-timecode-weight-strong);
+--type-mono-meta-family:var(--type-timecode-family);--type-mono-meta-size:var(--type-timecode-size);--type-mono-meta-weight:var(--type-timecode-weight);
+--type-mono-caption-family:var(--type-timecode-family);--type-mono-caption-size:var(--type-timecode-size);--type-mono-caption-weight:var(--type-timecode-weight);
+--radius-chip:5px;--radius-control:6px;--radius-panel:8px;--radius-window:10px;--radius-pill:999px;--radius-hairline:3px;--radius-mark:2px;
+--control-h-primary:34px;--control-h-toolbar:32px;--control-h-inline:28px;--control-h-micro:24px;
+--app-w:1280px;--app-h:800px;--titlebar-h:30px;--border-w:1px;--bp-compact:1024px;--shadow-window:0 30px 80px rgb(0 0 0 / 55%);
+--space-2:2px;--space-3:3px;--space-4:4px;--space-5:5px;--space-6:6px;--space-7:7px;--space-8:8px;--space-10:10px;--space-12:12px;--space-14:14px;--space-16:16px;--space-24:24px;--space-32:32px}
+html,body,x-dc{box-sizing:border-box}
+*,*::before,*::after{box-sizing:border-box}
+input,select,textarea,button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+body{margin:0;background:#dfe3e8;color:#e7e4dd;font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:auto}
+a{color:#c49b50}
+a:hover{color:#d8bd86}
+input[type=range]{accent-color:#b8933f}
+</style>
+</helmet>
+<div style="min-height:100vh;background:#dfe3e8;padding:16px 16px 36px;display:grid;gap:10px;justify-items:center;align-content:start;font-family:var(--font-ui)">
+
+<div data-harness="1" style="width:min(1280px,100%);display:grid;gap:8px;padding:10px 12px;border:1px solid #b9bfc7;border-radius:8px;background:#eef0f2;color:#16181c;font:500 12px/1.3 Inter,sans-serif">
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="font:700 11px/1 ui-monospace,Menlo,monospace;color:#2b2f36">TL1104 · VERA SHELL r2 · REVIEW HARNESS (not part of the app)</span></div>
+<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span style="color:#5b626c;min-width:64px">Viewport</span><sc-for list="{{ hVp }}" as="h" hint-placeholder-count="2"><button type="button" onClick="{{ h.pick }}" aria-pressed="{{ h.on }}" style="{{ h.style }}">{{ h.label }}</button></sc-for><span style="width:12px"></span><button type="button" data-hrun="1" onClick="{{ hRun }}" style="{{ hRunStyle }}">Run checks</button><span role="status" style="color:#2b2f36;font-weight:600">{{ hReadout }}</span></div>
+<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span style="color:#5b626c;min-width:64px">Screen</span><sc-for list="{{ hScreens }}" as="h" hint-placeholder-count="7"><button type="button" onClick="{{ h.pick }}" aria-pressed="{{ h.on }}" style="{{ h.style }}">{{ h.label }}</button></sc-for></div>
+<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><label style="display:flex;gap:6px;align-items:center"><span style="color:#5b626c;min-width:64px">State</span><select data-hstate="1" onChange="{{ hStatePick }}" style="height:26px;padding:0 6px;border:1px solid #8f98a3;border-radius:5px;background:#ffffff;color:#16181c;font:500 12px/1 Inter,sans-serif;max-width:520px"><sc-for list="{{ hStates }}" as="o" hint-placeholder-count="6"><option value="{{ o.v }}" selected="{{ o.sel }}">{{ o.label }}</option></sc-for></select></label><span style="font:500 11px/1 ui-monospace,Menlo,monospace;color:#5b626c">{{ hState }}</span></div>
+<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span style="color:#5b626c;min-width:64px">Signed in</span><sc-for list="{{ hRoles }}" as="h" hint-placeholder-count="7"><button type="button" onClick="{{ h.pick }}" aria-pressed="{{ h.on }}" disabled="{{ h.dis }}" title="{{ h.title }}" style="{{ h.style }}">{{ h.label }}</button></sc-for></div>
+<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span style="color:#5b626c;min-width:64px">Stress</span><sc-for list="{{ hToggles }}" as="h" hint-placeholder-count="6"><button type="button" onClick="{{ h.pick }}" aria-pressed="{{ h.on }}" style="{{ h.style }}">{{ h.label }}</button></sc-for></div>
+<sc-if value="{{ hCogOn }}" hint-placeholder-val="{{ false }}"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span style="color:#5b626c;min-width:64px">Simulate</span><sc-for list="{{ hCog }}" as="h" hint-placeholder-count="3"><button type="button" onClick="{{ h.pick }}" style="{{ h.style }}">{{ h.label }}</button></sc-for><span style="color:#5b626c">{{ hCogNote }}</span></div></sc-if>
+<span style="color:#3f4650;font-weight:400;text-wrap:pretty">{{ hNote }}</span>
+<sc-if value="{{ checksOn }}" hint-placeholder-val="{{ false }}"><ol data-hresults="1" style="margin:0;padding:8px 8px 8px 28px;max-height:220px;overflow:auto;border:1px solid #c9cdd3;border-radius:6px;background:#ffffff;display:grid;gap:2px;font:500 11.5px/1.4 ui-monospace,Menlo,monospace"><sc-for list="{{ checkLines }}" as="c" hint-placeholder-count="4"><li style="{{ c.style }}">{{ c.t }}</li></sc-for></ol></sc-if>
+</div>
+
+<div data-frame="1" style="{{ frameStyle }}">
+<div style="height:var(--titlebar-h);flex:0 0 auto;display:flex;align-items:center;gap:var(--space-8);padding:0 var(--space-12);background:#171a20;border-bottom:var(--border-w) solid #262b33">
+<span style="width:8px;height:8px;border-radius:var(--radius-pill);background:#3a4048"></span>
+<span data-path="1" style="font:var(--type-micro-weight) var(--type-micro-size)/var(--type-micro-leading) var(--type-micro-family);color:#7b828c">{{ path }}</span>
+</div>
+
+<div data-app="1" style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;position:relative;background:#0f1116">
+<sc-if value="{{ showHdr }}" hint-placeholder-val="{{ true }}">
+<header data-product-nav="1" style="{{ navStyle }}">
+<div data-topline1="1" style="{{ l1Style }}">
+<a href="#/" data-vera-home="1" aria-label="VERA home" onClick="{{ goHome }}" style="flex:0 0 auto;height:30px;display:inline-flex;align-items:center;padding:0 10px;border:1px solid #4a5260;border-radius:6px;background:#1c2028;text-decoration:none;font:800 12px/1 Inter,sans-serif;letter-spacing:.06em;color:#f4e1b9" style-hover="border-color:#6a7380">VERA</a>
+<span aria-hidden="true" style="width:1px;height:22px;background:#2f353e;flex:0 0 auto"></span>
+
+<sc-if value="{{ hdrHome }}" hint-placeholder-val="{{ false }}"><h1 style="flex:0 1 auto;min-width:0;margin:0;font:600 16px/21px Inter,sans-serif;color:#f2efe8">Projects</h1><span aria-hidden="true" style="flex:1 1 auto;min-width:24px"></span><button type="button" data-newp-btn="1" onClick="{{ openNew }}" style="flex:0 0 auto;height:30px;padding:0 12px;display:inline-flex;align-items:center;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="background:#d8bd86">New project</button></sc-if>
+
+<sc-if value="{{ hdrProj }}" hint-placeholder-val="{{ true }}">
+<h1 data-toptitle="1" data-trunc="1" title="{{ projName }}" style="flex:0 1 auto;min-width:96px;margin:0;padding:0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:600 16px/21px Inter,sans-serif;color:#f2efe8">{{ projName }}</h1>
+<div data-modeswitch="1" role="group" aria-label="Mode" style="position:relative;flex:0 0 auto;display:flex;gap:1px;border:1px solid #3a4048;border-radius:6px;background:#3a4048">
+<a href="{{ swR.href }}" data-mode="research" aria-current="{{ swR.cur }}" aria-disabled="false" onClick="{{ swR.go }}" style="{{ swR.style }}">Research</a>
+<a href="{{ swA.href }}" data-mode="authoring" aria-current="{{ swA.cur }}" aria-disabled="{{ swA.dis }}" aria-describedby="{{ swA.desc }}" onClick="{{ swA.go }}" onMouseEnter="{{ swA.tipIn }}" onMouseLeave="{{ swA.tipOut }}" onFocus="{{ swA.tipIn }}" onBlur="{{ swA.tipOut }}" style="{{ swA.style }}">Authoring</a>
+<sc-if value="{{ naTip }}" hint-placeholder-val="{{ false }}"><span id="na-tip" role="tooltip" style="position:absolute;top:calc(100% + 8px);right:0;z-index:95;width:max-content;max-width:260px;padding:8px 10px;border:1px solid #4a5260;border-radius:6px;background:#0f1116;color:#f2efe8;font:500 12.5px/1.45 Inter,sans-serif;white-space:normal;box-shadow:0 10px 28px rgb(0 0 0 / 45%)">Not available yet</span></sc-if>
+</div>
+<div data-topstatus="1" role="group" aria-label="Status" style="{{ statusStyle }}">
+<span data-chip="1" role="status" aria-label="{{ chipAria }}" style="height:24px;display:inline-flex;align-items:center;padding:0 9px;border-radius:999px;white-space:nowrap;flex:0 0 auto;font:600 11.5px/1 Inter,sans-serif;border:1px solid #4a5260;color:#c3c8d0">{{ chip }}</span>
+<span style="display:inline-flex;align-items:center;gap:6px;flex:0 0 auto"><span aria-hidden="true" style="{{ syncDot }}"></span><span data-sync="1" role="status" style="{{ syncStyle }}">{{ syncLabel }}</span></span>
+<sc-if value="{{ syncFailed }}" hint-placeholder-val="{{ false }}"><button type="button" data-sync-retry="1" onClick="{{ syncRetry }}" style="flex:0 0 auto;height:26px;padding:0 9px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Try again</button></sc-if>
+<span data-pres="1" role="status" aria-label="{{ presAria }}" aria-hidden="{{ presHidden }}" title="{{ presAria }}" style="{{ presStyle }}"><span aria-hidden="true" style="width:18px;height:18px;border-radius:999px;display:inline-grid;place-items:center;background:#a98bd0;color:#1d1130;font:700 9px/1 Inter,sans-serif">{{ presIni }}</span><span aria-hidden="true">{{ presLabel }}</span></span><span data-chip-pad="1" aria-hidden="true" style="flex:0 0 auto;visibility:hidden;white-space:nowrap;font:600 11.5px/1 Inter,sans-serif">{{ chipPad }}</span>
+</div>
+<span aria-hidden="true" style="flex:1 1 auto;min-width:24px"></span>
+
+<div data-popwrap="settings" style="position:relative;flex:0 0 auto">
+<button type="button" data-gear="1" aria-label="Project settings" aria-haspopup="dialog" aria-expanded="{{ gearExp }}" aria-controls="tl-settings" onClick="{{ gearToggle }}" onMouseEnter="{{ gearTipIn }}" onMouseLeave="{{ gearTipOut }}" onFocus="{{ gearTipIn }}" onBlur="{{ gearTipOut }}" onKeyDown="{{ gearTipKey }}" style="height:30px;padding:0 8px;display:inline-flex;align-items:center;gap:6px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="border-color:#5a616b;background:#232833"><span aria-hidden="true" style="font-size:14px;line-height:1">⚙</span></button>
+<sc-if value="{{ gearTip }}" hint-placeholder-val="{{ false }}"><span role="tooltip" id="gear-tip" data-gear-tip="1" style="position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:95;width:max-content;padding:8px 10px;border:1px solid #4a5260;border-radius:6px;background:#0f1116;color:#f2efe8;font:500 12.5px/1.45 Inter,sans-serif;white-space:nowrap;box-shadow:0 10px 28px rgb(0 0 0 / 45%);pointer-events:none">Project settings</span></sc-if>
+<sc-if value="{{ settingsOpen }}" hint-placeholder-val="{{ false }}"><div id="tl-settings" role="dialog" aria-label="{{ setAria }}" data-pop="settings" onKeyDown="{{ setKey }}" style="position:absolute;top:36px;right:-124px;z-index:85;width:600px;max-width:calc(100vw - 40px);max-height:560px;display:grid;grid-template-rows:auto minmax(0,1fr);border:1px solid #2a2f38;border-radius:10px;background:#171a20;color:#f2efe8;box-shadow:0 18px 44px rgb(0 0 0 / 55%);overflow:hidden;white-space:normal">
+<div style="display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border-bottom:1px solid #262b33">
+<div style="display:grid;gap:3px;flex:1 1 auto;min-width:0"><span data-trunc="1" title="{{ projName }}" style="font:700 14px/1.3 Inter,sans-serif;color:#f2efe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Project settings · {{ projName }}</span><span style="font:400 12px/1.4 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">Shared by everyone on this project. Producers change them and manage members. Editors can also edit Narration pace. View settings only change your view.</span></div>
+<span style="flex:0 0 auto;font:600 11.5px/1 Inter,sans-serif;color:#9aa1ab;padding:5px 7px;border-radius:4px;background:#2f353e;white-space:nowrap">You: {{ youRole }}</span>
+<button type="button" data-set-close="1" onClick="{{ closeSettings }}" style="flex:0 0 auto;height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer">Close</button>
+</div>
+<div style="display:grid;grid-template-columns:200px minmax(0,1fr);min-height:0">
+<nav aria-label="Settings" style="display:grid;align-content:start;gap:2px;padding:8px;border-right:1px solid #262b33;background:#12151a;overflow:auto">
+<sc-for list="{{ setNav }}" as="n" hint-placeholder-count="3"><button type="button" data-set-nav="{{ n.id }}" aria-current="{{ n.cur }}" onClick="{{ n.pick }}" style="{{ n.style }}" style-hover="background:#232833"><span style="font:600 12.5px/1.3 Inter,sans-serif;color:#f2efe8">{{ n.label }}</span><span style="font:400 11px/1.35 Inter,sans-serif;color:#9aa1ab">{{ n.access }}</span></button></sc-for>
+</nav>
+<div data-scroll="1" style="display:grid;align-content:start;gap:0;padding:12px 14px 14px;overflow:auto;min-width:0">
+<sc-if value="{{ secMembers }}" hint-placeholder-val="{{ true }}">
+<div style="display:grid;gap:3px;padding-bottom:6px"><span style="font:700 13.5px/1.3 Inter,sans-serif;color:#f2efe8">Members</span><span data-mem-summary="1" style="font:400 12px/1.45 Inter,sans-serif;color:#9aa1ab">{{ memSummary }}</span></div>
+<sc-if value="{{ canManage }}" hint-placeholder-val="{{ false }}"><div data-invite="1" style="display:grid;gap:6px;padding:6px 0 10px"><span style="font:700 11px/1.2 Inter,sans-serif;letter-spacing:.05em;text-transform:uppercase;color:#c3c8d0">Invite by email</span><div style="display:flex;gap:6px"><input type="email" data-invite-email="1" aria-label="Email address to invite" placeholder="name@example.org" value="{{ invEmail }}" onInput="{{ setInvEmail }}" onKeyDown="{{ invKey }}" aria-invalid="{{ invInvalid }}" aria-describedby="{{ invDesc }}" style="flex:1 1 auto;min-width:0;height:30px;padding:0 8px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif"></input><select data-invite-role="1" aria-label="Role for the invitation" value="{{ invRole }}" onChange="{{ setInvRole }}" style="height:30px;padding:0 6px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:500 12.5px/1 Inter,sans-serif"><option value="P">Producer</option><option value="E">Editor</option><option value="R">Researcher</option><option value="V">Viewer</option></select><button type="button" data-invite-go="1" onClick="{{ invite }}" style="height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Invite</button></div>
+<sc-if value="{{ invErrOn }}" hint-placeholder-val="{{ false }}"><span id="inv-err" role="alert" style="font:500 12px/1.45 Inter,sans-serif;color:#f6d4d4;text-wrap:pretty">{{ invErrText }}</span></sc-if>
+<span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">They get an email and show here as pending until they accept.</span></div></sc-if>
+<sc-if value="{{ memStatusOn }}" hint-placeholder-val="{{ false }}"><span role="status" data-mem-status="1" style="margin:2px 0 6px;padding:8px 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;font:500 12px/1.45 Inter,sans-serif;color:#f2efe8;text-wrap:pretty">{{ memStatus }}</span></sc-if>
+<sc-if value="{{ memConflictOn }}" hint-placeholder-val="{{ false }}"><span role="alert" id="mem-conflict" data-mem-conflict="1" style="margin:2px 0 6px;padding:8px 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;font:500 12px/1.45 Inter,sans-serif;color:#f6d4d4;text-wrap:pretty">{{ conflictText }}</span></sc-if>
+<sc-if value="{{ showFind }}" hint-placeholder-val="{{ false }}"><label style="display:grid;gap:4px;padding:6px 0"><span style="font:600 11.5px/1.3 Inter,sans-serif;color:#c3c8d0">Find a member</span><input type="search" data-mem-find="1" value="{{ memQ }}" onInput="{{ setMemQ }}" placeholder="Name or email" style="height:28px;padding:0 8px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12px/1 Inter,sans-serif"></input></label></sc-if>
+<sc-for list="{{ memGroups }}" as="g" hint-placeholder-count="3">
+<div style="display:grid">
+<sc-if value="{{ g.hasBand }}" hint-placeholder-val="{{ false }}"><span style="margin-top:10px;padding:6px 0;border-bottom:2px solid #f2efe8;font:700 11px/1.2 Inter,sans-serif;letter-spacing:.05em;text-transform:uppercase;color:#f2efe8">{{ g.band }}</span></sc-if>
+<div style="display:grid;gap:2px;padding:10px 0 6px"><span style="font:700 13px/1.3 Inter,sans-serif;color:#f2efe8">{{ g.title }}</span><span style="font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab">{{ g.can }}</span></div>
+<ul aria-label="{{ g.title }}" style="margin:0;padding:0;list-style:none;display:grid">
+<sc-for list="{{ g.rows }}" as="m" hint-placeholder-count="2">
+<li data-mem-row="{{ m.k }}" style="display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:10px;align-items:center;padding:6px 0;border-top:1px solid #262b33">
+<span aria-hidden="true" style="width:26px;height:26px;border-radius:999px;display:inline-grid;place-items:center;background:#3a4048;color:#e7e4dd;font:700 10px/1 Inter,sans-serif">{{ m.i }}</span>
+<div style="display:grid;gap:1px;min-width:0"><span style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;font:600 12.5px/1.3 Inter,sans-serif;color:#f2efe8"><span data-mem-name="1" style="min-width:0;overflow-wrap:anywhere">{{ m.n }}</span><sc-if value="{{ m.joined }}" hint-placeholder-val="{{ false }}"><span style="flex:0 0 auto;padding:2px 6px;border-radius:4px;background:#2f353e;font:600 10.5px/1.2 Inter,sans-serif;color:#c3c8d0">{{ m.joinedText }}</span></sc-if><sc-if value="{{ m.pending }}" hint-placeholder-val="{{ false }}"><span style="flex:0 0 auto;padding:2px 6px;border-radius:4px;background:#262117;font:600 10.5px/1.2 Inter,sans-serif;color:#f4e1b9">Invitation pending</span></sc-if></span><span data-trunc="1" data-mem-email="1" title="{{ m.e }}" style="font:400 11.5px/1.3 Inter,sans-serif;color:#9aa1ab;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ m.e }}</span></div>
+<div style="position:relative;display:flex;align-items:center;gap:6px">
+<sc-if value="{{ m.plain }}" hint-placeholder-val="{{ true }}"><span data-mem-right="1" style="max-width:150px;text-align:right;font:500 11.5px/1.3 Inter,sans-serif;color:#9aa1ab;text-wrap:balance">{{ m.right }}</span></sc-if>
+<sc-if value="{{ m.ctl }}" hint-placeholder-val="{{ false }}"><select data-mem-role="{{ m.k }}" aria-label="{{ m.roleAria }}" aria-describedby="{{ m.roleDesc }}" value="{{ m.role }}" onChange="{{ m.setRole }}" style="height:28px;padding:0 6px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:500 12px/1 Inter,sans-serif"><option value="P">Producer</option><option value="E">Editor</option><option value="R">Researcher</option><option value="V">Viewer</option></select></sc-if>
+<sc-if value="{{ m.withdrawOn }}" hint-placeholder-val="{{ false }}"><button type="button" data-mem-withdraw="{{ m.k }}" aria-label="{{ m.withdrawAria }}" onClick="{{ m.withdraw }}" style="height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Withdraw</button></sc-if>
+<sc-if value="{{ m.hasMenu }}" hint-placeholder-val="{{ false }}"><button type="button" data-mem-menu-btn="{{ m.k }}" aria-label="{{ m.menuAria }}" aria-haspopup="menu" aria-expanded="{{ m.menuExp }}" onClick="{{ m.toggleMenu }}" style="width:28px;height:28px;display:inline-grid;place-items:center;padding:0;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#c3c8d0;font:700 13px/1 Inter,sans-serif;cursor:pointer">⋯</button></sc-if>
+<sc-if value="{{ m.menuOpen }}" hint-placeholder-val="{{ false }}"><div role="menu" aria-label="{{ m.menuAria }}" data-mem-menu="1" style="position:absolute;top:32px;right:0;z-index:5;width:220px;display:grid;gap:2px;padding:6px;border:1px solid #2a2f38;border-radius:8px;background:#171a20;box-shadow:0 18px 44px rgb(0 0 0 / 55%)"><sc-for list="{{ m.items }}" as="it" hint-placeholder-count="1"><button type="button" role="menuitem" data-mem-act="{{ it.k }}" onClick="{{ it.go }}" style="display:grid;gap:2px;padding:8px;border:none;border-radius:6px;background:transparent;text-align:left;cursor:pointer;color:#f2efe8" style-hover="background:#232833" style-focus="outline:2px solid #c49b50;outline-offset:-2px"><span style="font:600 12.5px/1.3 Inter,sans-serif">{{ it.label }}</span><span style="font:400 11px/1.35 Inter,sans-serif;color:#9aa1ab">{{ it.sub }}</span></button></sc-for></div></sc-if>
+</div>
+<sc-if value="{{ m.confirmOn }}" hint-placeholder-val="{{ false }}"><div role="group" aria-label="Confirm" data-mem-confirm="{{ m.k }}" style="grid-column:1 / -1;display:grid;gap:8px;padding:10px 12px;border:1px solid #3a4048;border-radius:6px;background:#12151a"><span style="font:500 12px/1.45 Inter,sans-serif;color:#f2efe8;text-wrap:pretty">{{ m.confirmText }}</span><div style="display:flex;gap:6px"><button type="button" data-mem-confirm-ok="1" onClick="{{ m.confirmOk }}" style="{{ m.confirmStyle }}">{{ m.confirmLabel }}</button><button type="button" data-mem-confirm-cancel="1" onClick="{{ m.confirmCancel }}" style="height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Cancel</button></div></div></sc-if>
+</li>
+</sc-for>
+</ul>
+<sc-if value="{{ g.hasMore }}" hint-placeholder-val="{{ false }}"><button type="button" data-mem-more="{{ g.k }}" onClick="{{ g.more }}" style="justify-self:start;margin-top:4px;height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer">{{ g.moreLabel }}</button></sc-if>
+</div>
+</sc-for>
+<sc-if value="{{ memNoMatch }}" hint-placeholder-val="{{ false }}"><span role="status" style="padding:10px 0;font:400 12px/1.45 Inter,sans-serif;color:#9aa1ab">No member matches “{{ memQ }}”.</span></sc-if>
+<div data-own-sec="1" style="display:grid;gap:8px;margin-top:16px;padding:10px 12px;border:1px solid #262b33;border-radius:8px"><span style="font:700 12.5px/1.3 Inter,sans-serif;color:#f2efe8">Ownership</span><span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">{{ ownText }}</span>
+<sc-if value="{{ ownCan }}" hint-placeholder-val="{{ false }}"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><select data-own-pick="1" aria-label="Hand ownership on to" value="{{ ownPick }}" onChange="{{ setOwnPick }}" disabled="{{ ownNoProd }}" style="height:28px;padding:0 6px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:500 12px/1 Inter,sans-serif"><sc-for list="{{ ownOpts }}" as="o" hint-placeholder-count="1"><option value="{{ o.v }}">{{ o.l }}</option></sc-for></select><button type="button" data-own-go="1" onClick="{{ ownGo }}" disabled="{{ ownNoProd }}" style="height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Hand ownership on…</button></div></sc-if>
+<sc-if value="{{ ownConfirmOn }}" hint-placeholder-val="{{ false }}"><div role="group" aria-label="Confirm" data-own-confirm="1" style="display:grid;gap:8px;padding:10px 12px;border:1px solid #3a4048;border-radius:6px;background:#12151a"><span style="font:500 12px/1.45 Inter,sans-serif;color:#f2efe8;text-wrap:pretty">{{ ownConfirmText }}</span><div style="display:flex;gap:6px"><button type="button" data-own-ok="1" onClick="{{ ownOk }}" style="height:28px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Make owner</button><button type="button" onClick="{{ ownCancel }}" style="height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Cancel</button></div></div></sc-if>
+</div>
+<div data-otj="1" style="display:grid;gap:8px;margin-top:10px;padding:10px 12px;border:1px solid #262b33;border-radius:8px"><label style="display:flex;gap:8px;align-items:center;font:700 12.5px/1.3 Inter,sans-serif;color:#f2efe8"><input type="checkbox" data-otj-box="1" checked="{{ otjOn }}" disabled="{{ otjRO }}" onChange="{{ otjToggle }}" style="accent-color:#c49b50"></input>Open to join</label><span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">{{ otjText }}</span>
+<sc-if value="{{ otjConfirmOn }}" hint-placeholder-val="{{ false }}"><div role="group" aria-label="Confirm" data-otj-confirm="1" style="display:grid;gap:8px;padding:10px 12px;border:1px solid #3a4048;border-radius:6px;background:#12151a"><span style="font:500 12px/1.45 Inter,sans-serif;color:#f2efe8;text-wrap:pretty">{{ otjConfirmText }}</span><div style="display:flex;gap:6px"><button type="button" data-otj-ok="1" onClick="{{ otjOk }}" style="height:28px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Turn on</button><button type="button" onClick="{{ otjCancel }}" style="height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Cancel</button></div></div></sc-if>
+</div>
+</sc-if>
+<sc-if value="{{ secOther }}" hint-placeholder-val="{{ false }}"><div style="display:grid;gap:8px;padding:12px;border:1px dashed #3a4048;border-radius:8px;background:#12151a"><span style="font:600 12px/1.4 Inter,sans-serif;color:#f2efe8">{{ secOtherTitle }}</span><span style="font:400 12px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">As designed and approved in r36. Not part of this shell.</span></div></sc-if>
+</div>
+</div>
+</div></sc-if>
+</div>
+
+<div data-popwrap="vs" style="position:relative;flex:0 0 auto">
+<button type="button" data-vs-btn="1" aria-haspopup="dialog" aria-expanded="{{ vsExp }}" aria-controls="tl-view" onClick="{{ vsToggle }}" style="height:30px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="border-color:#5a616b;background:#232833">View settings<span aria-hidden="true" style="font-size:10px;color:#c3c8d0">▾</span></button>
+<sc-if value="{{ vsOpen }}" hint-placeholder-val="{{ false }}"><div id="tl-view" role="dialog" aria-label="View settings" data-pop="vs" onKeyDown="{{ vsKey }}" style="position:absolute;top:36px;right:0;z-index:80;width:264px;display:grid;gap:14px;padding:12px;border:1px solid #2a2f38;border-radius:8px;background:#171a20;box-shadow:0 18px 44px rgb(0 0 0 / 55%)">
+<span style="font:400 11.5px/1.35 var(--font-ui);color:#9aa1ab">Only changes your view. Others don’t see it.</span>
+<sc-if value="{{ isRes }}" hint-placeholder-val="{{ true }}"><label style="display:grid;gap:6px;cursor:pointer"><span style="display:flex;justify-content:space-between;gap:8px;font:600 12px/1 var(--font-ui);color:#e7e4dd">Text size<span style="font:500 11px/1 var(--font-mono);color:#9aa1ab">{{ textLabel }}</span></span><input type="range" data-textsize="1" min="80" max="150" step="5" value="{{ textSize }}" onChange="{{ setTextSize }}" onInput="{{ setTextSize }}" onDoubleClick="{{ resetTextSize }}" aria-label="Text size, percent of default" style="width:100%;height:14px;margin:0;accent-color:#c49b50;cursor:pointer"></input><span style="font:400 11px/1.35 var(--font-ui);color:#9aa1ab">Sources, Library and capture. Double-click resets.</span></label></sc-if>
+<sc-if value="{{ isAuth }}" hint-placeholder-val="{{ false }}"><label style="display:grid;gap:6px;cursor:pointer"><span style="display:flex;justify-content:space-between;gap:8px;font:600 12px/1 var(--font-ui);color:#e7e4dd">Authoring size<span style="font:500 11px/1 var(--font-mono);color:#9aa1ab">{{ aSizeLabel }}</span></span><input type="range" min="80" max="150" step="5" value="{{ aSize }}" onChange="{{ setASize }}" onInput="{{ setASize }}" onDoubleClick="{{ resetASize }}" aria-label="Authoring size, percent of default" style="width:100%;height:14px;margin:0;accent-color:#c49b50;cursor:pointer"></input><span style="font:400 11px/1.35 var(--font-ui);color:#9aa1ab">Script and sidebar text. Double-click resets.</span></label><label style="display:grid;gap:6px;cursor:pointer"><span style="display:flex;justify-content:space-between;gap:8px;font:600 12px/1 var(--font-ui);color:#e7e4dd">Thumbnails<span style="font:500 11px/1 var(--font-mono);color:#9aa1ab">{{ thumbLabel }}</span></span><input type="range" min="0" max="100" step="5" value="{{ thumbs }}" onChange="{{ setThumbs }}" onInput="{{ setThumbs }}" aria-label="Thumbnail size. 0% shows words only" style="width:100%;height:14px;margin:0;accent-color:#c49b50;cursor:pointer"></input><span style="font:400 11px/1.35 var(--font-ui);color:#9aa1ab">At 0% only the words show; hover a visual to preview it.</span></label></sc-if>
+</div></sc-if>
+</div>
+</sc-if>
+
+<div data-popwrap="acct" style="position:relative;flex:0 0.01 auto;min-width:0;display:flex;align-items:center;padding-left:10px;border-left:1px solid #2f353e">
+<button type="button" data-acct-btn="1" aria-haspopup="menu" aria-expanded="{{ acctExp }}" aria-label="{{ acctAria }}" title="{{ acctTitle }}" onClick="{{ acctToggle }}" style="min-width:0;max-width:100%;height:30px;padding:0 6px;display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;border-radius:6px;background:transparent;color:#e7e4dd;cursor:pointer;white-space:nowrap" style-hover="border-color:#3a4048;background:#1c2028"><span aria-hidden="true" style="flex:0 0 auto;width:26px;height:26px;border-radius:999px;display:inline-grid;place-items:center;background:#3a4b63;color:#e8eef7;font:700 10.5px/1 Inter,sans-serif">{{ ini }}</span><sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}"><span data-trunc="1" title="{{ who }}" style="flex:0 1 auto;min-width:0;max-width:160px;overflow:hidden;text-overflow:ellipsis;font:500 12.5px/1 Inter,sans-serif">{{ who }}</span></sc-if><span aria-hidden="true" style="font-size:10px;color:#c3c8d0">▾</span></button>
+<sc-if value="{{ acctOpen }}" hint-placeholder-val="{{ false }}"><div role="menu" aria-label="Account" data-pop="acct" onKeyDown="{{ acctKey }}" style="position:absolute;top:38px;right:0;z-index:90;width:300px;display:grid;gap:2px;padding:6px;border:1px solid #2a2f38;border-radius:8px;background:#171a20;color:#f2efe8;box-shadow:0 18px 44px rgb(0 0 0 / 55%);white-space:normal">
+<div style="display:grid;gap:2px;padding:8px 8px 10px;border-bottom:1px solid #262b33"><span data-trunc="1" title="{{ who }}" style="font:600 13px/1.3 Inter,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ who }}</span><span data-trunc="1" title="{{ email }}" style="font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Signed in to VERA as {{ email }}</span></div>
+<sc-if value="{{ isAdmin }}" hint-placeholder-val="{{ false }}"><button type="button" role="menuitem" data-acct-downtime="1" onClick="{{ openDowntime }}" style="display:grid;gap:2px;padding:8px;border:none;border-radius:6px;background:transparent;text-align:left;cursor:pointer;color:#f2efe8" style-hover="background:#232833" style-focus="outline:2px solid #c49b50;outline-offset:-2px"><span style="font:600 13px/1.3 Inter,sans-serif">Planned downtime notice…</span><span style="font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab">{{ dtMenuSub }}</span></button></sc-if>
+<button type="button" role="menuitem" data-acct-signout="1" onClick="{{ signOut }}" style="display:grid;gap:2px;padding:8px;border:none;border-radius:6px;background:transparent;text-align:left;cursor:pointer;color:#f2efe8" style-hover="background:#232833" style-focus="outline:2px solid #c49b50;outline-offset:-2px"><span style="font:600 13px/1.3 Inter,sans-serif">Sign out</span><span style="font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab">Signs you out of VERA in this browser.</span></button>
+</div></sc-if>
+</div>
+</div>
+
+<sc-if value="{{ hdrProj }}" hint-placeholder-val="{{ true }}"><div data-topline2="1" style="flex:0 0 100%;display:flex;align-items:center;gap:4px;min-height:38px;padding-top:6px;border-top:1px solid #262b33;white-space:nowrap;min-width:0;font:600 12.5px/1 Inter,sans-serif;color:#e7e4dd">
+<sc-if value="{{ isRes }}" hint-placeholder-val="{{ true }}"><nav aria-label="Research" style="display:flex;flex:0 0 auto;gap:1px;border:1px solid #3a4048;border-radius:6px;overflow:hidden;background:#3a4048"><sc-for list="{{ resTabs }}" as="t" hint-placeholder-count="2"><a href="{{ t.href }}" data-restab="{{ t.k }}" aria-current="{{ t.cur }}" onClick="{{ t.go }}" style="{{ t.style }}" style-hover="background:#232833"><span>{{ t.label }}</span><span style="font:600 11px/1 var(--font-ui);color:#9aa1ab">{{ t.n }}</span></a></sc-for></nav></sc-if>
+<sc-if value="{{ isAuth }}" hint-placeholder-val="{{ false }}">
+<sc-if value="{{ canEdit }}" hint-placeholder-val="{{ true }}"><span style="display:flex;margin-right:2px"><button type="button" aria-label="Undo (Cmd/Ctrl+Z)" style="height:30px;padding:0 9px;display:inline-flex;align-items:center;border:1px solid #3a4048;border-radius:6px 0 0 6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap">↶ Undo</button><button type="button" aria-haspopup="menu" aria-label="Show recent actions" style="height:30px;width:22px;padding:0;border:1px solid #3a4048;border-left:none;border-radius:0 6px 6px 0;background:#1c2028;color:#c3c8d0;font:600 10px/1 var(--font-ui);cursor:pointer">▾</button></span><button type="button" style="height:30px;padding:0 10px;display:inline-flex;align-items:center;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap">Sort rows</button><span aria-hidden="true" style="width:1px;height:18px;background:#2f353e;margin:0 6px;flex:0 0 auto"></span></sc-if>
+<button type="button" style="height:30px;padding:0 10px;display:inline-flex;align-items:center;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap">History</button>
+<button type="button" aria-label="Show contributions, 2 unreviewed" style="height:30px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap"><span>Show contributions</span><span style="display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#2f7d46;color:#ffffff;font:700 11px/1 var(--font-ui)">2</span></button>
+<span aria-hidden="true" style="flex:1 1 auto;min-width:8px"></span>
+<div role="group" aria-label="Sidebar" style="display:flex;flex:0 0 auto;gap:1px;border:1px solid #3a4048;border-radius:6px;overflow:hidden;background:#3a4048"><button type="button" aria-pressed="false" aria-label="Library, 12 items. Opens the sidebar." style="display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:none;border-radius:0;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap"><span>Library</span><span style="font:600 11px/1 var(--font-ui);color:#9aa1ab">12</span></button><button type="button" aria-pressed="false" aria-label="Stash, 7 items. Opens the sidebar." style="display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:none;border-radius:0;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap"><span>Stash</span><span style="font:600 11px/1 var(--font-ui);color:#9aa1ab">7</span></button><button type="button" aria-pressed="false" aria-label="Comments, 3 active. Opens the sidebar." style="display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:none;border-radius:0;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap"><span>Comments</span><span style="font:600 11px/1 var(--font-ui);color:#9aa1ab">3</span></button></div>
+<span aria-hidden="true" style="width:1px;height:18px;background:#2f353e;margin:0 6px;flex:0 0 auto"></span>
+<button type="button" style="height:30px;padding:0 14px;display:inline-flex;align-items:center;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 var(--font-ui);cursor:pointer;white-space:nowrap">{{ buildLabel }}</button>
+</sc-if>
+</div></sc-if>
+</header>
+</sc-if>
+<sc-if value="{{ showDowntime }}" hint-placeholder-val="{{ false }}"><div role="status" data-downtime="1" style="flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 14px;background:#262117;border-bottom:1px solid #3a3016;color:#f4e1b9;font:500 12.5px/1.4 Inter,sans-serif"><span style="flex:1 1 auto;min-width:0">{{ downtimeMsg }}</span><button type="button" data-downtime-dismiss="1" onClick="{{ dismissDowntime }}" style="flex:0 0 auto;height:26px;padding:0 9px;border:1px solid #d1ad67;border-radius:6px;background:transparent;color:#f4e1b9;font:600 12px/1 Inter,sans-serif;cursor:pointer">Dismiss</button></div></sc-if>
+<sc-if value="{{ showUnavailStrip }}" hint-placeholder-val="{{ false }}"><div role="alert" data-unavail="1" style="flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 14px;background:#2a1a1c;border-bottom:1px solid #c98a8a;color:#f6d4d4;font:500 12.5px/1.4 Inter,sans-serif"><span style="flex:1 1 auto;min-width:0"><b style="font-weight:600">VERA is unavailable.</b> Your changes stay in this browser. When VERA is back, it checks you’re still signed in and can edit before saving them. It reconnects by itself.</span></div></sc-if>
+<sc-if value="{{ showVerify }}" hint-placeholder-val="{{ false }}"><div role="status" data-verify="1" style="flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 14px;background:#171a20;border-bottom:1px solid #2a2f38;color:#f2efe8;font:500 12.5px/1.4 Inter,sans-serif"><span style="flex:1 1 auto;min-width:0;text-wrap:pretty">{{ verifyText }}</span></div></sc-if>
+
+<sc-if value="{{ showStand }}" hint-placeholder-val="{{ false }}"><div style="flex:1 1 auto;min-height:0;display:grid;padding:16px"><div style="display:grid;place-items:center;border:1px dashed #3a4048;border-radius:8px;background:repeating-linear-gradient(135deg,#12151a 0 10px,#0f1116 10px 20px)"><span style="font:500 11.5px/1.4 ui-monospace,Menlo,monospace;color:#7b828c">{{ standLabel }}</span></div></div></sc-if>
+
+<sc-if value="{{ showGate }}" hint-placeholder-val="{{ false }}"><main style="flex:1 1 auto;display:grid;place-items:center;padding:24px"><div style="max-width:460px;display:grid;gap:12px;justify-items:start"><h2 style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8">Authoring isn’t available to you yet</h2><p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">For now, people invited to VERA work in Research. Your role in this project is {{ youRole }}, and it applies once Authoring opens to you.</p><button type="button" data-gate-research="1" onClick="{{ goResearch }}" style="height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer">Go to Research</button></div></main></sc-if>
+
+<sc-if value="{{ showNoAccess }}" hint-placeholder-val="{{ false }}"><main style="flex:1 1 auto;display:grid;place-items:center;padding:24px"><div style="max-width:460px;display:grid;gap:12px;justify-items:start"><h2 style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8">You don’t have access to this project</h2><p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">You’re signed in as {{ who }} ({{ email }}). Nothing from this project is shown. If you expected access, ask the person who invited you to add you.</p><button type="button" onClick="{{ goHome }}" style="height:30px;padding:0 12px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer">Go to your projects</button></div></main></sc-if>
+
+<sc-if value="{{ showRemoved }}" hint-placeholder-val="{{ false }}"><main data-ended="1" style="flex:1 1 auto;display:grid;place-items:center;padding:24px"><div style="max-width:460px;display:grid;gap:12px;justify-items:start"><h2 tabindex="-1" data-ended-h="1" style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8">You no longer have access to {{ removedProj }}</h2><p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">{{ endedBody }}</p><sc-if value="{{ endedOtj }}" hint-placeholder-val="{{ false }}"><p data-ended-otj="1" style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">{{ endedOtjText }}</p></sc-if><button type="button" onClick="{{ goHome }}" style="height:30px;padding:0 12px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Go to your projects</button></div></main></sc-if>
+
+<sc-if value="{{ showSignin }}" hint-placeholder-val="{{ false }}"><main data-signin="1" style="flex:1 1 auto;display:grid;place-items:center;padding:24px"><div style="width:min(440px,100%);display:grid;gap:14px;justify-items:start"><span aria-hidden="true" style="height:30px;display:inline-flex;align-items:center;padding:0 10px;border:1px solid #4a5260;border-radius:6px;background:#1c2028;font:800 12px/1 Inter,sans-serif;letter-spacing:.06em;color:#f4e1b9">VERA</span>
+<sc-if value="{{ siAdminOut }}" hint-placeholder-val="{{ false }}"><div role="status" style="padding:10px 12px;border:1px solid #3a4048;border-radius:8px;background:#171a20;font:400 12.5px/1.5 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty"><b style="font-weight:600;color:#f2efe8">An administrator signed you out.</b> Sign in again to continue. If you can’t, ask Alex Rivera.</div></sc-if>
+<h1 data-si-title="1" style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8;overflow-wrap:anywhere">{{ siTitle }}</h1>
+<p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">{{ siBody }}</p>
+<sc-if value="{{ siBtnOn }}" hint-placeholder-val="{{ true }}"><button type="button" data-signin-go="1" onClick="{{ siGo }}" style="height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">{{ siBtn }}</button></sc-if>
+<sc-if value="{{ siChecking }}" hint-placeholder-val="{{ false }}"><span role="status" style="font:500 12.5px/1.4 Inter,sans-serif;color:#c3c8d0">Checking your invitation…</span></sc-if>
+<sc-if value="{{ siUnavail }}" hint-placeholder-val="{{ false }}"><span role="status" style="font:400 11.5px/1.4 var(--font-mono);color:#8d949e">{{ siUnavailText }}</span></sc-if>
+<sc-if value="{{ siFootOn }}" hint-placeholder-val="{{ true }}"><span style="font:400 12px/1.5 Inter,sans-serif;color:#8d949e;text-wrap:pretty">{{ siFoot }}</span></sc-if>
+</div></main></sc-if>
+
+<sc-if value="{{ showOnb }}" hint-placeholder-val="{{ false }}"><main data-onb="1" style="flex:1 1 auto;display:grid;place-items:center;padding:24px"><div style="width:min(460px,100%);display:grid;gap:14px"><span aria-hidden="true" style="height:30px;justify-self:start;display:inline-flex;align-items:center;padding:0 10px;border:1px solid #4a5260;border-radius:6px;background:#1c2028;font:800 12px/1 Inter,sans-serif;letter-spacing:.06em;color:#f4e1b9">VERA</span>
+<h1 style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8">Welcome to VERA</h1>
+<p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty;overflow-wrap:anywhere">{{ onbLead }}</p>
+<label style="display:grid;gap:4px"><span style="font:600 12px/1.3 Inter,sans-serif;color:#c3c8d0">Your name</span><input type="text" data-onb-name="1" value="{{ onbName }}" onInput="{{ setOnbName }}" aria-invalid="{{ onbInvalid }}" aria-describedby="{{ onbDesc }}" style="{{ onbStyle }}"></input><span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">Shown to others on your projects.</span></label>
+<sc-if value="{{ onbErr }}" hint-placeholder-val="{{ false }}"><span id="onb-err" role="alert" style="margin-top:-8px;font:600 12px/1.45 Inter,sans-serif;color:#f6d4d4">Enter the name others will see.</span></sc-if>
+<div style="display:grid;gap:4px;padding:12px 14px;border:1px solid #2a2f38;border-radius:8px;background:#171a20"><span style="font:600 13px/1.4 Inter,sans-serif;color:#f2efe8">{{ onbTitle }}</span><span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">{{ onbCan }}</span></div>
+<button type="button" data-onb-go="1" onClick="{{ onbGo }}" style="justify-self:start;height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">{{ onbBtn }}</button>
+</div></main></sc-if>
+
+<sc-if value="{{ showHome }}" hint-placeholder-val="{{ true }}"><main data-scroll="1" aria-label="Your projects" style="flex:1 1 auto;min-height:0;overflow:auto;display:grid;align-content:start;gap:14px;padding:22px 28px 28px">
+<sc-if value="{{ addedOn }}" hint-placeholder-val="{{ false }}"><div role="status" data-added="1" style="display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid #2a2f38;border-radius:8px;background:#171a20"><div style="display:grid;gap:3px;flex:1 1 auto;min-width:0"><span style="font:600 13px/1.4 Inter,sans-serif;color:#f2efe8">{{ addedTitle }}</span><span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">{{ addedCan }}</span></div><button type="button" data-added-open="1" onClick="{{ openAdded }}" style="height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Open project</button><button type="button" onClick="{{ dismissAdded }}" style="height:30px;padding:0 12px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Dismiss</button></div></sc-if>
+<sc-if value="{{ homeList }}" hint-placeholder-val="{{ true }}">
+<sc-if value="{{ showTools }}" hint-placeholder-val="{{ false }}"><div style="display:flex;align-items:center;gap:8px"><input type="search" data-home-q="1" aria-label="Search projects" placeholder="Search projects" value="{{ q }}" onInput="{{ setQ }}" style="width:280px;height:30px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif"></input><span style="flex:1 1 auto"></span><label style="display:flex;align-items:center;gap:8px;font:400 12px/1 Inter,sans-serif;color:#8d949e">Sort<select data-home-sort="1" value="{{ sort }}" onChange="{{ setSort }}" style="height:30px;padding:0 8px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif"><option value="updated">Last update</option><option value="name">Name</option></select></label></div></sc-if>
+<div role="table" aria-label="Your projects" style="display:grid;border:1px solid #262b33;border-radius:8px">
+<div role="row" style="{{ headRowStyle }}"><span role="columnheader">Project</span><span role="columnheader">Your role</span><span role="columnheader">Research · last update</span><span role="columnheader">Authoring · last update</span><span role="columnheader">Members · writers first</span></div>
+<sc-for list="{{ rows }}" as="p" hint-placeholder-count="6">
+<div role="row" data-prow="{{ p.id }}" style="{{ p.rowStyle }}" style-hover="outline:2px solid #c49b50;outline-offset:-2px;background:#171a20" style-focus-within="background:#171a20">
+<a href="{{ p.href }}" data-popen="{{ p.id }}" aria-label="{{ p.aria }}" onClick="{{ p.open }}" style="position:absolute;inset:0;z-index:1;outline-offset:-2px"></a>
+<div role="cell" style="display:grid;gap:3px;min-width:0"><span data-trunc="1" title="{{ p.name }}" style="font:600 13.5px/1.3 Inter,sans-serif;color:#f2efe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ p.name }}</span><span style="display:flex;min-width:0;font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap"><span data-opens="{{ p.id }}" style="flex:0 0 auto;font-weight:600;color:#c3c8d0">{{ p.opensLabel }}</span><span aria-hidden="true" style="flex:0 0 auto;padding:0 5px">·</span><span data-trunc="1" title="{{ p.desc }}" style="min-width:0;overflow:hidden;text-overflow:ellipsis">{{ p.desc }}</span></span></div>
+<div role="cell" style="display:flex;align-items:center;gap:6px;min-width:0"><span style="font:600 12px/1 Inter,sans-serif;color:#c3c8d0">{{ p.role }}</span><sc-if value="{{ p.owner }}" hint-placeholder-val="{{ false }}"><span style="padding:3px 6px;border:1px solid #3a4048;border-radius:4px;font:600 10.5px/1 Inter,sans-serif;color:#c3c8d0">Owner</span></sc-if></div>
+<div role="cell" style="min-width:0"><sc-if value="{{ p.rNew }}" hint-placeholder-val="{{ false }}"><span data-rnew="1" style="display:flex;align-items:center;gap:7px;min-width:0"><span aria-hidden="true" style="flex:0 0 auto;width:7px;height:7px;border-radius:999px;background:#6fbf8a"></span><span style="display:flex;min-width:0;font:600 12px/1.3 Inter,sans-serif;color:#bfe3c9;white-space:nowrap"><span data-trunc="1" title="{{ p.rLine }}" style="min-width:0;overflow:hidden;text-overflow:ellipsis">{{ p.rWho }}</span><span style="flex:0 0 auto">{{ p.rSep }}</span><span style="flex:0 0 auto;font:600 11.5px/1.3 var(--font-mono)">{{ p.rWhen }}</span></span></span></sc-if><sc-if value="{{ p.rSeen }}" hint-placeholder-val="{{ true }}"><span style="display:flex;min-width:0;padding-left:14px;font:400 12px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap"><span data-trunc="1" title="{{ p.rLine }}" style="min-width:0;overflow:hidden;text-overflow:ellipsis">{{ p.rWho }}</span><span style="flex:0 0 auto">{{ p.rSep }}</span><span style="flex:0 0 auto;font:400 11.5px/1.3 var(--font-mono)">{{ p.rWhen }}</span></span></sc-if></div>
+<div role="cell" style="min-width:0"><sc-if value="{{ p.aNA }}" hint-placeholder-val="{{ false }}"><span data-a-na="1" style="display:block;padding-left:14px;font:500 12px/1.3 Inter,sans-serif;color:#9aa1ab;white-space:nowrap">Not available yet</span></sc-if><sc-if value="{{ p.aNew }}" hint-placeholder-val="{{ false }}"><span data-anew="1" style="display:flex;align-items:center;gap:7px;min-width:0"><span aria-hidden="true" style="flex:0 0 auto;width:7px;height:7px;border-radius:999px;background:#6fbf8a"></span><span style="display:flex;min-width:0;font:600 12px/1.3 Inter,sans-serif;color:#bfe3c9;white-space:nowrap"><span data-trunc="1" title="{{ p.aLine }}" style="min-width:0;overflow:hidden;text-overflow:ellipsis">{{ p.aWho }}</span><span style="flex:0 0 auto">{{ p.aSep }}</span><span style="flex:0 0 auto;font:600 11.5px/1.3 var(--font-mono)">{{ p.aWhen }}</span></span></span></sc-if><sc-if value="{{ p.aSeen }}" hint-placeholder-val="{{ true }}"><span style="display:flex;min-width:0;padding-left:14px;font:400 12px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap"><span data-trunc="1" title="{{ p.aLine }}" style="min-width:0;overflow:hidden;text-overflow:ellipsis">{{ p.aWho }}</span><span style="flex:0 0 auto">{{ p.aSep }}</span><span style="flex:0 0 auto;font:400 11.5px/1.3 var(--font-mono)">{{ p.aWhen }}</span></span></sc-if></div>
+<div role="cell" data-mcellwrap="{{ p.id }}" onMouseEnter="{{ p.memIn }}" onMouseLeave="{{ p.memOut }}" style="{{ p.memCellStyle }}">
+<button type="button" data-mcell="{{ p.id }}" aria-label="{{ p.memAria }}" aria-describedby="{{ p.tipId }}" onFocus="{{ p.memIn }}" onBlur="{{ p.memOut }}" onKeyDown="{{ p.memKey }}" onClick="{{ p.memClick }}" style="min-width:0;display:flex;align-items:center;gap:3px;padding:2px;border:none;border-radius:4px;background:transparent;cursor:default"><sc-for list="{{ p.writers }}" as="m" hint-placeholder-count="2"><span aria-hidden="true" style="flex:0 0 auto;width:22px;height:22px;border-radius:999px;display:inline-grid;place-items:center;background:#3a4b63;color:#e8eef7;font:700 9px/1 Inter,sans-serif">{{ m.i }}</span></sc-for><sc-if value="{{ p.hasReaders }}" hint-placeholder-val="{{ false }}"><span data-trunc="1" title="{{ p.readers }}" aria-hidden="true" style="flex:0 1 auto;min-width:0;margin-left:6px;padding-left:8px;border-left:1px solid #2f353e;overflow:hidden;text-overflow:ellipsis;font:500 11.5px/1.2 Inter,sans-serif;color:#8d949e;white-space:nowrap">{{ p.readers }}</span></sc-if></button>
+<sc-if value="{{ p.tipOn }}" hint-placeholder-val="{{ false }}"><div id="{{ p.tipId }}" role="tooltip" data-memtip="{{ p.id }}" style="position:absolute;top:100%;right:0;z-index:95;width:max-content;max-width:320px;display:grid;gap:8px;padding:10px 12px;border:1px solid #2a2f38;border-radius:8px;background:#171a20;color:#f2efe8;white-space:normal;box-shadow:0 18px 44px rgb(0 0 0 / 55%)"><sc-for list="{{ p.tipGroups }}" as="t" hint-placeholder-count="2"><div style="display:grid;gap:2px"><span style="font:700 10.5px/1.3 Inter,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#9aa1ab">{{ t.k }}</span><span style="font:500 12.5px/1.45 Inter,sans-serif;color:#f2efe8;overflow-wrap:anywhere">{{ t.names }}</span></div></sc-for></div></sc-if>
+</div>
+</div>
+</sc-for>
+</div>
+<sc-if value="{{ noMatch }}" hint-placeholder-val="{{ false }}"><div role="status" style="display:flex;align-items:center;gap:10px;font:400 13px/1.5 Inter,sans-serif;color:#c3c8d0">No projects match “{{ q }}”.<button type="button" onClick="{{ clearQ }}" style="height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer">Clear search</button></div></sc-if>
+<div style="display:flex;align-items:center;gap:16px;font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e"><span style="display:inline-flex;align-items:center;gap:6px"><span aria-hidden="true" style="width:7px;height:7px;border-radius:999px;background:#6fbf8a"></span><span style="color:#bfe3c9;font-weight:600">New since you last opened that mode</span></span></div>
+</sc-if>
+<sc-if value="{{ homeEmpty }}" hint-placeholder-val="{{ false }}"><div data-home-empty="1" style="justify-self:center;margin-top:96px;max-width:480px;display:grid;gap:12px;justify-items:start"><h2 style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8">{{ emptyTitle }}</h2><p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">{{ emptyBody }}</p><button type="button" onClick="{{ openNew }}" style="height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer">New project</button><span style="font:400 12px/1.45 Inter,sans-serif;color:#8d949e">You can invite people once the project exists.</span></div></sc-if>
+<sc-if value="{{ homeFailed }}" hint-placeholder-val="{{ false }}"><div role="alert" style="justify-self:center;margin-top:96px;max-width:480px;display:grid;gap:12px;justify-items:start"><h2 style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8">Your projects didn’t load</h2><p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">VERA didn’t respond. Nothing in your projects has changed.</p><button type="button" data-home-retry="1" onClick="{{ retryHome }}" style="height:30px;padding:0 12px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12.5px/1 Inter,sans-serif;cursor:pointer">Try again</button></div></sc-if>
+<sc-if value="{{ homeOffline }}" hint-placeholder-val="{{ false }}"><div role="status" style="justify-self:center;margin-top:96px;max-width:480px;display:grid;gap:12px;justify-items:start"><h2 style="margin:0;font:600 21px/1.3 Inter,sans-serif;color:#f2efe8">You’re offline</h2><p style="margin:0;font:400 14px/1.55 Inter,sans-serif;color:#c3c8d0;text-wrap:pretty">Your projects will load when this computer is back online.</p><button type="button" onClick="{{ retryHome }}" style="height:30px;padding:0 12px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer">Try again</button></div></sc-if>
+</main></sc-if>
+
+<sc-if value="{{ newOpen }}" hint-placeholder-val="{{ false }}"><div role="dialog" aria-modal="true" aria-labelledby="np-h" data-pop="newp" onKeyDown="{{ newKey }}" style="position:absolute;top:96px;left:50%;transform:translateX(-50%);z-index:100;width:min(480px,calc(100% - 48px));display:grid;gap:14px;padding:16px 18px;border:1px solid #2a2f38;border-radius:10px;background:#171a20;color:#f2efe8;box-shadow:0 18px 44px rgb(0 0 0 / 55%)">
+<h2 id="np-h" style="margin:0;font:700 14px/1.3 Inter,sans-serif">New project</h2>
+<label style="display:grid;gap:4px"><span style="font:600 12px/1.3 Inter,sans-serif;color:#c3c8d0">Name</span><input type="text" data-np-name="1" value="{{ newName }}" onInput="{{ setNewName }}" aria-invalid="{{ nameInvalid }}" aria-describedby="{{ nameErrId }}" style="{{ nameStyle }}"></input></label>
+<sc-if value="{{ nameErr }}" hint-placeholder-val="{{ false }}"><span id="np-err" role="alert" style="margin-top:-8px;font:600 12px/1.45 Inter,sans-serif;color:#f6d4d4">{{ nameErrText }}</span></sc-if>
+<label style="display:grid;gap:4px"><span style="font:600 12px/1.3 Inter,sans-serif;color:#c3c8d0">Description <span style="font-weight:400;color:#9aa1ab">(optional)</span></span><textarea data-np-desc="1" rows="3" value="{{ newDesc }}" onInput="{{ setNewDesc }}" style="padding:6px 8px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1.45 Inter,sans-serif;resize:vertical"></textarea></label>
+<sc-if value="{{ createFailed }}" hint-placeholder-val="{{ false }}"><span role="alert" data-np-failed="1" style="padding:8px 10px;border-radius:6px;background:#2a1a1c;font:600 12px/1.45 Inter,sans-serif;color:#f6d4d4">VERA couldn’t create the project, so nothing was created. Check your connection, then try again.</span></sc-if>
+<span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab">The project opens in Research. You’ll be its owner.</span>
+<div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" data-np-cancel="1" onClick="{{ cancelNew }}" style="height:30px;padding:0 12px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer">Cancel</button><button type="button" data-np-create="1" onClick="{{ create }}" style="height:30px;padding:0 14px;border:1px solid #b8933f;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer">Create</button></div>
+</div></sc-if>
+<sc-if value="{{ dtOpen }}" hint-placeholder-val="{{ false }}"><div role="dialog" aria-modal="true" aria-labelledby="dt-h" data-pop="dt" onKeyDown="{{ dtKey }}" style="position:absolute;top:96px;left:50%;transform:translateX(-50%);z-index:100;width:min(480px,calc(100% - 48px));display:grid;gap:14px;padding:16px 18px;border:1px solid #2a2f38;border-radius:10px;background:#171a20;color:#f2efe8;box-shadow:0 18px 44px rgb(0 0 0 / 55%)">
+<div style="display:grid;gap:4px"><h2 id="dt-h" style="margin:0;font:700 14px/1.3 Inter,sans-serif">Planned downtime notice</h2><span style="font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty">Shown to everyone in VERA, under the header, until the time you set.</span></div>
+<label style="display:grid;gap:4px"><span style="font:600 12px/1.3 Inter,sans-serif;color:#c3c8d0">Message</span><input type="text" data-dt-msg="1" value="{{ dtMsg }}" onInput="{{ setDtMsg }}" aria-invalid="{{ dtInvalid }}" aria-describedby="{{ dtDesc }}" style="{{ dtStyle }}"></input></label>
+<sc-if value="{{ dtErr }}" hint-placeholder-val="{{ false }}"><span id="dt-err" role="alert" style="margin-top:-8px;font:600 12px/1.45 Inter,sans-serif;color:#f6d4d4">Write the message people will see.</span></sc-if>
+<label style="display:grid;gap:4px"><span style="font:600 12px/1.3 Inter,sans-serif;color:#c3c8d0">Show until</span><input type="text" data-dt-until="1" value="{{ dtUntil }}" onInput="{{ setDtUntil }}" placeholder="e.g. Thu 10 Dec 16:00" style="height:30px;padding:0 8px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif"></input></label>
+<div style="display:flex;gap:8px;align-items:center"><sc-if value="{{ dtHas }}" hint-placeholder-val="{{ false }}"><button type="button" data-dt-remove="1" onClick="{{ dtRemove }}" style="height:30px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Remove notice</button></sc-if><span style="flex:1 1 auto"></span><button type="button" onClick="{{ dtCancel }}" style="height:30px;padding:0 12px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Cancel</button><button type="button" data-dt-save="1" onClick="{{ dtSave }}" style="height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Show notice</button></div>
+</div></sc-if>
+<sc-if value="{{ noticeOn }}" hint-placeholder-val="{{ false }}"><div data-notice-pos="1" style="position:absolute;top:150px;left:50%;transform:translateX(-50%);z-index:110;width:min(560px,calc(100% - 48px))"><div role="{{ nRole }}" aria-modal="true" tabindex="-1" data-pop="notice" data-notice="{{ nKind }}" aria-labelledby="tl-nh" aria-describedby="tl-nb" onKeyDown="{{ noticeKey }}" style="{{ nBox }}"><div style="display:flex;align-items:flex-start;gap:9px"><sc-if value="{{ nSuccess }}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" data-notice-ok-icon="1" style="flex:0 0 auto;width:18px;height:18px;border-radius:999px;display:inline-grid;place-items:center;background:#6fbf8a;color:#0f1116;font:800 11px/1 Inter,sans-serif">✓</span></sc-if><h2 id="tl-nh" style="{{ nTitleStyle }}">{{ nTitle }}</h2></div><div id="tl-nb" style="display:grid;gap:6px;font:400 13px/1.5 Inter,sans-serif;color:#e7e4dd;text-wrap:pretty"><span>{{ nLead }}</span><sc-if value="{{ nHasRows }}" hint-placeholder-val="{{ false }}"><ul style="margin:0;padding-left:18px;display:grid;gap:2px;color:#f2efe8"><sc-for list="{{ nRows }}" as="nr" hint-placeholder-count="1"><li>{{ nr }}</li></sc-for></ul></sc-if><sc-if value="{{ nHasExtra }}" hint-placeholder-val="{{ false }}"><span>{{ nExtra }}</span></sc-if></div><sc-if value="{{ nStatusOn }}" hint-placeholder-val="{{ false }}"><span role="status" data-notice-status="1" style="font:500 12px/1.45 Inter,sans-serif;color:#bfe3c9">{{ nStatus }}</span></sc-if><div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{ nBtns }}" as="b" hint-placeholder-count="1"><button type="button" data-notice-btn="{{ b.k }}" onClick="{{ b.go }}" style="{{ b.style }}">{{ b.label }}</button></sc-for></div></div></div></sc-if>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+const PPL = { AR: ["Alex Rivera", "alex@harborlights.org"], MC: ["Mira Chen", "mira@harborlights.org"], JL: ["Jonah Lee", "jonah@harborlights.org"], WO: ["Wren Okafor", "wren@harborlights.org"], DR: ["Dana Reyes", "dana@harborlights.org"], SO: ["Sam Ortiz", "sam@harborlights.org"], PN: ["Priya Nair", "priya@harborlights.org"], LB: ["Leah Brooks", "leah.brooks@tidewater.edu"],
+  FA: ["Femi Adeyemi", "femi@harborlights.org"], HS: ["Hana Sato", "hana@harborlights.org"], ID: ["Ines Duarte", "ines@harborlights.org"], KM: ["Kofi Mensah", "kofi@harborlights.org"], LF: ["Lena Fischer", "lena@harborlights.org"], OH: ["Omar Haddad", "omar@harborlights.org"], RA: ["Ruth Abbott", "ruth@harborlights.org"], TR: ["Tomás Ruiz", "tomas@harborlights.org"], YM: ["Yuki Mori", "yuki@harborlights.org"], AL: ["Ada Lin", "ada.lin@citydesk.news"], BW: ["Ben Whitaker", "ben@harborlights.org"], CG: ["Carla Gómez", "carla@harborlights.org"], TO: ["Theo Osei", "theo.osei@harbormuseum.org"], NH: ["Noor Haddad", "noor.haddad@harborlights.org"] };
+const ACCOUNTS = {}; Object.keys(PPL).forEach(k => { ACCOUNTS[PPL[k][1]] = k; });
+const THEO = { email: "theo.osei@harbormuseum.org", role: "R", by: "Mira Chen", when: "3 Dec" };
+const LONGP = { WO: ["Wilhelmina Adebayo-Rosenthal-Okafor", "wilhelmina.adebayo-rosenthal-okafor@harbor-lights-community-archive.org"], AR: ["Alexandra Rivera-Montgomery Castellanos", "alexandra.rivera-montgomery.castellanos@harbor-lights-community-archive.org"] };
+const ROLE = { P: "Producer", E: "Editor", R: "Researcher", V: "Viewer" }, PL = { P: "Producers", E: "Editors", R: "Researchers", V: "Viewers" };
+const CAN = { P: "Everything in both modes, including settings, managing members, approving and releasing.", E: "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.", R: "Everything in Research. In Authoring, read and comment only.", V: "Read both modes. Comment in Authoring." };
+const PERSONA = { owner: "AR", producer: "MC", editor: "JL", researcher: "WO", viewer: "DR", nonmember: "SO" };
+const LONG = "Harbor Lights Explainer: How One Tide Sensor Rewrote the Shoreline Flood Map (Long-form Review Cut)";
+const DRAFTS = ["Row 4 · “The tide gauge has read high since spring”", "Row 9 · “Two readings a day, logged by hand until 2019”"];
+const PROMO = { E: "write the script and edit Narration pace", P: "do everything in both modes, including settings and managing members" };
+const BTN_P = "height:30px;padding:0 14px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap";
+const BTN_D = "height:30px;padding:0 12px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap";
+const TOG_OFF = { many: false, long: false, mem20: false, longPeople: false, pending: false, conflictNext: false };
+const D = (day, hm) => { const [h, m] = hm.split(":").map(Number); return day * 1440 + h * 60 + m; };
+const BASE = [
+  { id: "harbor", slug: "harbor-lights", name: "Harbor Lights Explainer", desc: "A three-minute explainer on the harbor’s tide lights", owner: "AR", mem: { AR: "P", MC: "P", JL: "E", WO: "R", DR: "V" }, r: ["WO", D(7, "09:42"), "Today 09:42"], a: ["MC", D(7, "08:15"), "Today 08:15"], rNew: true, aNew: true, last: "authoring" },
+  { id: "ferry", slug: "night-ferry", name: "Night Ferry Oral Histories", desc: "Interviews with the last ferry crews", owner: "MC", mem: { MC: "P", AR: "R", PN: "V", WO: "R" }, r: ["AR", D(7, "07:58"), "Today 07:58"], a: ["MC", D(1, "17:40"), "1 Dec 17:40"], last: "research" },
+  { id: "tidal", slug: "tidal-survey-shorts", name: "Tidal Survey Shorts", desc: "Six 60-second cuts for the survey launch", owner: "AR", mem: { AR: "P", JL: "E", WO: "R" }, r: ["AR", D(6, "16:20"), "Yesterday 16:20"], a: ["JL", D(2, "11:05"), "2 Dec 11:05"], last: "research" },
+  { id: "river", slug: "river-flood-recap", name: "River Flood Recap", desc: "Recap of the November flood response", owner: "SO", mem: { SO: "P", PN: "R", AR: "V", DR: "V" }, r: ["PN", D(-2, "14:12"), "28 Nov 14:12"], a: ["SO", D(6, "10:30"), "Yesterday 10:30"], aNew: true, last: "authoring" },
+  { id: "light", slug: "lighthouse-logbooks", name: "Lighthouse Keepers’ Logbooks", desc: "Archive research for a longer piece", owner: "MC", mem: { MC: "P", AR: "P", DR: "R" }, r: ["DR", D(0, "09:05"), "30 Nov 09:05"], a: null, rNew: true, last: "research" },
+  { id: "salt", slug: "saltmarsh-pitch", name: "Saltmarsh Restoration Pitch", desc: "", owner: "AR", mem: { AR: "P" }, r: null, a: null, last: "research" }
+];
+const XN = ["Coastal Erosion Timelapse", "Ferry Terminal Restoration", "Winter Tide Tables", "Harbor Pilots at Night", "Shipyard Strike, 1952", "Fog Signal Archive", "Breakwater Rebuild Update", "Oyster Reef Return", "Customs House Stories", "The Last Lightship", "Storm Surge Explained", "Dockside Markets", "Seawall Vote Explainer", "Kelp Forest Survey", "Cannery Row Memories", "Tugboat Families", "Port Expansion Hearing", "Marine Radio Voices", "Estuary Birds Count"];
+const EXTRA = XN.map((name, i) => { const off = -5 - 2 * i, nd = 30 + off, lbl = nd >= 1 ? nd + " Nov" : (31 + nd) + " Oct", who = ["MC", "JL", "AR"][i % 3];
+  return { id: "x" + i, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, ""), name, desc: "Sample project " + (i + 7) + " of 25", owner: "AR", mem: { AR: "P", MC: "E", WO: "R" }, r: [who, D(off, "10:00"), lbl + " 10:00"], a: i % 4 === 3 ? null : [who === "AR" ? "MC" : who, D(off - 1, "15:30"), (nd - 1 >= 1 ? (nd - 1) + " Nov" : (31 + nd - 1) + " Oct") + " 15:30"], last: "research" }; });
+const MEM20 = { LB: "E", SO: "E", FA: "R", HS: "R", ID: "R", KM: "R", LF: "R", OH: "R", PN: "R", RA: "R", TR: "R", YM: "R", AL: "V", BW: "V", CG: "V" };
+const SCREENS = [["home", "Home"], ["newproject", "New project"], ["research", "Header in Research"], ["authoring", "Header in Authoring"], ["signin", "Sign-in"], ["onboarding", "Onboarding"], ["members", "Members"], ["other", "Other person"]];
+const ST = {
+  home: [["home-few", "A few projects"], ["home-rollout-gated", "Rollout-gated account (Jonah)"], ["home-members-popup", "Members popup · long names (open)"], ["home-first-run", "First run, no projects"], ["home-many", "25 projects"], ["home-long-name", "Very long project name"], ["home-viewer-row", "Row where you’re a Viewer (focused)"], ["home-researcher-row", "Row where you’re a Researcher (focused)"], ["home-load-failed", "List failed to load"], ["home-offline", "Offline"]],
+  newproject: [["new-blank", "Blank"], ["new-empty-name", "Empty name"], ["new-name-taken", "Name already used by one of your projects"], ["new-create-failed", "Create failed"]],
+  research: [["research-producer", "Producer"], ["research-invited", "Invited Researcher · Authoring not available yet (focused)"], ["research-viewer", "Viewer"], ["research-long-name", "Very long project name"], ["research-long-sync-failed", "Long name · sync failed"], ["research-sync-failed", "Sync failed"], ["research-not-member", "Not a member"]],
+  authoring: [["authoring-producer", "Producer"], ["authoring-editor", "Editor"], ["authoring-researcher", "Researcher · read only"], ["authoring-viewer", "Viewer · read only"], ["authoring-long-name", "Very long project name"], ["authoring-long-sync-failed", "Long name · sync failed · presence"], ["authoring-researcher-long-sync", "Researcher · long name · sync failed"], ["authoring-sync-failed", "Sync failed"], ["authoring-not-available", "Invited person opens Authoring"]],
+  members: [["members-owner", "Owner’s view"], ["members-producer-view", "Producer’s view (Mira)"], ["members-editor-view", "Editor’s view (read only)"], ["members-researcher-view", "Researcher’s view (read only)"], ["members-viewer", "Viewer’s view (read only)"], ["members-20", "20 members"], ["members-long", "Very long names and emails"], ["members-owner-long", "Owner row · long names"], ["members-pending", "Pending invitation"], ["members-invite-sent", "Invitation sent"], ["members-no-account-admin", "Email with no VERA account (you, the admin)"], ["members-no-account-producer", "Email with no VERA account (Mira)"], ["members-make-producer", "Making someone a Producer"], ["members-remove", "Removing someone"], ["members-self-demote", "Demoting yourself (Mira)"], ["members-leave", "Leaving a project (Mira)"], ["members-owner-protected", "Owner can’t be removed (Mira’s view)"], ["members-hand-ownership", "Handing ownership on"], ["members-conflict", "Change refused: someone changed it first"], ["members-first-invite", "First invite to a project only you are in"], ["members-open-to-join", "Turning on Open to join"]],
+  signin: [["signin-welcome", "Signed out · welcome"], ["signin-returning", "Coming back from sign-in"], ["signin-not-invited", "Email not invited"], ["signin-failed", "Sign-in failed"], ["signin-session-expired", "Session expired · edits kept (Jonah)"], ["signin-expired-checking", "Signed back in · checking before saving"], ["signin-expired-saved", "Signed back in · edits saved"], ["signin-expired-other-account", "Signed back in as another account"], ["signin-admin-signed-out", "Signed out by an admin"], ["signin-unavailable", "VERA is unavailable · page"], ["signin-unavailable-in-app", "VERA is unavailable · open tab (Jonah)"], ["signin-reconnect-checking", "VERA is back · checking before saving"], ["signin-downtime-notice", "Planned downtime notice shown"], ["signin-downtime-setting", "Setting the notice (admin)"]],
+  onboarding: [["onb-new-account", "First sign-in · added to a project"], ["onb-empty-name", "First sign-in · name left empty"], ["onb-no-project", "First sign-in · no project yet"], ["onb-added-existing", "Existing account added to a project"]],
+  other: [["other-demoted", "Demoted while editing · Copy or Discard"], ["other-removed", "Removed · access ended"], ["other-removed-otj", "Removed · Open to join on (Jonah)"], ["other-promoted", "Promoted"], ["other-promoted-gated", "Promoted · Authoring still gated"], ["other-invite-accepted", "Invitation accepted (inviter’s view)"]]
+};
+const PRESET = {
+  "home-few": { view: "home" }, "home-rollout-gated": { view: "home", persona: "editor", rollout: true }, "home-members-popup": { view: "home", longPeople: true, mem20: true, hoverMem: "harbor" },
+  "research-long-sync-failed": { view: "project", mode: "research", long: true, sync: "failed" }, "authoring-long-sync-failed": { view: "project", mode: "authoring", long: true, sync: "failed" }, "authoring-researcher-long-sync": { view: "project", mode: "authoring", persona: "researcher", rollout: false, long: true, sync: "failed" },
+  "members-owner-long": { view: "project", mode: "research", open: "settings", longPeople: true, mem20: true },
+  "other-promoted-gated": { view: "project", mode: "research", persona: "researcher", rollout: true, memOv: { harbor: { WO: "E" } }, notice: "promoted" },
+  "other-removed-otj": { view: "project", mode: "authoring", persona: "editor", rollout: false, removed: true, removedRole: "E", memOv: { harbor: { JL: null } }, otj: { harbor: true } },
+  "signin-expired-checking": { view: "project", mode: "authoring", persona: "editor", rollout: false, drafts: true, recover: "verify", recFrom: "signin" }, "signin-reconnect-checking": { view: "project", mode: "authoring", persona: "editor", rollout: false, drafts: true, recover: "verify", recFrom: "reconnect" },
+  "signin-expired-saved": { view: "project", mode: "authoring", persona: "editor", rollout: false, notice: "saved", recFrom: "signin" }, "signin-expired-other-account": { view: "project", mode: "authoring", persona: "researcher", rollout: false, drafts: true, notice: "otheracct" }, "home-first-run": { view: "home", homeState: "empty" }, "home-many": { view: "home", many: true }, "home-long-name": { view: "home", long: true },
+  "home-viewer-row": { view: "home", focusRow: "river" }, "home-researcher-row": { view: "home", focusRow: "ferry" }, "home-load-failed": { view: "home", homeState: "failed" }, "home-offline": { view: "home", homeState: "offline" },
+  "new-blank": { view: "home", newOpen: true }, "new-empty-name": { view: "home", newOpen: true, newErr: "empty" }, "new-name-taken": { view: "home", newOpen: true, newName: "Tidal Survey Shorts", newErr: "taken" }, "new-create-failed": { view: "home", newOpen: true, newName: "Breakwater Night Shoot", createFail: true, newErr: "failed" },
+  "research-producer": { view: "project", mode: "research" }, "research-invited": { view: "project", mode: "research", persona: "researcher", rollout: true, focusSel: '[data-mode="authoring"]' }, "research-viewer": { view: "project", mode: "research", persona: "viewer" }, "research-long-name": { view: "project", mode: "research", long: true }, "research-sync-failed": { view: "project", mode: "research", sync: "failed" }, "research-not-member": { view: "project", mode: "research", persona: "nonmember" },
+  "authoring-producer": { view: "project", mode: "authoring" }, "authoring-editor": { view: "project", mode: "authoring", persona: "editor", rollout: false }, "authoring-researcher": { view: "project", mode: "authoring", persona: "researcher", rollout: false }, "authoring-viewer": { view: "project", mode: "authoring", persona: "viewer", rollout: false }, "authoring-long-name": { view: "project", mode: "authoring", long: true }, "authoring-sync-failed": { view: "project", mode: "authoring", sync: "failed" }, "authoring-not-available": { view: "project", mode: "authoring", persona: "researcher", rollout: true },
+  "members-owner": { view: "project", mode: "research", open: "settings" }, "members-viewer": { view: "project", mode: "research", persona: "viewer", open: "settings" }, "members-20": { view: "project", mode: "research", open: "settings", mem20: true }, "members-pending": { view: "project", mode: "research", open: "settings", pending: true }, "members-long": { view: "project", mode: "research", open: "settings", mem20: true, longPeople: true, pending: true },
+  "members-producer-view": { view: "project", mode: "research", open: "settings", persona: "producer" }, "members-editor-view": { view: "project", mode: "research", open: "settings", persona: "editor" }, "members-researcher-view": { view: "project", mode: "research", open: "settings", persona: "researcher" },
+  "members-invite-sent": { view: "project", mode: "research", open: "settings", invites: { harbor: [{ email: "noor.haddad@harborlights.org", role: "E", by: "Alex Rivera", when: "Today 10:24" }] }, memStatus: "Invitation sent to noor.haddad@harborlights.org as Editor. They’ll show as a member once they accept." },
+  "members-no-account-admin": { view: "project", mode: "research", open: "settings", invEmail: "jordan.pike@gmail.com", invErr: { k: "noacct", email: "jordan.pike@gmail.com" } }, "members-no-account-producer": { view: "project", mode: "research", open: "settings", persona: "producer", invEmail: "jordan.pike@gmail.com", invErr: { k: "noacct", email: "jordan.pike@gmail.com" } },
+  "members-make-producer": { view: "project", mode: "research", open: "settings", confirm: { k: "JL", kind: "makeProducer", role: "P" } }, "members-remove": { view: "project", mode: "research", open: "settings", confirm: { k: "WO", kind: "remove" } },
+  "members-self-demote": { view: "project", mode: "research", open: "settings", persona: "producer", confirm: { k: "MC", kind: "selfDemote", role: "E" } }, "members-leave": { view: "project", mode: "research", open: "settings", persona: "producer", confirm: { k: "MC", kind: "leave" } },
+  "members-owner-protected": { view: "project", mode: "research", open: "settings", persona: "producer" }, "members-hand-ownership": { view: "project", mode: "research", open: "settings", ownConfirm: true, ownPick: "MC" },
+  "members-conflict": { view: "project", mode: "research", open: "settings", memOv: { harbor: { JL: "V" } }, conflictK: "JL", focusSel: '[data-mem-role="JL"]', conflictText: "Mira Chen changed Jonah Lee’s role a moment ago, so your change wasn’t made. Jonah Lee is now a Viewer. Choose again if you still want to change it." },
+  "members-first-invite": { view: "project", mode: "research", open: "settings", proj: "salt" }, "members-open-to-join": { view: "project", mode: "research", open: "settings", otjConfirm: true },
+  "signin-welcome": { view: "signin", persona: "signedout", signin: "welcome" }, "signin-returning": { view: "signin", persona: "signedout", signin: "checking" }, "signin-not-invited": { view: "signin", persona: "signedout", signin: "notinvited" }, "signin-failed": { view: "signin", persona: "signedout", signin: "failed" },
+  "signin-admin-signed-out": { view: "signin", persona: "signedout", signin: "adminout" }, "signin-unavailable": { view: "signin", persona: "signedout", signin: "unavailable" },
+  "signin-session-expired": { view: "project", mode: "authoring", persona: "editor", rollout: false, drafts: true, notice: "expired" }, "signin-unavailable-in-app": { view: "project", mode: "authoring", persona: "editor", rollout: false, drafts: true, unavail: true },
+  "signin-downtime-notice": { view: "project", mode: "research", downtime: { msg: "VERA will be offline Thursday 2–4 pm", until: "Thu 10 Dec 16:00" } }, "signin-downtime-setting": { view: "home", dtOpen: true, dtMsg: "VERA will be offline Thursday 2–4 pm", dtUntil: "Thu 10 Dec 16:00" },
+  "onb-new-account": { view: "onboarding", persona: "researcher", onb: "new", onbName: "Wren Okafor" }, "onb-empty-name": { view: "onboarding", persona: "researcher", onb: "new", onbName: "", onbErr: true }, "onb-no-project": { view: "onboarding", persona: "researcher", onb: "none", onbName: "Wren Okafor" }, "onb-added-existing": { view: "home", persona: "researcher", added: true },
+  "other-demoted": { view: "project", mode: "authoring", persona: "editor", rollout: false, memOv: { harbor: { JL: "V" } }, drafts: true, notice: "demoted" }, "other-removed": { view: "project", mode: "research", persona: "researcher", removed: true, memOv: { harbor: { WO: null } } },
+  "other-promoted": { view: "project", mode: "authoring", persona: "researcher", rollout: false, memOv: { harbor: { WO: "E" } }, notice: "promoted" }, "other-invite-accepted": { view: "project", mode: "research", open: "settings", memOv: { harbor: { TO: "R" } }, joined: { harbor: { TO: "Joined today 10:12" } }, memStatus: "Theo Osei accepted your invitation and joined as a Researcher." }
+};
+const RESET = { persona: "owner", view: "home", homeState: "list", proj: "harbor", mode: "research", sync: "ok", newOpen: false, newErr: null, createFail: false, newName: "", newDesc: "", open: null, q: "", memQ: "", memMore: {}, setSec: "members", naTip: false, hoverMem: null, signin: "welcome", onb: "new", onbName: "", onbErr: false, added: false, notice: null, removed: false, downtime: null, dtDismissed: false, dtOpen: false, dtMsg: "", dtUntil: "", dtErr: false, unavail: false, memOv: {}, ownerOv: {}, invites: {}, withdrawn: {}, joined: {}, otj: {}, invEmail: "", invRole: "R", invErr: null, memStatus: "", conflictText: "", rowMenu: null, confirm: null, ownPick: "", ownConfirm: false, otjConfirm: false, gearTip: false, drafts: false, copied: false, recover: null, recFrom: null, conflictK: null, removedRole: null };
+const CHECK_KEYS = ["home-few", "home-first-run", "home-many", "home-long-name", "home-load-failed", "new-empty-name", "new-create-failed", "research-producer", "research-invited", "research-long-name", "research-sync-failed", "research-not-member", "authoring-producer", "authoring-viewer", "authoring-long-name", "authoring-not-available", "members-owner", "members-long", "members-producer-view", "members-no-account-admin", "members-remove", "members-hand-ownership", "members-open-to-join", "members-first-invite", "signin-welcome", "signin-not-invited", "signin-unavailable", "signin-session-expired", "signin-unavailable-in-app", "signin-downtime-notice", "signin-downtime-setting", "onb-new-account", "onb-empty-name", "onb-added-existing", "other-demoted", "other-removed", "home-rollout-gated", "home-members-popup", "research-long-sync-failed", "authoring-long-sync-failed", "authoring-researcher-long-sync", "members-owner-long", "members-conflict", "other-promoted-gated", "other-removed-otj", "signin-expired-checking", "signin-reconnect-checking", "signin-expired-saved", "signin-expired-other-account"];
+const FOC = 'button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]';
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+const hb = (on) => "height:26px;padding:0 9px;border:1px solid " + (on ? "#16181c" : "#8f98a3") + ";border-radius:5px;background:" + (on ? "#16181c" : "#ffffff") + ";color:" + (on ? "#f2efe8" : "#16181c") + ";font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap";
+const seg = (on, dis) => "display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:none;border-radius:0;background:" + (dis ? "#171a20" : on ? "#2e2717" : "#1c2028") + ";box-shadow:" + (on ? "inset 0 -2px 0 #c49b50" : "none") + ";color:" + (dis ? "#7b828c" : on ? "#f4e1b9" : "#e7e4dd") + ";font:600 12.5px/1 var(--font-ui);cursor:" + (dis ? "not-allowed" : "pointer") + ";white-space:nowrap;text-decoration:none";
+
+class Component extends DCLogic {
+  state = Object.assign({ vp: "wide", screen: "home", st: "home-few", rollout: true, many: false, long: false, mem20: false, longPeople: false, pending: false, created: [], seen: {}, lastMode: {}, resTab: "sources", textSize: 100, aSize: 100, thumbs: 60, sort: "updated", checks: null, running: false, focusRow: null, focusSel: null, conflictNext: false, nameOv: {} }, RESET);
+  componentDidMount() {
+    this._down = (e) => { const o = this.state.open; if (o && !(e.target.closest && e.target.closest('[data-popwrap="' + o + '"]'))) this.setState({ open: null }); };
+    document.addEventListener("mousedown", this._down);
+  }
+  componentWillUnmount() { document.removeEventListener("mousedown", this._down); }
+  componentDidUpdate() {
+    const s = this.state;
+    if (s.focusRow) { const id = s.focusRow; this.setState({ focusRow: null }, () => { const el = document.querySelector('[data-popen="' + id + '"]'); if (el) el.focus(); }); }
+    if (s.notice && s.notice !== this._pn) { this._pn = s.notice; setTimeout(() => { const el = document.querySelector("[data-notice-btn]"); if (el) el.focus(); }, 0); }
+    if (!s.notice) this._pn = null;
+    if (s.focusSel) { const q = s.focusSel; this.setState({ focusSel: null }, () => { const el = document.querySelector(q); if (el) el.focus(); }); }
+  }
+  code() { return PERSONA[this.state.persona] || "AR"; }
+  ppl(c) { const b = (this.state.longPeople && LONGP[c]) || PPL[c] || ["Unknown", ""]; return this.state.nameOv[c] ? [this.state.nameOv[c], b[1]] : b; }
+  nm(c) { return this.ppl(c)[0]; }
+  ini(c) { return this.nm(c).split(/[\s-]+/).map(x => x[0]).join("").slice(0, 2).toUpperCase(); }
+  projects() {
+    const s = this.state;
+    return BASE.concat(s.many ? EXTRA : [], s.created).map(p => {
+      let q = p;
+      if (p.id === "harbor") { q = Object.assign({}, p, { name: s.long ? LONG : p.name, mem: s.mem20 ? Object.assign({}, p.mem, MEM20) : p.mem }); }
+      const ov = s.memOv[p.id], mem = Object.assign({}, q.mem); if (ov) Object.keys(ov).forEach(k => { if (ov[k] === null) delete mem[k]; else mem[k] = ov[k]; });
+      return Object.assign({}, q, { mem, owner: s.ownerOv[p.id] || q.owner });
+    });
+  }
+  gated(c) { return this.state.rollout && c !== "AR"; }
+  modeFor(p, c) { const m = this.state.lastMode[c + ":" + p.id] || (c === "AR" ? p.last : "research"); return m === "authoring" && this.gated(c) ? "research" : m; }
+  isNew(p, k, c) { const u = p[k]; return !!(u && u[0] !== c && p[k + "New"] && !this.state.seen[c + ":" + p.id + ":" + k]); }
+  openProject(p, mode) {
+    const k = mode === "authoring" ? "a" : "r", c = this.code();
+    this.setState(s => ({ view: "project", proj: p.id, mode, open: null, naTip: false, gearTip: false, seen: Object.assign({}, s.seen, { [c + ":" + p.id + ":" + k]: true }), lastMode: Object.assign({}, s.lastMode, { [c + ":" + p.id]: mode }) }));
+  }
+  apply(key) {
+    const scr = Object.keys(ST).find(k => ST[k].some(x => x[0] === key)) || "home";
+    this.setState(Object.assign({}, RESET, { rollout: this.state.rollout, nameOv: {}, screen: scr, st: key }, PRESET[key] || {}));
+  }
+  close(k, sel) { this.setState({ open: null, newOpen: k === "newp" ? false : this.state.newOpen, newErr: k === "newp" ? null : this.state.newErr, dtOpen: k === "dt" ? false : this.state.dtOpen, dtErr: k === "dt" ? false : this.state.dtErr }, () => { const el = sel && document.querySelector(sel); if (el) el.focus(); }); }
+  trap(e, k, sel) {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.close(k, sel); return; }
+    const root = document.querySelector('[data-pop="' + k + '"]'); if (!root) return;
+    const els = Array.from(root.querySelectorAll(FOC)).filter(x => x.offsetParent !== null || x === document.activeElement);
+    if (e.key === "Tab" && els.length) {
+      const first = els[0], last = els[els.length - 1], a = document.activeElement;
+      if (e.shiftKey && (a === first || !root.contains(a))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (a === last || !root.contains(a))) { e.preventDefault(); first.focus(); }
+    }
+    if (k === "acct" && (e.key === "ArrowDown" || e.key === "ArrowUp")) { const items = Array.from(root.querySelectorAll('[role="menuitem"]')); if (!items.length) return; e.preventDefault(); const i = items.indexOf(document.activeElement); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+  }
+  toggle(k) { const o = this.state.open === k ? null : k; this.setState({ open: o, naTip: false, gearTip: false }, () => { if (!o) return; const r = document.querySelector('[data-pop="' + k + '"]'); const f = r && (r.querySelector('[role="menuitem"]') || r.querySelector(FOC)); if (f) f.focus(); }); }
+  create() {
+    const s = this.state, n = s.newName.trim(), c = this.code();
+    if (!n) { this.setState({ newErr: "empty" }, () => { const el = document.querySelector("[data-np-name]"); if (el) el.focus(); }); return; }
+    const mine = this.projects().filter(p => p.mem[c]);
+    if (mine.some(p => p.name.trim().toLowerCase() === n.toLowerCase())) { this.setState({ newErr: "taken" }, () => { const el = document.querySelector("[data-np-name]"); if (el) el.focus(); }); return; }
+    if (s.createFail) { this.setState({ newErr: "failed" }); return; }
+    const id = "new" + (s.created.length + 1), p = { id, slug: n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || id, name: n, desc: s.newDesc.trim(), owner: c, mem: { [c]: "P" }, r: null, a: null, last: "research" };
+    this.setState({ created: s.created.concat([p]), newOpen: false, newErr: null, newName: "", newDesc: "" }, () => this.openProject(p, "research"));
+  }
+  ov(t, pid, x, v) { return Object.assign({}, t.memOv, { [pid]: Object.assign({}, t.memOv[pid] || {}, { [x]: v }) }); }
+  pendingFor(p) { const s = this.state; return (s.pending && p.id === "harbor" ? [THEO] : []).concat(s.invites[p.id] || []).filter(i => !s.withdrawn[p.id + ":" + i.email] && !p.mem[ACCOUNTS[i.email]]); }
+  setRole(p, x, r) {
+    const s = this.state, c = this.code(); if (p.mem[x] === r) return;
+    if (s.conflictNext) { const o = c === "MC" ? "AR" : "MC", cr = p.mem[x] === "V" ? "R" : "V"; this.setState(t => ({ memOv: this.ov(t, p.id, x, cr), conflictNext: false, memStatus: "", conflictK: x, conflictText: this.nm(o) + " changed " + this.nm(x) + "’s role a moment ago, so your change wasn’t made. " + this.nm(x) + " is now " + (cr === "E" ? "an " : "a ") + ROLE[cr] + ". Choose again if you still want to change it." }), () => this.focusRole(x)); return; }
+    if (x === c && r !== "P") { this.setState({ confirm: { k: x, kind: "selfDemote", role: r }, rowMenu: null }); return; }
+    if (r === "P") { this.setState({ confirm: { k: x, kind: "makeProducer", role: "P" }, rowMenu: null }); return; }
+    this.setState(t => ({ memOv: this.ov(t, p.id, x, r), memStatus: this.nm(x) + " is now " + (r === "E" ? "an " : "a ") + ROLE[r] + ".", conflictText: "", conflictK: null, confirm: null }), () => this.focusRole(x));
+  }
+  focusRole(x) { setTimeout(() => { let el = document.querySelector('[data-mem-role="' + x + '"]'); if (!el) { el = document.querySelector('[data-mem-row="' + x + '"]'); if (el) el.setAttribute("tabindex", "-1"); } if (el) el.focus(); }, 0); }
+  focusMain() { setTimeout(() => { const el = document.querySelector('[data-mode][aria-current="page"]') || document.querySelector("[data-vera-home]"); if (el) el.focus(); }, 0); }
+  noticeAct(k) {
+    if (k === "ok") return this.setState({ notice: null, copied: false }, () => this.focusMain());
+    if (k === "signin") return this.setState({ notice: null, recover: "verify", recFrom: "signin" }, () => this.focusMain());
+    if (k === "copy") { try { if (navigator.clipboard) navigator.clipboard.writeText(DRAFTS.join("\n")).catch(() => {}); } catch (e) {} return this.setState({ copied: true }); }
+    if (k === "discard") return this.setState({ notice: null, drafts: false, copied: false }, () => this.focusMain());
+  }
+  recoverOutcome(o) {
+    const s = this.state, c = this.code(), pid = s.proj, base = { recover: null, unavail: false, sync: "ok", copied: false };
+    if (o === "edit") this.setState(Object.assign(base, { drafts: false, notice: "saved" }));
+    else if (o === "viewer") this.setState(t => Object.assign(base, { memOv: this.ov(t, pid, c, "V"), notice: "demoted" }));
+    else if (o === "removed") { const cur = this.projects().find(p => p.id === pid); this.setState(t => Object.assign(base, { removedRole: (cur && cur.mem[c]) || "R", memOv: this.ov(t, pid, c, null), otj: Object.assign({}, t.otj, { [pid]: true }), removed: true, drafts: false, notice: null, open: null })); }
+    else if (o === "other") this.setState(Object.assign(base, { persona: "researcher", notice: "otheracct" }));
+    else if (o === "expired") this.setState(Object.assign(base, { notice: "expired" }));
+  }
+  reinvite() { const s = this.state, c = this.code(), r = s.removedRole || "R"; this.setState(t => ({ memOv: this.ov(t, s.proj, c, r), removed: false, view: "home", homeState: "list", added: { proj: s.proj, role: r, again: true }, notice: null, drafts: false })); }
+  doConfirm(p) {
+    const s = this.state, f = s.confirm, c = this.code(); if (!f) return; const nm = this.nm(f.k);
+    if (f.kind === "remove") this.setState(t => ({ memOv: this.ov(t, p.id, f.k, null), confirm: null, memStatus: "Removed " + nm + ". They no longer have access." }));
+    else if (f.kind === "leave") this.setState(t => ({ memOv: this.ov(t, p.id, f.k, null), confirm: null, open: null, view: "home" }));
+    else if (f.kind === "selfDemote") this.setState(t => ({ memOv: this.ov(t, p.id, f.k, f.role), confirm: null, memStatus: "You’re now " + (f.role === "E" ? "an " : "a ") + ROLE[f.role] + " on this project." }));
+    else this.setState(t => ({ memOv: this.ov(t, p.id, f.k, "P"), confirm: null, memStatus: nm + " is now a Producer." }));
+    if (f.kind === "makeProducer" || f.kind === "selfDemote") this.focusRole(f.k);
+    else setTimeout(() => { const el = document.querySelector("[data-mem-summary]"); if (el && el.focus) { el.setAttribute("tabindex", "-1"); el.focus(); } }, 0);
+  }
+  invite(p) {
+    const s = this.state, c = this.code(), e = s.invEmail.trim().toLowerCase();
+    const err = (k) => this.setState({ invErr: { k, email: e }, memStatus: "" }, () => { const el = document.querySelector("[data-invite-email]"); if (el) el.focus(); });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return err("bad");
+    const code = ACCOUNTS[e];
+    if (code && p.mem[code]) return err("member");
+    if (this.pendingFor(p).some(i => i.email === e)) return err("pending");
+    if (!code) return err("noacct");
+    this.setState(t => ({ invites: Object.assign({}, t.invites, { [p.id]: (t.invites[p.id] || []).concat([{ email: e, role: t.invRole, by: this.nm(c), when: "Today 10:24" }]) }), invEmail: "", invErr: null, conflictText: "", memStatus: "Invitation sent to " + e + " as " + ROLE[t.invRole] + ". They’ll show as a member once they accept." }));
+  }
+  skeleton(el) { if (!el) return ""; const at = Array.from(el.attributes).map(a => a.name).filter(n => n !== "style" && n !== "class").sort().join(","); return el.tagName + "[" + at + "](" + Array.from(el.children).map(c => this.skeleton(c)).join("") + ")"; }
+  accName(el) {
+    const by = el.getAttribute("aria-labelledby"); const lb = by ? by.split(" ").map(i => (document.getElementById(i) || {}).textContent || "").join(" ") : "";
+    return ((el.getAttribute("aria-label") || "").trim() || lb.trim() || (el.labels && el.labels.length ? Array.from(el.labels).map(l => l.textContent).join(" ").trim() : "") || (el.textContent || "").trim() || (el.getAttribute("title") || "").trim());
+  }
+  desc(el) { return el.tagName.toLowerCase() + (Array.from(el.attributes).filter(a => a.name.startsWith("data-")).map(a => "[" + a.name + "]").join("")) + " “" + (el.textContent || "").trim().slice(0, 40) + "”"; }
+  inspect(tag) {
+    const out = [], app = document.querySelector("[data-app]"); if (!app) return [[false, tag + ": app not rendered"]];
+    const R = app.getBoundingClientRect(); let over = 0, clip = 0, names = 0;
+    app.querySelectorAll("*").forEach(el => {
+      const r = el.getBoundingClientRect(); if (!r.width && !r.height) return;
+      const sc = el.closest("[data-scroll]"), tr = el.parentElement && el.parentElement.closest("[data-trunc]");
+      if (!(sc && sc !== el) && !tr && (r.right > R.right + 0.5 || r.left < R.left - 0.5 || r.bottom > R.bottom + 0.5)) { over++; if (over <= 3) out.push([false, tag + " · outside the frame: " + this.desc(el)]); }
+      const cs = getComputedStyle(el);
+      if ((cs.overflowX === "hidden" || cs.overflow === "hidden") && el.scrollWidth > el.clientWidth + 1 && !el.hasAttribute("data-trunc") && el.tagName !== "TEXTAREA") { clip++; if (clip <= 3) out.push([false, tag + " · clipped: " + this.desc(el)]); }
+      if (el.hasAttribute("data-trunc") && el.scrollWidth > el.clientWidth + 1 && !el.getAttribute("title")) { clip++; out.push([false, tag + " · truncated without full text: " + this.desc(el)]); }
+    });
+    app.querySelectorAll('button,a,input,select,textarea,[role="menuitem"],[tabindex="0"]').forEach(el => { if (!this.accName(el)) { names++; if (names <= 3) out.push([false, tag + " · no accessible name: " + this.desc(el)]); } });
+    if (!over && !clip) out.push([true, tag + " · nothing overflows or clips"]);
+    if (!names) out.push([true, tag + " · every control has an accessible name"]);
+    return out;
+  }
+  async trapTest(label, openSel, popKey, retSel, out) {
+    const b = document.querySelector(openSel); if (!b) { out.push([false, label + " · opener not found"]); return; }
+    try { window.focus(); } catch (e) {}
+    if (!document.hasFocus()) { out.push([null, label + " · focus not tested: the page doesn't have focus. Click inside the page, then run again"]); return; }
+    b.click(); await wait(180);
+    const root = document.querySelector('[data-pop="' + popKey + '"]'); if (!root) { out.push([false, label + " · did not open"]); return; }
+    const els = Array.from(root.querySelectorAll(FOC)); const last = els[els.length - 1]; last.focus();
+    last.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); await wait(60);
+    out.push([root.contains(document.activeElement), label + " · Tab from the last control stays in the " + (popKey === "acct" ? "menu" : "dialog")]);
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(180);
+    const back = document.querySelector(retSel);
+    out.push([!document.querySelector('[data-pop="' + popKey + '"]') && document.activeElement === back, label + " · Escape closes it and focus returns to its button"]);
+  }
+  async setup(key, extra) { this.setState(Object.assign({ vp: this._vp }, TOG_OFF)); this.apply(key); if (extra) this.setState(extra); await wait(200); }
+  q(sel) { return document.querySelector(sel); }
+  async r2Checks(vp, out) {
+    this._vp = vp; const pre = vp === "wide" ? "1280" : "1024", P = (ok, t) => out.push([ok, pre + " · " + t]);
+    const hasF = () => { try { window.focus(); } catch (e) {} return document.hasFocus(); };
+    const nTxt = () => ((this.q('[data-pop="notice"]') || {}).textContent || ""), bg = (el) => el ? getComputedStyle(el).backgroundColor : "";
+    try {
+      for (const [per, lbl] of [["owner", "Alex"], ["editor", "Jonah"], ["researcher", "Wren"]]) {
+        await this.setup("research-long-sync-failed", { persona: per, rollout: false });
+        const F = this.q("[data-frame]").getBoundingClientRect().left, a = this.q("[data-modeswitch]").getBoundingClientRect().left;
+        this.q('[data-mode="authoring"]').click(); await wait(200);
+        const b = this.q("[data-modeswitch]").getBoundingClientRect().left, app = this.q("[data-app]").getBoundingClientRect();
+        P(Math.abs(a - b) < 0.5 && this.state.mode === "authoring", "long title, sync failed, " + lbl + ": switch at x " + Math.round(a - F) + " in Research and x " + Math.round(b - F) + " in Authoring");
+        const tr = this.q("[data-sync-retry]"), pres = this.q("[data-pres]"), chip = this.q("[data-chip]"), t = this.q("[data-toptitle]"), trR = tr && tr.getBoundingClientRect(), pR = pres.getBoundingClientRect(), gL = this.q("[data-gear]").getBoundingClientRect().left;
+        P(!!trR && trR.right <= app.right && getComputedStyle(pres).visibility === "visible" && pR.left >= trR.right && pR.right <= gL, lbl + " in Authoring: Try again and presence both visible, nothing overlaps");
+        const lab = Array.from(document.querySelectorAll("[data-mode]")).concat([chip]);
+        P(lab.every(el => el.scrollWidth <= el.clientWidth + 1), lbl + ": both mode labels and the chip “" + chip.textContent.trim() + "” are complete");
+        P(t.getBoundingClientRect().width >= 90 && t.getAttribute("title") === t.textContent, lbl + ": title keeps " + Math.round(t.getBoundingClientRect().width) + " px, truncates, full name in its title");
+      }
+      await this.setup("research-producer");
+      const g = this.q("[data-gear]");
+      g.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })); await wait(100);
+      const gt = this.q("[data-gear-tip]");
+      P(!!gt && gt.textContent.trim() === "Project settings" && !g.hasAttribute("title") && gt.getAttribute("role") === "tooltip", "gear: “Project settings” tooltip on hover");
+      g.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body })); await wait(100);
+      if (hasF()) { g.focus(); await wait(100); P(!!this.q("[data-gear-tip]"), "gear: tooltip on keyboard focus"); g.blur(); await wait(60); } else out.push([null, pre + " · gear tooltip on focus not tested: the page doesn't have focus"]);
+      await this.setup("home-members-popup");
+      let pop = this.q('[data-memtip="harbor"]');
+      if (!pop) P(false, "Members popup did not open"); else {
+        const cs = getComputedStyle(pop); P(cs.backgroundColor === "rgb(23, 26, 32)" && cs.borderTopColor === "rgb(42, 47, 56)", "Members popup uses the Project settings surface (#171a20, #2a2f38 border)");
+        const se = document.scrollingElement, sy = se.scrollTop; let r = pop.getBoundingClientRect();
+        if (r.bottom > window.innerHeight || r.top < 0) { se.scrollTop = sy + r.top - 60; await wait(80); r = pop.getBoundingClientRect(); }
+        const pts = [[0.5, 0.1], [0.5, 0.5], [0.15, 0.85], [0.85, 0.95], [0.1, 0.97]].map(([x, y]) => [r.left + r.width * x, r.top + r.height * y]).filter(([x, y]) => x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight);
+        if (pts.length >= 2) { P(pts.every(([x, y]) => { const el = document.elementFromPoint(x, y); return el && pop.contains(el); }), "Members popup sits above the rows below it (hit-tested at " + pts.length + " points in view)"); }
+        else out.push([null, pre + " · Members popup layering not hit-tested: taller than the visible window"]);
+        se.scrollTop = sy;
+        P(Array.from(pop.querySelectorAll("span")).every(sp => sp.scrollWidth <= sp.clientWidth + 1), "long names in the Members popup wrap, none clipped");
+      }
+      if (hasF()) { this.setState({ hoverMem: null }); await wait(80); this.q('[data-mcell="harbor"]').focus(); await wait(100); P(!!this.q('[data-memtip="harbor"]'), "Members popup opens on keyboard focus"); this.q('[data-mcell="harbor"]').blur(); await wait(60); } else out.push([null, pre + " · Members popup on focus not tested: the page doesn't have focus"]);
+      for (const [per, gated, lbl] of [["owner", false, "Alex"], ["editor", true, "Jonah (rollout-gated)"]]) {
+        await this.setup("home-few", { persona: per, rollout: true });
+        const rows = Array.from(document.querySelectorAll("[data-prow]")); let ok = rows.length > 0, na = rows.length > 0;
+        rows.forEach(rw => { const links = rw.querySelectorAll("[data-popen]"), a = links[0], h = rw.querySelector("[data-opens]"), m = /\/(research|authoring)$/.exec((a && a.getAttribute("href")) || ""), M = m ? m[1].charAt(0).toUpperCase() + m[1].slice(1) : "?";
+          if (links.length !== 1 || !h || h.textContent.trim() !== "Opens in " + M || (a.getAttribute("aria-label") || "").indexOf(" in " + M + ". ") < 0) ok = false;
+          const x = rw.querySelector("[data-a-na]"), dot = rw.querySelector("[data-anew]"); if (gated ? !(x && x.textContent.trim() === "Not available yet" && !dot) : !!x) na = false; });
+        P(ok, lbl + ": one link per row; hint, accessible name and address name the same mode");
+        P(na, lbl + (gated ? ": Authoring column says “Not available yet”, no unread dot or details" : ": Authoring column shows updates"));
+      }
+      this.setState({ seen: {}, lastMode: {} });
+      await this.setup("home-few", { persona: "editor", rollout: true });
+      this.q('[data-popen="harbor"]').click(); await wait(200);
+      const jp = this.q("[data-path]").textContent;
+      this.setState({ persona: "owner", view: "home" }); await wait(200);
+      const arow = this.q('[data-prow="harbor"]');
+      P(/\/research$/.test(jp) && /\/authoring$/.test(arow.querySelector("[data-popen]").getAttribute("href")) && arow.querySelector("[data-opens]").textContent.trim() === "Opens in Authoring" && !!arow.querySelector("[data-rnew]"), "fresh start: Jonah opens Harbor Lights in Research; Alex’s row still opens in Authoring and his Research update is still new");
+      arow.querySelector("[data-popen]").click(); await wait(200);
+      P(/\/authoring$/.test(this.q("[data-path]").textContent), "Alex’s row then opens Authoring");
+      await this.setup("members-owner-long");
+      const orow = this.q('[data-mem-row="AR"]');
+      if (!orow) P(false, "owner row not found"); else {
+        const nm = orow.querySelector("[data-mem-name]"), rt = orow.querySelector("[data-mem-right]");
+        P(!Array.from(orow.querySelectorAll("span")).some(sp => sp.textContent.trim() === "Owner") && !!rt && rt.textContent.trim() === "Owner · can’t be removed or demoted", "owner row: no Owner badge by the name; “Owner · can’t be removed or demoted” at the right");
+        P(!!nm && nm.scrollWidth <= nm.clientWidth + 1 && /Castellanos/.test(nm.textContent), "owner row: long name shown in full; only the email truncates");
+      }
+      if (!hasF()) out.push([null, pre + " · focus after a role change not tested: the page doesn't have focus. Click inside the page, then run again"]); else {
+        await this.setup("members-owner");
+        const pick = async (k, v) => { const el = this.q('[data-mem-role="' + k + '"]'); el.focus(); el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); await wait(220); };
+        const grp = (el) => { const u = el && el.closest("ul"); return (u && u.getAttribute("aria-label")) || ""; };
+        await pick("WO", "E"); let ae = document.activeElement;
+        P(!!ae && ae.getAttribute("data-mem-role") === "WO" && ae.value === "E" && grp(ae).indexOf("Editors") === 0, "role change: Wren moves to Editors and focus is on her role control");
+        this.setState({ conflictNext: true }); await wait(60);
+        await pick("JL", "R"); ae = document.activeElement; const cf = document.getElementById("mem-conflict");
+        P(!!ae && ae.getAttribute("data-mem-role") === "JL" && ae.value === "V" && grp(ae).indexOf("Viewers") === 0 && ae.getAttribute("aria-describedby") === "mem-conflict" && !!cf && /is now a Viewer/.test(cf.textContent), "conflict: focus on Jonah’s role control under Viewers, showing Viewer, described by the conflict message");
+      }
+      await this.setup("other-promoted-gated");
+      let n = this.q('[data-pop="notice"]');
+      P(!!n && bg(n) === "rgb(23, 26, 32)" && !!n.querySelector("[data-notice-ok-icon]") && /made you an Editor/.test(nTxt()) && /Narration pace/.test(nTxt()) && /isn’t available to you yet/.test(nTxt()), "promotion: neutral box, green ✓, new role, what it allows, Authoring still gated");
+      await this.setup("other-demoted");
+      n = this.q('[data-pop="notice"]');
+      P(!!n && bg(n) === "rgb(38, 33, 23)" && !!this.q('[data-notice-btn="copy"]') && !!this.q('[data-notice-btn="discard"]') && /Row 4/.test(nTxt()), "demotion: amber notice lists the edits, offers Copy unsaved edits and Discard");
+      this.q('[data-notice-btn="copy"]').click(); await wait(150);
+      P(this.state.drafts && !!this.q('[data-pop="notice"]') && !!this.q("[data-notice-status]"), "Copy keeps the edits local and the notice open");
+      this.q('[data-notice-btn="discard"]').click(); await wait(150);
+      P(!this.state.drafts && !this.q('[data-pop="notice"]'), "Discard clears them");
+      await this.setup("signin-session-expired");
+      n = this.q('[data-pop="notice"]');
+      P(!!n && bg(n) === "rgb(38, 33, 23)" && /jonah@harborlights\.org/.test(nTxt()) && /can still edit/.test(nTxt()), "session expired: amber; names the account and the permission check");
+      this.q('[data-notice-btn="signin"]').click(); await wait(150);
+      P(!!this.q("[data-verify]") && this.state.drafts && !this.q('[data-pop="notice"]'), "signed back in: edits wait while VERA checks account and permission");
+      this.recoverOutcome("edit"); await wait(150);
+      P(this.state.notice === "saved" && !this.state.drafts && !!this.q("[data-notice-ok-icon]"), "same account, can edit: edits saved");
+      await this.setup("signin-expired-checking"); this.recoverOutcome("viewer"); await wait(150);
+      P(this.state.notice === "demoted" && this.state.drafts && !!this.q('[data-notice-btn="copy"]'), "same account, now a Viewer: nothing sent; Copy or Discard offered");
+      await this.setup("signin-expired-checking"); this.recoverOutcome("removed"); await wait(150);
+      const appT = () => this.q("[data-app]").textContent;
+      P(!!this.q("[data-ended]") && !!this.q("[data-ended-otj]") && !/Row 4/.test(appT()) && !this.state.drafts && !this.q("[data-modeswitch]"), "removed, Open to join on: access-ended page says a new invitation is needed; project and drafts withheld");
+      this.reinvite(); await wait(150);
+      P(!!this.q("[data-added]") && /again/.test(this.q("[data-added]").textContent), "new invitation: home says you were added again");
+      this.q("[data-added-open]").click(); await wait(200);
+      P(this.state.view === "project" && !this.q('[data-pop="notice"]') && !/Row 4/.test(appT()), "reopened: current project state, no old drafts");
+      await this.setup("signin-expired-checking"); this.recoverOutcome("other"); await wait(150);
+      P(this.state.notice === "otheracct" && !/Row 4/.test(appT()), "different account: edits not sent or shown");
+      await this.setup("signin-unavailable-in-app");
+      this.setState({ unavail: false, recover: "verify", recFrom: "reconnect" }); await wait(150);
+      P(/still signed in as jonah@harborlights\.org/.test((this.q("[data-verify]") || {}).textContent || ""), "reconnect: checks the same account and permission before saving");
+      this.recoverOutcome("edit"); await wait(150);
+      P(this.state.notice === "saved" && /VERA is back/.test(nTxt()), "reconnect, can edit: edits saved");
+    } catch (err) { out.push([false, pre + " · r2 checks stopped: " + err.message]); }
+  }
+  async runChecks() {
+    if (this.state.running) return;
+    const keep = Object.assign({}, this.state), out = []; this.setState({ running: true, checks: null });
+    for (const vp of ["wide", "compact"]) {
+      for (const k of CHECK_KEYS) { this.setState({ vp }); this.apply(k); await wait(170); out.push(...this.inspect((vp === "wide" ? "1280" : "1024") + " " + k)); }
+      this.setState({ vp }); this.apply("research-producer"); await wait(150);
+      const s1 = this.skeleton(document.querySelector("[data-topline1]"));
+      this.apply("authoring-producer"); await wait(150);
+      const s2 = this.skeleton(document.querySelector("[data-topline1]"));
+      out.push([!!s1 && s1 === s2, (vp === "wide" ? "1280" : "1024") + " · header row 1 markup is the same in Research and Authoring"]);
+      const pre = vp === "wide" ? "1280" : "1024";
+      this.apply("research-producer"); await wait(150); await this.trapTest(pre + " Project settings", "[data-gear]", "settings", "[data-gear]", out);
+      await this.trapTest(pre + " View settings", "[data-vs-btn]", "vs", "[data-vs-btn]", out);
+      await this.trapTest(pre + " Account menu", "[data-acct-btn]", "acct", "[data-acct-btn]", out);
+      this.apply("home-few"); await wait(150); await this.trapTest(pre + " New project", "[data-newp-btn]", "newp", "[data-newp-btn]", out);
+      await this.r2Checks(vp, out);
+    }
+    const fails = out.filter(x => x[0] === false).length, skipped = out.filter(x => x[0] === null).length;
+    this._sum = (out.length - fails - skipped) + " passed · " + fails + " failed" + (skipped ? " · " + skipped + " not tested" : "");
+    this.setState(Object.assign({}, keep, { running: false, checks: out, open: null }));
+  }
+  renderVals() {
+    const s = this.state, wide = s.vp === "wide", c = this.code(), me = this.ppl(c);
+    const all = this.projects(), cur = all.find(p => p.id === s.proj) || all[0], myRole = cur.mem[c], member = !!myRole;
+    const isProj = s.view === "project", isRes = isProj && s.mode === "research", isAuth = isProj && s.mode === "authoring";
+    const gate = this.gated(c), showGate = isAuth && member && gate, noAcc = isProj && !member;
+    const roleName = myRole ? ROLE[myRole] : "", ro = isAuth ? (myRole === "R" || myRole === "V") : myRole === "V";
+    const href = (m) => "#/p/" + cur.slug + "/" + m;
+    const part = (p, k) => { const u = p[k]; return !u ? [k === "r" ? "Nothing logged yet" : "No script yet", "", ""] : [u[0] === c ? "You" : this.nm(u[0]), "\u00a0·\u00a0", u[2]]; };
+    const rr = (p, k) => { const u = p[k]; return !u ? (k === "r" ? "Nothing logged yet" : "No script yet") : (u[0] === c ? "You" : this.nm(u[0])) + " · " + u[2]; };
+    // home rows
+    const gatedMe = this.gated(c);
+    let mine = all.filter(p => p.mem[c]);
+    const qq = s.q.trim().toLowerCase();
+    if (qq) mine = mine.filter(p => (p.name + " " + p.desc).toLowerCase().includes(qq));
+    const upd = p => Math.max(p.r ? p.r[1] : -1e9, p.a ? p.a[1] : -1e9);
+    mine = mine.slice().sort((a, b) => s.sort === "name" ? a.name.localeCompare(b.name) : upd(b) - upd(a) || a.name.localeCompare(b.name));
+    const cols = wide ? "minmax(0,1.2fr) 140px minmax(0,1fr) minmax(0,1fr) 320px" : "minmax(0,1.2fr) 118px minmax(0,1fr) minmax(0,1fr) 200px";
+    const rowBase = "position:relative;display:grid;grid-template-columns:" + cols + ";gap:14px;align-items:center;padding:13px 14px;border-top:1px solid #262b33";
+    const rows = mine.map(p => {
+      const mode = this.modeFor(p, c), M = mode === "authoring" ? "Authoring" : "Research", aNA = gatedMe, rNew = this.isNew(p, "r", c), aNew = !aNA && this.isNew(p, "a", c);
+      const by = { P: [], E: [], R: [], V: [] }; Object.keys(p.mem).forEach(k => by[p.mem[k]].push(k));
+      Object.keys(by).forEach(r => by[r].sort((x, y) => (x === p.owner ? -1 : y === p.owner ? 1 : this.nm(x).localeCompare(this.nm(y)))));
+      const writers = by.P.concat(by.E), nR = by.R.length, nV = by.V.length, nRead = nR + nV;
+      const breakdown = [nR ? nR + " Researcher" + (nR > 1 ? "s" : "") : "", nV ? nV + " Viewer" + (nV > 1 ? "s" : "") : ""].filter(Boolean).join(", ");
+      const tipGroups = ["P", "E", "R", "V"].filter(r => by[r].length).map(r => ({ k: PL[r] + " · " + by[r].length, names: by[r].map(x => this.nm(x) + (x === p.owner ? " (owner)" : "") + (x === c ? " (you)" : "")).join(", ") }));
+      const lr = rr(p, "r"), la = rr(p, "a");
+      return { id: p.id, href: "#/p/" + p.slug + "/" + mode, name: p.name, desc: p.desc || "No description", role: ROLE[p.mem[c]], owner: p.owner === c,
+        rLine: lr, aLine: la, rWho: part(p, "r")[0], rSep: part(p, "r")[1], rWhen: part(p, "r")[2], aWho: part(p, "a")[0], aSep: part(p, "a")[1], aWhen: part(p, "a")[2], rNew, rSeen: !rNew, aNew, aSeen: !aNew && !aNA, aNA, opensLabel: "Opens in " + M, rowStyle: rowBase,
+        aria: "Open " + p.name + " in " + M + ". Research: " + lr + (rNew ? ", new" : "") + ". Authoring: " + (aNA ? "not available yet" : la + (aNew ? ", new" : "")) + ".",
+        open: (e) => { if (e && e.preventDefault) e.preventDefault(); this.openProject(p, mode); },
+        writers: writers.map(x => ({ i: this.ini(x) })), hasReaders: nRead > 0, readers: nRead ? "+" + nRead + (wide ? " · " + breakdown : "") : "",
+        memAria: "Members of " + p.name + ": " + writers.length + " can write, " + nRead + " more", tipId: "memtip-" + p.id, tipOn: s.hoverMem === p.id, tipGroups, memCellStyle: "position:relative;z-index:" + (s.hoverMem === p.id ? 4 : 2) + ";min-width:0;display:flex", memClick: () => this.setState({ hoverMem: p.id }),
+        memIn: () => this.setState({ hoverMem: p.id }), memOut: () => this.setState(t => t.hoverMem === p.id ? { hoverMem: null } : null),
+        memKey: (e) => { if (e.key === "Escape") this.setState({ hoverMem: null }); } };
+    });
+    const homeList = s.view === "home" && s.homeState === "list" && (all.some(p => p.mem[c]));
+    const homeEmpty = s.view === "home" && (s.homeState === "empty" || (s.homeState === "list" && !all.some(p => p.mem[c])));
+    // members
+    const ms = []; let memGroups = [], memTotal = 0, writersN = 0;
+    const canManage = myRole === "P", isOwner = cur.owner === c;
+    if (isProj && member) {
+      const by = { P: [], E: [], R: [], V: [] }; Object.keys(cur.mem).forEach(k => by[cur.mem[k]].push(k));
+      Object.keys(by).forEach(r => by[r].sort((x, y) => (x === cur.owner ? -1 : y === cur.owner ? 1 : this.nm(x).localeCompare(this.nm(y)))));
+      memTotal = Object.keys(cur.mem).length; writersN = by.P.length + by.E.length;
+      const mq = s.memQ.trim().toLowerCase(), pend = this.pendingFor(cur), J = s.joined[cur.id] || {};
+      const cfm = (x) => { const f = s.confirm && s.confirm.k === x ? s.confirm : null; if (!f) return { confirmOn: false };
+        const n = this.nm(x), R2 = f.role ? ROLE[f.role] : "";
+        const T = { remove: ["Remove " + n + " from this project? They lose access at once. Their work in the project stays." + (s.otj[cur.id] ? " Open to join won’t let them back in. They’d need a new invitation." : ""), "Remove", true], leave: ["Leave this project? You lose access at once. A Producer would have to add you again.", "Leave project", true],
+          selfDemote: ["Change your own role to " + R2 + "? You’ll no longer be able to change settings or members, and only another Producer could change it back.", "Change my role", false], makeProducer: ["Make " + n + " a Producer? Producers have full control, including settings and members. Only the owner can delete the project.", "Make Producer", false] }[f.kind];
+        return { confirmOn: true, confirmText: T[0], confirmLabel: T[1], confirmStyle: T[2] ? "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" : "height:28px;padding:0 10px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
+          confirmOk: () => this.doConfirm(cur), confirmCancel: () => this.setState({ confirm: null }, () => { const el = document.querySelector('[data-mem-row="' + x + '"] select, [data-mem-row="' + x + '"] [data-mem-menu-btn]'); if (el) el.focus(); }) }; };
+      const mk = (x, r) => { const own = x === cur.owner, self = x === c, n = this.nm(x), items = [];
+        if (canManage && !own && !self) items.push({ k: "remove", label: "Remove from project…", sub: "They lose access at once.", go: () => this.setState({ confirm: { k: x, kind: "remove" }, rowMenu: null }) });
+        if (self && !own) items.push({ k: "leave", label: "Leave project…", sub: "You lose access at once.", go: () => this.setState({ confirm: { k: x, kind: "leave" }, rowMenu: null }) });
+        return Object.assign({ k: x, i: this.ini(x), n: n + (self ? " (you)" : ""), e: this.ppl(x)[1], owner: own, pending: false, joined: !!J[x], joinedText: J[x] || "", role: r,
+          right: own ? "Owner · can’t be removed or demoted" : ROLE[r], plain: !(canManage && !own), ctl: canManage && !own, roleAria: "Role for " + n, roleDesc: s.conflictK === x && s.conflictText ? "mem-conflict" : undefined, setRole: (e) => this.setRole(cur, x, e.target.value),
+          hasMenu: items.length > 0, items, menuOpen: s.rowMenu === x, menuExp: s.rowMenu === x ? "true" : "false", menuAria: "More actions for " + n,
+          toggleMenu: () => this.setState({ rowMenu: s.rowMenu === x ? null : x }, () => { const el = document.querySelector("[data-mem-menu] [role=menuitem]"); if (el) el.focus(); }), withdrawOn: false }, cfm(x)); };
+      const mkInv = (iv) => ({ k: "inv:" + iv.email, i: iv.email.slice(0, 2).toUpperCase(), n: iv.email, e: "Invited by " + iv.by + " · " + iv.when, owner: false, pending: true, joined: false, joinedText: "", role: iv.role, right: ROLE[iv.role], plain: true, ctl: false, hasMenu: false, items: [], menuOpen: false, confirmOn: false,
+        withdrawOn: canManage, withdrawAria: "Withdraw the invitation to " + iv.email, withdraw: () => this.setState(t => ({ withdrawn: Object.assign({}, t.withdrawn, { [cur.id + ":" + iv.email]: true }), memStatus: "Withdrew the invitation to " + iv.email + ".", conflictText: "" })) });
+      let bandW = false, bandR = false;
+      memGroups = ["P", "E", "R", "V"].map(r => {
+        const inv = pend.filter(i => i.role === r);
+        let list = inv.map(mkInv).concat(by[r].map(x => mk(x, r)));
+        if (mq) list = list.filter(m => (m.n + " " + m.e).toLowerCase().includes(mq));
+        if (!list.length) return null;
+        const reader = r === "R" || r === "V", lim = reader && !s.memMore[r] && !mq && list.length > 6, shown = lim ? list.slice(0, 6) : list;
+        let band = "";
+        if (!reader && !bandW) { bandW = true; band = "Can write the script · " + writersN; }
+        if (reader && !bandR) { bandR = true; band = "Research and read · " + (memTotal - writersN); }
+        return { k: r, hasBand: !!band, band, title: PL[r] + " · " + by[r].length + (inv.length ? " + " + inv.length + " invited" : ""), can: CAN[r], rows: shown, hasMore: lim, moreLabel: "Show all " + list.length + " " + PL[r], more: () => this.setState(t => ({ memMore: Object.assign({}, t.memMore, { [r]: true }) })) };
+      }).filter(Boolean);
+    }
+    const prods = Object.keys(cur.mem).filter(k => cur.mem[k] === "P" && k !== cur.owner);
+    const ownPick = prods.includes(s.ownPick) ? s.ownPick : (prods[0] || "");
+    const ie = s.invErr, ieText = !ie ? "" : ie.k === "bad" ? "Enter a full email address, like name@example.org." : ie.k === "member" ? this.nm(ACCOUNTS[ie.email]) + " is already a member of this project." : ie.k === "pending" ? ie.email + " already has a pending invitation." : c === "AR" ? "There’s no VERA account for " + ie.email + ", so no invitation was sent. Create the account in Amazon Cognito, then invite again." : "There’s no VERA account for " + ie.email + ", so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.";
+    const SI = { welcome: ["Sign in to VERA", "VERA is where your team researches and writes its videos.", "Sign in", "Accounts are by invitation. You’ll sign in on Amazon’s secure page, then come straight back here."],
+      checking: ["Sign in to VERA", "VERA is where your team researches and writes its videos.", "", "Accounts are by invitation. You’ll sign in on Amazon’s secure page, then come straight back here."],
+      notinvited: ["jordan.pike@gmail.com isn’t invited to VERA", "VERA accounts are by invitation only. If you expected access, ask the person who invited you which email address they used.", "Sign in with a different email", "You haven’t been signed in."],
+      failed: ["Sign-in didn’t finish", "Amazon’s sign-in page reported a problem, so you aren’t signed in. Nothing in VERA was changed.", "Try again", ""],
+      adminout: ["Sign in to VERA", "VERA is where your team researches and writes its videos.", "Sign in", ""],
+      unavailable: ["VERA is unavailable", "The computer VERA runs on is asleep or offline. This page checks again by itself, so you can leave it open. Anything you were working on is kept in your browser.", "Try now", ""] }[s.signin] || [];
+    const ferry = all.find(p => p.id === "ferry"), ad = s.added === true ? { proj: "ferry", role: "R" } : (s.added || null), adP = ad ? (all.find(p => p.id === ad.proj) || ferry) : null;
+    const dN = DRAFTS.length, hasD = !!s.drafts, rowsD = hasD ? DRAFTS : [], meE = me[1], an = (r) => (r === "E" ? "an " : "a ") + ROLE[r];
+    const NC = {
+      demoted: { amber: true, esc: !hasD, title: "Mira Chen changed your role to Viewer", lead: hasD ? "You can still read this script, its comments and its history, but you can’t edit it now, so these " + dN + " edits weren’t saved or sent. These edits are kept in this browser. You can copy them before discarding them." : "You can still read this script, its comments and its history.", rows: rowsD, btns: hasD ? [["copy", "Copy unsaved edits", BTN_P], ["discard", "Discard", BTN_D]] : [["ok", "OK", BTN_P]] },
+      promoted: { ok: true, esc: true, title: "Mira Chen made you " + an(myRole || "E"), lead: gate ? "As " + an(myRole || "E") + ", you can " + (PROMO[myRole] || PROMO.E) + ", as well as everything in Research." : "You can now " + (PROMO[myRole] || PROMO.E) + ". Everything in Research stays the same.", extra: gate ? "Authoring isn’t available to you yet, so you’ll keep working in Research until it opens to you." : "", btns: [["ok", "OK", BTN_P]] },
+      expired: { amber: true, title: "Your session has ended", lead: hasD ? "VERA signed you out after a long time away. These " + dN + " unsaved edits are kept in this browser and haven’t been sent:" : "VERA signed you out after a long time away.", rows: rowsD, extra: hasD ? "Sign in again as " + meE + ". VERA saves them only after it confirms that account can still edit this script." : "Sign in again to continue.", btns: [["signin", "Sign in again", BTN_P]] },
+      saved: { ok: true, esc: true, title: "Your edits were saved", lead: (s.recFrom === "reconnect" ? "VERA is back. You’re still signed in as " + meE + " and can edit this script" : "You’re signed in as " + meE + " and can still edit this script") + ", so VERA saved your " + dN + " edits.", btns: [["ok", "OK", BTN_P]] },
+      otheracct: { amber: true, esc: true, title: "Edits from another account weren’t sent", lead: "This browser has unsaved edits from a different VERA account. You’re signed in as " + meE + ", so they weren’t sent and aren’t shown here. They stay in this browser for that account.", btns: [["ok", "OK", BTN_P]] }
+    };
+    const NCf = NC[s.notice] || { title: "", lead: "", btns: [] };
+    const nav = [["members", "Members", "View: everyone · Manage: Producers"], ["pace", "Narration pace", "View: everyone · Edit: Editors and Producers"], ["delivery", "Delivery", "View: Editors and Producers · Edit: Producers"]];
+    const syncF = s.sync === "failed" || s.unavail, chk = isProj && s.recover === "verify", presC = c === "JL" ? "MC" : "JL";
+    const recOn = chk, unOn = isProj && s.unavail && !chk, remOn = isProj && s.removed;
+    return {
+      hVp: [["wide", "1280 × 800"], ["compact", "1024 × 768"]].map(([k, l]) => ({ label: l, on: s.vp === k ? "true" : "false", style: hb(s.vp === k), pick: () => this.setState({ vp: k }) })),
+      hRun: () => this.runChecks(), hRunStyle: hb(false), hReadout: s.running ? "Running checks…" : s.checks ? this._sum : "",
+      hScreens: SCREENS.map(([k, l]) => ({ label: l, on: s.screen === k ? "true" : "false", style: hb(s.screen === k), pick: () => this.apply(ST[k][0][0]) })),
+      hStates: (ST[s.screen] || []).map(([v, l]) => ({ v, label: l, sel: v === s.st })), hState: s.st, hStatePick: (e) => this.apply(e.target.value),
+      hRoles: [["owner", "Owner (Alex)"], ["producer", "Producer (Mira)"], ["editor", "Editor (Jonah)"], ["researcher", "Researcher (Wren)"], ["viewer", "Viewer (Dana)"], ["nonmember", "Not a member (Sam)"], ["signedout", "Signed out"]].map(([k, l]) => ({ label: l, on: s.persona === k ? "true" : "false", dis: false, title: undefined, style: hb(s.persona === k), pick: () => k === "signedout" ? this.setState({ persona: k, view: "signin", signin: "welcome", screen: "signin", st: "signin-welcome", open: null, notice: null }) : this.setState({ persona: k, open: null, naTip: false, notice: null, view: s.view === "signin" || s.view === "onboarding" ? "home" : s.view }) })),
+      hToggles: [["many", "25 projects"], ["long", "Very long project name"], ["mem20", "20 members"], ["longPeople", "Very long names and emails"], ["pending", "A pending invitation"], ["conflictNext", "Next member change conflicts"], ["rollout", "Rollout: invited people get Research only"]].map(([k, l]) => ({ label: l, on: s[k] ? "true" : "false", style: hb(!!s[k]), pick: () => this.setState({ [k]: !s[k] }) })),
+      hNote: "r2: the mode switch holds its place across modes (presence and the read-only chip reserve their space), the gear has a Project settings tooltip, the Members popup is opaque, rows show which mode they open, rollout-gated accounts see “Not available yet”, last mode and seen markers are per person, and Members returns focus after a role change or conflict. Recovery: session expiry, reconnect, lost write access (Copy or Discard), removal with Open to join, and a new invitation. Use Simulate to choose what VERA finds. Dates are fixed to 7 Dec 2026.",
+      checksOn: !!s.checks, checkLines: (s.checks || []).map(([ok, t]) => ({ t: (ok === null ? "– " : ok ? "✓ " : "✗ ") + t, style: "color:" + (ok === null ? "#5b626c" : ok ? "#1f5a33" : "#8a1f1f") })),
+      frameStyle: { width: wide ? "1280px" : "1024px", height: wide ? "800px" : "768px", flex: "0 0 auto", display: "flex", flexDirection: "column", border: "1px solid #262b33", borderRadius: "var(--radius-window)", background: "#0f1116", boxShadow: "var(--shadow-window)", overflow: "hidden", color: "#e7e4dd" },
+      path: s.view === "signin" ? (s.signin === "unavailable" ? "…/" : "…/sign-in") : s.view === "onboarding" ? "…/welcome" : isProj ? "…/p/" + cur.slug + "/" + s.mode : "…/",
+      showHdr: s.view !== "signin" && s.view !== "onboarding", hdrHome: !isProj || noAcc, hdrProj: isProj && !noAcc,
+      navStyle: "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;row-gap:6px;column-gap:8px;padding:" + (wide ? "8px 14px" : "7px 10px") + ";background:#161920;border-bottom:1px solid #262b33;position:relative;z-index:70",
+      l1Style: "flex:0 0 100%;display:flex;align-items:center;gap:" + (wide ? "12px" : "8px") + ";min-height:42px;min-width:0",
+      goHome: (e) => { if (e && e.preventDefault) e.preventDefault(); this.setState({ view: "home", open: null, naTip: false, homeState: s.homeState === "list" || s.homeState === "empty" ? s.homeState : "list" }); },
+      projName: cur.name, wide,
+      swR: { href: href("research"), cur: s.mode === "research" ? "page" : "false", style: seg(s.mode === "research", false) + ";border-radius:5px 0 0 5px", go: (e) => { e.preventDefault(); this.openProject(cur, "research"); } },
+      swA: { href: href("authoring"), cur: s.mode === "authoring" && !gate ? "page" : "false", dis: gate ? "true" : "false", desc: gate ? "na-tip" : undefined, style: seg(s.mode === "authoring" && !gate, gate) + ";border-radius:0 5px 5px 0",
+        go: (e) => { e.preventDefault(); if (gate) return; this.openProject(cur, "authoring"); }, tipIn: () => { if (gate) this.setState({ naTip: true }); }, tipOut: () => this.setState({ naTip: false }) },
+      naTip: s.naTip && gate,
+      chip: roleName + (ro ? " · read only" : ""), chipAria: "Your role: " + roleName + (ro ? ", read only" : ""), chipPad: isRes && myRole === "R" ? "\u00a0· read only" : "", statusStyle: "display:flex;align-items:center;gap:" + (wide ? "12px" : "8px") + ";flex:0 0 auto;height:26px;padding-left:" + (wide ? "12px" : "10px") + ";border-left:1px solid #2f353e", youRole: roleName + (cur.owner === c ? " · Owner" : ""),
+      syncDot: "width:7px;height:7px;border-radius:999px;background:" + (syncF ? "#e07a7a" : chk ? "#c49b50" : "#6fbf8a"), syncStyle: syncF ? "font:600 12px/1 Inter,sans-serif;color:#f6d4d4;white-space:nowrap" : chk ? "font:500 12px/1 Inter,sans-serif;color:#f4e1b9;white-space:nowrap" : "font:500 12px/1 Inter,sans-serif;color:#bfe3c9;white-space:nowrap", syncLabel: s.unavail ? "Offline · changes kept here" : syncF ? "Sync failed" : chk ? "Checking before saving" : "Synced", syncFailed: syncF && !s.unavail, syncRetry: () => this.setState({ sync: "ok" }),
+      presStyle: "display:inline-flex;visibility:" + (isAuth ? "visible" : "hidden") + ";align-items:center;gap:6px;flex:0 0 auto;color:#e6dcf5;font:500 12px/1 Inter,sans-serif;white-space:nowrap", presHidden: isAuth ? "false" : "true", presIni: this.ini(presC), presLabel: wide ? this.nm(presC).split(" ")[0] + " editing" : "", presAria: this.nm(presC) + " is editing",
+      gearTip: s.gearTip && s.open !== "settings", gearTipIn: () => this.setState({ gearTip: true }), gearTipOut: () => this.setState({ gearTip: false }), gearTipKey: (e) => { if (e.key === "Escape" && s.gearTip && s.open !== "settings") { e.stopPropagation(); this.setState({ gearTip: false }); } },
+      gearExp: s.open === "settings" ? "true" : "false", gearToggle: () => this.toggle("settings"), settingsOpen: s.open === "settings" && isProj && member, setKey: (e) => { if (e.key === "Escape" && (s.rowMenu || s.confirm || s.ownConfirm || s.otjConfirm)) { e.preventDefault(); e.stopPropagation(); const rm = s.rowMenu; this.setState({ rowMenu: null, confirm: null, ownConfirm: false, otjConfirm: false }, () => { const el = rm && document.querySelector("[data-mem-menu-btn=\"" + rm + "\"]"); if (el) el.focus(); }); return; } this.trap(e, "settings", "[data-gear]"); }, closeSettings: () => this.close("settings", "[data-gear]"), setAria: "Project settings · " + cur.name,
+      setNav: nav.map(([id, label, access]) => ({ id, label, access, cur: s.setSec === id ? "true" : "false", pick: () => this.setState({ setSec: id }), style: "display:grid;gap:2px;padding:8px 10px;border:none;border-radius:6px;text-align:left;cursor:pointer;background:" + (s.setSec === id ? "#1c2028;box-shadow:inset 3px 0 0 #c49b50" : "transparent") })),
+      secMembers: s.setSec === "members", secOther: s.setSec !== "members", secOtherTitle: (nav.find(n => n[0] === s.setSec) || nav[0])[1],
+      memSummary: memTotal === 1 ? "Only you so far." + (canManage ? " Invite someone by email." : "") : memTotal + " member" + (memTotal === 1 ? "" : "s") + " · " + writersN + " can write the script" + (s.pending && cur.id === "harbor" ? " · 1 invitation pending" : "") + (myRole === "P" ? "" : ". Only Producers manage members."),
+      showFind: memTotal >= 13, memQ: s.memQ, setMemQ: (e) => this.setState({ memQ: e.target.value }), memGroups, memNoMatch: !!s.memQ.trim() && !memGroups.length,
+      vsExp: s.open === "vs" ? "true" : "false", vsToggle: () => this.toggle("vs"), vsOpen: s.open === "vs", vsKey: (e) => this.trap(e, "vs", "[data-vs-btn]"),
+      isRes, isAuth, textSize: String(s.textSize), textLabel: s.textSize + "%", setTextSize: (e) => this.setState({ textSize: parseInt(e.target.value, 10) || 100 }), resetTextSize: () => this.setState({ textSize: 100 }),
+      aSize: String(s.aSize), aSizeLabel: s.aSize + "%", setASize: (e) => this.setState({ aSize: parseInt(e.target.value, 10) || 100 }), resetASize: () => this.setState({ aSize: 100 }),
+      thumbs: String(s.thumbs), thumbLabel: s.thumbs + "%", setThumbs: (e) => this.setState({ thumbs: parseInt(e.target.value, 10) || 0 }),
+      acctExp: s.open === "acct" ? "true" : "false", acctToggle: () => this.toggle("acct"), acctOpen: s.open === "acct", acctKey: (e) => this.trap(e, "acct", "[data-acct-btn]"),
+      acctAria: "Account: " + me[0] + ", " + me[1], acctTitle: me[0] + " · " + me[1], ini: this.ini(c), who: me[0], email: me[1],
+      signOut: () => this.setState({ persona: "signedout", view: "signin", signin: "welcome", screen: "signin", st: "signin-welcome", open: null }),
+      resTabs: [["sources", "Sources", "12"], ["library", "Library", "153"]].map(([k, label, n]) => ({ k, label, n, href: href("research") + "?" + k, cur: s.resTab === k ? "page" : "false", style: seg(s.resTab === k, false), go: (e) => { e.preventDefault(); this.setState({ resTab: k }); } })),
+      canEdit: !ro, buildLabel: ro ? "Build results" : "Build",
+      showStand: isProj && member && !showGate,
+      standLabel: s.view === "stub" ? "Sign-in and onboarding come in r1 part 2 · stand-in" : isRes ? "Research · " + (s.resTab === "sources" ? "Sources" : "Library") + " (r5) · stand-in, not designed here · text size " + s.textSize + "%" : "Authoring script (r36) · stand-in, not designed here" + (ro ? " · read only" : ""),
+      showGate, goResearch: () => this.openProject(cur, "research"), showNoAccess: noAcc && !s.removed,
+      showHome: s.view === "home", homeList, homeEmpty, homeFailed: s.view === "home" && s.homeState === "failed", homeOffline: s.view === "home" && s.homeState === "offline",
+      emptyTitle: c === "AR" ? "Start your first project" : "You haven’t been added to a project yet",
+      emptyBody: c === "AR" ? "A project holds its research and its script. It opens in Research, where you log clips, quotes, stills and audio into its Library." : "When a Producer adds you to a project, it appears here. You can also start your own.",
+      retryHome: () => this.setState({ homeState: "list" }),
+      showTools: all.filter(p => p.mem[c]).length >= 8, q: s.q, setQ: (e) => this.setState({ q: e.target.value }), sort: s.sort, setSort: (e) => this.setState({ sort: e.target.value }), clearQ: () => this.setState({ q: "" }, () => { const el = document.querySelector("[data-home-q]"); if (el) el.focus(); }), noMatch: !!qq && !rows.length,
+      headRowStyle: "display:grid;grid-template-columns:" + cols + ";gap:14px;align-items:center;padding:9px 14px;background:#161920;border-radius:8px 8px 0 0;font:600 10.5px/1.4 Inter,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#8d949e",
+      rows,
+      openNew: () => this.setState({ newOpen: true, newErr: null, open: null }, () => { const el = document.querySelector("[data-np-name]"); if (el) el.focus(); }),
+      newOpen: s.newOpen && s.view === "home", newKey: (e) => this.trap(e, "newp", "[data-newp-btn]"),
+      newName: s.newName, setNewName: (e) => this.setState({ newName: e.target.value, newErr: s.newErr === "failed" ? "failed" : null }), newDesc: s.newDesc, setNewDesc: (e) => this.setState({ newDesc: e.target.value }),
+      nameErr: s.newErr === "empty" || s.newErr === "taken", nameInvalid: s.newErr === "empty" || s.newErr === "taken" ? "true" : "false", nameErrId: s.newErr === "empty" || s.newErr === "taken" ? "np-err" : undefined,
+      nameErrText: s.newErr === "empty" ? "Enter a name for the project." : "You already have a project called “" + s.newName.trim() + "”. Choose a different name.",
+      nameStyle: "height:30px;padding:0 8px;border:1px solid " + (s.newErr === "empty" || s.newErr === "taken" ? "#c98a8a" : "#3a4048") + ";border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif",
+      createFailed: s.newErr === "failed", create: () => this.create(), cancelNew: () => this.close("newp", "[data-newp-btn]"),
+      hCogOn: (s.view === "signin" && ["welcome", "checking", "unavailable"].includes(s.signin)) || recOn || unOn || remOn, hCogNote: recOn ? "Simulates what VERA finds when it checks the account." : unOn ? "Simulates the Mac waking up." : remOn ? "Simulates a new invitation from Mira, accepted." : s.signin === "unavailable" ? "Simulates the Mac waking up." : "Simulates what Amazon’s hosted page returns.",
+      hCog: (recOn ? [["Same account · can still edit", () => this.recoverOutcome("edit")], ["Same account · now a Viewer", () => this.recoverOutcome("viewer")], ["Same account · removed, Open to join on", () => this.recoverOutcome("removed")]].concat(s.recFrom === "reconnect" ? [["Session ended while offline", () => this.recoverOutcome("expired")]] : [["A different account (Wren)", () => this.recoverOutcome("other")]])
+        : unOn ? [["VERA comes back", () => this.setState({ unavail: false, recover: "verify", recFrom: "reconnect" })]]
+        : remOn ? [["Mira invites you again", () => this.reinvite()]]
+        : s.signin === "unavailable" ? [["VERA comes back", () => this.setState({ signin: "welcome", siTried: false })]] : [["Signed in (Alex)", () => this.setState({ persona: "owner", view: "home", homeState: "list", screen: "home", st: "home-few" })], ["Email not invited", () => this.setState({ signin: "notinvited" })], ["Sign-in failed", () => this.setState({ signin: "failed" })]]).map(([label, pick]) => ({ label, pick, style: hb(false) })),
+      isAdmin: c === "AR" && s.persona !== "signedout", dtMenuSub: s.downtime ? "On now: " + s.downtime.msg : "Shown to everyone in VERA. Only you see this item.",
+      openDowntime: () => this.setState({ open: null, dtOpen: true, dtErr: false, dtMsg: s.downtime ? s.downtime.msg : "", dtUntil: s.downtime ? s.downtime.until : "" }, () => { const el = document.querySelector("[data-dt-msg]"); if (el) el.focus(); }),
+      showDowntime: !!s.downtime && !s.dtDismissed && s.view !== "signin" && s.view !== "onboarding", downtimeMsg: s.downtime ? s.downtime.msg : "", dismissDowntime: () => this.setState({ dtDismissed: true }),
+      showUnavailStrip: s.unavail && isProj, showVerify: chk, verifyText: s.recFrom === "reconnect" ? "VERA is back. Checking that you’re still signed in as " + meE + " and can edit " + cur.name + " before saving your " + dN + " edits…" : "Signed in as " + meE + ". Checking that this account can still edit " + cur.name + " before saving your " + dN + " edits…",
+      dtOpen: s.dtOpen, dtKey: (e) => this.trap(e, "dt", "[data-acct-btn]"), dtMsg: s.dtMsg, setDtMsg: (e) => this.setState({ dtMsg: e.target.value, dtErr: false }), dtUntil: s.dtUntil, setDtUntil: (e) => this.setState({ dtUntil: e.target.value }),
+      dtErr: s.dtErr, dtInvalid: s.dtErr ? "true" : "false", dtDesc: s.dtErr ? "dt-err" : undefined, dtStyle: "height:30px;padding:0 8px;border:1px solid " + (s.dtErr ? "#c98a8a" : "#3a4048") + ";border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif", dtHas: !!s.downtime,
+      dtRemove: () => this.setState({ downtime: null, dtOpen: false }, () => { const el = document.querySelector("[data-acct-btn]"); if (el) el.focus(); }), dtCancel: () => this.close("dt", "[data-acct-btn]"),
+      dtSave: () => { if (!s.dtMsg.trim()) { this.setState({ dtErr: true }, () => { const el = document.querySelector("[data-dt-msg]"); if (el) el.focus(); }); return; } this.setState({ downtime: { msg: s.dtMsg.trim(), until: s.dtUntil.trim() }, dtOpen: false, dtDismissed: false }, () => { const el = document.querySelector("[data-acct-btn]"); if (el) el.focus(); }); },
+      canManage: canManage && isProj, invEmail: s.invEmail, setInvEmail: (e) => this.setState({ invEmail: e.target.value, invErr: null }), invKey: (e) => { if (e.key === "Enter") { e.preventDefault(); this.invite(cur); } },
+      invInvalid: ie ? "true" : "false", invDesc: ie ? "inv-err" : undefined, invRole: s.invRole, setInvRole: (e) => this.setState({ invRole: e.target.value }), invite: () => this.invite(cur), invErrOn: !!ie, invErrText: ieText,
+      memStatusOn: !!s.memStatus, memStatus: s.memStatus, memConflictOn: !!s.conflictText, conflictText: s.conflictText,
+      ownText: isOwner ? "You own this project. Only you can delete it or hand ownership on, and only to another Producer." + (prods.length ? "" : " Make someone a Producer first.") : this.nm(cur.owner) + " owns this project. The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on.",
+      ownCan: isOwner, ownOpts: prods.length ? prods.map(v => ({ v, l: this.nm(v) })) : [{ v: "", l: "No other Producers" }], ownNoProd: !prods.length, ownPick, setOwnPick: (e) => this.setState({ ownPick: e.target.value }), ownGo: () => this.setState({ ownConfirm: true, ownPick }, () => { const el = document.querySelector("[data-own-ok]"); if (el) el.focus(); }),
+      ownConfirmOn: s.ownConfirm && isOwner && !!ownPick, ownConfirmText: ownPick ? "Make " + this.nm(ownPick) + " the owner of " + cur.name + "? You stay a Producer. Only the owner can delete the project, hand ownership on, or turn on Open to join." : "",
+      ownOk: () => this.setState(t => ({ ownerOv: Object.assign({}, t.ownerOv, { [cur.id]: ownPick }), ownConfirm: false, memStatus: this.nm(ownPick) + " is now the owner. You’re still a Producer." })), ownCancel: () => this.setState({ ownConfirm: false }),
+      otjOn: !!s.otj[cur.id], otjRO: !isOwner, otjToggle: () => { if (!isOwner) return; if (s.otj[cur.id]) this.setState(t => ({ otj: Object.assign({}, t.otj, { [cur.id]: false }), memStatus: "Open to join is off. People who already joined stay members." })); else this.setState({ otjConfirm: true }, () => { const el = document.querySelector("[data-otj-ok]"); if (el) el.focus(); }); },
+      otjText: isOwner ? (s.otj[cur.id] ? "On. Anyone with a VERA account can join as a Researcher." : "Off. When it’s on, anyone with a VERA account can join as a Researcher.") : (s.otj[cur.id] ? "On" : "Off") + ". Only the owner can change this.",
+      otjConfirmOn: s.otjConfirm && isOwner, otjConfirmText: "Turn on Open to join? Anyone with a VERA account will be able to join " + cur.name + " as a Researcher. Researchers can read the script, its History and comments, and comment on it.",
+      otjOk: () => this.setState(t => ({ otj: Object.assign({}, t.otj, { [cur.id]: true }), otjConfirm: false, memStatus: "Open to join is on." })), otjCancel: () => this.setState({ otjConfirm: false }),
+      addedOn: !!ad && s.view === "home", addedTitle: ad ? "Mira Chen added you to " + adP.name + (ad.again ? " again" : "") + " as " + an(ad.role) + "." : "", addedCan: ad ? CAN[ad.role] + (ad.again ? " You’re starting from the project as it is now." : "") : "", openAdded: () => { this.setState({ added: false }); this.openProject(adP, this.modeFor(adP, c)); }, dismissAdded: () => this.setState({ added: false }),
+      showRemoved: isProj && s.removed, removedProj: cur.name,
+      endedBody: "Mira Chen removed you from this project. Nothing from it is shown here, including edits you hadn’t saved. If you’re invited again, you’ll start from the project as it is then." + (s.otj[cur.id] ? "" : " If you think this is a mistake, ask Mira to invite you again."),
+      endedOtj: !!s.otj[cur.id], endedOtjText: "The project is open for other VERA accounts to join, but not for people who were removed from it. To come back, ask Mira Chen to invite you again.",
+      showSignin: s.view === "signin", siAdminOut: s.signin === "adminout", siTitle: SI[0] || "", siBody: SI[1] || "", siBtnOn: !!SI[2], siBtn: SI[2] || "", siChecking: s.signin === "checking", siUnavail: s.signin === "unavailable", siFootOn: !!SI[3], siFoot: SI[3] || "",
+      siUnavailText: s.siTried ? "Still unavailable · last tried 10:25 · tries again every 30 seconds" : "Last tried 10:24 · tries again every 30 seconds",
+      siGo: () => { if (s.signin === "unavailable") { this.setState({ siTried: true }); return; } this.setState({ signin: "checking" }); },
+      showOnb: s.view === "onboarding", onbLead: "Alex Rivera created your VERA account for " + me[1] + ".", onbName: s.onbName, setOnbName: (e) => this.setState({ onbName: e.target.value, onbErr: false }),
+      onbErr: s.onbErr, onbInvalid: s.onbErr ? "true" : "false", onbDesc: s.onbErr ? "onb-err" : undefined, onbStyle: "height:30px;padding:0 8px;border:1px solid " + (s.onbErr ? "#c98a8a" : "#3a4048") + ";border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif",
+      onbTitle: s.onb === "new" ? "You’ve been added to Harbor Lights Explainer as a Researcher." : "You haven’t been added to a project yet.", onbCan: s.onb === "new" ? CAN.R : "When a Producer adds you to a project, it appears on your projects page.", onbBtn: s.onb === "new" ? "Open Harbor Lights Explainer" : "Continue",
+      onbGo: () => { const n = s.onbName.trim(); if (!n) { this.setState({ onbErr: true }, () => { const el = document.querySelector("[data-onb-name]"); if (el) el.focus(); }); return; } const no = Object.assign({}, s.nameOv, { [c]: n }); if (s.onb === "new") { this.setState({ nameOv: no }); this.openProject(all.find(p => p.id === "harbor"), "research"); } else this.setState({ nameOv: no, view: "home", homeState: "empty" }); },
+      noticeOn: !!s.notice && isProj && member, nKind: s.notice || "", nRole: NCf.ok ? "dialog" : "alertdialog",
+      nBox: "display:grid;gap:10px;padding:14px 16px;border:1px solid " + (NCf.amber ? "#7a6334" : "#2a2f38") + ";border-radius:8px;background:" + (NCf.amber ? "#262117" : "#171a20") + ";color:#f2efe8;box-shadow:0 18px 44px rgb(0 0 0 / 55%)",
+      nTitleStyle: "margin:0;font:600 14px/1.35 Inter,sans-serif;color:" + (NCf.amber ? "#f0d39b" : "#f2efe8"), nSuccess: !!NCf.ok, nTitle: NCf.title, nLead: NCf.lead, nRows: NCf.rows || [], nHasRows: !!(NCf.rows && NCf.rows.length), nHasExtra: !!NCf.extra, nExtra: NCf.extra || "",
+      nStatusOn: s.notice === "demoted" && s.copied, nStatus: "Copied " + dN + " edits. They stay in this browser until you discard them.",
+      nBtns: NCf.btns.map(([k, label, style]) => ({ k, label, style, go: () => this.noticeAct(k) })),
+      noticeKey: (e) => { const root = document.querySelector('[data-pop="notice"]'); if (!root) return; if (e.key === "Tab") { e.preventDefault(); const els = Array.from(root.querySelectorAll("button")); if (!els.length) return; const i = els.indexOf(document.activeElement); els[e.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i + 1) % els.length].focus(); } else if (e.key === "Escape" && NCf.esc) { e.preventDefault(); this.noticeAct("ok"); } }
+    };
+  }
+}
+</script>
+</body>
+</html>

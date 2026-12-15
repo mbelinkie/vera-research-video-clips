@@ -1,0 +1,1181 @@
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import {
+  peopleBinding,
+  ProviderPeoplePort,
+  requestPeopleCatalog,
+  type PeopleTransport,
+} from "../../scripts/producer-controls/people-providers.ts";
+import {
+  FilePeopleJournal,
+  MemoryPeopleJournal,
+} from "../../scripts/producer-controls/people-journal.ts";
+import { describe, expect, it } from "vitest";
+import {
+  hasMismatch,
+  PeoplePortRefusal,
+  inviteOrder,
+  parsePeopleTarget,
+  reconcileRoster,
+  removeOrder,
+  runPeopleSteps,
+  storedInviteRole,
+  type Goal,
+  type KnownLayer,
+  type Layer,
+  type PeopleJournal,
+  type PeopleObservation,
+  type PeoplePort,
+  type PeopleRecord,
+  type SubjectTarget,
+} from "../../scripts/producer-controls/people.ts";
+
+const target: SubjectTarget = {
+  deployment: "fixture-deployment",
+  projectId: "00000000-0000-4000-8000-000000000001",
+  email: "guest@example.test",
+  role: "viewer",
+  operationId: "fixture-op",
+};
+function layerState(
+  layer: Layer,
+  present: boolean,
+  revision = "1",
+): KnownLayer {
+  return {
+    state: present ? "present" : "absent",
+    revision,
+    identity:
+      layer === "access"
+        ? present
+          ? "access-entry"
+          : null
+        : layer === "account"
+          ? "username"
+          : "user-id",
+    subject: layer === "access" ? null : "issuer#sub",
+    role: layer === "membership" && present ? "viewer" : null,
+    removalConfirmed: !present,
+    operationProof: null,
+  };
+}
+function fixture(bits = [false, false, false]) {
+  const observation: PeopleObservation = {
+    deployment: target.deployment,
+    projectId: target.projectId,
+    email: target.email,
+    authority: "eligible",
+    otherMemberships: 0,
+    layers: {
+      access: layerState("access", !!bits[0]),
+      account: layerState("account", !!bits[1]),
+      membership: layerState("membership", !!bits[2]),
+    },
+  };
+  let saved: PeopleRecord | null = null;
+  let saves = 0;
+  let locked = false;
+  const calls: string[] = [];
+  const options: {
+    failure?: Layer | undefined;
+    loseResponse?: Layer | undefined;
+    noProof?: boolean;
+    failSave?: number;
+    afterApply?: (layer: Layer) => void;
+    partialRemoval?: Layer | undefined;
+    refusal?: Layer | undefined;
+  } = {};
+  const journal: PeopleJournal = {
+    async exclusive(run) {
+      if (locked) throw new Error("busy");
+      locked = true;
+      try {
+        return await run();
+      } finally {
+        locked = false;
+      }
+    },
+    async load() {
+      return structuredClone(saved);
+    },
+    async save(record) {
+      saves++;
+      if (options.failSave === saves)
+        throw new Error("private journal failure");
+      saved = structuredClone(record);
+      calls.push("save");
+    },
+  };
+  const port: PeoplePort = {
+    async observe() {
+      return structuredClone(observation);
+    },
+    async apply(layer, input, desired, expected, mode) {
+      expect(locked).toBe(true);
+      expect(input).toEqual(target);
+      expect(expected).toEqual(observation);
+      const step = (mode === "undo" ? saved?.undo : saved?.steps)?.[layer];
+      expect(step).toMatchObject({
+        before: step?.intermediate ? step.before : observation.layers[layer],
+        desired,
+        confirmed: null,
+      });
+      calls.push(mode + ":" + layer);
+      if (options.refusal === layer) throw new PeoplePortRefusal("protected");
+      if (options.failure === layer) throw new Error("secret provider error");
+      const prior = observation.layers[layer];
+      if (prior.state === "unknown") throw new Error("unknown");
+      const next = layerState(
+        layer,
+        desired === "present",
+        prior.revision + "x",
+      );
+      if (options.partialRemoval === layer && desired === "absent")
+        next.removalConfirmed = false;
+      next.operationProof = options.noProof ? null : target.operationId;
+      observation.layers[layer] = next;
+      options.afterApply?.(layer);
+      if (options.loseResponse === layer) throw new Error("lost");
+      return structuredClone(next);
+    },
+  };
+  return {
+    observation,
+    calls,
+    options,
+    journal,
+    port,
+    get saved() {
+      return saved;
+    },
+    corrupt(record: PeopleRecord) {
+      saved = record;
+    },
+    run(
+      goal: "invite" | "remove" = "invite",
+      mode: "run" | "undo" = "run",
+      input: unknown = target,
+    ) {
+      return runPeopleSteps(port, journal, input, goal, mode);
+    },
+    mutations() {
+      return calls.filter((call) => call !== "save");
+    },
+  };
+}
+describe("target validation", () => {
+  it("uses normalized member email and current stored roles", () => {
+    expect(
+      parsePeopleTarget({ ...target, email: " GUEST@EXAMPLE.TEST " }),
+    ).toEqual(target);
+    expect(
+      ["editor", "researcher", "viewer"].map((role) =>
+        storedInviteRole(role as SubjectTarget["role"]),
+      ),
+    ).toEqual(["researcher", "researcher", "viewer"]);
+  });
+  it.each([
+    { role: "owner" },
+    { role: "administrator" },
+    { projectId: "default" },
+    { email: "not-email" },
+    { operationId: "../journal" },
+    { deployment: "" },
+    { extra: true },
+  ])("rejects malformed or privileged target %j before I/O", async (patch) => {
+    const f = fixture();
+    expect(await f.run("invite", "run", { ...target, ...patch })).toEqual({
+      ok: false,
+      reason: "invalid-target",
+    });
+    expect(f.calls).toEqual([]);
+  });
+});
+describe("ordered people workflow", () => {
+  // Independent oracle: do not derive the expected sequence from the
+  // production order constants, which would make an order mutation invisible.
+  it("uses the required independent invite and removal order", async () => {
+    const invited = fixture([false, false, false]);
+    expect(await invited.run()).toMatchObject({ ok: true });
+    expect(invited.mutations()).toEqual([
+      "invite:access",
+      "invite:account",
+      "invite:membership",
+    ]);
+    const removed = fixture([true, true, true]);
+    expect(await removed.run("remove")).toMatchObject({ ok: true });
+    expect(removed.mutations()).toEqual([
+      "remove:membership",
+      "remove:account",
+      "remove:access",
+    ]);
+  });
+
+  const states = Array.from({ length: 8 }, (_, i) => [
+    !!(i & 4),
+    !!(i & 2),
+    !!(i & 1),
+  ]);
+  it.each(states.map((bits) => [bits] as const))(
+    "invites and removes from each known baseline %j",
+    async (bits) => {
+      const invited = fixture(bits);
+      expect(await invited.run()).toMatchObject({
+        ok: true,
+        record: { status: "complete" },
+      });
+      expect(invited.mutations()).toEqual(
+        inviteOrder.filter((_, i) => !bits[i]).map((l) => "invite:" + l),
+      );
+      expect(await invited.run()).toMatchObject({ ok: true });
+      expect(invited.mutations()).toEqual(
+        inviteOrder.filter((_, i) => !bits[i]).map((l) => "invite:" + l),
+      );
+      const removed = fixture(bits);
+      expect(await removed.run("remove")).toMatchObject({ ok: true });
+      expect(removed.mutations()).toEqual(
+        removeOrder
+          .filter((l) => bits[inviteOrder.indexOf(l)])
+          .map((l) => "remove:" + l),
+      );
+      expect(await removed.run("remove")).toMatchObject({ ok: true });
+      expect(removed.mutations()).toEqual(
+        removeOrder
+          .filter((l) => bits[inviteOrder.indexOf(l)])
+          .map((l) => "remove:" + l),
+      );
+      expect(
+        hasMismatch({
+          access: bits[0] ? "present" : "absent",
+          account: bits[1] ? "present" : "absent",
+          membership: bits[2] ? "present" : "absent",
+        }),
+      ).toBe(new Set(bits).size > 1);
+    },
+  );
+  it("binds a never-before-seen account and project member to the new immutable subject", async () => {
+    const f = fixture();
+    f.observation.layers.account = {
+      ...layerState("account", false),
+      identity: null,
+      subject: null,
+    };
+    f.observation.layers.membership = {
+      ...layerState("membership", false),
+      identity: null,
+      subject: null,
+    };
+    expect(await f.run()).toMatchObject({
+      ok: true,
+      record: {
+        steps: {
+          account: {
+            confirmed: { identity: "username", subject: "issuer#sub" },
+          },
+          membership: {
+            confirmed: { identity: "user-id", subject: "issuer#sub" },
+          },
+        },
+      },
+    });
+    expect(await f.run("invite", "undo")).toMatchObject({ ok: true });
+    expect(f.mutations()).toEqual([
+      ...inviteOrder.map((l) => "invite:" + l),
+      ...removeOrder.map((l) => "undo:" + l),
+    ]);
+  });
+  it("stops before subsequent mutations when another layer changes during a write", async () => {
+    const f = fixture();
+    f.options.afterApply = (layer) => {
+      if (layer === "access")
+        f.observation.layers.account = {
+          ...layerState("account", true),
+          revision: "external",
+        };
+    };
+    expect(await f.run()).toMatchObject({
+      ok: false,
+      reason: "conflict",
+      layer: "account",
+    });
+    expect(f.mutations()).toEqual(["invite:access"]);
+  });
+  it.each(inviteOrder)(
+    "stops invite on failed %s and retries only pending work",
+    async (layer) => {
+      const f = fixture();
+      f.options.failure = layer;
+      const i = inviteOrder.indexOf(layer);
+      expect(await f.run()).toMatchObject({
+        ok: false,
+        reason: "unverified",
+        layer,
+      });
+      expect(f.mutations()).toEqual(
+        inviteOrder.slice(0, i + 1).map((l) => "invite:" + l),
+      );
+      f.options.failure = undefined;
+      expect(await f.run()).toMatchObject({ ok: true });
+      expect(f.mutations()).toEqual(
+        [...inviteOrder.slice(0, i + 1), ...inviteOrder.slice(i)].map(
+          (l) => "invite:" + l,
+        ),
+      );
+    },
+  );
+  it.each(removeOrder)("stops removal on failed %s", async (layer) => {
+    const f = fixture([true, true, true]);
+    f.options.failure = layer;
+    expect(await f.run("remove")).toMatchObject({
+      ok: false,
+      reason: "unverified",
+      layer,
+    });
+    expect(f.mutations()).toEqual(
+      removeOrder
+        .slice(0, removeOrder.indexOf(layer) + 1)
+        .map((l) => "remove:" + l),
+    );
+    f.options.failure = undefined;
+    expect(await f.run("remove")).toMatchObject({ ok: true });
+  });
+  it("fences even an absent membership and confirms remote sign-out for disabled accounts", async () => {
+    const f = fixture();
+    f.observation.layers.membership = {
+      ...layerState("membership", false),
+      removalConfirmed: false,
+    };
+    f.observation.layers.account = {
+      ...layerState("account", false),
+      removalConfirmed: false,
+    };
+    expect(await f.run("remove")).toMatchObject({ ok: true });
+    expect(f.mutations()).toEqual(["remove:membership", "remove:account"]);
+  });
+  it.each(inviteOrder)(
+    "preflights unknown %s before any mutation",
+    async (layer) => {
+      const f = fixture();
+      f.observation.layers[layer] = { state: "unknown" };
+      expect(await f.run()).toMatchObject({
+        ok: false,
+        reason: "unverified",
+        layer,
+      });
+      expect(f.calls).toEqual([]);
+    },
+  );
+  it.each(["protected", "conflict", "unknown"] as const)(
+    "refuses %s authority",
+    async (authority) => {
+      const f = fixture();
+      f.observation.authority = authority;
+      expect(await f.run()).toMatchObject({
+        ok: false,
+        reason: authority === "unknown" ? "unverified" : authority,
+      });
+      expect(f.calls).toEqual([]);
+    },
+  );
+  it.each(["owner", "administrator", "researcher"] as const)(
+    "refuses role conflict %s",
+    async (role) => {
+      const f = fixture([false, true, true]);
+      f.observation.layers.membership = {
+        ...layerState("membership", true),
+        role,
+      };
+      expect(await f.run()).toMatchObject({
+        ok: false,
+        reason: role === "researcher" ? "conflict" : "protected",
+      });
+      expect(f.calls).toEqual([]);
+    },
+  );
+  it("refuses cross-project global removal and mismatched immutable subject", async () => {
+    const f = fixture([true, true, true]);
+    f.observation.otherMemberships = 1;
+    expect(await f.run("remove")).toMatchObject({
+      ok: false,
+      reason: "protected",
+    });
+    f.observation.otherMemberships = 0;
+    f.observation.layers.membership = {
+      ...layerState("membership", true),
+      subject: "other#sub",
+    };
+    expect(await f.run()).toMatchObject({
+      ok: false,
+      reason: "conflict",
+      layer: "membership",
+    });
+    expect(f.calls).toEqual([]);
+  });
+  it("checks deployment and project binding", async () => {
+    const f = fixture();
+    f.observation.deployment = "wrong";
+    expect(await f.run()).toMatchObject({ ok: false, reason: "conflict" });
+    f.observation.deployment = target.deployment;
+    f.observation.projectId = "00000000-0000-4000-8000-000000000002";
+    expect(await f.run()).toMatchObject({ ok: false, reason: "conflict" });
+    expect(f.calls).toEqual([]);
+  });
+});
+describe("journal, crash and undo", () => {
+  it("recovers a lost response only when exact operation proof is observed", async () => {
+    const f = fixture();
+    f.options.loseResponse = "account";
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.mutations()).toEqual([
+      "invite:access",
+      "invite:account",
+      "invite:membership",
+    ]);
+  });
+  it("records partial account revocation and retries only its outstanding confirmation", async () => {
+    const f = fixture([true, true, true]);
+    f.options.partialRemoval = "account";
+    expect(await f.run("remove")).toMatchObject({
+      ok: false,
+      reason: "unverified",
+      layer: "account",
+      record: {
+        steps: {
+          account: {
+            intermediate: { state: "absent", removalConfirmed: false },
+            confirmed: null,
+          },
+        },
+      },
+    });
+    expect(f.mutations()).toEqual(["remove:membership", "remove:account"]);
+    f.options.partialRemoval = undefined;
+    expect(await f.run("remove")).toMatchObject({ ok: true });
+    expect(f.mutations()).toEqual([
+      "remove:membership",
+      "remove:account",
+      "remove:account",
+      "remove:access",
+    ]);
+  });
+  it("does not treat a classified protected write as a lost response", async () => {
+    const f = fixture();
+    f.options.refusal = "account";
+    expect(await f.run()).toMatchObject({
+      ok: false,
+      reason: "protected",
+      layer: "account",
+    });
+    expect(f.mutations()).toEqual(["invite:access", "invite:account"]);
+  });
+  it("refuses an undo that would globally disable an account with a pre-existing membership", async () => {
+    const f = fixture([true, false, true]);
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(await f.run("invite", "undo")).toMatchObject({
+      ok: false,
+      reason: "protected",
+      layer: "account",
+    });
+    expect(f.mutations()).toEqual(["invite:account"]);
+  });
+  it("does not replay or undo an unowned externally changed layer", async () => {
+    const f = fixture();
+    f.options.loseResponse = "account";
+    f.options.noProof = true;
+    expect(await f.run()).toMatchObject({
+      ok: false,
+      reason: "conflict",
+      layer: "account",
+    });
+    expect(await f.run()).toMatchObject({ ok: false, reason: "conflict" });
+    expect(await f.run("invite", "undo")).toMatchObject({
+      ok: false,
+      reason: "conflict",
+    });
+    expect(f.mutations()).toEqual(["invite:access", "invite:account"]);
+  });
+  it("does not write without durable baseline and per-step intent", async () => {
+    for (const failSave of [1, 2]) {
+      const f = fixture();
+      f.options.failSave = failSave;
+      expect(await f.run()).toMatchObject({ ok: false, reason: "journal" });
+      expect(f.mutations()).toEqual([]);
+    }
+  });
+  it("recovers from crash between mutation and receipt save; rejects changed target", async () => {
+    const f = fixture();
+    f.options.failSave = 3;
+    expect(await f.run()).toMatchObject({
+      ok: false,
+      reason: "journal",
+      record: { steps: { access: { confirmed: null } } },
+    });
+    expect(f.mutations()).toEqual(["invite:access"]);
+    expect(
+      await f.run("invite", "run", { ...target, role: "editor" }),
+    ).toMatchObject({ ok: false, reason: "conflict" });
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.mutations()).toEqual([
+      "invite:access",
+      "invite:account",
+      "invite:membership",
+    ]);
+  });
+  it("does not undo pre-existing Access or accounts", async () => {
+    const f = fixture([true, true, false]);
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(await f.run("invite", "undo")).toMatchObject({
+      ok: true,
+      record: { status: "undone" },
+    });
+    expect(f.mutations()).toEqual(["invite:membership", "undo:membership"]);
+    expect(await f.run("invite", "undo")).toMatchObject({ ok: true });
+    expect(f.mutations()).toEqual(["invite:membership", "undo:membership"]);
+    expect(await f.run()).toMatchObject({ ok: false, reason: "conflict" });
+  });
+  it("undoes only confirmed invite-created layers in reverse order, including partial invite", async () => {
+    const f = fixture();
+    f.options.failure = "membership";
+    expect(await f.run()).toMatchObject({ ok: false });
+    f.options.failure = undefined;
+    expect(await f.run("invite", "undo")).toMatchObject({ ok: true });
+    expect(f.mutations()).toEqual([
+      "invite:access",
+      "invite:account",
+      "invite:membership",
+      "undo:account",
+      "undo:access",
+    ]);
+  });
+  it("rejects undo after membership/version drift or new unrelated access", async () => {
+    const f = fixture();
+    expect(await f.run()).toMatchObject({ ok: true });
+    f.observation.otherMemberships = 1;
+    expect(await f.run("invite", "undo")).toMatchObject({
+      ok: false,
+      reason: "protected",
+    });
+    f.observation.otherMemberships = 0;
+    f.observation.layers.membership = {
+      ...layerState("membership", true),
+      revision: "new-version",
+    };
+    expect(await f.run("invite", "undo")).toMatchObject({
+      ok: false,
+      reason: "conflict",
+      layer: "membership",
+    });
+    expect(f.mutations()).toEqual([
+      "invite:access",
+      "invite:account",
+      "invite:membership",
+    ]);
+  });
+  it("refuses further steps if authority changes during a provider write", async () => {
+    const f = fixture();
+    f.options.afterApply = () => {
+      f.observation.authority = "protected";
+    };
+    expect(await f.run()).toMatchObject({ ok: false, reason: "protected" });
+    expect(f.mutations()).toEqual(["invite:access"]);
+  });
+  it("rejects malformed journal rather than replacing it", async () => {
+    const f = fixture();
+    expect(await f.run()).toMatchObject({ ok: true });
+    f.corrupt({ ...f.saved!, version: 99 } as unknown as PeopleRecord);
+    expect(await f.run()).toMatchObject({ ok: false, reason: "journal" });
+    expect(f.mutations()).toEqual([
+      "invite:access",
+      "invite:account",
+      "invite:membership",
+    ]);
+  });
+});
+describe("roster reconciliation", () => {
+  const reconcile = (...args: Parameters<typeof reconcileRoster>) =>
+    reconcileRoster(...args).rows;
+  const access = { email: "GUEST@EXAMPLE.TEST", identity: "entry" };
+  const account = {
+    email: target.email,
+    identity: "username",
+    subject: "issuer#sub",
+    enabled: true,
+  };
+  const member = {
+    subject: account.subject,
+    identity: "user-id",
+    role: "viewer" as const,
+    version: 2,
+  };
+  const list = <T>(...rows: T[]) => ({ complete: true, rows });
+  it("distinguishes empty known rosters from unavailable empty lists", () => {
+    expect(
+      reconcileRoster(list(), { complete: false, rows: [] }, list()),
+    ).toEqual({
+      rows: [],
+      complete: { access: true, account: false, membership: true },
+    });
+  });
+  it("joins normalized email and stable subject; displays pending password and role/version", () => {
+    expect(
+      reconcile(
+        list(access),
+        list({ ...account, pendingPassword: true }),
+        list(member),
+      ),
+    ).toEqual([
+      {
+        email: target.email,
+        subject: account.subject,
+        layers: {
+          access: "present",
+          account: "present",
+          membership: "present",
+        },
+        conflict: false,
+        mismatch: false,
+        protected: false,
+        accountStatus: "pending-password",
+        membershipRole: "viewer",
+        membershipVersion: 2,
+      },
+    ]);
+  });
+  it("reports disabled accounts and orphans, never joins membership by display email", () => {
+    expect(
+      reconcile(
+        list(access),
+        list({ ...account, enabled: false }),
+        list({ ...member, subject: "different#sub", role: "owner" }),
+      ),
+    ).toMatchObject([
+      {
+        email: target.email,
+        layers: { access: "present", account: "absent", membership: "absent" },
+        accountStatus: "disabled",
+        mismatch: true,
+      },
+      {
+        email: null,
+        subject: "different#sub",
+        protected: true,
+        conflict: true,
+      },
+    ]);
+  });
+  it("marks duplicate emails, immutable subject duplicates and incomplete lists unknown", () => {
+    expect(
+      reconcile(
+        list(access),
+        list(account, { ...account, identity: "other", subject: "other#sub" }),
+        list(member),
+      )[0],
+    ).toMatchObject({
+      layers: { account: "unknown", membership: "unknown" },
+      conflict: true,
+    });
+    expect(
+      reconcile(
+        list(access),
+        list(account, { ...account, email: "else@example.test" }),
+        list(member),
+      ).find((r) => r.email === target.email),
+    ).toMatchObject({
+      layers: { account: "unknown", membership: "unknown" },
+      conflict: true,
+    });
+    expect(
+      reconcile({ complete: false, rows: [] }, list(account), list(member))[0],
+    ).toMatchObject({
+      layers: { access: "unknown" },
+      mismatch: true,
+    });
+    expect(
+      reconcile(
+        list({ ...access, email: "bad" }),
+        list(account),
+        list(member),
+      )[0],
+    ).toMatchObject({
+      layers: { access: "unknown" },
+      mismatch: true,
+    });
+  });
+});
+
+describe("private People adapters", () => {
+  it("reads bounded JSON from the local catalog and classifies failed replies", async () => {
+    let status = 200;
+    let body = JSON.stringify([{ name: "Synthetic project" }]);
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(body);
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("No port");
+      const call = () =>
+        requestPeopleCatalog(address.port, "a".repeat(64), {
+          action: "projects",
+        });
+      await expect(call()).resolves.toEqual([{ name: "Synthetic project" }]);
+      status = 409;
+      await expect(call()).rejects.toMatchObject({ reason: "conflict" });
+      status = 403;
+      await expect(call()).rejects.toMatchObject({ reason: "protected" });
+      status = 200;
+      body = "not JSON";
+      await expect(call()).rejects.toMatchObject({ reason: "unverified" });
+      body = JSON.stringify("x".repeat(2 * 1024 * 1024));
+      await expect(call()).rejects.toMatchObject({ reason: "unverified" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Pilot";
+  const producerSub = "00000000-0000-4000-8000-000000000002";
+  const guestSub = "00000000-0000-4000-8000-000000000003";
+  const projectId = target.projectId;
+  const producerSubject = "cognito:" + issuer + "#" + producerSub;
+  const guestSubject = "cognito:" + issuer + "#" + guestSub;
+  const guestId = "00000000-0000-4000-8000-000000000004";
+  const cfAccount = "a".repeat(32);
+  const app = "00000000-0000-4000-8000-000000000005";
+  const policyId = "00000000-0000-4000-8000-000000000006";
+  const awsAccount = "123456789012";
+  const env = {
+    COGNITO_ISSUER: issuer,
+    BROWSER_PUBLIC_ORIGIN: "https://pilot.example.test",
+    CF_ACCESS_AUD: "b".repeat(64),
+    PILOT_PEOPLE_PRODUCER_SUBJECT: producerSubject,
+    PILOT_PEOPLE_AWS_ACCOUNT: awsAccount,
+    PILOT_PEOPLE_CF_ACCOUNT: cfAccount,
+    PILOT_PEOPLE_CF_APP: app,
+    PILOT_PEOPLE_CF_POLICY: policyId,
+    PILOT_PEOPLE_SOLE_WRITER: "yes",
+  };
+  const producerEmail = "producer@example.test";
+  const guestEmail = target.email;
+  const account = (email: string, sub: string, username: string) => ({
+    Username: username,
+    Enabled: true,
+    UserStatus: "CONFIRMED",
+    UserLastModifiedDate: "2026-12-09T00:00:00Z",
+    Attributes: [
+      { Name: "sub", Value: sub },
+      { Name: "email", Value: email },
+    ],
+  });
+  function adapterFixture() {
+    const binding = peopleBinding(env);
+    const journal = new MemoryPeopleJournal();
+    const calls: string[] = [];
+    const writes: string[] = [];
+    let policy: Record<string, unknown> = {
+      id: policyId,
+      decision: "allow",
+      name: "Pilot",
+      precedence: 1,
+      include: [{ email: { email: producerEmail } }],
+      exclude: [],
+      require: [],
+      session_duration: "24h",
+      purpose_justification_required: false,
+    };
+    const producer = account(producerEmail, producerSub, "producer");
+    let guest: ReturnType<typeof account> | undefined;
+    let version = 0,
+      generation = 0,
+      disabled = false,
+      role: string | null = null;
+    let lastWrite: unknown;
+    const options = {
+      badAudience: false,
+      badAccount: false,
+      badPool: false,
+      alternate: false,
+      repeatToken: false,
+      failSignout: false,
+      failGrant: false,
+      otherMemberships: 0,
+      externalError: false,
+      unknownField: false,
+      mutatePolicy: false,
+    };
+    const state = () => ({
+      subject: guestSubject,
+      userId: generation || version ? guestId : null,
+      generation,
+      disabled,
+      role,
+      version: role ? version : null,
+      otherMemberships: options.otherMemberships,
+      protected: false,
+      pending: false,
+      revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}`,
+    });
+    const transport: PeopleTransport = {
+      async cloudflare(method, path, payload) {
+        calls.push(method + " " + path);
+        if (options.externalError)
+          throw new Error("secret-token guest@example.test");
+        if (!path.includes("/policies"))
+          return {
+            success: true,
+            result: {
+              id: app,
+              aud: options.badAudience ? "incorrect" : env.CF_ACCESS_AUD,
+              domain: "pilot.example.test",
+              type: "self_hosted",
+              policies: [{ id: policyId }],
+            },
+          };
+        if (method === "PUT") {
+          writes.push("access");
+          lastWrite = structuredClone(payload);
+          policy = { id: policyId, ...(payload as object) };
+          if (options.mutatePolicy) policy.session_duration = "1h";
+          return { success: true, result: policy };
+        }
+        return {
+          success: true,
+          result: [
+            options.unknownField ? { ...policy, unrecognized: true } : policy,
+            ...(options.alternate ? [{ id: "other" }] : []),
+          ],
+          result_info: { page: 1, total_pages: 1 },
+        };
+      },
+      async aws(service, action, input) {
+        calls.push(action);
+        if (service === "sts")
+          return {
+            Account: options.badAccount ? "000000000000" : awsAccount,
+            Arn: "arn:aws:iam::" + awsAccount + ":user/operator",
+          };
+        expect(input.UserPoolId).toBe("us-east-1_Pilot");
+        if (action === "describe-user-pool")
+          return {
+            UserPool: {
+              Id: "us-east-1_Pilot",
+              Arn:
+                "arn:aws:cognito-idp:us-east-1:" +
+                awsAccount +
+                ":userpool/" +
+                (options.badPool ? "wrong" : "us-east-1_Pilot"),
+              AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+            },
+          };
+        if (action === "list-users") {
+          if (options.repeatToken)
+            return { Users: [], PaginationToken: "loop" };
+          if (!input.PaginationToken)
+            return { Users: [producer], PaginationToken: "next" };
+          expect(input.PaginationToken).toBe("next");
+          return { Users: guest ? [guest] : [] };
+        }
+        if (action === "admin-get-user") {
+          expect(input.Username).toBe(guest?.Username);
+          return { ...guest, UserAttributes: guest?.Attributes };
+        }
+        if (action === "admin-create-user") {
+          writes.push("create");
+          expect(input).toMatchObject({
+            Username: guestEmail,
+            ForceAliasCreation: false,
+            UserAttributes: [{ Name: "email", Value: guestEmail }],
+            DesiredDeliveryMediums: ["EMAIL"],
+          });
+          guest = {
+            ...account(guestEmail, guestSub, "immutable-guest"),
+            UserStatus: "FORCE_CHANGE_PASSWORD",
+          };
+          return { User: guest };
+        }
+        if (action === "admin-disable-user" || action === "admin-enable-user") {
+          expect(input.Username).toBe("immutable-guest");
+          writes.push(action === "admin-disable-user" ? "disable" : "enable");
+          guest = {
+            ...guest!,
+            Enabled: action === "admin-enable-user",
+            UserLastModifiedDate: "revision-" + writes.length,
+          };
+          return {};
+        }
+        if (action === "admin-user-global-sign-out") {
+          expect(input.Username).toBe("immutable-guest");
+          writes.push("signout");
+          if (options.failSignout) throw new Error("private-token");
+          return {};
+        }
+        throw new Error("unexpected call");
+      },
+      async catalog(input) {
+        calls.push("catalog:" + input.action);
+        if (input.action === "projects")
+          return [{ id: projectId, name: "Pilot" }];
+        expect(input.projectId).toBe(projectId);
+        if (input.action === "roster")
+          return [
+            {
+              subject: producerSubject,
+              identity: "owner",
+              role: "owner",
+              version: 1,
+            },
+            ...(role
+              ? [{ subject: guestSubject, identity: guestId, role, version }]
+              : []),
+          ];
+        expect(input.subject).toBe(guestSubject);
+        if (input.action === "inspect") return state();
+        expect(input.expectedRevision).toBe(state().revision);
+        if (input.action === "grant") {
+          if (options.failGrant) throw new Error("private-token");
+          writes.push("grant");
+          role = "viewer";
+          version++;
+          generation++;
+          disabled = false;
+        } else if (input.action === "remove") {
+          writes.push("remove");
+          role = null;
+          generation++;
+          disabled = true;
+        } else throw new Error("unexpected catalog action");
+        return state();
+      },
+    };
+    const t = {
+      ...target,
+      deployment: binding.deployment,
+      operationId: "00000000-0000-4000-8000-000000000007",
+    };
+    const port = (goal: Goal) =>
+      new ProviderPeoplePort(binding, transport, journal, goal);
+    return {
+      binding,
+      journal,
+      calls,
+      writes,
+      options,
+      port,
+      t,
+      policy: () => policy,
+      lastWrite: () => lastWrite,
+      setGuest: () => {
+        guest = {
+          ...account(guestEmail, guestSub, "immutable-guest"),
+          Enabled: false,
+        };
+      },
+    };
+  }
+  it("binds exact providers, paginates, preserves policy fields and removes in order", async () => {
+    const f = adapterFixture();
+    const invited = await runPeopleSteps(
+      f.port("invite"),
+      f.journal,
+      f.t,
+      "invite",
+    );
+    expect(invited.ok).toBe(true);
+    expect(f.writes).toEqual(["access", "create", "grant"]);
+    expect(f.lastWrite()).toMatchObject({
+      include: [
+        { email: { email: producerEmail } },
+        { email: { email: guestEmail } },
+      ],
+      name: "Pilot",
+      precedence: 1,
+      session_duration: "24h",
+      purpose_justification_required: false,
+    });
+    const listed = await f.port("invite").list(projectId);
+    expect(listed.rows.find((r) => r.email === guestEmail)).toMatchObject({
+      accountStatus: "pending-password",
+      membershipRole: "viewer",
+      mismatch: false,
+    });
+    const removal = {
+      ...f.t,
+      operationId: "00000000-0000-4000-8000-000000000008",
+    };
+    expect(
+      (await runPeopleSteps(f.port("remove"), f.journal, removal, "remove")).ok,
+    ).toBe(true);
+    expect(f.writes).toEqual([
+      "access",
+      "create",
+      "grant",
+      "remove",
+      "disable",
+      "signout",
+      "access",
+    ]);
+    expect(f.policy().include).toEqual([{ email: { email: producerEmail } }]);
+    const reinvite = {
+      ...f.t,
+      operationId: "00000000-0000-4000-8000-000000000009",
+    };
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, reinvite, "invite"))
+        .ok,
+    ).toBe(true);
+    expect(f.writes.slice(-3)).toEqual(["access", "enable", "grant"]);
+  });
+  it.each([
+    "badAudience",
+    "badAccount",
+    "badPool",
+    "alternate",
+    "repeatToken",
+    "unknownField",
+    "externalError",
+  ] as const)("refuses %s as unknown rather than missing", async (flag) => {
+    const f = adapterFixture();
+    f.options[flag] = true;
+    const result = await runPeopleSteps(
+      f.port("invite"),
+      f.journal,
+      f.t,
+      "invite",
+    );
+    expect(result).toMatchObject({ ok: false, reason: "unverified" });
+    expect(f.writes).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("secret-token");
+    const roster = await f.port("invite").list(projectId);
+    expect(Object.values(roster.complete)).toContain(false);
+  });
+  it("protects disabled untracked accounts and cross-project removal", async () => {
+    const f = adapterFixture();
+    f.setGuest();
+    expect(
+      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+    ).toMatchObject({ ok: false, reason: "protected" });
+    f.options.otherMemberships = 1;
+    expect(
+      await runPeopleSteps(f.port("remove"), f.journal, f.t, "remove"),
+    ).toMatchObject({ ok: false, reason: "protected" });
+    expect(f.writes).toEqual([]);
+  });
+  it("records failed sign-out as partial and retries only remaining work", async () => {
+    const f = adapterFixture();
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite")).ok,
+    ).toBe(true);
+    const t = { ...f.t, operationId: "00000000-0000-4000-8000-000000000008" };
+    f.options.failSignout = true;
+    expect(
+      await runPeopleSteps(f.port("remove"), f.journal, t, "remove"),
+    ).toMatchObject({
+      ok: false,
+      layer: "account",
+      record: {
+        steps: {
+          account: {
+            intermediate: { state: "absent", removalConfirmed: false },
+          },
+        },
+      },
+    });
+    f.options.failSignout = false;
+    expect(
+      (await runPeopleSteps(f.port("remove"), f.journal, t, "remove")).ok,
+    ).toBe(true);
+    expect(f.writes).toEqual([
+      "access",
+      "create",
+      "grant",
+      "remove",
+      "disable",
+      "signout",
+      "signout",
+      "access",
+    ]);
+  });
+  it("undo fences a confirmed new account even when its grant failed", async () => {
+    const f = adapterFixture();
+    f.options.failGrant = true;
+    expect(
+      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+    ).toMatchObject({ ok: false, layer: "membership" });
+    expect(
+      (await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite", "undo"))
+        .ok,
+    ).toBe(true);
+    expect(f.writes).toEqual([
+      "access",
+      "create",
+      "remove",
+      "disable",
+      "signout",
+      "access",
+    ]);
+  });
+  it("retries and undoes a half-finished invite after another person's Access entry changes", async () => {
+    for (const mode of ["retry", "undo"] as const) {
+      const f = adapterFixture();
+      f.options.failGrant = true;
+      expect(
+        await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+      ).toMatchObject({ ok: false, layer: "membership" });
+      // Someone else is invited: the shared Access list changes (including
+      // its metadata) but this person's own entry does not.
+      (f.policy().include as unknown[]).push({
+        email: { email: "other@example.test" },
+      });
+      f.policy().updated_at = "2026-12-10T00:00:00Z";
+      f.options.failGrant = false;
+      const result = await runPeopleSteps(
+        f.port("invite"),
+        f.journal,
+        f.t,
+        "invite",
+        mode === "undo" ? "undo" : undefined,
+      );
+      expect(result).toMatchObject({ ok: true });
+    }
+  });
+  it("does not advance after a conflicting policy readback", async () => {
+    const f = adapterFixture();
+    f.options.mutatePolicy = true;
+    expect(
+      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
+    ).toMatchObject({ ok: false, reason: "conflict" });
+    expect(f.writes).toEqual(["access"]);
+  });
+  it("keeps records private, durable, restartable and exclusive", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vera-people-test-"));
+    try {
+      const f = adapterFixture();
+      const file = new FilePeopleJournal(dir);
+      const result = await runPeopleSteps(
+        f.port("invite"),
+        file,
+        f.t,
+        "invite",
+      );
+      expect(result.ok).toBe(true);
+      const next = new FilePeopleJournal(dir);
+      expect((await next.load(f.t.operationId))?.status).toBe("complete");
+      expect((await stat(join(dir, "journal.json"))).mode & 0o777).toBe(0o600);
+      await file.exclusive(async () => {
+        await expect(next.exclusive(async () => {})).rejects.toThrow();
+      });
+      await writeFile(join(dir, "journal.json"), "{broken");
+      await expect(next.records()).rejects.toThrow("journal");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

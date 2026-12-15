@@ -5,9 +5,9 @@
  * its render (r14 lines 493–501 and 607–623); the labels follow its text.
  *
  * Live: All, Mine (the catalog's logger filter, as the signed-in member),
- * Kind, Search, the count line, the chips and Show all. Not available yet:
- * New (no unread data) and Sort (the catalog lists newest first only).
- * Hidden items and the Hide note are later slices.
+ * Kind, Search, the count line, the chips, Show all, Show hidden and the
+ * Hide note with its Undo (RS-DF-19d). Not available yet: New (no unread
+ * data) and Sort (the catalog lists newest first only).
  */
 import type { ChangeEvent } from "react";
 
@@ -37,9 +37,22 @@ export type LibraryViewState = {
   userId?: string | undefined;
   /** A logger's member name, for another logger's chip. */
   loggerName(id: string): string;
-  /** Items in the Library, and items matching the filters, once counted. */
+  /**
+   * Shown items in the Library, and items matching the filters, once
+   * counted. While Show hidden is on, `matched` counts the hidden items
+   * the filters match.
+   */
   total?: number | undefined;
   matched?: number | undefined;
+  /** Hidden items in the Library, once counted (r14 Show hidden (N)). */
+  hiddenCount?: number | undefined;
+  /** Show hidden is on: the list holds hidden items only. */
+  showHidden?: boolean | undefined;
+  /** `fromChip`: the Hidden items chip went away, so focus moves to Search. */
+  onShowHidden?(on: boolean, fromChip?: boolean): void;
+  /** The note after Hide or Unhide (r14 libNote), and Hide's Undo. */
+  note?: string | undefined;
+  onUndo?: (() => void) | undefined;
   onSearch(text: string): void;
   /** `fromChip`: a chip went away, so focus moves to Search (r14). */
   onFilter(patch: Partial<LibraryFilters>, fromChip?: boolean): void;
@@ -53,11 +66,17 @@ export function libraryShownLabel({
   filtered,
   total,
   matched,
+  hidden = false,
 }: {
   filtered: boolean;
   total?: number | undefined;
   matched?: number | undefined;
+  hidden?: boolean;
 }) {
+  if (hidden)
+    return matched === undefined
+      ? "Counting items…"
+      : `${matched} hidden item${matched === 1 ? "" : "s"}`;
   if (total === undefined || (filtered && matched === undefined))
     return "Counting items…";
   return filtered
@@ -79,13 +98,21 @@ export function liftedLibraryViewValues(
 ): Omit<LiftedLibraryViewProps, "libraryBody"> {
   const { filters, userId } = state;
   const mine = !!userId && filters.logger === userId;
-  const anyFilter = !!(
+  const filtered = !!(
     filters.query ||
     filters.kind ||
     filters.logger ||
     filters.topic
   );
+  const showHidden = !!state.showHidden;
+  const anyFilter = filtered || showHidden;
   const chips: LiftedLibraryViewProps["chips"][number][] = [];
+  if (showHidden)
+    chips.push({
+      label: "Hidden items",
+      aria: "Leave hidden items",
+      clear: () => state.onShowHidden?.(false, true),
+    });
   if (mine)
     chips.push({
       label: "Mine",
@@ -155,20 +182,24 @@ export function liftedLibraryViewValues(
     setQ: (event: ChangeEvent<HTMLInputElement>) =>
       state.onSearch(event.target.value),
     shownLabel: libraryShownLabel({
-      filtered: anyFilter,
+      filtered,
       total: state.total,
       matched: state.matched,
+      hidden: showHidden,
     }),
-    hasHiddenItems: false,
-    libHiddenLabel: "",
-    libHiddenAttr: "false",
-    toggleLibHidden: () => undefined,
-    libHiddenStyle: code.libHiddenStyle({ libHidden: false }),
+    // Show hidden appears while the Library has hidden items (r14).
+    hasHiddenItems: showHidden || !!state.hiddenCount,
+    libHiddenLabel: showHidden
+      ? "← Back to Library"
+      : `Show hidden (${state.hiddenCount ?? 0})`,
+    libHiddenAttr: showHidden ? "true" : "false",
+    toggleLibHidden: () => state.onShowHidden?.(!showHidden),
+    libHiddenStyle: code.libHiddenStyle({ libHidden: showHidden }),
     chips,
-    hasLibNote: false,
-    libNote: "",
-    hasLibUndo: false,
-    libUndo: () => undefined,
+    hasLibNote: !!state.note,
+    libNote: state.note ?? "",
+    hasLibUndo: !!state.note && !!state.onUndo,
+    libUndo: () => state.onUndo?.(),
     anyFilter,
     resetAll: state.onReset,
   };

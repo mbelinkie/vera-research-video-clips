@@ -122,10 +122,10 @@ export function liftedLibraryRowValues(
       ? quote.speaker + (quote.speakerTitle ? `, ${quote.speakerTitle}` : "")
       : "",
     srcTitle: options.sourceTitle,
-    // Unread state, hiding items, Authoring uses and item comments are not
-    // in the catalog yet.
+    // Unread state, Authoring uses and item comments are not in the
+    // catalog yet.
     isNew: false,
-    isHid: false,
+    isHid: item.hidden === true,
     used: false,
     usedLabel: "",
     meta: [options.loggedBy, addedDay(item.createdAt)]

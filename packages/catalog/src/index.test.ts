@@ -1,8 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { PGlite } from "@electric-sql/pglite";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { asCloudDatabase, type CloudDatabase } from "@research-video/db-cloud";
+import { PGlite } from "@electric-sql/pglite";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  asCloudDatabase,
+  createPostgresCloudDatabase,
+  runCloudMigrations,
+  type CloudDatabase,
+  type CloudQueryRow,
+} from "@research-video/db-cloud";
 
 import {
   CreateItemRequestSchema,
@@ -13,18 +19,13 @@ import {
   type ArtifactVersionSummary,
   type AuthenticatedActor,
   type ClipCandidate,
-  type ClipLanguageEvidenceV2,
   type ExportRequest,
   type LoggedExportFailureResult,
   type LoggedExportSuccessResult,
   type NormalizedTranscript,
+  type ReviseClipRangeRequest,
   type TranscriptManifest,
 } from "@research-video/contracts";
-import {
-  buildClipLanguageEvidence,
-  deriveTranscriptSelection,
-  normalizeGeneratedTranscript,
-} from "@research-video/transcript";
 import {
   canonicalJson,
   currentExportWorkerAdvertisement,
@@ -32,13 +33,24 @@ import {
   sha256Fingerprint,
 } from "@research-video/export-settings";
 import {
+  buildClipLanguageEvidence,
+  derivePlayerRangeTranscriptAttachment,
+  deriveTranscriptSelection,
+  normalizeTranscriptFixture,
+  normalizeGeneratedTranscript,
+} from "@research-video/transcript";
+import {
   MemoryTranscriptObjectStore,
   type TranscriptObjectStore,
 } from "@research-video/storage";
 
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 
-import { CatalogConflictError, SharedProjectCatalog } from "./index.ts";
+import {
+  CatalogConflictError,
+  CatalogStaleChangeError,
+  SharedProjectCatalog,
+} from "./index.ts";
 
 const databases = new Set<PGlite>();
 
@@ -1531,6 +1543,56 @@ describe("transcription batch retry and archive", () => {
       expect(
         await catalog.claimTranscriptionJob(owner, "local", 120),
       ).toBeUndefined();
+      if (state === "failed") {
+        const before = await catalog.getTranscriptionBatch(
+          owner,
+          project.id,
+          original.batch.id,
+        );
+        const failedItem = before.items[0]!;
+        expect(failedItem.version).toBeGreaterThan(original.items[0]!.version);
+        const snapshot = async () => ({
+          batch: await catalog.getTranscriptionBatch(
+            owner,
+            project.id,
+            original.batch.id,
+          ),
+          job: (
+            await database.query("SELECT * FROM jobs WHERE id = $1", [jobId])
+          ).rows,
+          receipts: (
+            await database.query(
+              "SELECT * FROM transcription_batch_item_cancel_commands WHERE item_id = $1",
+              [failedItem.id],
+            )
+          ).rows,
+          requests: (
+            await database.query(
+              "SELECT * FROM transcription_job_cancel_requests WHERE job_id = $1",
+              [jobId],
+            )
+          ).rows,
+        });
+        const evidence = await snapshot();
+        for (const expectedVersion of [
+          original.items[0]!.version,
+          failedItem.version,
+        ]) {
+          await expect(
+            catalog.cancelTranscriptionBatchItem(
+              owner,
+              project.id,
+              original.batch.id,
+              failedItem.id,
+              {
+                idempotencyKey: `failed-cancel-${expectedVersion}`,
+                expectedVersion,
+              },
+            ),
+          ).rejects.toMatchObject({ code: "conflict" });
+          expect(await snapshot()).toEqual(evidence);
+        }
+      }
       const retry = catalog.retryTranscriptionBatchItem(
         owner,
         project.id,
@@ -1691,7 +1753,379 @@ describe("transcription batch retry and archive", () => {
   });
 });
 
+describe("source captions preference", () => {
+  it("authorizes per-project settings, persists evidence and replays before stale checks", async () => {
+    let now = new Date("2026-12-09T10:00:00.000Z");
+    const { database, catalog } = await authorityCatalog(() => now);
+    const owner = authorityActor("captions-owner");
+    const admin = authorityActor("captions-admin");
+    const editor = authorityActor("captions-editor");
+    const researcher = authorityActor("captions-researcher");
+    const viewer = authorityActor("captions-viewer");
+    const outsider = authorityActor("captions-outsider");
+    for (const [actor, handle] of [
+      [owner, "captions_owner"],
+      [admin, "captions_admin"],
+      [editor, "captions_editor"],
+      [researcher, "captions_researcher"],
+      [viewer, "captions_viewer"],
+      [outsider, "captions_outsider"],
+    ] as const) {
+      await catalog.registerUser(actor, handle, handle);
+    }
+    const project = await catalog.createProject(owner, { name: "Captions" });
+    const other = await catalog.createProject(owner, {
+      name: "Other captions",
+    });
+    for (const [actor, role] of [
+      [admin, "administrator"],
+      [editor, "editor"],
+      [researcher, "researcher"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(owner, project.id, actor.userId, role);
+    }
+    const command = {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "same-key",
+    };
+    const initial = { preferred: true, version: 1 };
+    for (const actor of [owner, admin, editor, researcher, viewer]) {
+      expect(await catalog.getProjectSourceCaptions(actor, project.id)).toEqual(
+        initial,
+      );
+    }
+    for (const actor of [editor, researcher, viewer, outsider]) {
+      await expect(
+        catalog.updateProjectSourceCaptions(actor, project.id, command),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+    }
+    await expect(
+      catalog.getProjectSourceCaptions(outsider, project.id),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      catalog.updateProjectSourceCaptions(admin, other.id, command),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(await catalog.getProjectSourceCaptions(owner, project.id)).toEqual(
+      initial,
+    );
+    expect(
+      (await database.query("SELECT * FROM project_settings_commands")).rows,
+    ).toEqual([]);
+    const first = await catalog.updateProjectSourceCaptions(
+      owner,
+      project.id,
+      command,
+    );
+    expect(first).toEqual({
+      preferred: false,
+      version: 2,
+      updatedBy: {
+        userId: owner.userId,
+        handle: "captions_owner",
+        displayName: "captions_owner",
+      },
+      updatedAt: now.toISOString(),
+    });
+    expect(await catalog.getProjectSourceCaptions(viewer, project.id)).toEqual(
+      first,
+    );
+    expect(await catalog.getProjectSourceCaptions(owner, other.id)).toEqual(
+      initial,
+    );
+    expect(
+      (await catalog.getProjectLocalProcessingStatus(owner, project.id)).policy,
+    ).toEqual({ state: "automatic", version: 1 });
+    const stale = catalog.updateProjectSourceCaptions(admin, project.id, {
+      ...command,
+      idempotencyKey: "stale",
+    });
+    await expect(stale).rejects.toBeInstanceOf(CatalogStaleChangeError);
+    await expect(stale).rejects.toMatchObject({
+      statusCode: 409,
+      code: "stale_change",
+      current: first,
+    });
+    await expect(
+      catalog.updateProjectSourceCaptions(owner, project.id, {
+        ...command,
+        preferred: true,
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect(
+      (await database.query("SELECT * FROM project_settings_commands")).rows,
+    ).toHaveLength(1);
+    now = new Date("2026-12-09T11:00:00.000Z");
+    const second = await catalog.updateProjectSourceCaptions(
+      admin,
+      project.id,
+      { ...command, preferred: true, expectedVersion: 2 },
+    );
+    expect(second).toMatchObject({
+      preferred: true,
+      version: 3,
+      updatedBy: { userId: admin.userId },
+      updatedAt: now.toISOString(),
+    });
+    expect(
+      await catalog.updateProjectSourceCaptions(owner, project.id, command),
+    ).toEqual(first);
+    expect(await catalog.getProjectSourceCaptions(owner, project.id)).toEqual(
+      second,
+    );
+    const crossProject = await catalog.updateProjectSourceCaptions(
+      owner,
+      other.id,
+      command,
+    );
+    expect(crossProject).toEqual({
+      preferred: false,
+      version: 2,
+      updatedBy: expect.objectContaining({ userId: owner.userId }),
+      updatedAt: now.toISOString(),
+    });
+    expect(crossProject.updatedAt).not.toBe(first.updatedAt);
+    expect(await catalog.getProjectSourceCaptions(owner, other.id)).toEqual(
+      crossProject,
+    );
+    expect(
+      (await database.query("SELECT * FROM project_settings_commands")).rows,
+    ).toHaveLength(3);
+    await database.query(
+      "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [project.id, admin.userId],
+    );
+    await expect(
+      catalog.updateProjectSourceCaptions(admin, project.id, {
+        ...command,
+        preferred: true,
+        expectedVersion: 2,
+      }),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(await catalog.getProjectSourceCaptions(owner, project.id)).toEqual({
+      ...second,
+      updatedBy: {
+        userId: admin.userId,
+        handle: "former_member",
+        displayName: "Former project member",
+      },
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT source_captions_preferred, source_captions_version, source_captions_updated_by FROM projects WHERE id = $1",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        source_captions_preferred: true,
+        source_captions_version: 3,
+        source_captions_updated_by: admin.userId,
+      },
+    ]);
+    expect(
+      (
+        await database.query(
+          "SELECT setting, actor_id, response_json FROM project_settings_commands WHERE project_id = $1 ORDER BY created_at",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        setting: "source_captions",
+        actor_id: owner.userId,
+        response_json: first,
+      },
+      {
+        setting: "source_captions",
+        actor_id: admin.userId,
+        response_json: second,
+      },
+    ]);
+    expect(
+      (await database.query("SELECT * FROM transcription_batches")).rows,
+    ).toEqual([]);
+  });
+});
+
 describe("project local processing policy", () => {
+  it("keeps automatic source captions policy buckets immutable across toggles, pause, and language requeue", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const actor = authorityActor("automatic-captions");
+    await catalog.registerUser(actor, "Automatic captions");
+    const project = await catalog.createProject(actor, {
+      name: "Automatic captions",
+    });
+    const add = (id: string, known = true) =>
+      catalog.addVideo(
+        actor,
+        project.id,
+        {
+          youtubeVideoId: id,
+          canonicalUrl: `https://www.youtube.com/watch?v=${id}`,
+          title: id,
+          durationMs: 1000,
+          ...(known ? { sourceLanguage: "en" } : {}),
+        },
+        { automaticLocalProcessing: true },
+      );
+    const rows = async () =>
+      (
+        await database.query<{
+          batch_id: string;
+          catalog_video_id: string;
+          source_policy: string;
+          job_policy: string | null;
+          item_id: string;
+          version: number;
+          state: string;
+        }>(
+          `SELECT b.id AS batch_id, b.source_policy, bi.catalog_video_id,
+              bi.id AS item_id, bi.version, bi.state, j.payload->>'sourcePolicy' AS job_policy
+       FROM transcription_batches b
+       JOIN transcription_batch_items bi ON bi.batch_id = b.id
+       LEFT JOIN jobs j ON j.id = bi.job_id
+       WHERE b.project_id = $1 AND b.processing_origin = 'project_local'
+       ORDER BY bi.catalog_video_id`,
+          [project.id],
+        )
+      ).rows;
+    const first = await add("AutoCap0001");
+    const unknown = await add("AutoCap0002", false);
+    const original = await rows();
+    const firstItem = original.find(
+      (row) => row.catalog_video_id === first.id,
+    )!;
+    const unknownItem = original.find(
+      (row) => row.catalog_video_id === unknown.id,
+    )!;
+    expect(firstItem).toMatchObject({
+      source_policy: "captions-then-generate",
+      job_policy: "captions-then-generate",
+    });
+    expect(unknownItem).toMatchObject({
+      batch_id: firstItem.batch_id,
+      state: "needs_language_confirmation",
+      job_policy: null,
+    });
+
+    await catalog.updateProjectSourceCaptions(actor, project.id, {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "off",
+    });
+    expect(await rows()).toEqual(original);
+    const off = await add("AutoCap0003");
+    const offItem = (await rows()).find(
+      (row) => row.catalog_video_id === off.id,
+    )!;
+    expect(offItem).toMatchObject({
+      source_policy: "force-generate",
+      job_policy: "force-generate",
+    });
+    expect(offItem.batch_id).not.toBe(firstItem.batch_id);
+    await add("AutoCap0001");
+    await add("AutoCap0003");
+    expect(await rows()).toHaveLength(3);
+    await catalog.confirmProjectVideoLanguageDecision(
+      actor,
+      project.id,
+      unknown.id,
+      {
+        idempotencyKey: "confirm-original-bucket",
+        expectedDecisionVersion: 0,
+        resolvedLanguage: "en",
+        basis: "user_confirmation",
+        batchItemId: unknownItem.item_id,
+        expectedBatchItemVersion: unknownItem.version,
+      },
+    );
+    expect(
+      (await rows()).find((row) => row.catalog_video_id === unknown.id),
+    ).toMatchObject({
+      batch_id: firstItem.batch_id,
+      source_policy: "captions-then-generate",
+      job_policy: "captions-then-generate",
+      state: "queued",
+    });
+
+    await catalog.updateProjectLocalProcessing(actor, project.id, {
+      state: "paused",
+      expectedVersion: 1,
+      idempotencyKey: "pause",
+    });
+    const paused = await add("AutoCap0004");
+    expect(await rows()).toHaveLength(3);
+    expect(
+      await catalog.claimTranscriptionJob(actor, "local", 120),
+    ).toBeUndefined();
+    await catalog.updateProjectSourceCaptions(actor, project.id, {
+      preferred: true,
+      expectedVersion: 2,
+      idempotencyKey: "on",
+    });
+    expect(await rows()).toHaveLength(3);
+    expect(
+      await catalog.updateProjectLocalProcessing(actor, project.id, {
+        state: "automatic",
+        expectedVersion: 2,
+        idempotencyKey: "resume",
+      }),
+    ).toMatchObject({ enqueuedCount: 1, remainingUnprocessedCount: 0 });
+    const last = await add("AutoCap0005");
+    const final = await rows();
+    expect(final).toHaveLength(5);
+    for (const video of [first, unknown, paused, last]) {
+      expect(
+        final.find((row) => row.catalog_video_id === video.id),
+      ).toMatchObject({
+        batch_id: firstItem.batch_id,
+        source_policy: "captions-then-generate",
+        job_policy: "captions-then-generate",
+      });
+    }
+    expect(final.find((row) => row.catalog_video_id === off.id)).toEqual(
+      offItem,
+    );
+    expect(await catalog.listTranscriptionBatches(actor, project.id)).toEqual({
+      batches: [],
+    });
+    for (const batchId of [firstItem.batch_id, offItem.batch_id]) {
+      await expect(
+        catalog.controlTranscriptionBatch(actor, project.id, batchId, {
+          action: "pause_pending",
+          expectedVersion: 1,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+    }
+    expect(
+      await catalog.getProjectLocalProcessingStatus(actor, project.id),
+    ).toMatchObject({
+      workload: {
+        queuedJobs: 5,
+        activeJobs: 0,
+        queuedKnownDurationMs: 5000,
+        unprocessedActiveVideoCount: 0,
+      },
+    });
+    const worklist = await catalog.listProjectVideoWorklist(actor, project.id, {
+      limit: 50,
+      view: "all",
+    });
+    expect(worklist.items).toHaveLength(5);
+    for (const row of final) {
+      expect(
+        worklist.items.find((item) => item.video.id === row.catalog_video_id)
+          ?.processing,
+      ).toMatchObject({
+        batchId: row.batch_id,
+        batchItemId: row.item_id,
+      });
+    }
+  });
+
   it("exposes the exact hidden automatic failed item through the worklist and requeues it by version", async () => {
     const { catalog } = await authorityCatalog();
     const actor = authorityActor("automatic-retry");
@@ -2127,6 +2561,14 @@ describe("project local processing policy", () => {
       projectId: project.id,
       currentUserId: researcher.userId,
       keywordSetVersion: 1,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+      phraseConflicts: [],
       keywords: [],
       suggestions: [],
     });
@@ -2633,6 +3075,172 @@ describe("project local processing policy", () => {
     ).toEqual(
       expect.arrayContaining(["withdraw", "keyword_update", "alias_update"]),
     );
+  });
+
+  it("uses per-item keyword versions and preserves ownership across maintenance and review", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("item-owner");
+    const admin = authorityActor("item-admin");
+    await catalog.registerUser(owner, "Item Owner", "item_owner");
+    await catalog.registerUser(admin, "Item Admin", "item_admin");
+    const project = await catalog.createProject(owner, { name: "Item edits" });
+    await catalog.addMember(owner, project.id, admin.userId, "administrator");
+    const first = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Climate",
+      idempotencyKey: "first",
+    });
+    const second = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Ocean",
+      idempotencyKey: "second",
+    });
+    const edit = {
+      description: "Edited",
+      expectedKeywordVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit-first",
+    };
+    const left = await catalog.updateProjectKeyword(
+      owner,
+      project.id,
+      first.keyword.id,
+      edit,
+    );
+    const right = await catalog.updateProjectKeyword(
+      admin,
+      project.id,
+      second.keyword.id,
+      {
+        ...edit,
+        enabled: false,
+        idempotencyKey: "edit-second",
+      },
+    );
+    expect([left.keywordSetVersion, right.keywordSetVersion]).toEqual([4, 5]);
+    await expect(
+      catalog.updateProjectKeyword(admin, project.id, first.keyword.id, {
+        ...edit,
+        idempotencyKey: "stale-first",
+      }),
+    ).rejects.toMatchObject({ code: "stale_change", current: left.keyword });
+    // Exercise the pre-count receipt compatibility without updating its historical response.
+    await database.query(
+      "UPDATE project_keyword_commands SET response_json = response_json #- '{keyword,matchCount}' #- '{keyword,sourceCount}' WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3",
+      [project.id, owner.userId, edit.idempotencyKey],
+    );
+    await expect(
+      catalog.updateProjectKeyword(owner, project.id, first.keyword.id, edit),
+    ).resolves.toEqual(left);
+    const alias = first.keyword.aliases[0]!;
+    const aliasCommand = {
+      language: "fr",
+      phrase: "Ocean",
+      expectedAliasVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "edit-alias",
+    };
+    await expect(
+      catalog.updateProjectKeywordAlias(
+        owner,
+        project.id,
+        first.keyword.id,
+        alias.id,
+        aliasCommand,
+      ),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: second.keyword.id, label: "Ocean" },
+    });
+    const changed = await catalog.updateProjectKeywordAlias(
+      owner,
+      project.id,
+      first.keyword.id,
+      alias.id,
+      {
+        ...aliasCommand,
+        phrase: "Atmosphere",
+      },
+    );
+    expect(changed.keywordSetVersion).toBe(6);
+    await expect(
+      catalog.updateProjectKeywordAlias(
+        admin,
+        project.id,
+        first.keyword.id,
+        alias.id,
+        {
+          ...aliasCommand,
+          idempotencyKey: "stale-alias",
+        },
+      ),
+    ).rejects.toMatchObject({ code: "stale_change", current: changed.keyword });
+    const disabledAlias = await catalog.updateProjectKeywordAlias(
+      admin,
+      project.id,
+      second.keyword.id,
+      second.keyword.aliases[0]!.id,
+      {
+        enabled: false,
+        expectedAliasVersion: 1,
+        expectedKeywordSetVersion: 3,
+        idempotencyKey: "disable-other-alias",
+      },
+    );
+    expect(disabledAlias.keywordSetVersion).toBe(7);
+    for (const target of [
+      { proposedLabel: "New keyword" },
+      { keywordId: first.keyword.id },
+    ]) {
+      const proposed = await catalog.suggestProjectKeyword(admin, project.id, {
+        ...target,
+        language: "de",
+        phrase: "Ocean",
+        idempotencyKey: "suggest-" + Object.keys(target)[0],
+      });
+      if (proposed.resolution === "already_approved")
+        throw new Error("Expected pending suggestion");
+      const before = await catalog.listProjectKeywords(owner, project.id);
+      const review = {
+        action: "approve" as const,
+        expectedSuggestionVersion: 1,
+        expectedKeywordSetVersion: 7,
+        idempotencyKey: "review-" + Object.keys(target)[0],
+      };
+      await expect(
+        catalog.reviewProjectKeywordSuggestion(
+          owner,
+          project.id,
+          proposed.suggestion.id,
+          review,
+        ),
+      ).rejects.toMatchObject({
+        code: "phrase_owned",
+        current: { keywordId: second.keyword.id, label: "Ocean" },
+      });
+      expect(await catalog.listProjectKeywords(owner, project.id)).toEqual(
+        before,
+      );
+      await catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        proposed.suggestion.id,
+        { ...review, action: "reject" },
+      );
+    }
+    expect(
+      (await catalog.listProjectKeywords(owner, project.id)).keywordSetVersion,
+    ).toBe(7);
+    await expect(
+      catalog.updateProjectKeywordAlias(
+        owner,
+        project.id,
+        first.keyword.id,
+        alias.id,
+        {
+          ...aliasCommand,
+          phrase: "Atmosphere",
+        },
+      ),
+    ).resolves.toEqual(changed);
   });
 
   it("serializes suggestion withdrawal against owner review", async () => {
@@ -3161,6 +3769,703 @@ describe("project local processing policy", () => {
         )
       ).rows[0],
     ).toEqual({ aliases: 100, state: "pending", version: 1 });
+  });
+
+  it("creates Producer keywords with normalized aliases, scoped replay and atomic conflicts", async () => {
+    const { database, catalog, store } = await authorityCatalog();
+    const owner = authorityActor("quick-add-owner");
+    const administrator = authorityActor("quick-add-admin");
+    const researcher = authorityActor("quick-add-researcher");
+    const editor = authorityActor("quick-add-editor");
+    const viewer = authorityActor("quick-add-viewer");
+    const outsider = authorityActor("quick-add-outsider");
+    for (const [actor, label] of [
+      [owner, "Owner"],
+      [administrator, "Admin"],
+      [researcher, "Researcher"],
+      [editor, "Editor"],
+      [viewer, "Viewer"],
+      [outsider, "Outsider"],
+    ] as const) {
+      await catalog.registerUser(
+        actor,
+        label,
+        "quick_add_" + label.toLowerCase(),
+      );
+    }
+    const project = await catalog.createProject(owner, { name: "Quick add" });
+    const other = await catalog.createProject(owner, {
+      name: "Quick add other",
+    });
+    for (const [actor, role] of [
+      [administrator, "administrator"],
+      [researcher, "researcher"],
+      [editor, "editor"],
+      [viewer, "viewer"],
+    ] as const) {
+      await catalog.addMember(owner, project.id, actor.userId, role);
+    }
+    const quick = { label: " Climate ", idempotencyKey: "same-key" };
+    const video = await catalog.addVideo(
+      owner,
+      project.id,
+      {
+        youtubeVideoId: "QuickAdd001",
+        canonicalUrl: "https://www.youtube.com/watch?v=QuickAdd001",
+        title: "Synthetic keyword source",
+      },
+      { automaticLocalProcessing: false },
+    );
+    const transcriptId = randomUUID();
+    await database.query(
+      `INSERT INTO transcript_versions
+        (id, project_id, video_id, lineage_id, version, schema_version, source_language,
+         target_language, timing_precision, manifest_object_key, manifest_object_version_id,
+         manifest_sha256, finalized_at)
+       VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/quick-add.json','fixture-version',$5,now())`,
+      [transcriptId, project.id, video.id, randomUUID(), "c".repeat(64)],
+    );
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [transcriptId, project.id, video.id],
+    );
+    const created = await catalog.createProjectKeyword(
+      owner,
+      project.id,
+      quick,
+    );
+    expect(created).toMatchObject({
+      projectId: project.id,
+      keywordSetVersion: 2,
+      keyword: {
+        label: "Climate",
+        enabled: true,
+        version: 1,
+        matchCount: 0,
+        sourceCount: 0,
+        aliases: [
+          {
+            language: "mul",
+            phrase: "Climate",
+            normalizedPhrase: "climate",
+            enabled: true,
+            version: 1,
+          },
+        ],
+      },
+    });
+    expect(created.keyword.createdBy.userId).toBe(owner.userId);
+    expect(
+      (
+        await database.query(
+          "SELECT keyword_set_version, state, approved_keyword_count FROM project_keyword_scans WHERE project_id=$1 AND video_id=$2 AND transcript_version_id=$3",
+          [project.id, video.id, transcriptId],
+        )
+      ).rows,
+    ).toEqual([
+      { keyword_set_version: 2, state: "queued", approved_keyword_count: 1 },
+    ]);
+    for (const actor of [researcher, editor, viewer, outsider]) {
+      await expect(
+        catalog.createProjectKeyword(actor, project.id, quick),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.rescanProjectKeywords(actor, project.id, {
+          idempotencyKey: "rescan",
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+    const detailedPromise = catalog.createProjectKeyword(
+      administrator,
+      project.id,
+      {
+        label: "Ocean",
+        description: " Sea research ",
+        aliases: [
+          { language: "EN_us", phrase: "Blue  water" },
+          { language: "en-US", phrase: "ＢＬＵＥ water" },
+          { language: "fr", phrase: "Blue water" },
+          { language: "MUL", phrase: "ＯＣＥＡＮ" },
+        ],
+        idempotencyKey: quick.idempotencyKey,
+      },
+    );
+    await expect(detailedPromise).resolves.toMatchObject({
+      projectId: project.id,
+      keywordSetVersion: 3,
+    });
+    const detailed = await detailedPromise;
+    expect(detailed.keywordSetVersion).toBe(3);
+    expect(detailed.keyword.description).toBe("Sea research");
+    expect(
+      detailed.keyword.aliases.map(({ language, normalizedPhrase }) => ({
+        language,
+        normalizedPhrase,
+      })),
+    ).toEqual([
+      { language: "en-US", normalizedPhrase: "blue water" },
+      { language: "fr", normalizedPhrase: "blue water" },
+      { language: "mul", normalizedPhrase: "ocean" },
+    ]);
+    expect(detailed.keyword.createdBy.userId).toBe(administrator.userId);
+    const independent = await catalog.createProjectKeyword(
+      owner,
+      other.id,
+      quick,
+    );
+    expect(independent.keyword.id).not.toBe(created.keyword.id);
+    expect(
+      await catalog.createProjectKeyword(owner, project.id, quick),
+    ).toEqual(created);
+    await expect(
+      catalog.createProjectKeyword(owner, project.id, {
+        ...quick,
+        label: "Different",
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(
+      catalog.rescanProjectKeywords(owner, project.id, {
+        idempotencyKey: quick.idempotencyKey,
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(
+      catalog.createProjectKeyword(owner, project.id, {
+        label: "ＣＬＩＭＡＴＥ",
+        idempotencyKey: "duplicate-label",
+      }),
+    ).rejects.toMatchObject({
+      code: "keyword_exists",
+      current: created.keyword,
+    });
+    // Disabled keywords and aliases still reserve their normalized phrases.
+    await database.query(
+      "UPDATE project_keywords SET enabled=false WHERE id=$1",
+      [detailed.keyword.id],
+    );
+    await database.query(
+      "UPDATE project_keyword_aliases SET enabled=false WHERE keyword_id=$1",
+      [detailed.keyword.id],
+    );
+    const snapshot = async () =>
+      (
+        await database.query(
+          `SELECT keyword_set_version,
+         (SELECT count(*)::integer FROM project_keywords WHERE project_id=$1) AS keywords,
+         (SELECT count(*)::integer FROM project_keyword_aliases WHERE project_id=$1) AS aliases,
+         (SELECT count(*)::integer FROM project_keyword_commands WHERE project_id=$1) AS receipts,
+         (SELECT count(*)::integer FROM project_keyword_scans WHERE project_id=$1) AS scans,
+         (SELECT count(*)::integer FROM project_keyword_suggestions WHERE project_id=$1) AS suggestions
+       FROM projects WHERE id=$1`,
+          [project.id],
+        )
+      ).rows;
+    const before = await snapshot();
+    const conflicting = {
+      label: "Unrelated",
+      aliases: [{ language: "de", phrase: " BLUE water " }],
+      idempotencyKey: "owned",
+    };
+    const inner = asCloudDatabase(database);
+    const writes: string[] = [];
+    const observedDatabase: CloudDatabase = {
+      ...inner,
+      query<Row extends Record<string, unknown>>(
+        sql: string,
+        values?: readonly unknown[],
+      ) {
+        if (/INSERT INTO project_keyword(?:s|_aliases)/i.test(sql))
+          writes.push(sql);
+        return inner.query<Row>(sql, values);
+      },
+    };
+    const observed = new SharedProjectCatalog(observedDatabase, store);
+    await expect(
+      observed.createProjectKeyword(owner, project.id, conflicting),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: detailed.keyword.id, label: "Ocean" },
+    });
+    // The catalog must refuse before attempting a write, independently of the
+    // database's defensive constraint and its post-rollback error mapping.
+    expect(writes).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+    // A refusal never consumes the command key.
+    const corrected = await catalog.createProjectKeyword(owner, project.id, {
+      ...conflicting,
+      aliases: [],
+    });
+    expect(corrected.keywordSetVersion).toBe(4);
+    // Synthetic rows reach the boundary without issuing 196 full catalog commands.
+    await database.query(
+      `INSERT INTO project_keywords (id, project_id, label, normalized_label, created_by, updated_by)
+       SELECT gen_random_uuid(), $1, 'Fixture ' || n, 'fixture ' || n, $2, $2
+       FROM generate_series(1,196) n`,
+      [project.id, owner.userId],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_aliases (id, project_id, keyword_id, language, phrase, normalized_phrase, created_by, updated_by)
+       SELECT gen_random_uuid(), project_id, id, 'mul', label, normalized_label, $2, $2
+       FROM project_keywords WHERE project_id=$1 AND normalized_label LIKE 'fixture %'`,
+      [project.id, owner.userId],
+    );
+    const twoHundred = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Keyword 200",
+      idempotencyKey: "at-limit",
+    });
+    expect(twoHundred.keywordSetVersion).toBe(5);
+    const atLimit = await snapshot();
+    expect(atLimit).toMatchObject([{ keywords: 200 }]);
+    await expect(
+      catalog.createProjectKeyword(owner, project.id, {
+        label: "Keyword 201",
+        idempotencyKey: "limit",
+      }),
+    ).rejects.toMatchObject({ code: "keyword_limit", statusCode: 409 });
+    expect(await snapshot()).toEqual(atLimit);
+    // Approving a suggestion that would create keyword 201 is refused too.
+    const overflow = await catalog.suggestProjectKeyword(owner, project.id, {
+      proposedLabel: "Aaa overflow",
+      language: "en",
+      phrase: "aaa overflow",
+      idempotencyKey: "suggest-overflow",
+    });
+    if (overflow.resolution === "already_approved")
+      throw new Error("Expected a pending overflow suggestion");
+    await expect(
+      catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        overflow.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 5,
+          idempotencyKey: "approve-overflow",
+        },
+      ),
+    ).rejects.toMatchObject({ code: "keyword_limit", statusCode: 409 });
+    const afterOverflow = await database.query<{ n: number }>(
+      "SELECT count(*)::integer AS n FROM project_keywords WHERE project_id = $1",
+      [project.id],
+    );
+    expect(afterOverflow.rows[0]?.n).toBe(200);
+    expect(
+      await catalog.createProjectKeyword(owner, project.id, quick),
+    ).toEqual(created);
+  });
+
+  it("rescans every missing exact keyword scan beyond 500 without touching other jobs", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("rescan-all-owner");
+    await catalog.registerUser(owner, "Rescan Owner", "rescan_all_owner");
+    const project = await catalog.createProject(owner, { name: "Rescan all" });
+    const other = await catalog.createProject(owner, { name: "Rescan other" });
+    await catalog.createProjectKeyword(owner, project.id, {
+      label: "Climate",
+      idempotencyKey: "create",
+    });
+    await database.query(
+      `INSERT INTO videos (id,youtube_video_id,source_provider,provider_media_id)
+       SELECT gen_random_uuid(), 'Rescan' || lpad(n::text,5,'0'), 'youtube', 'Rescan' || lpad(n::text,5,'0')
+       FROM generate_series(1,502) n`,
+    );
+    await database.query(
+      "INSERT INTO project_videos (project_id,video_id) SELECT $1,id FROM videos",
+      [project.id],
+    );
+    await database.query(
+      "INSERT INTO project_videos (project_id,video_id) SELECT $1,id FROM videos ORDER BY id LIMIT 1",
+      [other.id],
+    );
+    await database.query(
+      `INSERT INTO transcript_versions (id,project_id,video_id,lineage_id,version,schema_version,source_language,
+        target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,finalized_at)
+       SELECT gen_random_uuid(), pv.project_id, pv.video_id, gen_random_uuid(),1,1,'en','en','word',
+        'fixtures/rescan.json','fixture-version',$1,now()
+       FROM project_videos pv JOIN videos v ON v.id=pv.video_id
+       WHERE pv.project_id=$2 OR v.youtube_video_id <> 'Rescan00502'`,
+      ["c".repeat(64), other.id],
+    );
+    await database.query(
+      `UPDATE project_videos pv SET active_transcript_version_id=t.id FROM transcript_versions t
+       WHERE t.project_id=pv.project_id AND t.video_id=pv.video_id`,
+    );
+    // A previous set's job must not prevent an exact-current enqueue.
+    await database.query(
+      `INSERT INTO project_keyword_scans (id,project_id,video_id,transcript_version_id,keyword_set_version,scanner_schema_version,approved_keyword_count)
+       SELECT gen_random_uuid(),project_id,video_id,active_transcript_version_id,1,1,0
+       FROM project_videos WHERE project_id=$1 AND active_transcript_version_id IS NOT NULL
+       ORDER BY video_id LIMIT 1`,
+      [project.id],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_scans
+        (id,project_id,video_id,transcript_version_id,keyword_set_version,scanner_schema_version,approved_keyword_count)
+       SELECT gen_random_uuid(),project_id,video_id,active_transcript_version_id,2,2,1
+       FROM project_videos WHERE project_id=$1 AND active_transcript_version_id IS NOT NULL
+       ORDER BY video_id LIMIT 1`,
+      [project.id],
+    );
+    const before = await catalog.listProjectKeywords(owner, project.id);
+    expect(before.counts.notCurrentSourceCount).toBe(501);
+    const command = { idempotencyKey: "rescan" };
+    const response = await catalog.rescanProjectKeywords(
+      owner,
+      project.id,
+      command,
+    );
+    expect(response).toEqual({
+      projectId: project.id,
+      counts: {
+        updating: true,
+        pendingSourceCount: 501,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 0,
+      },
+    });
+    const scans = async () =>
+      (
+        await database.query<{
+          id: string;
+          project_id: string;
+          video_id: string;
+          transcript_version_id: string;
+          keyword_set_version: number;
+          scanner_schema_version: number;
+          state: string;
+          approved_keyword_count: number;
+        }>(
+          "SELECT id,project_id,video_id,transcript_version_id,keyword_set_version,scanner_schema_version,state,approved_keyword_count FROM project_keyword_scans ORDER BY id",
+        )
+      ).rows;
+    const first = await scans();
+    expect(first).toHaveLength(503);
+    expect(
+      first.filter(
+        (row) =>
+          row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+      ),
+    ).toHaveLength(501);
+    expect(
+      first
+        .filter(
+          (row) =>
+            row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+        )
+        .every(
+          (row) =>
+            row.project_id === project.id &&
+            row.approved_keyword_count === 1 &&
+            row.scanner_schema_version === 1,
+        ),
+    ).toBe(true);
+    expect(
+      await catalog.rescanProjectKeywords(owner, project.id, command),
+    ).toEqual(response);
+    expect(
+      await catalog.rescanProjectKeywords(owner, project.id, {
+        idempotencyKey: "new-rescan",
+      }),
+    ).toEqual(response);
+    expect(await scans()).toEqual(first);
+    expect(
+      (await catalog.listProjectKeywords(owner, project.id)).keywordSetVersion,
+    ).toBe(2);
+    expect(
+      (
+        await database.query(
+          "SELECT command_kind,count(*)::integer AS count FROM project_keyword_commands WHERE project_id=$1 GROUP BY command_kind ORDER BY command_kind",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([
+      { command_kind: "keyword_create", count: 1 },
+      { command_kind: "keyword_rescan", count: 2 },
+    ]);
+    const failedJob = first.find(
+      (row) =>
+        row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+    )!;
+    await database.query(
+      `UPDATE project_keyword_scans SET state='failed', attempt=1, error_code='fixture', error_message='Synthetic failure',
+        terminal_actor_id=$1, completed_at=now() WHERE id=$2`,
+      [owner.userId, failedJob.id],
+    );
+    const afterFailure = await scans();
+    const rescanAfterFailure = await catalog.rescanProjectKeywords(
+      owner,
+      project.id,
+      { idempotencyKey: "failed-no-retry" },
+    );
+    expect(rescanAfterFailure.counts).toMatchObject({
+      pendingSourceCount: 500,
+      failedSourceCount: 1,
+    });
+    expect(await scans()).toEqual(afterFailure);
+    // A new current transcript requires a different job; replay still returns the old receipt.
+    const videoId = String(
+      first.find(
+        (row) =>
+          row.keyword_set_version === 2 && row.scanner_schema_version === 1,
+      )!.video_id,
+    );
+    const replacement = randomUUID();
+    await database.query(
+      `INSERT INTO transcript_versions (id,project_id,video_id,lineage_id,version,schema_version,source_language,
+        target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,finalized_at)
+       VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/rescan-replacement.json','fixture-version',$5,now())`,
+      [replacement, project.id, videoId, randomUUID(), "d".repeat(64)],
+    );
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [replacement, project.id, videoId],
+    );
+    expect(
+      (await catalog.listProjectKeywords(owner, project.id)).counts
+        .notCurrentSourceCount,
+    ).toBe(1);
+    expect(
+      await catalog.rescanProjectKeywords(owner, project.id, command),
+    ).toEqual(response);
+    expect(await scans()).toEqual(afterFailure);
+    await catalog.rescanProjectKeywords(owner, project.id, {
+      idempotencyKey: "replacement",
+    });
+    expect(await scans()).toHaveLength(504);
+    expect(
+      (await scans()).find((row) => row.transcript_version_id === replacement),
+    ).toMatchObject({
+      project_id: project.id,
+      video_id: videoId,
+      keyword_set_version: 2,
+    });
+  });
+
+  it("projects keyword counts from only the latest completed scan per source", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("latest-scan-owner");
+    await catalog.registerUser(owner, "Latest Scan Owner", "latest_scan_owner");
+    const project = await catalog.createProject(owner, {
+      name: "Latest scan counts",
+    });
+    const suggestion = await catalog.suggestProjectKeyword(owner, project.id, {
+      proposedLabel: "Climate",
+      language: "en",
+      phrase: "climate",
+      idempotencyKey: "latest-scan-suggest",
+    });
+    if (suggestion.resolution === "already_approved")
+      throw new Error("Expected suggestion");
+    const approved = await catalog.reviewProjectKeywordSuggestion(
+      owner,
+      project.id,
+      suggestion.suggestion.id,
+      {
+        action: "approve",
+        expectedSuggestionVersion: 1,
+        expectedKeywordSetVersion: 1,
+        idempotencyKey: "latest-scan-approve",
+      },
+    );
+    const keywordId = approved.keyword!.id;
+    const sources: string[] = [];
+    const transcripts: string[] = [];
+    for (const [i, latestCount] of [2, 1, 0, null].entries()) {
+      const youtubeVideoId = "LatestScan" + i;
+      const video = await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId,
+          canonicalUrl: "https://www.youtube.com/watch?v=" + youtubeVideoId,
+          title: "Latest scan fixture " + i,
+          durationMs: 60_000,
+          sourceLanguage: "en",
+        },
+        { automaticLocalProcessing: false },
+      );
+      sources.push(video.id);
+      const transcript = randomUUID();
+      transcripts.push(transcript);
+      await database.query(
+        `INSERT INTO transcript_versions
+        (id, project_id, video_id, lineage_id, version, schema_version, source_language,
+         target_language, timing_precision, manifest_object_key, manifest_object_version_id,
+         manifest_sha256, finalized_at)
+        VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/latest.json','fixture-version',$5,now())`,
+        [transcript, project.id, video.id, randomUUID(), "c".repeat(64)],
+      );
+      await database.query(
+        `UPDATE project_videos SET active_transcript_version_id=$1
+        WHERE project_id=$2 AND video_id=$3`,
+        [transcript, project.id, video.id],
+      );
+      for (const [version, count] of [
+        [1, 9],
+        [2, latestCount],
+      ] as const) {
+        await database.query(
+          `INSERT INTO project_keyword_scans
+          (id, project_id, video_id, transcript_version_id, keyword_set_version,
+           scanner_schema_version, state, attempt, approved_keyword_count, artifact_object_key,
+           artifact_object_version_id, artifact_sha256, artifact_size_bytes, artifact_schema_version,
+           occurrence_count, matched_keyword_count, duration_ms, terminal_actor_id, completed_at, keyword_counts)
+          VALUES ($1,$2,$3,$4,$5,1,'completed',1,1,'fixtures/latest-scan.json','fixture-version',
+            $6,1,1,$7,$8,60000,$9,$10,$11)`,
+          [
+            i === 0
+              ? version === 1
+                ? "00000000-0000-4000-8000-000000000001"
+                : "00000000-0000-4000-8000-000000000002"
+              : randomUUID(),
+            project.id,
+            video.id,
+            transcript,
+            version,
+            "a".repeat(64),
+            count ?? 0,
+            count ? 1 : 0,
+            owner.userId,
+            version === 1 && i !== 0
+              ? "2026-01-01T00:00:00Z"
+              : "2026-01-02T00:00:00Z",
+            count === null
+              ? null
+              : JSON.stringify([{ keywordId, occurrenceCount: count }]),
+          ],
+        );
+      }
+    }
+    const result = await catalog.listProjectKeywords(owner, project.id);
+    expect(result.keywords).toMatchObject([
+      { id: keywordId, matchCount: 3, sourceCount: 2 },
+    ]);
+    expect(result).toMatchObject({
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 1,
+        countedSourceCount: 3,
+      },
+      phraseConflicts: [],
+    });
+    const filter = { keywordId, limit: 50, offset: 0 };
+    const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
+    expect(
+      ids(await catalog.library.listSources(owner, project.id, filter)),
+    ).toEqual(sources.slice(0, 2).sort());
+    expect(
+      await catalog.library.listSources(owner, project.id, {
+        ...filter,
+        keywordId: randomUUID(),
+      }),
+    ).toEqual([]);
+    expect(
+      ids(
+        await catalog.library.listSources(owner, project.id, {
+          ...filter,
+          limit: 1,
+          offset: 1,
+        }),
+      ),
+    ).toEqual(sources.slice(0, 2).sort().slice(1));
+    expect(
+      await catalog.library.listSources(owner, project.id, {
+        ...filter,
+        kind: "pdf",
+      }),
+    ).toEqual([]);
+    await database.query(
+      "UPDATE library_sources SET hidden_at=now(), hidden_by=$1 WHERE project_id=$2 AND id=$3",
+      [owner.userId, project.id, sources[0]],
+    );
+    expect(
+      ids(
+        await catalog.library.listSources(owner, project.id, {
+          ...filter,
+          hidden: "exclude",
+        }),
+      ),
+    ).toEqual([sources[1]]);
+    expect(
+      ids(
+        await catalog.library.listSources(owner, project.id, {
+          ...filter,
+          hidden: "only",
+        }),
+      ),
+    ).toEqual([sources[0]]);
+    const other = await catalog.createProject(owner, {
+      name: "Other scan tenant",
+    });
+    await catalog.addVideo(
+      owner,
+      other.id,
+      {
+        youtubeVideoId: "LatestScan0",
+        canonicalUrl: "https://www.youtube.com/watch?v=LatestScan0",
+        title: "Latest scan fixture 0",
+        durationMs: 60_000,
+        sourceLanguage: "en",
+      },
+      { automaticLocalProcessing: false },
+    );
+    expect(await catalog.library.listSources(owner, other.id, filter)).toEqual(
+      [],
+    );
+    await database.query(
+      "UPDATE projects SET keyword_set_version=3 WHERE id=$1",
+      [project.id],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_scans (id, project_id, video_id, transcript_version_id,
+        keyword_set_version, scanner_schema_version, approved_keyword_count)
+        VALUES ($1,$2,$3,$4,3,1,1)`,
+      [randomUUID(), project.id, sources[0], transcripts[0]],
+    );
+    await database.query(
+      `INSERT INTO project_keyword_scans (id, project_id, video_id, transcript_version_id,
+        keyword_set_version, scanner_schema_version, approved_keyword_count, state,
+        attempt, error_code, error_message, terminal_actor_id, completed_at)
+        VALUES ($1,$2,$3,$4,3,1,1,'failed',1,'fixture','Fixture failure',$5,now())`,
+      [randomUUID(), project.id, sources[1], transcripts[1], owner.userId],
+    );
+    const pending = await catalog.listProjectKeywords(owner, project.id);
+    expect(pending.keywords).toMatchObject([
+      { id: keywordId, matchCount: 3, sourceCount: 2 },
+    ]);
+    expect(pending.counts).toEqual({
+      updating: true,
+      pendingSourceCount: 1,
+      failedSourceCount: 1,
+      notCurrentSourceCount: 2,
+      countedSourceCount: 3,
+    });
+    expect(
+      ids(await catalog.library.listSources(owner, project.id, filter)),
+    ).toEqual(sources.slice(0, 2).sort());
+    // Simulate an immutable receipt from before the count fields existed.
+    await database.query(
+      `UPDATE project_keyword_commands SET response_json =
+        response_json #- '{keyword,matchCount}' #- '{keyword,sourceCount}'
+        WHERE project_id=$1 AND idempotency_key='latest-scan-approve'`,
+      [project.id],
+    );
+    await expect(
+      catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        suggestion.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 1,
+          idempotencyKey: "latest-scan-approve",
+        },
+      ),
+    ).resolves.toEqual(approved);
   });
 
   it("runs an authorized lease-safe keyword scan lifecycle with exact finalize replay", async () => {
@@ -7687,6 +8992,91 @@ describe("project-video language decisions", () => {
     });
   });
 
+  it("cancels language-confirmation items individually and in bulk, allowing archive", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const actor: AuthenticatedActor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:cancel-waiting-language",
+    };
+    await catalog.registerUser(actor, "Waiting language owner");
+    const project = await catalog.createProject(actor, {
+      name: "Waiting language cancellation",
+    });
+    for (const mode of ["individual", "bulk"] as const) {
+      const created = await catalog.createTranscriptionBatch(actor, {
+        projectId: project.id,
+        name: `Waiting language ${mode}`,
+        options: {
+          targetLanguage: "en",
+          transcriptionProfile: "default",
+          sourcePolicy: "prefer-existing",
+          executionLocation: "local",
+          priority: "normal",
+        },
+        items: [
+          {
+            inputIndex: 0,
+            input: "https://youtu.be/M7lc1UVf-VE",
+            status: "ready",
+            processingNeed: "transcription",
+            youtubeVideoId: "M7lc1UVf-VE",
+            canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+            title: "Unknown fixture video",
+          },
+        ],
+      });
+      const item = created.items[0]!;
+      expect(item.state).toBe("needs_language_confirmation");
+      expect(item.jobId).toBeUndefined();
+      if (mode === "individual") {
+        await expect(
+          catalog.cancelTranscriptionBatchItem(
+            actor,
+            project.id,
+            created.batch.id,
+            item.id,
+            {
+              idempotencyKey: "cancel-waiting-language",
+              expectedVersion: item.version,
+            },
+          ),
+        ).resolves.toMatchObject({
+          outcome: "canceled",
+          item: { state: "canceled" },
+          jobCancellationRequested: false,
+        });
+      } else {
+        await expect(
+          catalog.controlTranscriptionBatch(
+            actor,
+            project.id,
+            created.batch.id,
+            {
+              action: "cancel_all",
+              expectedVersion: created.batch.version,
+            },
+          ),
+        ).resolves.toMatchObject({ items: [{ state: "canceled" }] });
+      }
+      const detail = await catalog.getTranscriptionBatch(
+        actor,
+        project.id,
+        created.batch.id,
+      );
+      expect(detail.items[0]!.state).toBe("canceled");
+      await expect(
+        catalog.archiveTranscriptionBatch(actor, project.id, created.batch.id, {
+          idempotencyKey: `archive-waiting-language-${mode}`,
+          expectedVersion: detail.batch.version,
+        }),
+      ).resolves.toMatchObject({ outcome: "archived" });
+    }
+  });
+
   it("blocks unknown language, preserves exact confirmation replays, and exposes the current gate", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -8322,6 +9712,143 @@ describe("claimed transcript finalization", () => {
         "uploading",
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
+
+    const readyItem = batch.items[0]!;
+    expect(readyItem.version).toBeGreaterThan(item.version);
+    const snapshot = async () => ({
+      batch: await catalog.getTranscriptionBatch(
+        actor,
+        project.id,
+        created.batch.id,
+      ),
+      inbox: await catalog.listReviewInbox(actor, project.id),
+      job: (
+        await database.query("SELECT * FROM jobs WHERE id = $1", [item.jobId])
+      ).rows,
+      transcript: (
+        await database.query(
+          "SELECT * FROM transcript_versions WHERE id = $1",
+          [transcriptVersionId],
+        )
+      ).rows,
+      link: (
+        await database.query(
+          "SELECT * FROM project_videos WHERE project_id = $1 AND video_id = $2",
+          [project.id, item.catalogVideoId],
+        )
+      ).rows,
+      receipts: (
+        await database.query(
+          "SELECT * FROM transcription_batch_item_cancel_commands WHERE item_id = $1",
+          [item.id],
+        )
+      ).rows,
+      requests: (
+        await database.query(
+          "SELECT * FROM transcription_job_cancel_requests WHERE job_id = $1",
+          [item.jobId],
+        )
+      ).rows,
+    });
+    const beforeCancel = await snapshot();
+    expect(beforeCancel.inbox.items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: readyItem.id })]),
+    );
+    for (const expectedVersion of [item.version, readyItem.version]) {
+      await expect(
+        catalog.cancelTranscriptionBatchItem(
+          actor,
+          project.id,
+          created.batch.id,
+          item.id,
+          {
+            idempotencyKey: `ready-cancel-${expectedVersion}`,
+            expectedVersion,
+          },
+        ),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(await snapshot()).toEqual(beforeCancel);
+    }
+
+    const mixed = await catalog.createTranscriptionBatch(actor, {
+      projectId: project.id,
+      name: "Mixed cancellation fixture",
+      options: created.batch,
+      items: ["M7lc1UVf-VE", "MixedFail01", "MixedWait01"].map(
+        (youtubeVideoId, inputIndex) => ({
+          inputIndex,
+          input: `https://youtu.be/${youtubeVideoId}`,
+          status: "ready" as const,
+          processingNeed: "transcription" as const,
+          youtubeVideoId,
+          canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+          title: youtubeVideoId,
+          sourceLanguage: "en",
+        }),
+      ),
+    });
+    const mixedClaim = await catalog.claimTranscriptionJob(actor, "local", 120);
+    expect(mixedClaim).toBeDefined();
+    await catalog.failTranscriptionJob(actor, mixedClaim!.job.id, {
+      attempt: mixedClaim!.lease.attempt,
+      code: "fixture_failure",
+      message: "Keep this failure.",
+      retryable: true,
+    });
+    const mixedBefore = await catalog.getTranscriptionBatch(
+      actor,
+      project.id,
+      mixed.batch.id,
+    );
+    expect(mixedBefore.progress).toMatchObject({
+      readyForReview: 1,
+      failed: 1,
+      queued: 1,
+    });
+    const preserved = mixedBefore.items.filter((row) => row.state !== "queued");
+    const mixedInbox = await catalog.listReviewInbox(actor, project.id);
+    const failedJob = (
+      await database.query("SELECT * FROM jobs WHERE id = $1", [
+        mixedClaim!.job.id,
+      ])
+    ).rows;
+    const mixedAfter = await catalog.controlTranscriptionBatch(
+      actor,
+      project.id,
+      mixed.batch.id,
+      {
+        action: "cancel_all",
+        expectedVersion: mixedBefore.batch.version,
+      },
+    );
+    expect(
+      mixedAfter.progress,
+      "bulk cancellation must preserve ready and failed counts",
+    ).toMatchObject({
+      readyForReview: 1,
+      failed: 1,
+      canceled: 1,
+      queued: 0,
+    });
+    expect(mixedAfter.items.filter((row) => row.state !== "canceled")).toEqual(
+      preserved,
+    );
+    expect(await catalog.listReviewInbox(actor, project.id)).toEqual(
+      mixedInbox,
+    );
+    expect(
+      (
+        await database.query("SELECT * FROM jobs WHERE id = $1", [
+          mixedClaim!.job.id,
+        ])
+      ).rows,
+    ).toEqual(failedJob);
+    await expect(
+      catalog.archiveTranscriptionBatch(actor, project.id, mixed.batch.id, {
+        idempotencyKey: "archive-mixed",
+        expectedVersion: mixedAfter.batch.version,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
 
     const revisionBatch = await catalog.createTranscriptionBatch(actor, {
       projectId: project.id,
@@ -13258,107 +14785,300 @@ function racingCatalog(
   return new SharedProjectCatalog(racing, store, now);
 }
 
-describe("clip range revisions", () => {
-  type FixtureClipInput = ReturnType<typeof clipCandidateFixtureInput>;
-
-  /** Same clip, new range: same tracks, new bounds and quoted text. */
-  function revisedRange(
-    input: FixtureClipInput,
-    bounds: {
-      transcriptStartMs: number;
-      transcriptEndMs: number;
-      exportStartMs: number;
-      exportEndMs: number;
-    },
-    text: string,
+describe("revision-aware export", () => {
+  async function publishedSourceFixture(
+    options: {
+      cue?: boolean;
+      englishOriginal?: boolean;
+      generatedEnglish?: boolean;
+      untimedSecondSegment?: boolean;
+    } = {},
   ) {
-    return {
-      selection: { ...input.selection, ...bounds, text },
-      languageEvidence: {
-        ...input.languageEvidence,
-        native: { ...input.languageEvidence.native, text },
-        english: { ...input.languageEvidence.english, text },
-      },
-    };
-  }
-
-  async function revisionFixture() {
+    const precision = options.generatedEnglish
+      ? ("cue" as const)
+      : options.untimedSecondSegment
+        ? ("estimated" as const)
+        : options.cue
+          ? ("cue" as const)
+          : ("word" as const);
     const database = await createCatalogTestDatabase();
     const store = new MemoryTranscriptObjectStore();
     const catalog = new SharedProjectCatalog(database, store);
-    const owner = fixtureActor("revision-owner");
-    await catalog.registerUser(owner, "Revision owner", "revision_owner");
+    const owner = fixtureActor("published-owner");
+    await catalog.registerUser(owner, "Published owner", "published_owner");
+    if (!options.englishOriginal) {
+      await catalog.updateSessionProfile(owner, { preferredLanguage: "fr" });
+    }
     const project = await catalog.createProject(owner, {
-      name: "Range revision fixture",
+      name: "Published source fixture",
     });
-    const input = clipCandidateFixtureInput("range-revision");
-    const clip = await catalog.createClipCandidate(owner, project.id, input);
-    return { database, store, catalog, owner, project, input, clip };
-  }
-
-  const widerRange = (input: FixtureClipInput, text: string) =>
-    revisedRange(
-      input,
-      {
-        transcriptStartMs: 2_000,
-        transcriptEndMs: 4_000,
-        exportStartMs: 1_500,
-        exportEndMs: 4_500,
-      },
-      text,
-    );
-
-  it("keeps editing a time-anchored comment after a range save moved the clip", async () => {
-    const { catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture();
-    const anchor = (clip.selection as { exportStartMs: number }).exportStartMs;
-    const comment = await catalog.createClipComment(
+    const youtubeVideoId = "RangeRevise01";
+    const video = await catalog.addVideo(
       owner,
       project.id,
-      clip.id,
       {
-        idempotencyKey: "anchor-create",
-        body: "Anchored note.",
-        sourceTimeMs: anchor,
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+        durationMs: 60_000,
+        sourceLanguage: options.englishOriginal ? "en" : "es",
       },
+      { automaticLocalProcessing: false },
     );
-    const revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
-      expectedVersion: clip.version,
-      ...rangeOver(tracks.french, 2, 2),
-    });
-    const range = revised.selection as {
-      exportStartMs: number;
-      exportEndMs: number;
+    const lines = {
+      es: ["Hola amigos", "Esto es una prueba", "Adios por ahora"],
+      en: ["Hello friends", "This is a test", "Goodbye for now"],
+      fr: ["Bonjour les amis", "Ceci est un test", "Au revoir pour l'instant"],
     };
-    expect(anchor < range.exportStartMs || anchor > range.exportEndMs).toBe(
-      true,
-    );
-    const edited = await catalog.updateClipComment(
-      owner,
-      project.id,
-      clip.id,
-      comment.id,
-      {
-        idempotencyKey: "anchor-edit",
-        expectedVersion: comment.version,
-        body: "Anchored note, typo fixed.",
-        sourceTimeMs: anchor,
-      },
-    );
-    expect(edited).toMatchObject({
-      body: "Anchored note, typo fixed.",
-      sourceTimeMs: anchor,
+    const track = (
+      language: "es" | "en" | "fr",
+      overrides: Partial<NormalizedTranscript["track"]> = {},
+    ): NormalizedTranscript => {
+      const trackId = randomUUID();
+      const segments = lines[language].map((text, ordinal) => ({
+        id: randomUUID(),
+        trackId,
+        ordinal,
+        startMs: ordinal * 2_000,
+        endMs: ordinal * 2_000 + 2_000,
+        text,
+      }));
+      const tokens = options.cue
+        ? []
+        : segments.flatMap((segment) => {
+            const words = segment.text.split(" ");
+            const step = Math.floor(2_000 / words.length);
+            return words.map((word, ordinal) => ({
+              id: randomUUID(),
+              segmentId: segment.id,
+              ordinal,
+              text: word,
+              ...(options.untimedSecondSegment && segment.ordinal === 1
+                ? { alignmentStatus: "unaligned" as const }
+                : {
+                    startMs: segment.startMs + ordinal * step,
+                    endMs:
+                      ordinal === words.length - 1
+                        ? segment.endMs
+                        : segment.startMs + (ordinal + 1) * step,
+                  }),
+            }));
+          });
+      return {
+        track: {
+          id: trackId,
+          videoId: youtubeVideoId,
+          language,
+          kind: language === "es" ? "original" : "english",
+          source: language === "es" ? "generated" : "translated",
+          provider: "fixture",
+          timingPrecision: precision,
+          schemaVersion: 1,
+          contentSha256: createHash("sha256").update(trackId).digest("hex"),
+          version: 1,
+          ...overrides,
+        },
+        segments,
+        tokens,
+      };
+    };
+    const englishTrack = options.englishOriginal
+      ? options.generatedEnglish
+        ? await normalizeGeneratedTranscript({
+            videoId: youtubeVideoId,
+            language: "en",
+            provider: "fixture",
+            model: "fixture",
+            segments: lines.en.map((text, ordinal) => ({
+              text,
+              startMs: ordinal * 2000,
+              endMs: (ordinal + 1) * 2000,
+            })),
+          })
+        : track("en", { kind: "english", source: "generated" })
+      : undefined;
+    const original = englishTrack ?? track("es");
+    const english =
+      englishTrack ?? track("en", { sourceTrackId: original.track.id });
+    const french = track("fr", {
+      kind: "translation",
+      sourceTrackId: original.track.id,
     });
-    // A moved anchor is still checked against the current range.
-    await expect(
-      catalog.updateClipComment(owner, project.id, clip.id, comment.id, {
-        idempotencyKey: "anchor-move",
-        expectedVersion: edited.version,
-        body: "Moved.",
-        sourceTimeMs: anchor + 1,
-      }),
-    ).rejects.toMatchObject({ code: "invalid_request" });
-  });
+    const put = async (key: string, value: unknown) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const stored = await store.put({
+        key,
+        bytes,
+        contentType: "application/json",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      return {
+        objectKey: stored.key,
+        objectVersionId: stored.versionId,
+        byteSize: bytes.byteLength,
+        sha256: stored.sha256,
+      };
+    };
+    const prefix = `projects/${project.id}/videos/${video.id}/fixture`;
+    const originalArtifact = {
+      type: "original-normalized" as const,
+      ...(await put(`${prefix}/original.json`, original)),
+    };
+    const englishArtifact = {
+      type: "english-normalized" as const,
+      ...(await put(`${prefix}/english.json`, english)),
+    };
+    const transcriptVersionId = randomUUID();
+    const manifest: TranscriptManifest = {
+      schemaVersion: 1,
+      id: transcriptVersionId,
+      projectId: project.id,
+      catalogVideoId: video.id,
+      videoId: youtubeVideoId,
+      lineageId: randomUUID(),
+      version: 1,
+      sourceLanguage: options.englishOriginal ? "en" : "es",
+      targetLanguage: "en",
+      timingPrecision: precision,
+      provider: "fixture",
+      normalizationSchemaVersion: 1,
+      jobId: randomUUID(),
+      createdBy: owner.userId,
+      createdAt: new Date().toISOString(),
+      artifacts: options.englishOriginal
+        ? [englishArtifact]
+        : [originalArtifact, englishArtifact],
+    };
+    const manifestArtifact = await put(`${prefix}/manifest.json`, manifest);
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_object_version_id, manifest_sha256,
+          finalized_at)
+       VALUES ($1, $2, $3, $4, 1, 1, $9, 'en', $8, $5, $6, $7, now())`,
+      [
+        transcriptVersionId,
+        project.id,
+        video.id,
+        manifest.lineageId,
+        manifestArtifact.objectKey,
+        manifestArtifact.objectVersionId,
+        manifestArtifact.sha256,
+        precision,
+        options.englishOriginal ? "en" : "es",
+      ],
+    );
+    for (const [type, artifact] of [
+      ["manifest", manifestArtifact],
+      ...(options.englishOriginal
+        ? []
+        : ([["original-normalized", originalArtifact]] as const)),
+      ["english-normalized", englishArtifact],
+    ] as const) {
+      await database.query(
+        `INSERT INTO transcript_artifacts
+           (transcript_version_id, artifact_type, object_key,
+            object_version_id, byte_size, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          transcriptVersionId,
+          type,
+          artifact.objectKey,
+          artifact.objectVersionId,
+          artifact.byteSize,
+          artifact.sha256,
+        ],
+      );
+    }
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id = $1
+       WHERE project_id = $2 AND video_id = $3`,
+      [transcriptVersionId, project.id, video.id],
+    );
+    if (!options.englishOriginal) {
+      await catalog.publishDerivedTranslation(owner, project.id, {
+        identity: {
+          projectId: project.id,
+          catalogVideoId: video.id,
+          baseTranscriptVersionId: transcriptVersionId,
+          originalTrackId: original.track.id,
+          originalContentSha256: original.track.contentSha256,
+          targetLanguage: "fr",
+          provider: "fixture",
+          normalizationSchemaVersion: 1,
+        },
+        idempotencyKey: "published-source-fr",
+        transcript: french,
+      });
+    }
+
+    const tracks = { original, english, french };
+    /** A range over whole segments of `display`, with its exact evidence. */
+    const rangeOver = (
+      display: NormalizedTranscript,
+      firstIndex: number,
+      lastIndex: number,
+      withPreferred = true,
+    ) => {
+      const boundary = (segmentIndex: number, last: boolean) => {
+        const segment = display.segments[segmentIndex]!;
+        const tokens = display.tokens.filter(
+          (token) =>
+            token.segmentId === segment.id && !options.generatedEnglish,
+        );
+        return {
+          segmentId: segment.id,
+          ...(tokens.length
+            ? { tokenId: (last ? tokens.at(-1)! : tokens[0]!).id }
+            : {}),
+        };
+      };
+      const selection = deriveTranscriptSelection({
+        transcript: display,
+        anchor: boundary(firstIndex, false),
+        focus: boundary(lastIndex, true),
+        paddingAfterMs: 300,
+        sourceDurationMs: 60_000,
+      });
+      const languageEvidence = buildClipLanguageEvidence({
+        original,
+        english,
+        ...(withPreferred && !options.englishOriginal
+          ? { preferred: french }
+          : {}),
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      });
+      return { selection, languageEvidence };
+    };
+    const first = options.englishOriginal
+      ? rangeOver(english, 0, 0, false)
+      : rangeOver(french, 0, 0);
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: "published-source-clip",
+      video: {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+      },
+      ...first,
+      notes: "",
+      tags: [],
+    });
+    return {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      video,
+      clip,
+      tracks,
+      rangeOver,
+      first,
+    };
+  }
 
   it("builds a new export from the range under the clip lock, not an earlier read", async () => {
     const {
@@ -13781,320 +15501,958 @@ describe("clip range revisions", () => {
       ),
     ).rejects.toMatchObject({ statusCode: 409 });
   });
+});
 
-  it("re-checks write access inside the save transaction", async () => {
-    const { database, store, catalog, owner, project, input, clip } =
-      await revisionFixture();
-    const writer = fixtureActor("revision-racing-writer");
-    await catalog.registerUser(writer, "Racing writer", "racing_writer");
-    await catalog.addMember(owner, project.id, writer.userId, "researcher");
-    const hooks: Parameters<typeof racingCatalog>[2] = {};
-    const racing = racingCatalog(database, store, hooks);
-    // The editor passes the early authorization, then the owner removes them
-    // before the save transaction opens.
-    hooks.beforeWriteTransaction = async () => {
-      const membership = await database.query<{ version: number }>(
+describe("clip range revisions", () => {
+  async function revisionFixture(name: string) {
+    const clock = { now: new Date("2026-12-01T12:00:00.000Z") };
+    const { database, store, catalog } = await authorityCatalog(
+      () => clock.now,
+    );
+    const owner = authorityActor(`${name}-owner`);
+    const handle = `${name.replaceAll("-", "_")}_owner`;
+    await catalog.registerUser(owner, "Revision Owner", handle);
+    const project = await catalog.createProject(owner, {
+      name: `Revision ${name}`,
+    });
+    const base = clipCandidateFixtureInput(name);
+    const playerSelection = (
+      sourceStartMs: number,
+      sourceEndMs: number,
+      exportPad = 250,
+    ) => ({
+      selectionType: "player_time_range" as const,
+      sourceStartMs,
+      sourceEndMs,
+      exportStartMs: sourceStartMs - exportPad,
+      exportEndMs: sourceEndMs + exportPad,
+      origin: "manual_player" as const,
+      speechStatus: "speech" as const,
+    });
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: base.idempotencyKey,
+      video: base.video,
+      selection: playerSelection(10_000, 12_000),
+      notes: "Revision fixture notes",
+      tags: ["Revisions"],
+    });
+    return {
+      database,
+      store,
+      catalog,
+      clock,
+      handle,
+      owner,
+      project,
+      clip,
+      playerSelection,
+    };
+  }
+
+  async function clipRows(database: PGlite, clipId: string) {
+    return (
+      await database.query<{
+        version: number;
+        range_revision: number;
+        range_revision_first_version: number;
+        export_start_ms: number;
+        export_end_ms: number;
+      }>(
+        `SELECT version, range_revision, range_revision_first_version,
+                export_start_ms, export_end_ms
+         FROM clip_candidates WHERE id = $1`,
+        [clipId],
+      )
+    ).rows[0];
+  }
+
+  it("saves a disjoint range once, keeps the clip identity and archives the earlier revision", async () => {
+    const f = await revisionFixture("revise-disjoint");
+    f.clock.now = new Date("2026-12-01T13:00:00.000Z");
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: f.clip.version,
+        selection: f.playerSelection(40_000, 43_000),
+      },
+    );
+    expect(revised).toMatchObject({
+      id: f.clip.id,
+      catalogVideoId: f.clip.catalogVideoId,
+      video: f.clip.video,
+      notes: f.clip.notes,
+      tags: f.clip.tags,
+      version: f.clip.version + 1,
+      rangeRevision: 2,
+      selection: f.playerSelection(40_000, 43_000),
+    });
+    expect(
+      await f.catalog.getClipCandidate(f.owner, f.project.id, f.clip.id),
+    ).toEqual(revised);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version + 1,
+      range_revision: 2,
+      range_revision_first_version: f.clip.version + 1,
+      export_start_ms: 39_750,
+      export_end_ms: 43_250,
+    });
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    expect(history.currentClipVersion).toBe(revised.version);
+    expect(history.revisions.map((r) => [r.rangeRevision, r.current])).toEqual([
+      [1, false],
+      [2, true],
+    ]);
+    expect(history.revisions[0]).toMatchObject({
+      clipId: f.clip.id,
+      firstClipVersion: 1,
+      lastClipVersion: f.clip.version,
+      selection: f.clip.selection,
+      languageEvidence: f.clip.languageEvidence,
+      createdBy: f.owner.userId,
+      supersededBy: f.owner.userId,
+    });
+    expect(history.revisions[1]).toMatchObject({
+      firstClipVersion: revised.version,
+      selection: revised.selection,
+    });
+    expect(history.revisions[1]).not.toHaveProperty("lastClipVersion");
+  });
+
+  it("saves an overlapping range and keeps non-range edits inside one revision window", async () => {
+    const f = await revisionFixture("revise-overlap");
+    const edited = await f.catalog.updateClipCandidate(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      { expectedVersion: f.clip.version, notes: "Edited", tags: ["Revisions"] },
+    );
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: edited.version,
+        selection: f.playerSelection(11_000, 14_000),
+      },
+    );
+    const second = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: revised.version,
+        selection: f.playerSelection(9_000, 11_500),
+      },
+    );
+    expect(second).toMatchObject({
+      version: f.clip.version + 3,
+      rangeRevision: 3,
+      notes: "Edited",
+    });
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    expect(
+      history.revisions.map((r) => [
+        r.rangeRevision,
+        r.firstClipVersion,
+        r.lastClipVersion,
+      ]),
+    ).toEqual([
+      [1, 1, edited.version],
+      [2, revised.version, revised.version],
+      [3, second.version, undefined],
+    ]);
+    expect(history.revisions[0]!.selection).toEqual(f.clip.selection);
+    expect(history.revisions[1]!.selection).toEqual(revised.selection);
+  });
+
+  it("leaves the clip unchanged for a stale version, an invalid range or a source overrun", async () => {
+    const f = await revisionFixture("revise-refused");
+    const before = await f.catalog.getClipCandidate(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    await f.database.query(
+      "UPDATE videos SET duration_ms = 20000 WHERE id = $1",
+      [f.clip.catalogVideoId],
+    );
+    const attempts = [
+      {
+        input: {
+          expectedVersion: f.clip.version + 1,
+          selection: f.playerSelection(40_000, 41_000),
+        },
+      },
+      {
+        input: {
+          expectedVersion: f.clip.version,
+          selection: f.playerSelection(19_000, 21_000),
+        },
+      },
+      {
+        input: {
+          expectedVersion: f.clip.version,
+          selection: {
+            ...f.playerSelection(40_000, 41_000),
+            sourceEndMs: 39_000,
+          },
+        },
+      },
+    ];
+    for (const attempt of attempts) {
+      await expect(
+        f.catalog.reviseClipRange(
+          f.owner,
+          f.project.id,
+          f.clip.id,
+          attempt.input as never,
+        ),
+      ).rejects.toThrow();
+    }
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version + 1,
+        selection: f.playerSelection(5_000, 6_000),
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(
+      await f.catalog.getClipCandidate(f.owner, f.project.id, f.clip.id),
+    ).toEqual(before);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+    expect(
+      (
+        await f.database.query(
+          "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+          [f.clip.id],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await f.database.query(
+          "SELECT 1 FROM sync_events WHERE entity_id = $1 AND event_type = 'clip_candidate.range_revised'",
+          [f.clip.id],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("refuses transcript evidence until it is validated against the published transcript", async () => {
+    const f = await revisionFixture("revise-transcript");
+    const transcript = clipCandidateFixtureInput("revise-transcript-evidence");
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version,
+        selection: transcript.selection,
+        languageEvidence: transcript.languageEvidence,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+  });
+
+  it("requires a current no-speech attestation and a description for evidence-free ranges", async () => {
+    const f = await revisionFixture("revise-no-speech");
+    const attestation = (handle: string) => ({
+      schemaVersion: 1 as const,
+      actor: {
+        id: f.owner.userId,
+        handle,
+        displayName: "Revision Owner",
+      },
+      attestedAt: f.clock.now.toISOString(),
+    });
+    const silent = (handle: string) => ({
+      ...f.playerSelection(30_000, 31_000),
+      speechStatus: "no_speech" as const,
+      noSpeechAttestation: attestation(handle),
+    });
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version,
+        selection: silent("someone_else"),
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: f.clip.version,
+        selection: silent(f.handle),
+      },
+    );
+    expect(revised.languageEvidence).toEqual({
+      schemaVersion: 3,
+      state: "unavailable",
+      reason: "no_speech",
+    });
+    expect(revised.rangeRevision).toBe(2);
+  });
+
+  it("refuses viewers, removed members and strangers without changing the clip", async () => {
+    const f = await revisionFixture("revise-authority");
+    const viewer = authorityActor("revise-authority-viewer");
+    const stranger = authorityActor("revise-authority-stranger");
+    await f.catalog.registerUser(viewer, "Viewer");
+    await f.catalog.registerUser(stranger, "Stranger");
+    await f.catalog.addMember(f.owner, f.project.id, viewer.userId, "viewer");
+    const request = {
+      expectedVersion: f.clip.version,
+      selection: f.playerSelection(40_000, 41_000),
+    };
+    await expect(
+      f.catalog.reviseClipRange(viewer, f.project.id, f.clip.id, request),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      f.catalog.reviseClipRange(stranger, f.project.id, f.clip.id, request),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      f.catalog.listClipRangeRevisions(stranger, f.project.id, f.clip.id),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(
+      (await f.catalog.listClipRangeRevisions(viewer, f.project.id, f.clip.id))
+        .revisions,
+    ).toHaveLength(1);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+  });
+
+  it("rechecks write access at the save transaction boundary", async () => {
+    const f = await revisionFixture("revise-race");
+    const editor = authorityActor("revise-race-editor");
+    await f.catalog.registerUser(editor, "Racing Editor");
+    await f.catalog.addMember(f.owner, f.project.id, editor.userId, "editor");
+    const inner = asCloudDatabase(f.database);
+    let beforeTransaction: (() => Promise<void>) | undefined;
+    const wrapped: CloudDatabase = {
+      ...inner,
+      async transaction(action, options) {
+        const pending = beforeTransaction;
+        beforeTransaction = undefined;
+        if (pending) await pending();
+        return inner.transaction(action, options);
+      },
+    };
+    const racing = new SharedProjectCatalog(wrapped, f.store);
+    beforeTransaction = async () => {
+      const membership = await f.database.query<{ version: number }>(
         "SELECT version FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [project.id, writer.userId],
+        [f.project.id, editor.userId],
       );
-      await catalog.removeMember(
-        owner,
-        project.id,
-        writer.userId,
+      await f.catalog.removeMember(
+        f.owner,
+        f.project.id,
+        editor.userId,
         membership.rows[0]!.version,
       );
     };
     await expect(
-      racing.reviseClipRange(writer, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...widerRange(input, "Saved after losing access"),
+      racing.reviseClipRange(editor, f.project.id, f.clip.id, {
+        expectedVersion: f.clip.version,
+        selection: f.playerSelection(40_000, 41_000),
       }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    expect(hooks.beforeWriteTransaction).toBeUndefined();
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
-    const archived = await database.query(
-      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
-      [clip.id],
-    );
-    expect(archived.rows).toHaveLength(0);
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version,
+      range_revision: 1,
+    });
+  });
 
-    // A downgrade to viewer in the same gap is refused the same way.
-    const demoted = fixtureActor("revision-racing-demoted");
-    await catalog.registerUser(demoted, "Racing demoted", "racing_demoted");
-    await catalog.addMember(owner, project.id, demoted.userId, "researcher");
-    hooks.beforeWriteTransaction = async () => {
-      await database.query(
-        "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
-        [project.id, demoted.userId],
+  it("keeps archived revisions immutable and serves a consistent history snapshot", async () => {
+    const f = await revisionFixture("revise-immutable");
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: f.clip.version,
+        selection: f.playerSelection(40_000, 41_000),
+      },
+    );
+    await expect(
+      f.database.query(
+        "UPDATE clip_range_revisions SET english_text = 'changed' WHERE clip_id = $1",
+        [f.clip.id],
+      ),
+    ).rejects.toThrow(/immutable/);
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    expect(history.revisions[0]!.selection).toEqual(f.clip.selection);
+    expect(history.currentClipVersion).toBe(revised.version);
+  });
+
+  it("concurrent saves at one version commit exactly one revision", async () => {
+    const f = await revisionFixture("revise-concurrent");
+    const results = await Promise.allSettled(
+      [40_000, 50_000].map((start) =>
+        f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+          expectedVersion: f.clip.version,
+          selection: f.playerSelection(start, start + 1_000),
+        }),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+      version: f.clip.version + 1,
+      range_revision: 2,
+    });
+    expect(
+      (
+        await f.database.query(
+          "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
+          [f.clip.id],
+        )
+      ).rows,
+    ).toHaveLength(1);
+  });
+
+  it("refuses a range save while an export is queued, running or awaiting retry", async () => {
+    const f = await revisionFixture("revise-export-state");
+    const request = {
+      expectedVersion: f.clip.version,
+      selection: f.playerSelection(40_000, 41_000),
+    };
+    for (const status of ["queued", "processing", "failed"]) {
+      await f.database.query(
+        "UPDATE clip_candidates SET export_status = $2 WHERE id = $1",
+        [f.clip.id, status],
       );
+      await expect(
+        f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, request),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(await clipRows(f.database, f.clip.id)).toMatchObject({
+        version: f.clip.version,
+        range_revision: 1,
+      });
+    }
+    await f.database.query(
+      "UPDATE clip_candidates SET export_status = 'canceled' WHERE id = $1",
+      [f.clip.id],
+    );
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, request),
+    ).resolves.toMatchObject({ rangeRevision: 2 });
+  });
+
+  it("does not count a deleted comment as the description a silent range needs", async () => {
+    const f = await revisionFixture("revise-deleted-comment");
+    const base = clipCandidateFixtureInput("revise-deleted-comment-clip");
+    const bare = await f.catalog.createClipCandidate(f.owner, f.project.id, {
+      idempotencyKey: base.idempotencyKey,
+      video: base.video,
+      selection: f.playerSelection(10_000, 12_000),
+      notes: "",
+      tags: [],
+    });
+    const comment = await f.catalog.createClipComment(
+      f.owner,
+      f.project.id,
+      bare.id,
+      { idempotencyKey: "revise-comment", body: "Only comment" },
+    );
+    await f.catalog.deleteOwnClipComment(
+      f.owner,
+      f.project.id,
+      bare.id,
+      comment.id,
+      {
+        idempotencyKey: "revise-comment-delete",
+        expectedVersion: comment.version,
+      },
+    );
+    const current = await f.catalog.getClipCandidate(
+      f.owner,
+      f.project.id,
+      bare.id,
+    );
+    const silent = {
+      ...f.playerSelection(30_000, 31_000),
+      speechStatus: "no_speech" as const,
+      noSpeechAttestation: {
+        schemaVersion: 1 as const,
+        actor: {
+          id: f.owner.userId,
+          handle: f.handle,
+          displayName: "Revision Owner",
+        },
+        attestedAt: f.clock.now.toISOString(),
+      },
     };
     await expect(
-      racing.reviseClipRange(demoted, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...widerRange(input, "Saved after losing write"),
+      f.catalog.reviseClipRange(f.owner, f.project.id, bare.id, {
+        expectedVersion: current.version,
+        selection: silent,
       }),
-    ).rejects.toMatchObject({ statusCode: 403 });
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
-  });
-
-  it("rejects transcript evidence when no transcript is published, even with the logged track ids", async () => {
-    const { database, catalog, owner, project, input, clip } =
-      await revisionFixture();
-    const reusedTracks = widerRange(
-      input,
-      "Invented quote for an unpublished source",
-    );
-    // The clip's own logged track ids, with invented segment ids and quote.
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...reusedTracks,
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // The same, attached to a player range.
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        selection: {
-          selectionType: "player_time_range",
-          sourceStartMs: 2_000,
-          sourceEndMs: 4_000,
-          exportStartMs: 1_500,
-          exportEndMs: 4_500,
-          origin: "manual_player",
-          speechStatus: "speech",
-          transcriptAttachment: {
-            ...reusedTracks.selection,
-            selectionType: "transcript_range",
-          },
-        },
-        languageEvidence: reusedTracks.languageEvidence,
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
-    const archived = await database.query(
-      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
-      [clip.id],
-    );
-    expect(archived.rows).toHaveLength(0);
-    // A player range with no attachment still saves.
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        selection: {
-          selectionType: "player_time_range",
-          sourceStartMs: 2_000,
-          sourceEndMs: 4_000,
-          exportStartMs: 1_500,
-          exportEndMs: 4_500,
-          origin: "manual_player",
-          speechStatus: "speech",
-        },
-      }),
-    ).resolves.toMatchObject({ version: 2, rangeRevision: 2 });
-  });
-
-  /**
-   * A source with a published Spanish original, its English track and a
-   * published French derived translation, plus a clip logged on the French
-   * (preferred-language) track by a user who prefers French.
-   */
-  async function publishedSourceFixture(
-    options: {
-      cue?: boolean;
-      englishOriginal?: boolean;
-      generatedEnglish?: boolean;
-      untimedSecondSegment?: boolean;
-    } = {},
-  ) {
-    const precision = options.generatedEnglish
-      ? ("cue" as const)
-      : options.untimedSecondSegment
-        ? ("estimated" as const)
-        : options.cue
-          ? ("cue" as const)
-          : ("word" as const);
-    const database = await createCatalogTestDatabase();
-    const store = new MemoryTranscriptObjectStore();
-    const catalog = new SharedProjectCatalog(database, store);
-    const owner = fixtureActor("published-owner");
-    await catalog.registerUser(owner, "Published owner", "published_owner");
-    if (!options.englishOriginal) {
-      await catalog.updateSessionProfile(owner, { preferredLanguage: "fr" });
-    }
-    const project = await catalog.createProject(owner, {
-      name: "Published source fixture",
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await clipRows(f.database, bare.id)).toMatchObject({
+      range_revision: 1,
     });
-    const youtubeVideoId = "RangeRevise01";
-    const video = await catalog.addVideo(
+    await f.catalog.createClipComment(f.owner, f.project.id, bare.id, {
+      idempotencyKey: "revise-comment-2",
+      body: "Live context",
+    });
+    const after = await f.catalog.getClipCandidate(
+      f.owner,
+      f.project.id,
+      bare.id,
+    );
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, bare.id, {
+        expectedVersion: after.version,
+        selection: silent,
+      }),
+    ).resolves.toMatchObject({ rangeRevision: 2 });
+  });
+
+  it("keeps a script pin's transcript evidence and range after the clip is revised", async () => {
+    const f = await revisionFixture("revise-pin");
+    const transcript = clipCandidateFixtureInput("revise-pin-transcript");
+    const logged = await f.catalog.createClipCandidate(
+      f.owner,
+      f.project.id,
+      transcript,
+    );
+    const pin = {
+      idempotencyKey: "revise-pin-snapshot",
+      clips: [
+        {
+          clipId: logged.id,
+          expectedClipVersion: logged.version,
+          promotedComments: [],
+        },
+      ],
+    };
+    const snapshot = await f.catalog.createAuthoringBuildSnapshot(
+      f.owner,
+      f.project.id,
+      pin,
+    );
+    const revised = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      logged.id,
+      {
+        expectedVersion: logged.version,
+        selection: f.playerSelection(60_000, 62_000),
+      },
+    );
+    expect(revised.languageEvidence).toMatchObject({ schemaVersion: 3 });
+    expect(
+      await f.catalog.createAuthoringBuildSnapshot(f.owner, f.project.id, pin),
+    ).toEqual(snapshot);
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      logged.id,
+    );
+    const pinned = history.revisions.find(
+      (r) =>
+        r.firstClipVersion <= logged.version &&
+        (r.lastClipVersion ?? Infinity) >= logged.version,
+    );
+    expect(pinned).toMatchObject({
+      rangeRevision: 1,
+      selection: logged.selection,
+      languageEvidence: logged.languageEvidence,
+      englishText: logged.englishText,
+    });
+    expect(history.currentClipVersion).toBe(revised.version);
+    expect(revised.version).toBeGreaterThan(logged.version);
+  });
+
+  async function checkInterleavedRangeRead(
+    mode: "open" | "list",
+    writerDb: CloudDatabase,
+    readerDb: CloudDatabase,
+  ) {
+    const store = new MemoryTranscriptObjectStore();
+    const writer = new SharedProjectCatalog(writerDb, store);
+    const owner = authorityActor("interleave-" + mode + "-owner");
+    const editor = authorityActor("interleave-" + mode + "-editor");
+    await writer.registerUser(owner, "Snapshot Owner");
+    await writer.registerUser(editor, "Snapshot Editor");
+    const project = await writer.createProject(owner, {
+      name: "Snapshot " + mode,
+    });
+    await writer.addMember(owner, project.id, editor.userId, "editor");
+    const original = await writer.createClipCandidate(
       owner,
       project.id,
-      {
-        youtubeVideoId,
-        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
-        title: "Published source",
-        durationMs: 60_000,
-        sourceLanguage: options.englishOriginal ? "en" : "es",
-      },
-      { automaticLocalProcessing: false },
+      clipCandidateFixtureInput("snapshot-" + mode),
     );
-    const lines = {
-      es: ["Hola amigos", "Esto es una prueba", "Adios por ahora"],
-      en: ["Hello friends", "This is a test", "Goodbye for now"],
-      fr: ["Bonjour les amis", "Ceci est un test", "Au revoir pour l'instant"],
+    expect(original.languageEvidence.schemaVersion).toBe(2);
+    const nextSelection = {
+      selectionType: "player_time_range" as const,
+      sourceStartMs: 60_000,
+      sourceEndMs: 62_000,
+      exportStartMs: 59_750,
+      exportEndMs: 62_250,
+      origin: "manual_player" as const,
+      speechStatus: "speech" as const,
     };
+    let hit = 0;
+    let revised:
+      Awaited<ReturnType<SharedProjectCatalog["reviseClipRange"]>> | undefined;
+    const observed: CloudDatabase = {
+      transaction: (action, options) => readerDb.transaction(action, options),
+      execute: (sql) => readerDb.execute(sql),
+      close: () => readerDb.close(),
+      async query<Row extends CloudQueryRow>(
+        sql: string,
+        values?: readonly unknown[],
+      ) {
+        const result = await readerDb.query<Row>(sql, values);
+        if (
+          sql.startsWith("SELECT c.* FROM clip_candidates c") &&
+          values?.[0] === project.id &&
+          result.rows.some((row) => row.id === original.id)
+        ) {
+          hit += 1;
+          expect(hit).toBe(1);
+          // Real old row has been fetched; the catalog cannot yet fetch tags or evidence.
+          revised = await writer.reviseClipRange(
+            editor,
+            project.id,
+            original.id,
+            {
+              expectedVersion: original.version,
+              selection: nextSelection,
+            },
+          );
+          expect(revised.version).toBe(original.version + 1);
+          expect(revised.rangeRevision).toBe(2);
+          expect(revised.languageEvidence?.schemaVersion).toBe(3);
+          expect(revised.selection).toMatchObject(nextSelection);
+          // Save returns only after its write transaction committed and fresh read completed.
+        }
+        return result;
+      },
+    };
+    const reader = new SharedProjectCatalog(observed, store);
+    const actual =
+      mode === "open"
+        ? await reader.getClipCandidate(owner, project.id, original.id)
+        : (await reader.listClipCandidates(owner, project.id)).find(
+            (clip) => clip.id === original.id,
+          );
+    expect(hit).toBe(1);
+    expect(revised).toBeDefined();
+    expect(actual).toBeDefined();
+    expect(actual?.selection).toEqual(original.selection);
+    expect(actual?.languageEvidence).toEqual(original.languageEvidence);
+    expect(actual?.version).toBe(original.version);
+    expect(actual?.rangeRevision).toBe(original.rangeRevision);
+    expect(
+      await writer.getClipCandidate(owner, project.id, original.id),
+    ).toEqual(revised);
+  }
+
+  // Deterministic CI model: use real migrated PGlite for writes, but a separate
+  // populated clone for the reader's repeatable-read transaction. Never await
+  // a writer while holding a transaction on the SAME PGlite instance.
+  function snapshotModel(live: PGlite): CloudDatabase {
+    const latest = asCloudDatabase(live);
+    let active: CloudDatabase | undefined;
+    return {
+      query: (sql, values) => (active ?? latest).query(sql, values),
+      execute: (sql) => (active ?? latest).execute(sql),
+      close: async () => {}, // live is owned by the file's existing afterEach
+      async transaction(action, options) {
+        if (active) throw new Error("Nested test reader transaction");
+        if (!options?.repeatableRead || !options.readOnly) {
+          // Model read-committed queries as independent live statements.
+          // Holding a real live PGlite transaction here would deadlock the
+          // deliberately interleaved writer during the isolation mutation.
+          return action();
+        }
+        const copy = await PGlite.create({
+          loadDataDir: await live.dumpDataDir("none"),
+        });
+        try {
+          active = asCloudDatabase(copy);
+          return await active.transaction(action, options);
+        } finally {
+          active = undefined;
+          await copy.close();
+        }
+      },
+    };
+  }
+
+  it.each(["open", "list"] as const)(
+    "keeps the range and evidence together across an interleaved save (snapshot model: %s)",
+    async (mode) => {
+      const live = await createCatalogTestDatabase();
+      await checkInterleavedRangeRead(
+        mode,
+        asCloudDatabase(live),
+        snapshotModel(live),
+      );
+    },
+    60_000,
+  );
+
+  const rangePgUrl = process.env.VERA388_TEST_PG_URL;
+  const rangePgEnabled =
+    Boolean(rangePgUrl) &&
+    process.env.VERA388_TEST_PG_ALLOW_SCHEMA_CREATE === "1";
+
+  it.skipIf(!rangePgEnabled)(
+    "keeps the range and evidence together across an interleaved save (real PostgreSQL)",
+    async () => {
+      const url = new URL(rangePgUrl!);
+      if (
+        !["postgres:", "postgresql:"].includes(url.protocol) ||
+        url.search !== "" ||
+        !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+        !decodeURIComponent(url.pathname.slice(1)).startsWith("vera388_test_")
+      )
+        throw new Error(
+          "A disposable local vera388_test_ database is required",
+        );
+      const config = {
+        connectionString: url.toString(),
+        max: 2,
+        statement_timeout: 8_000,
+        lock_timeout: 3_000,
+      };
+      const writerDb = createPostgresCloudDatabase(config);
+      const readerDb = createPostgresCloudDatabase(config);
+      try {
+        const existing = await writerDb.query(
+          "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+        );
+        if (existing.rows.length)
+          throw new Error("A brand-new empty test database is required");
+        await runCloudMigrations(writerDb);
+        for (const mode of ["open", "list"] as const) {
+          await checkInterleavedRangeRead(mode, writerDb, readerDb);
+        }
+      } finally {
+        await Promise.all([readerDb.close(), writerDb.close()]);
+      }
+    },
+    60_000,
+  );
+
+  it("runs every query behind a clip's range and evidence read inside one read-only repeatable-read transaction", async () => {
+    // PGlite runs one transaction at a time, so a second editor cannot commit
+    // between two reads of an open transaction here. The regression this can
+    // catch is structural: a row, tag or evidence query issued outside the
+    // snapshot (before it opens or after it closes), or in a second one.
+    const f = await revisionFixture("revise-one-snapshot");
+    const inner = asCloudDatabase(f.database);
+    const transactions: unknown[] = [];
+    const outside: string[] = [];
+    let open = 0;
+    const wrapped: CloudDatabase = {
+      ...inner,
+      async query(sql, values) {
+        if (open === 0) outside.push(sql.slice(0, 60));
+        return inner.query(sql, values);
+      },
+      async transaction(action, options) {
+        transactions.push(options);
+        open += 1;
+        try {
+          return await inner.transaction(action, options);
+        } finally {
+          open -= 1;
+        }
+      },
+    };
+    const reader = new SharedProjectCatalog(wrapped, f.store);
+    const calls = [
+      () => reader.getClipCandidate(f.owner, f.project.id, f.clip.id),
+      () => reader.listClipCandidates(f.owner, f.project.id),
+      () =>
+        reader.listClipLibrary(f.owner, f.project.id, {
+          limit: 10,
+          completed: "any",
+        }),
+      () => reader.listClipRangeRevisions(f.owner, f.project.id, f.clip.id),
+    ];
+    for (const call of calls) {
+      transactions.length = 0;
+      outside.length = 0;
+      await call();
+      expect(transactions).toEqual([{ repeatableRead: true, readOnly: true }]);
+      expect(outside).toEqual([]);
+    }
+  });
+});
+
+describe("clip range revision transcript evidence", () => {
+  async function evidenceFixture(name: string, source: "en" | "es" = "en") {
+    const clock = { now: new Date("2026-12-01T12:00:00.000Z") };
+    const { database, store, catalog } = await authorityCatalog(
+      () => clock.now,
+    );
+    const owner = authorityActor(`${name}-owner`);
+    await catalog.registerUser(
+      owner,
+      "Evidence Owner",
+      `${name.replaceAll("-", "_")}_owner`,
+    );
+    const project = await catalog.createProject(owner, { name });
+    const base = clipCandidateFixtureInput(name);
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: base.idempotencyKey,
+      video: base.video,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 1_000,
+        sourceEndMs: 2_000,
+        exportStartMs: 1_000,
+        exportEndMs: 2_000,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+      notes: "Evidence fixture notes",
+      tags: [],
+    });
     const track = (
-      language: "es" | "en" | "fr",
-      overrides: Partial<NormalizedTranscript["track"]> = {},
-    ): NormalizedTranscript => {
-      const trackId = randomUUID();
-      const segments = lines[language].map((text, ordinal) => ({
+      language: string,
+      kind: "original" | "english" | "translation",
+      words: string[][],
+      sourceTrackId?: string,
+    ) => {
+      const id = randomUUID();
+      const segments = words.map((cue, index) => ({
         id: randomUUID(),
-        trackId,
-        ordinal,
-        startMs: ordinal * 2_000,
-        endMs: ordinal * 2_000 + 2_000,
-        text,
+        ordinal: index,
+        startMs: 10_000 + index * 3_000,
+        endMs: 12_000 + index * 3_000,
+        text: cue.join(" "),
       }));
-      const tokens = options.cue
-        ? []
-        : segments.flatMap((segment) => {
-            const words = segment.text.split(" ");
-            const step = Math.floor(2_000 / words.length);
-            return words.map((word, ordinal) => ({
-              id: randomUUID(),
-              segmentId: segment.id,
-              ordinal,
-              text: word,
-              ...(options.untimedSecondSegment && segment.ordinal === 1
-                ? { alignmentStatus: "unaligned" as const }
-                : {
-                    startMs: segment.startMs + ordinal * step,
-                    endMs:
-                      ordinal === words.length - 1
-                        ? segment.endMs
-                        : segment.startMs + (ordinal + 1) * step,
-                  }),
-            }));
-          });
-      return {
+      return normalizeTranscriptFixture({
         track: {
-          id: trackId,
-          videoId: youtubeVideoId,
+          id,
+          videoId: base.video.youtubeVideoId,
           language,
-          kind: language === "es" ? "original" : "english",
-          source: language === "es" ? "generated" : "translated",
+          kind,
+          source: "fixture",
           provider: "fixture",
-          timingPrecision: precision,
+          ...(sourceTrackId ? { sourceTrackId } : {}),
+          timingPrecision: "word",
           schemaVersion: 1,
-          contentSha256: createHash("sha256").update(trackId).digest("hex"),
+          contentSha256: "a".repeat(64),
           version: 1,
-          ...overrides,
         },
         segments,
-        tokens,
-      };
+        tokens: segments.flatMap((segment, index) =>
+          words[index]!.map((text, ordinal) => ({
+            id: randomUUID(),
+            segmentId: segment.id,
+            ordinal,
+            text,
+            startMs: segment.startMs + ordinal * 600,
+            endMs: segment.startMs + ordinal * 600 + 600,
+          })),
+        ),
+      });
     };
-    const englishTrack = options.englishOriginal
-      ? options.generatedEnglish
-        ? await normalizeGeneratedTranscript({
-            videoId: youtubeVideoId,
-            language: "en",
-            provider: "fixture",
-            model: "fixture",
-            segments: lines.en.map((text, ordinal) => ({
-              text,
-              startMs: ordinal * 2000,
-              endMs: (ordinal + 1) * 2000,
-            })),
-          })
-        : track("en", { kind: "english", source: "generated" })
-      : undefined;
-    const original = englishTrack ?? track("es");
-    const english =
-      englishTrack ?? track("en", { sourceTrackId: original.track.id });
-    const french = track("fr", {
-      kind: "translation",
-      sourceTrackId: original.track.id,
-    });
-    const put = async (key: string, value: unknown) => {
+    const english = track("en", "english", [
+      ["do", "not", "publish"],
+      ["this", "is", "fine"],
+    ]);
+    const spanish =
+      source === "es"
+        ? track("es", "original", [
+            ["no", "publicar"],
+            ["esto", "vale"],
+          ])
+        : undefined;
+    const linkedEnglish = spanish
+      ? track(
+          "en",
+          "english",
+          [
+            ["do", "not", "publish"],
+            ["this", "is", "fine"],
+          ],
+          spanish.track.id,
+        )
+      : english;
+    const transcriptVersionId = randomUUID();
+    const put = async (type: string, value: unknown) => {
       const bytes = new TextEncoder().encode(JSON.stringify(value));
       const stored = await store.put({
-        key,
+        key: `fixtures/${transcriptVersionId}/${type}.json`,
         bytes,
         contentType: "application/json",
-        sha256: createHash("sha256").update(bytes).digest("hex"),
+        sha256: digest(bytes),
       });
       return {
+        type,
         objectKey: stored.key,
         objectVersionId: stored.versionId,
         byteSize: bytes.byteLength,
         sha256: stored.sha256,
       };
     };
-    const prefix = `projects/${project.id}/videos/${video.id}/fixture`;
-    const originalArtifact = {
-      type: "original-normalized" as const,
-      ...(await put(`${prefix}/original.json`, original)),
-    };
-    const englishArtifact = {
-      type: "english-normalized" as const,
-      ...(await put(`${prefix}/english.json`, english)),
-    };
-    const transcriptVersionId = randomUUID();
-    const manifest: TranscriptManifest = {
+    const artifacts = [
+      ...(spanish ? [await put("original-normalized", spanish)] : []),
+      await put("english-normalized", linkedEnglish),
+    ];
+    const manifest = await put("manifest", {
       schemaVersion: 1,
       id: transcriptVersionId,
       projectId: project.id,
-      catalogVideoId: video.id,
-      videoId: youtubeVideoId,
+      catalogVideoId: clip.catalogVideoId,
+      videoId: base.video.youtubeVideoId,
       lineageId: randomUUID(),
       version: 1,
-      sourceLanguage: options.englishOriginal ? "en" : "es",
+      sourceLanguage: source,
       targetLanguage: "en",
-      timingPrecision: precision,
+      timingPrecision: "word",
       provider: "fixture",
       normalizationSchemaVersion: 1,
       jobId: randomUUID(),
       createdBy: owner.userId,
-      createdAt: new Date().toISOString(),
-      artifacts: options.englishOriginal
-        ? [englishArtifact]
-        : [originalArtifact, englishArtifact],
-    };
-    const manifestArtifact = await put(`${prefix}/manifest.json`, manifest);
+      createdAt: clock.now.toISOString(),
+      artifacts,
+    });
     await database.query(
       `INSERT INTO transcript_versions
          (id, project_id, video_id, lineage_id, version, schema_version,
           source_language, target_language, timing_precision,
           manifest_object_key, manifest_object_version_id, manifest_sha256,
           finalized_at)
-       VALUES ($1, $2, $3, $4, 1, 1, $9, 'en', $8, $5, $6, $7, now())`,
+       VALUES ($1, $2, $3, $4, 1, 1, $5, 'en', 'word', $6, $7, $8, now())`,
       [
         transcriptVersionId,
         project.id,
-        video.id,
-        manifest.lineageId,
-        manifestArtifact.objectKey,
-        manifestArtifact.objectVersionId,
-        manifestArtifact.sha256,
-        precision,
-        options.englishOriginal ? "en" : "es",
+        clip.catalogVideoId,
+        randomUUID(),
+        source,
+        manifest.objectKey,
+        manifest.objectVersionId,
+        manifest.sha256,
       ],
     );
-    for (const [type, artifact] of [
-      ["manifest", manifestArtifact],
-      ...(options.englishOriginal
-        ? []
-        : ([["original-normalized", originalArtifact]] as const)),
-      ["english-normalized", englishArtifact],
-    ] as const) {
+    for (const artifact of [manifest, ...artifacts]) {
       await database.query(
         `INSERT INTO transcript_artifacts
            (transcript_version_id, artifact_type, object_key,
@@ -14102,7 +16460,7 @@ describe("clip range revisions", () => {
          VALUES ($1, $2, $3, $4, $5, $6)`,
         [
           transcriptVersionId,
-          type,
+          artifact.type,
           artifact.objectKey,
           artifact.objectVersionId,
           artifact.byteSize,
@@ -14110,849 +16468,422 @@ describe("clip range revisions", () => {
         ],
       );
     }
-    await database.query(
-      `UPDATE project_videos SET active_transcript_version_id = $1
-       WHERE project_id = $2 AND video_id = $3`,
-      [transcriptVersionId, project.id, video.id],
-    );
-    if (!options.englishOriginal) {
-      await catalog.publishDerivedTranslation(owner, project.id, {
-        identity: {
-          projectId: project.id,
-          catalogVideoId: video.id,
-          baseTranscriptVersionId: transcriptVersionId,
-          originalTrackId: original.track.id,
-          originalContentSha256: original.track.contentSha256,
-          targetLanguage: "fr",
-          provider: "fixture",
-          normalizationSchemaVersion: 1,
-        },
-        idempotencyKey: "published-source-fr",
-        transcript: french,
-      });
-    }
-
-    const tracks = { original, english, french };
-    /** A range over whole segments of `display`, with its exact evidence. */
-    const rangeOver = (
-      display: NormalizedTranscript,
-      firstIndex: number,
-      lastIndex: number,
-      withPreferred = true,
+    const publish = () =>
+      database.query(
+        `UPDATE project_videos SET active_transcript_version_id = $1
+         WHERE project_id = $2 AND video_id = $3`,
+        [transcriptVersionId, project.id, clip.catalogVideoId],
+      );
+    /** The exact request a correct client builds for a token or cue range. */
+    const request = (
+      firstWord: number,
+      lastWord: number,
+      cue = 0,
+      options: {
+        cues?: boolean;
+        display?: NormalizedTranscript;
+        preferred?: NormalizedTranscript;
+      } = {},
     ) => {
-      const boundary = (segmentIndex: number, last: boolean) => {
-        const segment = display.segments[segmentIndex]!;
-        const tokens = display.tokens.filter(
-          (token) =>
-            token.segmentId === segment.id && !options.generatedEnglish,
-        );
-        return {
-          segmentId: segment.id,
-          ...(tokens.length
-            ? { tokenId: (last ? tokens.at(-1)! : tokens[0]!).id }
-            : {}),
-        };
-      };
+      const display = options.display ?? linkedEnglish;
+      const segment = display.segments[cue]!;
+      const tokens = display.tokens.filter(
+        (token) => token.segmentId === segment.id,
+      );
+      const boundary = (word: number) => ({
+        segmentId: segment.id,
+        ...(options.cues ? {} : { tokenId: tokens[word]!.id }),
+      });
       const selection = deriveTranscriptSelection({
         transcript: display,
-        anchor: boundary(firstIndex, false),
-        focus: boundary(lastIndex, true),
-        paddingAfterMs: 300,
-        sourceDurationMs: 60_000,
+        anchor: boundary(firstWord),
+        focus: boundary(lastWord),
+        paddingBeforeMs: 250,
+        paddingAfterMs: 250,
       });
       const languageEvidence = buildClipLanguageEvidence({
-        original,
-        english,
-        ...(withPreferred && !options.englishOriginal
-          ? { preferred: french }
-          : {}),
+        original: spanish ?? english,
+        english: linkedEnglish,
+        ...(options.preferred ? { preferred: options.preferred } : {}),
         startMs: selection.transcriptStartMs,
         endMs: selection.transcriptEndMs,
       });
       return { selection, languageEvidence };
     };
-    const first = options.englishOriginal
-      ? rangeOver(english, 0, 0, false)
-      : rangeOver(french, 0, 0);
-    const clip = await catalog.createClipCandidate(owner, project.id, {
-      idempotencyKey: "published-source-clip",
-      video: {
-        youtubeVideoId,
-        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
-        title: "Published source",
-      },
-      ...first,
-      notes: "",
-      tags: [],
-    });
+    const row = async () =>
+      (
+        await database.query<{ version: number; range_revision: number }>(
+          "SELECT version, range_revision FROM clip_candidates WHERE id = $1",
+          [clip.id],
+        )
+      ).rows[0]!;
     return {
       database,
-      store,
       catalog,
       owner,
       project,
-      video,
       clip,
-      tracks,
-      rangeOver,
-      first,
+      english: linkedEnglish,
+      spanish,
+      transcriptVersionId,
+      track,
+      publish,
+      request,
+      row,
+      revise: (
+        input: Omit<ReviseClipRangeRequest, "expectedVersion"> & {
+          expectedVersion?: number;
+        },
+        as: AuthenticatedActor = owner,
+      ) =>
+        catalog.reviseClipRange(as, project.id, clip.id, {
+          expectedVersion: clip.version,
+          ...input,
+        }),
     };
   }
 
-  it("holds a project-video lock while reading verified transcript bytes", async () => {
-    const {
-      database,
-      store,
-      catalog,
-      owner,
-      project,
-      clip,
-      tracks,
-      rangeOver,
-    } = await publishedSourceFixture({ englishOriginal: true });
-    const read = store.get.bind(store);
-    const observedLocks: string[][] = [];
-    vi.spyOn(store, "get").mockImplementation(async (key, versionId) => {
-      if (key.endsWith("/english.json")) {
-        // PGlite has one session. Observe PostgreSQL's relation lock for a
-        // locking SELECT while the external object read is in flight.
-        const locks = await asCloudDatabase(database).query<{ mode: string }>(
-          `SELECT mode FROM pg_locks
-           WHERE pid = pg_backend_pid() AND relation = 'project_videos'::regclass
-             AND granted`,
-        );
-        observedLocks.push(locks.rows.map(({ mode }) => mode));
-      }
-      return read(key, versionId);
+  it("rejects transcript evidence when no transcript is published", async () => {
+    const f = await evidenceFixture("evidence-unpublished");
+    // Selection built from a bundle that is stored but never made active.
+    await expect(f.revise(f.request(0, 2))).rejects.toMatchObject({
+      code: "invalid_language_evidence",
     });
-
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...rangeOver(tracks.english, 1, 1, false),
-      }),
-    ).resolves.toMatchObject({ rangeRevision: 2 });
-    expect(observedLocks).toEqual([expect.arrayContaining(["RowShareLock"])]);
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
   });
 
-  it("rejects named endpoints that only resolve to the enclosing cue bounds", async () => {
-    const { catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture({
-        englishOriginal: true,
-        untimedSecondSegment: true,
-      });
-    const range = rangeOver(tracks.english, 1, 1, false);
-    expect(range.selection).toMatchObject({
-      firstTokenId: expect.any(String),
-      lastTokenId: expect.any(String),
-      transcriptStartMs: 2_000,
-      transcriptEndMs: 4_000,
+  it("saves an exact token selection and stores server-derived evidence", async () => {
+    const f = await evidenceFixture("evidence-token");
+    await f.publish();
+    const input = f.request(1, 2);
+    const revised = await f.revise(input);
+    expect(revised).toMatchObject({
+      id: f.clip.id,
+      rangeRevision: 2,
+      version: f.clip.version + 1,
+      selection: { ...input.selection, text: "not publish" },
+      languageEvidence: input.languageEvidence,
+      englishText: "do not publish",
     });
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...range,
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
+    expect(
+      await f.catalog.getClipCandidate(f.owner, f.project.id, f.clip.id),
+    ).toEqual(revised);
+    const history = await f.catalog.listClipRangeRevisions(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+    );
+    expect(history.revisions[0]!.selection).toEqual(f.clip.selection);
   });
 
-  it("verifies a revised range against the published tracks, including the preferred-language translation", async () => {
-    const { database, catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture();
-    expect(clip.languageEvidence).toMatchObject({
-      preferred: { language: "fr", trackId: tracks.french.track.id },
-    });
-    const unchanged = async () => {
-      await expect(
-        catalog.getClipCandidate(owner, project.id, clip.id),
-      ).resolves.toEqual(clip);
-      const archived = await database.query(
-        "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
-        [clip.id],
-      );
-      expect(archived.rows).toHaveLength(0);
+  it("saves an exact cue selection and an exact player range with an attachment", async () => {
+    const f = await evidenceFixture("evidence-cue");
+    await f.publish();
+    const cue = f.request(0, 0, 1, { cues: true });
+    const saved = await f.revise(cue);
+    expect(saved.selection).toMatchObject({ timingPrecision: "cue" });
+    const attached = f.request(0, 2, 0);
+    const player = {
+      selectionType: "player_time_range" as const,
+      sourceStartMs: 10_000,
+      sourceEndMs: 12_000,
+      exportStartMs: attached.selection.exportStartMs,
+      exportEndMs: attached.selection.exportEndMs,
+      origin: "manual_player" as const,
+      speechStatus: "speech" as const,
+      transcriptAttachment: attached.selection,
     };
-    const attempt = (range: {
-      selection: unknown;
-      languageEvidence: unknown;
-    }) =>
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...(range as {
-          selection: ClipCandidate["selection"];
-          languageEvidence: ClipLanguageEvidenceV2;
-        }),
-      });
-    const valid = rangeOver(tracks.french, 1, 2);
+    const again = await f.catalog.reviseClipRange(
+      f.owner,
+      f.project.id,
+      f.clip.id,
+      {
+        expectedVersion: saved.version,
+        selection: player,
+        languageEvidence: attached.languageEvidence,
+      },
+    );
+    expect(again).toMatchObject({ rangeRevision: 3, selection: player });
+  });
 
-    // Invented quote text in any role.
-    for (const role of ["native", "english", "preferred"] as const) {
-      await expect(
-        attempt({
-          ...valid,
+  it.each([
+    ["token text that is not the interval", (s: any) => ({ ...s, text: "do" })],
+    [
+      "start 1 ms outside the derived interval",
+      (s: any) => ({ ...s, transcriptStartMs: s.transcriptStartMs - 1 }),
+    ],
+    [
+      "end 1 ms outside the derived interval",
+      (s: any) => ({ ...s, transcriptEndMs: s.transcriptEndMs + 1 }),
+    ],
+    [
+      "a track that is not the display track",
+      (s: any) => ({ ...s, trackId: randomUUID() }),
+    ],
+    [
+      "invented segment IDs",
+      (s: any) => ({ ...s, firstSegmentId: randomUUID() }),
+    ],
+    ["the wrong track version", (s: any) => ({ ...s, transcriptVersion: 2 })],
+    [
+      "word precision on a cue range",
+      (s: any) => ({ ...s, timingPrecision: "cue" }),
+    ],
+  ])("refuses %s", async (_label, mutate) => {
+    const f = await evidenceFixture(`evidence-bad-${randomUUID().slice(0, 8)}`);
+    await f.publish();
+    const input = f.request(1, 2);
+    await expect(
+      f.revise({ ...input, selection: mutate(input.selection) }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
+  });
+
+  it("refuses role text derived from a different interval and evidence without a selection", async () => {
+    const f = await evidenceFixture("evidence-role-text");
+    await f.publish();
+    const input = f.request(1, 2);
+    const wrong = f.request(0, 0, 1).languageEvidence;
+    await expect(
+      f.revise({ ...input, languageEvidence: wrong }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
+  });
+
+  it("assigns roles from the bundle on a foreign source and rejects substitutions", async () => {
+    const f = await evidenceFixture("evidence-spanish", "es");
+    await f.publish();
+    const input = f.request(0, 1);
+    const evidence = input.languageEvidence;
+    expect(evidence.native.language).toBe("es");
+    await expect(
+      f.revise({
+        ...input,
+        languageEvidence: {
+          ...evidence,
+          native: { ...evidence.english, role: "native" },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    await expect(
+      f.revise({
+        ...input,
+        languageEvidence: {
+          ...evidence,
+          english: { ...evidence.english, trackVersion: 2 },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
+    const saved = await f.revise(input);
+    expect(saved.languageEvidence).toEqual(evidence);
+    expect(saved.originalText).toBe("no publicar");
+  });
+  it("refuses a clip logged with unpublished transcript evidence when the same track IDs are replayed", async () => {
+    const f = await evidenceFixture("evidence-no-fallback");
+    const logged = clipCandidateFixtureInput("evidence-logged-local");
+    const clip = await f.catalog.createClipCandidate(f.owner, f.project.id, {
+      ...logged,
+    });
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, clip.id, {
+        expectedVersion: clip.version,
+        selection: logged.selection,
+        languageEvidence: logged.languageEvidence,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(
+      (
+        await f.database.query<{ range_revision: number }>(
+          "SELECT range_revision FROM clip_candidates WHERE id = $1",
+          [clip.id],
+        )
+      ).rows[0]!.range_revision,
+    ).toBe(1);
+  });
+
+  it("saves a clipped player attachment exactly as the desktop client derives it", async () => {
+    const f = await evidenceFixture("evidence-clipped");
+    await f.publish();
+    const marks = {
+      sourceStartMs: 10_700,
+      sourceEndMs: 11_500,
+      exportStartMs: 10_500,
+      exportEndMs: 11_700,
+    };
+    const attachment = derivePlayerRangeTranscriptAttachment({
+      transcript: f.english,
+      ...marks,
+    })!;
+    expect(attachment.transcriptStartMs).toBeGreaterThan(10_000);
+    const selection = {
+      selectionType: "player_time_range" as const,
+      ...marks,
+      origin: "manual_player" as const,
+      speechStatus: "speech" as const,
+      transcriptAttachment: attachment,
+    };
+    const languageEvidence = buildClipLanguageEvidence({
+      original: f.english,
+      english: f.english,
+      startMs: attachment.transcriptStartMs,
+      endMs: attachment.transcriptEndMs,
+    });
+    await expect(
+      f.revise({ selection, languageEvidence }),
+    ).resolves.toMatchObject({ rangeRevision: 2, selection });
+    const row = await f.row();
+    await expect(
+      f.catalog.reviseClipRange(f.owner, f.project.id, f.clip.id, {
+        expectedVersion: row.version,
+        selection: {
+          ...selection,
+          transcriptAttachment: {
+            ...attachment,
+            transcriptEndMs: attachment.transcriptEndMs - 1,
+            exportEndMs: attachment.exportEndMs,
+          },
+        },
+        languageEvidence,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+  });
+
+  it("selects the display track from the revising editor's preference", async () => {
+    const f = await evidenceFixture("evidence-editor-pref", "es");
+    const editor = authorityActor("evidence-editor-pref-editor");
+    await f.catalog.registerUser(editor, "Spanish Editor", "spanish_editor");
+    await f.catalog.addMember(
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "researcher",
+    );
+    await f.catalog.updateSessionProfile(editor, { preferredLanguage: "es" });
+    await f.publish();
+    const spanishView = f.request(0, 1, 0, { display: f.spanish! });
+    const englishView = f.request(0, 1);
+    // The English-preferring owner cannot save a Spanish display selection,
+    // and the Spanish-preferring editor cannot save an English one.
+    await expect(f.revise(spanishView)).rejects.toMatchObject({
+      code: "invalid_language_evidence",
+    });
+    await expect(f.revise(englishView, editor)).rejects.toMatchObject({
+      code: "invalid_language_evidence",
+    });
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
+    await expect(f.revise(spanishView, editor)).resolves.toMatchObject({
+      rangeRevision: 2,
+      selection: { trackId: f.spanish!.track.id },
+    });
+    // The same English view is the owner's own display track.
+    await expect(
+      f.revise({ ...englishView, expectedVersion: (await f.row()).version }),
+    ).resolves.toMatchObject({
+      rangeRevision: 3,
+      selection: { trackId: f.english.track.id },
+    });
+  });
+
+  it("requires the active derived translation for a French-preferring editor", async () => {
+    const f = await evidenceFixture("evidence-french", "es");
+    const editor = authorityActor("evidence-french-editor");
+    await f.catalog.registerUser(editor, "French Editor", "french_editor");
+    await f.catalog.addMember(
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "researcher",
+    );
+    await f.catalog.updateSessionProfile(editor, { preferredLanguage: "fr" });
+    await f.publish();
+    const french = f.track(
+      "fr",
+      "translation",
+      [
+        ["ne", "pas", "publier"],
+        ["ceci", "va", "bien"],
+      ],
+      f.spanish!.track.id,
+    );
+    const asFrench = (display = french) =>
+      f.request(0, 1, 0, { display, preferred: display });
+    // No active translation yet: nothing to display, so the save is refused.
+    await expect(f.revise(asFrench(), editor)).rejects.toMatchObject({
+      code: "invalid_language_evidence",
+    });
+    await f.catalog.publishDerivedTranslation(f.owner, f.project.id, {
+      identity: {
+        projectId: f.project.id,
+        catalogVideoId: f.clip.catalogVideoId,
+        baseTranscriptVersionId: f.transcriptVersionId,
+        originalTrackId: f.spanish!.track.id,
+        originalContentSha256: f.spanish!.track.contentSha256,
+        targetLanguage: "fr",
+        provider: "fixture",
+        normalizationSchemaVersion: 1,
+      },
+      idempotencyKey: "evidence-french-translation",
+      transcript: french,
+    });
+    const input = asFrench();
+    expect(input.languageEvidence.preferred).toMatchObject({
+      role: "preferred",
+      language: "fr",
+      sourceTrackId: f.spanish!.track.id,
+    });
+    // Evidence that leaves out or rewrites the preferred role is refused.
+    await expect(
+      f.revise(
+        {
+          ...input,
           languageEvidence: {
-            ...valid.languageEvidence,
-            [role]: {
-              ...valid.languageEvidence[role]!,
-              text: "Invented quote",
+            ...input.languageEvidence,
+            preferred: undefined,
+          },
+        },
+        editor,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    await expect(
+      f.revise(
+        {
+          ...input,
+          languageEvidence: {
+            ...input.languageEvidence,
+            preferred: {
+              ...input.languageEvidence.preferred!,
+              text: "autre texte",
             },
           },
-        }),
-      ).rejects.toMatchObject({ statusCode: 422 });
-    }
-    await expect(
-      attempt({
-        ...valid,
-        selection: { ...valid.selection, text: "Words nobody said here" },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // Valid segment ids with times that belong to other parts of the video.
-    await expect(
-      attempt({
-        ...valid,
-        selection: {
-          ...valid.selection,
-          transcriptStartMs: 40_000,
-          transcriptEndMs: 42_000,
-          exportStartMs: 39_000,
-          exportEndMs: 43_000,
         },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // Segments given out of order.
+        editor,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    // A self-consistent but foreign native track (preferred linked to it) is
+    // refused because it is not the bundle's native track.
+    const foreignNative = randomUUID();
+    const evidence = input.languageEvidence;
     await expect(
-      attempt({
-        ...valid,
-        selection: {
-          ...valid.selection,
-          firstSegmentId: valid.selection.lastSegmentId,
-          lastSegmentId: valid.selection.firstSegmentId,
-        },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // Tokens that are out of order or from outside the selected segments.
-    const fromSegment = (segmentIndex: number) =>
-      tracks.french.tokens.filter(
-        (token) => token.segmentId === tracks.french.segments[segmentIndex]!.id,
-      );
-    const tokenRange = deriveTranscriptSelection({
-      transcript: tracks.french,
-      anchor: {
-        segmentId: tracks.french.segments[1]!.id,
-        tokenId: fromSegment(1)[0]!.id,
-      },
-      focus: {
-        segmentId: tracks.french.segments[1]!.id,
-        tokenId: fromSegment(1).at(-1)!.id,
-      },
-      sourceDurationMs: 60_000,
-    });
-    await expect(
-      attempt({
-        selection: {
-          ...tokenRange,
-          firstTokenId: fromSegment(1).at(-1)!.id,
-          lastTokenId: fromSegment(1)[0]!.id,
-        },
-        languageEvidence: rangeOver(tracks.french, 1, 1).languageEvidence,
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      attempt({
-        selection: { ...tokenRange, lastTokenId: fromSegment(2)[0]!.id },
-        languageEvidence: rangeOver(tracks.french, 1, 1).languageEvidence,
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // Export beyond the known source duration (60 s).
-    await expect(
-      attempt({
-        ...valid,
-        selection: { ...valid.selection, exportEndMs: 61_000 },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // A preferred track that is not a published translation of this source.
-    const foreignTrackId = randomUUID();
-    await expect(
-      attempt({
-        selection: { ...valid.selection, trackId: foreignTrackId },
-        languageEvidence: {
-          ...valid.languageEvidence,
-          preferred: {
-            ...valid.languageEvidence.preferred!,
-            trackId: foreignTrackId,
-          },
-        },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // Evidence for the base tracks must name the published tracks.
-    await expect(
-      attempt({
-        ...valid,
-        languageEvidence: {
-          ...valid.languageEvidence,
-          english: { ...valid.languageEvidence.english, trackId: randomUUID() },
-        },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await unchanged();
-
-    // The exact range the published tracks hold is accepted, on the verified
-    // French translation, and its evidence reads back as saved.
-    const saved = await attempt(valid);
-    expect(saved).toMatchObject({
-      id: clip.id,
-      version: 2,
-      rangeRevision: 2,
-      selection: {
-        trackId: tracks.french.track.id,
-        text: "Ceci est un test Au revoir pour l'instant",
-      },
-      languageEvidence: {
-        preferred: {
-          language: "fr",
-          trackId: tracks.french.track.id,
-          text: "Ceci est un test Au revoir pour l'instant",
-        },
-        english: { text: "This is a test Goodbye for now" },
-        native: { text: "Esto es una prueba Adios por ahora" },
-      },
-    });
-  });
-
-  it("accepts only the exact token interval the selection names", async () => {
-    const { database, catalog, owner, project, clip, tracks } =
-      await publishedSourceFixture();
-    const french = tracks.french;
-    const words = french.tokens.filter(
-      (token) => token.segmentId === french.segments[1]!.id,
-    );
-    const interval = (first: number, last: number) => {
-      const selection = deriveTranscriptSelection({
-        transcript: french,
-        anchor: {
-          segmentId: french.segments[1]!.id,
-          tokenId: words[first]!.id,
-        },
-        focus: { segmentId: french.segments[1]!.id, tokenId: words[last]!.id },
-        paddingAfterMs: 300,
-        sourceDurationMs: 60_000,
-      });
-      const languageEvidence = buildClipLanguageEvidence({
-        original: tracks.original,
-        english: tracks.english,
-        preferred: french,
-        startMs: selection.transcriptStartMs,
-        endMs: selection.transcriptEndMs,
-      });
-      return { selection, languageEvidence };
-    };
-    const attempt = (range: {
-      selection: ClipCandidate["selection"];
-      languageEvidence: ClipLanguageEvidenceV2;
-    }) =>
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...range,
-      });
-    const exact = interval(1, 2);
-    expect(exact.selection.text).toBe("est un");
-
-    // The last token's id with the first token's text.
-    const lastWord = interval(3, 3);
-    await expect(
-      attempt({
-        ...lastWord,
-        selection: { ...lastWord.selection, text: "Ceci" },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // One millisecond outside the derived interval, at either end.
-    await expect(
-      attempt({
-        ...exact,
-        selection: {
-          ...exact.selection,
-          transcriptStartMs: exact.selection.transcriptStartMs - 1,
-          exportStartMs: exact.selection.exportStartMs - 1,
-        },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      attempt({
-        ...exact,
-        selection: {
-          ...exact.selection,
-          transcriptEndMs: exact.selection.transcriptEndMs + 1,
-        },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // Role text taken from a wider interval than the derived one.
-    const wider = buildClipLanguageEvidence({
-      original: tracks.original,
-      english: tracks.english,
-      preferred: french,
-      startMs: exact.selection.transcriptStartMs,
-      endMs: french.segments[2]!.endMs,
-    });
-    await expect(
-      attempt({ selection: exact.selection, languageEvidence: wider }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
-    const archived = await database.query(
-      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
-      [clip.id],
-    );
-    expect(archived.rows).toHaveLength(0);
-
-    await expect(attempt(exact)).resolves.toMatchObject({
-      rangeRevision: 2,
-      selection: { text: "est un" },
-    });
-  });
-
-  it("accepts only the exact segment interval when the track has cue timing", async () => {
-    const { catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture({ cue: true });
-    const exact = rangeOver(tracks.french, 1, 2);
-    expect(exact.selection.firstTokenId).toBeUndefined();
-    const attempt = (selection: ClipCandidate["selection"]) =>
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        selection,
-        languageEvidence: exact.languageEvidence,
-      });
-    await expect(
-      attempt({
-        ...exact.selection,
-        transcriptStartMs: exact.selection.transcriptStartMs + 1,
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      attempt({
-        ...exact.selection,
-        transcriptEndMs: exact.selection.transcriptEndMs - 1,
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      attempt({ ...exact.selection, text: "Ceci est un test" }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(attempt(exact.selection)).resolves.toMatchObject({
-      rangeRevision: 2,
-    });
-  });
-
-  it("takes each role's track from the published bundle, never from the request", async () => {
-    const { catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture();
-    // A reader of the English track: no preferred role, so only the native and
-    // English roles can be substituted.
-    const reader = fixtureActor("published-role-reader");
-    await catalog.registerUser(reader, "Role reader", "role_reader");
-    await catalog.addMember(owner, project.id, reader.userId, "researcher");
-    const english = rangeOver(tracks.english, 1, 1, false);
-    const readerAttempt = (languageEvidence: ClipLanguageEvidenceV2) =>
-      catalog.reviseClipRange(reader, project.id, clip.id, {
-        expectedVersion: clip.version,
-        selection: english.selection,
-        languageEvidence,
-      });
-    const evidence = english.languageEvidence;
-    // English standing in for the native track on a Spanish source.
-    await expect(
-      readerAttempt({
-        ...evidence,
-        native: { ...evidence.english, role: "native" },
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    // The native track standing in for English.
-    await expect(
-      readerAttempt({
-        ...evidence,
-        english: { ...evidence.native, role: "english" },
-      }),
-    ).rejects.toThrow();
-    // A translation that does not name the native track as its source.
-    const french = rangeOver(tracks.french, 1, 2);
-    for (const sourceTrackId of [randomUUID(), tracks.english.track.id]) {
-      await expect(
-        catalog.reviseClipRange(owner, project.id, clip.id, {
-          expectedVersion: clip.version,
-          selection: french.selection,
+      f.revise(
+        {
+          ...input,
           languageEvidence: {
-            ...french.languageEvidence,
-            preferred: { ...french.languageEvidence.preferred!, sourceTrackId },
+            ...evidence,
+            native: { ...evidence.native, trackId: foreignNative },
+            english: { ...evidence.english, sourceTrackId: foreignNative },
+            preferred: {
+              ...evidence.preferred!,
+              sourceTrackId: foreignNative,
+            },
           },
-        }),
-      ).rejects.toThrow();
-    }
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
-    // The exact roles are accepted.
-    await expect(readerAttempt(evidence)).resolves.toMatchObject({
-      rangeRevision: 2,
-    });
-  });
-
-  it("lets the native role share the English track only when the source is English", async () => {
-    const { catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture({
-        englishOriginal: true,
-        generatedEnglish: true,
-      });
-    expect(tracks.english.track.kind).toBe("english");
-    expect(clip.languageEvidence).toMatchObject({
-      native: { trackId: tracks.english.track.id },
-      english: { trackId: tracks.english.track.id },
-    });
-    const range = rangeOver(tracks.english, 1, 2, false);
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...range,
-      }),
-    ).resolves.toMatchObject({ rangeRevision: 2 });
-  });
-
-  it("archives overlapping and disjoint ranges and rejects stale saves without side effects", async () => {
-    const { database, catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture({
-        englishOriginal: true,
-        generatedEnglish: true,
-      });
-    const edited = await catalog.updateClipCandidate(
-      owner,
-      project.id,
-      clip.id,
-      {
-        expectedVersion: clip.version,
-        notes: "Retained notes",
-        tags: ["Context"],
-      },
-    );
-    const overlapping = rangeOver(tracks.english, 0, 1, false);
-    const saved = await catalog.reviseClipRange(owner, project.id, clip.id, {
-      expectedVersion: edited.version,
-      ...overlapping,
-    });
-    const disjoint = rangeOver(tracks.english, 2, 2, false);
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: edited.version,
-        ...disjoint,
-      }),
-    ).rejects.toMatchObject({ statusCode: 409 });
-    expect(await catalog.getClipCandidate(owner, project.id, clip.id)).toEqual(
-      saved,
-    );
-    const latest = await catalog.reviseClipRange(owner, project.id, clip.id, {
-      expectedVersion: saved.version,
-      ...disjoint,
-    });
-    expect(latest).toMatchObject({
-      id: clip.id,
-      version: saved.version + 1,
-      rangeRevision: 3,
-      notes: "Retained notes",
-      tags: ["Context"],
-      video: clip.video,
-      selection: disjoint.selection,
-      languageEvidence: disjoint.languageEvidence,
-    });
-    const history = await catalog.listClipRangeRevisions(
-      owner,
-      project.id,
-      clip.id,
-    );
-    expect(history.currentClipVersion).toBe(latest.version);
-    expect(history.revisions).toMatchObject([
-      {
-        rangeRevision: 1,
-        firstClipVersion: 1,
-        lastClipVersion: edited.version,
-        current: false,
-        selection: clip.selection,
-        languageEvidence: clip.languageEvidence,
-      },
-      {
-        rangeRevision: 2,
-        firstClipVersion: saved.version,
-        lastClipVersion: saved.version,
-        current: false,
-        selection: saved.selection,
-        languageEvidence: saved.languageEvidence,
-      },
-      {
-        rangeRevision: 3,
-        firstClipVersion: latest.version,
-        current: true,
-        selection: latest.selection,
-        languageEvidence: latest.languageEvidence,
-      },
-    ]);
-    expect(
-      (
-        await database.query(
-          "SELECT server_version FROM sync_events WHERE entity_id = $1 AND event_type = 'clip_candidate.range_revised' ORDER BY server_version",
-          [clip.id],
-        )
-      ).rows,
-    ).toHaveLength(2);
-    expect(
-      (
-        await database.query(
-          "SELECT id FROM export_requests WHERE clip_id = $1",
-          [clip.id],
-        )
-      ).rows,
-    ).toHaveLength(0);
-  });
-
-  it("requires the display track the revising user's preference selects", async () => {
-    const { catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture();
-    // The owner prefers French; a selection on the English track, with or
-    // without a preferred role, is not the display track for that user.
-    for (const withPreferred of [true, false]) {
-      await expect(
-        catalog.reviseClipRange(owner, project.id, clip.id, {
-          expectedVersion: clip.version,
-          ...rangeOver(tracks.english, 1, 1, withPreferred),
-        }),
-      ).rejects.toMatchObject({ statusCode: 422 });
-    }
-    await expect(
-      catalog.reviseClipRange(owner, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...rangeOver(tracks.original, 1, 1, true),
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
-  });
-
-  it("verifies a revision by a user who reads the English track", async () => {
-    const { catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture();
-    const reader = fixtureActor("published-english-reader");
-    await catalog.registerUser(reader, "English reader", "english_reader");
-    await catalog.addMember(owner, project.id, reader.userId, "researcher");
-    const range = rangeOver(tracks.english, 1, 1, false);
-    await expect(
-      catalog.reviseClipRange(reader, project.id, clip.id, {
-        expectedVersion: clip.version,
-        ...range,
-      }),
-    ).resolves.toMatchObject({
-      version: 2,
-      selection: { trackId: tracks.english.track.id, text: "This is a test" },
-    });
-  });
-
-  it("checks player-only ranges against the known source duration", async () => {
-    const { catalog, owner, project, video } = await publishedSourceFixture();
-    const clip = await catalog.createClipCandidate(owner, project.id, {
-      idempotencyKey: "published-source-player-only",
-      video: {
-        youtubeVideoId: video.youtubeVideoId,
-        canonicalUrl: video.canonicalUrl,
-        title: "Published source",
-      },
-      selection: {
-        selectionType: "player_time_range",
-        sourceStartMs: 10_000,
-        sourceEndMs: 12_000,
-        exportStartMs: 9_500,
-        exportEndMs: 12_500,
-        origin: "manual_player",
-        speechStatus: "speech",
-      },
-      notes: "Marked by hand",
-      tags: [],
-    });
-    const playerRange = (sourceEndMs: number, exportEndMs: number) => ({
-      expectedVersion: clip.version,
-      selection: {
-        selectionType: "player_time_range" as const,
-        sourceStartMs: 55_000,
-        sourceEndMs,
-        exportStartMs: 54_500,
-        exportEndMs,
-        origin: "manual_player" as const,
-        speechStatus: "speech" as const,
-      },
-    });
-    await expect(
-      catalog.reviseClipRange(
-        owner,
-        project.id,
-        clip.id,
-        playerRange(59_000, 60_500),
-      ),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.reviseClipRange(
-        owner,
-        project.id,
-        clip.id,
-        playerRange(61_000, 61_000),
-      ),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.getClipCandidate(owner, project.id, clip.id),
-    ).resolves.toEqual(clip);
-    await expect(
-      catalog.reviseClipRange(
-        owner,
-        project.id,
-        clip.id,
-        playerRange(59_000, 60_000),
-      ),
-    ).resolves.toMatchObject({ version: 2, rangeRevision: 2 });
-  });
-
-  it("rejects transcript evidence for a clip that has no source-track binding", async () => {
-    const { database, catalog, owner, project, input } =
-      await revisionFixture();
-    // Logged from the player with no transcript attachment: nothing ties the
-    // clip to any transcript track, and the source has none published.
-    const playerOnly = await catalog.createClipCandidate(owner, project.id, {
-      idempotencyKey: "range-revision-player-only",
-      video: input.video,
-      selection: {
-        selectionType: "player_time_range",
-        sourceStartMs: 1_000,
-        sourceEndMs: 3_000,
-        exportStartMs: 500,
-        exportEndMs: 3_500,
-        origin: "manual_player",
-        speechStatus: "transcript_unavailable",
-      },
-      notes: "Captured before a transcript existed",
-      tags: [],
-    });
-    const trackId = randomUUID();
-    const foreignEvidence = (text: string) => ({
-      schemaVersion: 2 as const,
-      native: {
-        role: "native" as const,
-        language: "en",
-        text,
-        trackId,
-        trackVersion: 1,
-        timingPrecision: "word" as const,
-      },
-      english: {
-        role: "english" as const,
-        language: "en",
-        text,
-        trackId,
-        trackVersion: 1,
-        timingPrecision: "word" as const,
-      },
-    });
-    const attachment = {
-      selectionType: "transcript_range" as const,
-      trackId,
-      transcriptVersion: 1,
-      firstSegmentId: randomUUID(),
-      lastSegmentId: randomUUID(),
-      transcriptStartMs: 1_000,
-      transcriptEndMs: 3_000,
-      exportStartMs: 500,
-      exportEndMs: 3_500,
-      text: "Another video's words",
-      timingPrecision: "word" as const,
-    };
-    await expect(
-      catalog.reviseClipRange(owner, project.id, playerOnly.id, {
-        expectedVersion: playerOnly.version,
-        selection: {
-          selectionType: "player_time_range",
-          sourceStartMs: 1_000,
-          sourceEndMs: 3_000,
-          exportStartMs: 500,
-          exportEndMs: 3_500,
-          origin: "manual_player",
-          speechStatus: "speech",
-          transcriptAttachment: attachment,
         },
-        languageEvidence: foreignEvidence("Another video's words"),
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.reviseClipRange(owner, project.id, playerOnly.id, {
-        expectedVersion: playerOnly.version,
-        selection: attachment,
-        languageEvidence: foreignEvidence("Another video's words"),
-      }),
-    ).rejects.toMatchObject({ statusCode: 422 });
-    await expect(
-      catalog.getClipCandidate(owner, project.id, playerOnly.id),
-    ).resolves.toEqual(playerOnly);
-    const archived = await database.query(
-      "SELECT 1 FROM clip_range_revisions WHERE clip_id = $1",
-      [playerOnly.id],
-    );
-    expect(archived.rows).toHaveLength(0);
-
-    // A player-only revision keeps working: no transcript evidence is claimed.
-    await expect(
-      catalog.reviseClipRange(owner, project.id, playerOnly.id, {
-        expectedVersion: playerOnly.version,
-        selection: {
-          selectionType: "player_time_range",
-          sourceStartMs: 2_000,
-          sourceEndMs: 4_000,
-          exportStartMs: 1_500,
-          exportEndMs: 4_500,
-          origin: "manual_player",
-          speechStatus: "transcript_unavailable",
-        },
-      }),
-    ).resolves.toMatchObject({ version: 2, rangeRevision: 2 });
-  });
-
-  it("refuses a save while the export is queued or processing, whichever state it is in", async () => {
-    const fixture = await createAcceptedLoggedExportResultFixture();
-    const projectId = fixture.accepted.request.projectId!;
-    const clipId = fixture.accepted.request.clipId!;
-    const clip = await fixture.catalog.getClipCandidate(
-      fixture.owner,
-      projectId,
-      clipId,
-    );
-    const selection = clip.selection as Extract<
-      ClipCandidate["selection"],
-      { trackId: string }
-    >;
-    const attempt = () =>
-      fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
-        expectedVersion: clip.version,
-        selection: { ...selection, exportEndMs: selection.exportEndMs + 500 },
-        languageEvidence: clip.languageEvidence as ClipLanguageEvidenceV2,
-      });
-    for (const state of ["queued", "processing", "failed"] as const) {
-      await fixture.database.query(
-        "UPDATE clip_candidates SET export_status = $2 WHERE id = $1",
-        [clipId, state],
-      );
-      await expect(attempt()).rejects.toBeInstanceOf(CatalogConflictError);
-      const stored = await fixture.database.query<{
-        version: number;
-        range_revision: number;
-      }>("SELECT version, range_revision FROM clip_candidates WHERE id = $1", [
-        clipId,
-      ]);
-      expect(stored.rows[0]).toMatchObject({
-        version: clip.version,
-        range_revision: 1,
-      });
-    }
+        editor,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    expect(await f.row()).toMatchObject({ version: 1, range_revision: 1 });
+    const saved = await f.revise(input, editor);
+    expect(saved.languageEvidence).toEqual(input.languageEvidence);
+    expect(saved.selection).toMatchObject({ trackId: french.track.id });
   });
 });

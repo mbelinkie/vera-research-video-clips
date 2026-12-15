@@ -28,7 +28,12 @@ async function migrateBeforeAttribution(db: ConnectionAffineDatabase) {
   const dir = await mkdtemp(join(tmpdir(), "vera300-migrations-"));
   try {
     for (const name of await readdir(migrations)) {
-      if (/^\d{4}_.*\.sql$/u.test(name) && name < "0069_") {
+      // Current catalog registration requires the independent admission
+      // schema; leave attribution itself unapplied for the historical fixture.
+      if (
+        /^\d{4}_.*\.sql$/u.test(name) &&
+        (name < "0069_" || name === "0073_pilot_subject_admission.sql")
+      ) {
         await copyFile(join(migrations, name), join(dir, name));
       }
     }

@@ -1,0 +1,161 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  projectSettingsValues,
+  SETTINGS_UI,
+  type ProjectSettingsInput,
+  type SettingsMember,
+} from "./vera-project-settings-values.ts";
+
+const member = (
+  userId: string,
+  displayName: string,
+  role: SettingsMember["role"],
+  verifiedEmail: string | null = `${userId}@example.test`,
+): SettingsMember => ({ userId, displayName, role, verifiedEmail });
+
+// The design's Harbor Lights members (line 268), as project roles.
+const HARBOR = [
+  member("mira", "Mira Chen", "administrator"),
+  member("alex", "Alex Rivera", "owner"),
+  member("jonah", "Jonah Lee", "editor"),
+  member("wren", "Wren Ortiz", "researcher"),
+  member("dana", "Dana Reyes", "viewer", null),
+];
+
+const input = (
+  over: Partial<ProjectSettingsInput> = {},
+): ProjectSettingsInput => ({
+  projectName: "Harbor Lights Explainer",
+  selfUserId: "alex",
+  members: HARBOR,
+  openToJoin: false,
+  ui: SETTINGS_UI,
+  onUi: () => {},
+  onClose: () => {},
+  onKeyDown: () => {},
+  ...over,
+});
+
+describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => {
+  it("opens on Members with the design's three sections", () => {
+    const v = projectSettingsValues(input());
+    expect(v.setAria).toBe("Project settings · Harbor Lights Explainer");
+    expect(v.youRole).toBe("Producer · Owner");
+    expect(v.setNav.map((n) => [n.id, n.cur])).toEqual([
+      ["members", "true"],
+      ["pace", "false"],
+      ["delivery", "false"],
+    ]);
+    expect(v.setNav[0]?.style).toContain(
+      "background:#1c2028;box-shadow:inset 3px 0 0 #c49b50",
+    );
+    expect(v.setNav[1]?.style).toContain("background:transparent");
+    expect(v.secMembers).toBe(true);
+    expect(v.secOther).toBe(false);
+  });
+
+  it("groups members by role with the design's bands, counts and order", () => {
+    const v = projectSettingsValues(input());
+    expect(v.memSummary).toBe("5 members · 3 can write the script");
+    expect(v.memGroups.map((g) => [g.title, g.hasBand ? g.band : ""])).toEqual([
+      ["Producers · 2", "Can write the script · 3"],
+      ["Editors · 1", ""],
+      ["Researchers · 1", "Research and read · 2"],
+      ["Viewers · 1", ""],
+    ]);
+    const producers = v.memGroups[0]!.rows;
+    // The owner first, then by name.
+    expect(producers.map((r) => r.n)).toEqual([
+      "Alex Rivera (you)",
+      "Mira Chen",
+    ]);
+    expect(producers[0]).toMatchObject({
+      i: "AR",
+      right: "Owner · can’t be removed or demoted",
+      plain: true,
+      ctl: false,
+      hasMenu: false,
+    });
+    expect(producers[1]).toMatchObject({
+      i: "MC",
+      role: "P",
+      plain: false,
+      ctl: true,
+      roleAria: "Role for Mira Chen",
+      hasMenu: true,
+      menuAria: "More actions for Mira Chen",
+    });
+    // No current verified email: the app's own words, not an invented one.
+    expect(v.memGroups[3]!.rows[0]!.e).toBe("Verified email unavailable");
+  });
+
+  it("describes ownership and Open to join for the owner", () => {
+    const v = projectSettingsValues(input());
+    expect(v.ownCan).toBe(true);
+    expect(v.ownText).toBe(
+      "You own this project. Only you can delete it or hand ownership on, and only to another Producer.",
+    );
+    expect(v.ownOpts).toEqual([{ v: "mira", l: "Mira Chen" }]);
+    expect(v.ownPick).toBe("mira");
+    expect(v.ownNoProd).toBe(false);
+    expect(v.otjOn).toBe(false);
+    expect(v.otjRO).toBe(false);
+    expect(v.otjText).toBe(
+      "Off. When it’s on, anyone with a VERA account can join as a Researcher.",
+    );
+  });
+
+  it("reads as the design for a project with only its owner", () => {
+    const v = projectSettingsValues(
+      input({ members: [member("alex", "Alex Rivera", "owner")] }),
+    );
+    expect(v.memSummary).toBe("Only you so far. Invite someone by email.");
+    expect(v.ownText).toBe(
+      "You own this project. Only you can delete it or hand ownership on, and only to another Producer. Make someone a Producer first.",
+    );
+    expect(v.ownOpts).toEqual([{ v: "", l: "No other Producers" }]);
+    expect(v.ownNoProd).toBe(true);
+  });
+
+  it("finds members, shows all readers, and switches section", () => {
+    const onUi = vi.fn();
+    const many = [
+      member("alex", "Alex Rivera", "owner"),
+      ...Array.from({ length: 13 }, (_, i) =>
+        member(`r${i}`, `Reader ${String(i).padStart(2, "0")}`, "researcher"),
+      ),
+    ];
+    const v = projectSettingsValues(input({ members: many, onUi }));
+    expect(v.showFind).toBe(true);
+    const readers = v.memGroups[1]!;
+    expect(readers.rows).toHaveLength(6);
+    expect(readers.hasMore).toBe(true);
+    expect(readers.moreLabel).toBe("Show all 13 Researchers");
+    readers.more?.({} as never);
+    expect(onUi).toHaveBeenCalledWith({ more: { R: true } });
+    const found = projectSettingsValues(
+      input({ members: many, ui: { ...SETTINGS_UI, memQ: "reader 07" } }),
+    );
+    expect(found.memGroups.flatMap((g) => g.rows.map((r) => r.n))).toEqual([
+      "Reader 07",
+    ]);
+    const none = projectSettingsValues(
+      input({ members: many, ui: { ...SETTINGS_UI, memQ: "zzz" } }),
+    );
+    expect(none.memNoMatch).toBe(true);
+    v.setNav[2]?.pick?.({} as never);
+    expect(onUi).toHaveBeenCalledWith({ section: "delivery" });
+    const other = projectSettingsValues(
+      input({ ui: { ...SETTINGS_UI, section: "delivery" } }),
+    );
+    expect(other.secOther).toBe(true);
+    expect(other.secOtherTitle).toBe("Delivery");
+  });
+
+  it("closes through the app", () => {
+    const onClose = vi.fn();
+    projectSettingsValues(input({ onClose })).closeSettings?.({} as never);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});

@@ -1,10 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCloudMigrations } from "@research-video/db-cloud";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { CreateSourceRequestSchema } from "@research-video/contracts";
 
 import { restorePilot } from "../../scripts/pilot-data.ts";
 import { readPilotObjectReferences } from "../../scripts/pilot-object-references.ts";
@@ -112,7 +115,59 @@ it("requires a backup policy for each stored-object column in the migrated catal
   const db = new PGlite();
   try {
     await runCloudMigrations(db);
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(db, store);
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:backup-page",
+    };
+    await catalog.registerUser(actor, "Backup Page fixture");
+    const project = await catalog.createProject(actor, {
+      name: "Backup fixture",
+    });
+    const source = await catalog.library.createSource(
+      actor,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "web_page",
+        idempotencyKey: "backup-page-source",
+        bibliography: {
+          url: { value: "https://example.org/page", state: "confirmed" },
+        },
+      }),
+    );
+    const bytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const expected = [];
+    for (let i = 0; i < 2; i++) {
+      const capture = await catalog.library.retainPageCapture(
+        actor,
+        project.id,
+        source.id,
+        source.version,
+        {
+          bytes,
+          width: 1,
+          height: 1,
+          intendedPageExtent: true,
+        },
+      );
+      const key = `projects/${project.id}/page-captures/${capture.captureId}/${sha(bytes)}`;
+      const object = await store.head(key);
+      expect(object).toBeDefined();
+      expected.push({
+        object_key: key,
+        object_version_id: object!.versionId,
+        sha256: sha(bytes),
+        byte_size: String(bytes.length),
+        mime_type: "image/png",
+      });
+    }
     const inventory = await readPilotObjectReferences(db);
+    expect(inventory.references).toEqual(expect.arrayContaining(expected));
+    expect(inventory.references).toHaveLength(2);
     expect(inventory.tables).toEqual(
       expect.arrayContaining([
         "transcript_artifacts",
@@ -123,6 +178,7 @@ it("requires a backup policy for each stored-object column in the migrated catal
         "library_reference_pictures",
         "library_audio_assets",
         "library_local_file_assets",
+        "library_page_captures",
         "local_model_feed_snapshots",
         "local_model_candidates",
         "local_model_evaluations",

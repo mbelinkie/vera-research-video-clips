@@ -28,6 +28,7 @@ export function readCookie(
 }
 export type ServerSession = {
   subject: string;
+  admissionGeneration: number;
   tokens: VerifiedTokens;
   memberEmail: { email: string | null; observedAt: Date };
   csrf: string;
@@ -48,6 +49,7 @@ export class MemorySessionStore {
   create(
     tokens: VerifiedTokens,
     observedAtMs = this.now(),
+    admissionGeneration = 0,
   ): { id: string; session: ServerSession } {
     const time = this.now();
     for (const [key, session] of this.sessions)
@@ -61,7 +63,9 @@ export class MemorySessionStore {
       observedAt: new Date(observedAtMs),
     };
     const sameSubject = [...this.sessions.values()].filter(
-      (session) => session.subject === tokens.subject,
+      (session) =>
+        session.subject === tokens.subject &&
+        session.admissionGeneration === admissionGeneration,
     );
     // A new login may supersede evidence held by another browser that has
     // signed in but hasn't created a profile yet.
@@ -78,6 +82,7 @@ export class MemorySessionStore {
     for (const session of sameSubject) session.memberEmail = memberEmail;
     const session: ServerSession = {
       subject: tokens.subject,
+      admissionGeneration,
       tokens,
       memberEmail,
       csrf: secret(),
@@ -98,6 +103,7 @@ export class MemorySessionStore {
   async get(
     id: string | undefined,
     touch = true,
+    admitted?: (session: ServerSession) => Promise<boolean>,
   ): Promise<ServerSession | undefined> {
     if (!id || !/^[\w-]{43}$/u.test(id)) return undefined;
     const key = digestSecret(id);
@@ -107,6 +113,9 @@ export class MemorySessionStore {
       this.sessions.delete(key);
       return undefined;
     }
+    if (admitted && !(await admitted(session))) return undefined;
+    if (this.sessions.get(key) !== session || this.expired(session, this.now()))
+      return undefined;
     if (session.tokens.expiresAtMs <= this.now() + 30_000) {
       let ongoing = this.refreshes.get(key);
       if (!ongoing) {
@@ -139,10 +148,24 @@ export class MemorySessionStore {
         return undefined;
       }
     }
+    if (admitted && !(await admitted(session))) return undefined;
     if (this.sessions.get(key) !== session || this.expired(session, this.now()))
       return undefined;
     if (touch) session.lastSeenMs = this.now();
     return session;
+  }
+  /** Local revocation is synchronous. Provider-wide sign-out is a separate
+   * operator step, and must never delay or be mistaken for local refusal. */
+  invalidateSubject(subject: string, beforeGeneration: number) {
+    for (const [key, session] of this.sessions) {
+      if (
+        session.subject === subject &&
+        session.admissionGeneration < beforeGeneration
+      ) {
+        session.revoked = true;
+        this.sessions.delete(key);
+      }
+    }
   }
   async invalidate(id: string | undefined) {
     if (!id) return;

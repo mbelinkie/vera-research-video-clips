@@ -136,6 +136,42 @@
         "default": "Pages Spotlight Research App r5.dc.html",
         "page-workspace": "Pages Spotlight Page workspace r5.dc.html"
       }
+    },
+    {
+      "id": "tl1104-shell-r2",
+      "title": "TL1104 VERA shell r2 (header row 1, Research row 2, account menu, dark panels)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-07",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1104#issuecomment-7488878094"
+      },
+      "authority": [
+        "Shared header row 1 in Research and Authoring (the same design Authoring locks)",
+        "Research header row 2 (Sources | Library)",
+        "Account menu",
+        "Project settings, New project and account panels (dark)",
+        "Not a member page"
+      ],
+      "background": ["Research r14 keeps everything below the header"],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2.dc.html": {
+            "size": 154471,
+            "sha256": "acab0fe7ff376aef95acee92cca81bb705c920b84225a05295afed3f7c77fb11"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2.dc.html"
+      }
     }
   ]
 }

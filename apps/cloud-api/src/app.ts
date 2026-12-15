@@ -15,13 +15,24 @@ import {
 } from "@research-video/storage";
 import {
   CatalogConflictError,
+  CatalogStaleChangeError,
+  CatalogKeywordExistsError,
+  CatalogPhraseOwnedError,
+  PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
   TranscriptIntegrityError,
   type SharedProjectCatalog,
+  type PageEvidenceProvider,
 } from "@research-video/catalog";
-import type { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
 import {
+  deterministicProviderOperationId,
+  MonthlyLimitReachedError,
+  type LanguageServiceControlPlane,
+} from "@research-video/catalog/language-services";
+import {
+  PaidServiceSchema,
+  UpdatePaidServicePolicySchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   UpdateProjectMemberRequestSchema,
@@ -35,6 +46,7 @@ import {
   DeleteQuoteRequestSchema,
   CreateTranscriptClipItemRequestSchema,
   UpdateItemRequestSchema,
+  SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   GrantProjectMemberByEmailSchema,
   PublishedEnglishTranscriptSchema,
@@ -77,7 +89,10 @@ import {
   PublishDerivedTranslationRequestSchema,
   ProjectVideoWorklistQuerySchema,
   UpdateProjectLocalProcessingRequestSchema,
+  UpdateProjectSourceCaptionsRequestSchema,
   SuggestProjectKeywordRequestSchema,
+  CreateProjectKeywordRequestSchema,
+  RescanProjectKeywordsRequestSchema,
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
@@ -191,6 +206,7 @@ import {
 } from "./audio-import.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { registerPageRoutes } from "./page-routes.ts";
 import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
@@ -206,6 +222,8 @@ import { registerLibraryReferencePictureRoutes } from "./library-reference-pictu
 
 export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
+  /** Server-owned evidence adapter; absent in the current production wiring. */
+  pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: BrowserAuth;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
@@ -373,7 +391,18 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
+        ...(error instanceof MonthlyLimitReachedError
+          ? { details: error.details }
+          : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
+        ...(error instanceof CatalogStaleChangeError ||
+        error instanceof CatalogKeywordExistsError ||
+        error instanceof CatalogPhraseOwnedError
+          ? { current: error.current }
+          : {}),
+        ...(error instanceof PaidServiceNotAllowedError
+          ? { decision: error.decision }
+          : {}),
       },
     });
   });
@@ -541,6 +570,7 @@ export function createCloudApi(
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);
+  registerPageRoutes(app, dependencies);
 
   // The browser BFF registers its own session route.
   if (!browserAuth)
@@ -560,8 +590,23 @@ export function createCloudApi(
   });
 
   const languageServices = dependencies.languageServices;
+  const resolveBatchOptions = async (
+    actor: AuthenticatedActor,
+    projectId: string,
+    options: Omit<BatchOptions, "sourcePolicy"> & {
+      sourcePolicy?: BatchOptions["sourcePolicy"] | undefined;
+    },
+  ): Promise<BatchOptions> => ({
+    ...options,
+    sourcePolicy:
+      options.sourcePolicy ??
+      ((await catalog.getProjectSourceCaptions(actor, projectId)).preferred
+        ? "prefer-existing"
+        : "force-generate"),
+  });
   const requireTranscriptionProviderAccess = async (
     actor: AuthenticatedActor,
+    projectId: string,
     options: BatchOptions,
   ) => {
     const policy = options.transcriptionExecutionPolicy;
@@ -571,11 +616,8 @@ export function createCloudApi(
         "Cloud transcription requires a provider identifier.",
       );
     }
-    if (!languageServices) {
-      throw new CatalogInvalidRequestError(
-        "Cloud transcription is not configured for this deployment.",
-      );
-    }
+    await catalog.requirePaidServiceAllowed(actor, projectId, "transcription");
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
     return languageServices.requireApprovedProviderAccess(
       actor,
       policy.providerId,
@@ -584,15 +626,13 @@ export function createCloudApi(
   };
   const requireTranslationProviderAccess = async (
     actor: AuthenticatedActor,
+    projectId: string,
     options: BatchOptions,
   ) => {
     const consent = options.translationConsent;
     if (!consent) return undefined;
-    if (!languageServices) {
-      throw new CatalogInvalidRequestError(
-        "Cloud translation is not configured for this deployment.",
-      );
-    }
+    await catalog.requirePaidServiceAllowed(actor, projectId, "translation");
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
     return languageServices.requireApprovedProviderAccess(
       actor,
       consent.provider,
@@ -1238,6 +1278,34 @@ export function createCloudApi(
     catalog.listProjects(await authenticate(request)),
   );
 
+  app.get("/api/account/paid-services", async (request) =>
+    catalog.getAccountPaidServices(await authenticate(request)),
+  );
+
+  app.get("/api/projects/:projectId/paid-services", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getProjectPaidServices(actor, projectId);
+  });
+
+  app.put(
+    "/api/projects/:projectId/paid-services/:service",
+    async (request) => {
+      const actor = await authenticate(request);
+      const { projectId, service } = IdParamsSchema.extend({
+        service: PaidServiceSchema,
+      })
+        .strict()
+        .parse(request.params);
+      return catalog.updateProjectPaidService(
+        actor,
+        projectId,
+        service,
+        UpdatePaidServicePolicySchema.parse(request.body),
+      );
+    },
+  );
+
   app.post("/api/projects", async (request, reply) => {
     const project = await catalog.createProject(
       await authenticate(request),
@@ -1663,9 +1731,51 @@ export function createCloudApi(
     );
   });
 
+  app.get(
+    "/api/projects/:projectId/settings/source-captions",
+    async (request) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.getProjectSourceCaptions(
+        await authenticate(request),
+        projectId,
+      );
+    },
+  );
+
+  app.patch(
+    "/api/projects/:projectId/settings/source-captions",
+    async (request) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.updateProjectSourceCaptions(
+        await authenticate(request),
+        projectId,
+        UpdateProjectSourceCaptionsRequestSchema.parse(request.body),
+      );
+    },
+  );
+
   app.get("/api/projects/:projectId/keywords", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.listProjectKeywords(await authenticate(request), projectId);
+  });
+
+  app.post("/api/projects/:projectId/keywords", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const result = await catalog.createProjectKeyword(
+      await authenticate(request),
+      projectId,
+      CreateProjectKeywordRequestSchema.parse(request.body),
+    );
+    return reply.status(201).send(result);
+  });
+
+  app.post("/api/projects/:projectId/keywords/rescan", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.rescanProjectKeywords(
+      await authenticate(request),
+      projectId,
+      RescanProjectKeywordsRequestSchema.parse(request.body),
+    );
   });
 
   app.post("/api/projects/:projectId/keyword-suggestions", async (request) => {
@@ -2065,6 +2175,20 @@ export function createCloudApi(
     );
   });
 
+  app.get("/api/projects/:projectId/source-counts", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    z.strictObject({}).parse(request.query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.sourceCounts(await authenticate(request), projectId);
+  });
+
+  app.get("/api/projects/:projectId/item-count", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    z.strictObject({}).parse(request.query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemCount(await authenticate(request), projectId);
+  });
+
   app.get(
     "/api/projects/:projectId/sources/:sourceId/youtube-details",
     async (request, reply) => {
@@ -2240,6 +2364,16 @@ export function createCloudApi(
       projectId,
       itemId,
       UpdateItemRequestSchema.parse(request.body),
+    );
+  });
+
+  app.put("/api/projects/:projectId/items/:itemId/hidden", async (request) => {
+    const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
+    return catalog.library.setItemHidden(
+      await authenticate(request),
+      projectId,
+      itemId,
+      SetItemHiddenRequestSchema.parse(request.body).hidden,
     );
   });
 
@@ -2682,15 +2816,16 @@ export function createCloudApi(
       const { projectId } = IdParamsSchema.parse(request.params);
       const actor = await authenticate(request);
       const body = BatchPreflightRequestSchema.parse(request.body);
-      await requireTranscriptionProviderAccess(actor, body);
-      await requireTranslationProviderAccess(actor, body);
+      const options = await resolveBatchOptions(actor, projectId, body);
+      await requireTranscriptionProviderAccess(actor, projectId, options);
+      await requireTranslationProviderAccess(actor, projectId, options);
       return preflightTranscriptionBatch(
         catalog,
         dependencies.videoMetadataProvider!,
         actor,
         projectId,
         body.inputs,
-        body,
+        options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
       );
     });
@@ -2701,13 +2836,16 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
+        const options = await resolveBatchOptions(actor, projectId, body);
         const transcriptionAccess = await requireTranscriptionProviderAccess(
           actor,
-          body,
+          projectId,
+          options,
         );
         const translationAccess = await requireTranslationProviderAccess(
           actor,
-          body,
+          projectId,
+          options,
         );
         const transcriptionGrant = transcriptionAccess
           ? await languageServices!.requireActiveLaunchGrant(
@@ -2731,7 +2869,7 @@ export function createCloudApi(
           actor,
           projectId,
           body.inputs,
-          body,
+          options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
         );
         const created = await catalog.createTranscriptionBatch(actor, {
@@ -2963,25 +3101,45 @@ export function createCloudApi(
       body.consent.provider,
     );
     let translationProvider = dependencies.translationProvider;
-    let translationGrantId: string | undefined;
-    if (dependencies.languageServices) {
-      translationGrantId = await catalog.requireActiveClaimedTranslationGrant(
-        actor,
-        jobId,
-        body.attempt,
-        body.consent.provider,
-        operationId,
-      );
-    }
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
+    const { grantId, projectId } = await catalog.requireClaimedTranslationGrant(
+      actor,
+      jobId,
+      body.attempt,
+      body.consent.provider,
+    );
+    const estimatedQuantity = source.segments.reduce(
+      (total, segment) => total + segment.text.length,
+      0,
+    );
+    const operation = {
+      operationId,
+      jobId,
+      projectId,
+      grantId,
+      estimatedQuantity,
+      providerId: body.consent.provider,
+      service: "translation" as const,
+      attempt: body.attempt,
+      policySnapshot: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: body.consent.provider,
+        fallback: "local",
+        disclosureVersion: body.consent.disclosureVersion,
+      },
+      inputMode: "text_segments" as const,
+    };
+    await languageServices.checkProviderOperation(operation);
     if (dependencies.languageServiceRegistry) {
       try {
-        await dependencies.languageServices?.requireProviderAvailable(
+        await languageServices.requireProviderAvailable(
           body.consent.provider,
           "translation",
           operationId,
         );
         const runtimeConfiguration =
-          await dependencies.languageServices?.getProviderRuntimeConfiguration(
+          await languageServices.getProviderRuntimeConfiguration(
             body.consent.provider,
           );
         translationProvider =
@@ -2996,23 +3154,7 @@ export function createCloudApi(
     if (!translationProvider) {
       throw new CloudTranslationUnavailableError();
     }
-    if (dependencies.languageServices && translationGrantId) {
-      await dependencies.languageServices.beginProviderOperation({
-        operationId,
-        providerId: body.consent.provider,
-        service: "translation",
-        grantId: translationGrantId,
-        attempt: body.attempt,
-        policySnapshot: {
-          schemaVersion: 1,
-          execution: "cloud",
-          providerId: body.consent.provider,
-          fallback: "local",
-          disclosureVersion: body.consent.disclosureVersion,
-        },
-        inputMode: "text_segments",
-      });
-    }
+    await languageServices.beginProviderOperation(operation);
     let transcript;
     try {
       transcript = await translateCanonicalTranscript(
@@ -3020,18 +3162,15 @@ export function createCloudApi(
         source,
         body.targetLanguage,
       );
-      await dependencies.languageServices?.finishProviderOperation({
+      await languageServices.finishProviderOperation({
         operationId,
         attempt: body.attempt,
         state: "succeeded",
         cleanup: "completed",
-        quantity: source.segments.reduce(
-          (total, segment) => total + segment.text.length,
-          0,
-        ),
+        quantity: estimatedQuantity,
       });
     } catch (error) {
-      await dependencies.languageServices?.finishProviderOperation({
+      await languageServices.finishProviderOperation({
         operationId,
         attempt: body.attempt,
         state: "failed",
@@ -3413,18 +3552,6 @@ function buildSourceProviderCapabilities(
       ),
     })),
   };
-}
-
-function deterministicProviderOperationId(
-  jobId: string,
-  service: "translation" | "transcription",
-  providerId: string,
-) {
-  const hex = createHash("sha256")
-    .update(`${jobId}\0${service}\0${providerId}`)
-    .digest("hex")
-    .slice(0, 32);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function providerDisplayName(provider: SourceProvider) {
