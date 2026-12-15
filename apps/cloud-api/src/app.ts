@@ -33,6 +33,7 @@ import {
 import {
   PaidServiceSchema,
   UpdatePaidServicePolicySchema,
+  UpdatePaidServiceLimitSchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   UpdateProjectMemberRequestSchema,
@@ -1304,6 +1305,16 @@ export function createCloudApi(
       );
     },
   );
+
+  app.put("/api/projects/:projectId/paid-service-limit", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectPaidServiceLimit(
+      actor,
+      projectId,
+      UpdatePaidServiceLimitSchema.parse(request.body),
+    );
+  });
 
   app.post("/api/projects", async (request, reply) => {
     const project = await catalog.createProject(

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AuthenticationError } from "@research-video/auth";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
 import type {
@@ -102,7 +103,7 @@ async function fixture(
       if (token === "Bearer user") return user;
       const extra = token && extraActors[token];
       if (extra) return extra;
-      throw new Error("fixture authentication failed");
+      throw new AuthenticationError("fixture authentication failed");
     },
     videoMetadataProvider: {
       resolve: async (videoId) => ({
@@ -466,6 +467,25 @@ describe("project paid-service policy API", () => {
     const read = await app.inject({ method: "GET", url, headers });
     expect(read.statusCode).toBe(200);
     expect(read.json().services[0].forYou).toBe("not_set_up");
+    expect(read.json().monthlyLimit).toEqual({
+      limitMicros: null,
+      currency: "USD",
+      version: 0,
+      canEdit: true,
+    });
+    const limit = await app.inject({
+      method: "PUT",
+      url: `/api/projects/${project.id}/paid-service-limit`,
+      headers,
+      payload: { limitMicros: 0, expectedVersion: 0 },
+    });
+    expect(limit.statusCode).toBe(200);
+    expect(limit.json()).toEqual({
+      limitMicros: 0,
+      currency: "USD",
+      version: 1,
+      canEdit: true,
+    });
     const saved = await app.inject({
       method: "PUT",
       url: `${url}/narration`,
@@ -482,7 +502,7 @@ describe("project paid-service policy API", () => {
 
   it("reads defaults and independent policies, restricts edits, and refuses stale saves", async () => {
     const extraActors = Object.fromEntries(
-      ["researcher", "viewer", "outsider"].map((role) => [
+      ["editor", "researcher", "viewer", "outsider"].map((role) => [
         `Bearer ${role}`,
         { userId: randomUUID(), externalSubject: `fixture:${role}` },
       ]),
@@ -511,6 +531,8 @@ describe("project paid-service policy API", () => {
     );
     for (const [actor, role, projectId] of [
       [admin, "administrator", project.id],
+      [admin, "viewer", second.id],
+      [extraActors["Bearer editor"]!, "editor", project.id],
       [extraActors["Bearer researcher"]!, "researcher", project.id],
       [extraActors["Bearer viewer"]!, "viewer", project.id],
       [extraActors["Bearer researcher"]!, "viewer", second.id],
@@ -549,6 +571,24 @@ describe("project paid-service policy API", () => {
     expect(defaults.statusCode).toBe(200);
     expect(defaults.json()).toEqual({
       canEdit: true,
+      monthlyLimit: {
+        limitMicros: null,
+        currency: "USD",
+        version: 0,
+        canEdit: true,
+      },
+      spending: {
+        limitMicros: null,
+        spentMicros: 0,
+        heldMicros: 0,
+        remainingMicros: null,
+        warning: false,
+        byService: {
+          transcription: { spentMicros: 0, heldMicros: 0 },
+          translation: { spentMicros: 0, heldMicros: 0 },
+          narration: { spentMicros: 0, heldMicros: 0 },
+        },
+      },
       services: [
         {
           service: "transcription",
@@ -598,6 +638,194 @@ describe("project paid-service policy API", () => {
         })
       ).statusCode,
     ).toBe(403);
+
+    const limitUrl = `/api/projects/${project.id}/paid-service-limit`;
+    const limitPut = (
+      actor: string,
+      payload: Record<string, unknown>,
+      url = limitUrl,
+    ) =>
+      app.inject({
+        method: "PUT",
+        url,
+        headers: { authorization: `Bearer ${actor}` },
+        payload,
+      });
+    const amount = (limitMicros: number | null, expectedVersion: number) => ({
+      limitMicros,
+      expectedVersion,
+    });
+    expect((await app.inject({ method: "GET", url: root })).statusCode).toBe(
+      401,
+    );
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: limitUrl,
+          payload: amount(0, 0),
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await limitPut(
+          "user",
+          amount(0, 0),
+          "/api/projects/not-a-uuid/paid-service-limit",
+        )
+      ).statusCode,
+    ).toBe(400);
+    for (const actor of ["editor", "researcher", "viewer", "outsider"]) {
+      expect((await limitPut(actor, amount(0, 0))).statusCode).toBe(403);
+    }
+    expect(
+      (
+        await limitPut(
+          "admin",
+          amount(0, 0),
+          `/api/projects/${hidden.id}/paid-service-limit`,
+        )
+      ).statusCode,
+    ).toBe(403);
+    for (const payload of [
+      {},
+      { limitMicros: null },
+      { expectedVersion: 0 },
+      { limitMicros: -1, expectedVersion: 0 },
+      { limitMicros: 1.5, expectedVersion: 0 },
+      { limitMicros: Number.MAX_SAFE_INTEGER + 1, expectedVersion: 0 },
+      { limitMicros: "0", expectedVersion: 0 },
+      { limitMicros: 0, expectedVersion: -1 },
+      { limitMicros: 0, expectedVersion: "0" },
+      { ...amount(0, 0), currency: "USD" },
+    ]) {
+      expect((await limitPut("user", payload)).statusCode).toBe(400);
+    }
+    const platformViewer = await get(
+      "admin",
+      `/api/projects/${second.id}/paid-services`,
+    );
+    expect(platformViewer.statusCode).toBe(200);
+    expect(platformViewer.json().monthlyLimit).toEqual({
+      ...defaults.json().monthlyLimit,
+      canEdit: false,
+    });
+    expect(platformViewer.body).not.toMatch(
+      /"(spentMicros|heldMicros|remainingMicros|spending|byService|warning|uncertainOutstanding)"/,
+    );
+    expect(
+      (
+        await limitPut(
+          "admin",
+          amount(0, 0),
+          `/api/projects/${second.id}/paid-service-limit`,
+        )
+      ).statusCode,
+    ).toBe(403);
+    const staleFirst = await limitPut("admin", amount(100, 1));
+    expect(staleFirst.statusCode).toBe(409);
+    expect(staleFirst.json().error.code).toBe("version_conflict");
+    expect((await get("user")).json()).toEqual(defaults.json());
+    const limitRace = await Promise.all([
+      limitPut("admin", amount(100, 0)),
+      limitPut("user", amount(0, 0)),
+    ]);
+    expect(limitRace.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(limitRace.find((r) => r.statusCode === 409)!.json().error.code).toBe(
+      "version_conflict",
+    );
+    const limitWinner = limitRace.find((r) => r.statusCode === 200)!.json();
+    expect(limitWinner).toEqual({
+      limitMicros: expect.any(Number),
+      currency: "USD",
+      version: 1,
+      canEdit: true,
+    });
+    expect((await get("admin")).json().monthlyLimit).toEqual(limitWinner);
+    expect((await limitPut("user", amount(null, 0))).statusCode).toBe(409);
+    expect((await get("user")).json().monthlyLimit).toEqual(limitWinner);
+
+    // Ledger fixtures use the injected August clock, not the machine's month.
+    const completed = randomUUID();
+    const running = randomUUID();
+    for (const [id, state, hold, terminal] of [
+      [completed, "succeeded", null, "2026-08-26T14:00:00.000Z"],
+      [running, "running", 20, null],
+    ] as const) {
+      await db.query(
+        `INSERT INTO cloud_provider_operations (id,provider_id,service,account_id,project_id,policy_snapshot,configuration_revision,capability_revision,input_mode,state,hold_micros,terminal_at,created_at)
+         VALUES ($1,'third-transcribe','transcription',$2,$3,'{}','fixture-config-1','fixture-capability-1','object_uri',$4,$5,$6,'2026-07-31T23:59:00Z')`,
+        [id, user.userId, project.id, state, hold, terminal],
+      );
+    }
+    for (const [cost, recorded] of [
+      [60, "2026-08-26T14:00:00Z"],
+      [999, "2026-07-31T23:59:00Z"],
+    ] as const) {
+      await db.query(
+        `INSERT INTO cloud_provider_usage (id,provider_id,service,account_id,operation_id,pricing_snapshot,quantity,estimated_cost_micros,recorded_at)
+         VALUES ($1,'third-transcribe','transcription',$2,$3,'{"currency":"USD"}',1,$4,$5)`,
+        [randomUUID(), user.userId, completed, cost, recorded],
+      );
+    }
+    const zero = await limitPut("admin", amount(0, 1));
+    expect(zero.statusCode).toBe(200);
+    expect(zero.json()).toEqual({
+      limitMicros: 0,
+      currency: "USD",
+      version: 2,
+      canEdit: true,
+    });
+    for (const actor of ["user", "admin"]) {
+      const response = (await get(actor)).json();
+      expect(response.monthlyLimit).toEqual(zero.json());
+      expect(response.spending).toEqual({
+        limitMicros: 0,
+        spentMicros: 60,
+        heldMicros: 20,
+        remainingMicros: -80,
+        warning: true,
+        byService: {
+          transcription: { spentMicros: 60, heldMicros: 20 },
+          translation: { spentMicros: 0, heldMicros: 0 },
+          narration: { spentMicros: 0, heldMicros: 0 },
+        },
+      });
+      expect(response).not.toHaveProperty("uncertainOutstanding");
+    }
+    for (const actor of ["editor", "researcher", "viewer"]) {
+      const response = await get(actor);
+      expect(response.statusCode).toBe(200);
+      expect(response.json().monthlyLimit).toEqual({
+        ...zero.json(),
+        canEdit: false,
+      });
+      expect(response.body).not.toMatch(
+        /"(spentMicros|heldMicros|remainingMicros|spending|byService|warning|uncertainOutstanding)"/,
+      );
+    }
+    expect((await limitPut("admin", amount(100, 1))).statusCode).toBe(409);
+    expect((await get("user")).json().monthlyLimit).toEqual(zero.json());
+    const unlimited = await limitPut("user", amount(null, 2));
+    expect(unlimited.statusCode).toBe(200);
+    expect(unlimited.json()).toEqual({
+      limitMicros: null,
+      currency: "USD",
+      version: 3,
+      canEdit: true,
+    });
+    expect((await get("user")).json().spending).toMatchObject({
+      limitMicros: null,
+      spentMicros: 60,
+      heldMicros: 20,
+      remainingMicros: null,
+      warning: false,
+    });
+    expect(
+      (await get("user", `/api/projects/${second.id}/paid-services`)).json()
+        .monthlyLimit,
+    ).toEqual(defaults.json().monthlyLimit);
 
     // First-save CAS must not insert if a caller expects an existing row.
     expect(

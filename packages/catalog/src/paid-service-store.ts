@@ -1,5 +1,6 @@
 import { requirePermission } from "@research-video/auth";
 import {
+  MonthlyPaidServiceLimitSchema,
   PaidServiceEntrySchema,
   PaidServicePolicySchema,
   PaidServiceSchema,
@@ -16,6 +17,11 @@ import type { CloudDatabase } from "@research-video/db-cloud";
 import { CatalogConflictError } from "./catalog-errors.ts";
 import { LanguageServiceControlPlane } from "./language-services.ts";
 import {
+  isProducer,
+  projectSpending,
+  readSpending,
+} from "./paid-service-limit.ts";
+import {
   decidePaidUse,
   lockPaidServiceMembership,
   DEFAULT_PAID_SERVICE_POLICIES,
@@ -29,6 +35,7 @@ export class PaidServiceStore {
   async readProject(
     projectId: string,
     role: ProjectRole,
+    now?: Date,
   ): Promise<ProjectPaidServices> {
     const rows = await this.database.query(
       "SELECT service, policy, version FROM project_paid_service_policies WHERE project_id = $1",
@@ -56,9 +63,26 @@ export class PaidServiceStore {
         ),
       });
     });
+    const snapshot = now
+      ? await readSpending(this.database, projectId, now)
+      : undefined;
+    const canEdit = isProducer(role);
     return ProjectPaidServicesSchema.parse({
       services,
-      canEdit: role === "owner" || role === "administrator",
+      canEdit,
+      ...(snapshot
+        ? {
+            monthlyLimit: MonthlyPaidServiceLimitSchema.parse({
+              limitMicros: snapshot.limitMicros,
+              currency: "USD",
+              version: snapshot.version,
+              canEdit,
+            }),
+            ...(canEdit
+              ? { spending: projectSpending(snapshot, role).spending }
+              : {}),
+          }
+        : {}),
     });
   }
 
