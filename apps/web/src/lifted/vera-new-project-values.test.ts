@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CreateProjectRequestSchema } from "@research-video/contracts";
 
 import {
   newProjectCheck,
@@ -61,6 +62,24 @@ describe("newProjectValues (TL1104 r2 New project, lines 750–754)", () => {
     expect(cleared.onChange).toHaveBeenCalledWith({ name: "A", error: null });
   });
 
+  it("shows a length error on Name and clears it when edited", () => {
+    const h = handlers();
+    const name = "a".repeat(161);
+    const v = newProjectValues(state({ name, error: "too-long" }), h);
+    expect(v.newName).toBe(name);
+    expect(v.nameErr).toBe(true);
+    expect(v.nameInvalid).toBe("true");
+    expect(v.nameErrId).toBe("np-err");
+    expect(v.nameErrText).toBe("Enter a name of 160 characters or fewer.");
+    expect(v.nameStyle).toContain("border:1px solid #c98a8a");
+    expect(v.createFailed).toBe(false);
+    v.setNewName?.({ target: { value: name.slice(1) } } as never);
+    expect(h.onChange).toHaveBeenCalledWith({
+      name: name.slice(1),
+      error: null,
+    });
+  });
+
   it("routes Create, Cancel and keys to the app", () => {
     const h = handlers();
     const v = newProjectValues(state(), h);
@@ -74,6 +93,17 @@ describe("newProjectValues (TL1104 r2 New project, lines 750–754)", () => {
 });
 
 describe("newProjectCheck (the design's create(), line 386)", () => {
+  it.each([
+    [" " + "a".repeat(160) + " ", null],
+    [" " + "a".repeat(161) + " ", "too-long"],
+    ["😀".repeat(80), null],
+    ["😀".repeat(80) + "a", "too-long"],
+  ] as const)("matches the trimmed contract for %s", (name, error) => {
+    expect(newProjectCheck(name, [])).toBe(error);
+    expect(CreateProjectRequestSchema.safeParse({ name }).success).toBe(
+      error === null,
+    );
+  });
   it("needs a name that is not one of your projects", () => {
     expect(newProjectCheck("   ", [])).toBe("empty");
     expect(
