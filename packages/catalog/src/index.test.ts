@@ -15134,6 +15134,225 @@ describe("revision-aware export", () => {
     };
   }
 
+  it.each(["batch", "library"] as const)(
+    "corrects a completed %s export without rewriting its history",
+    async (kind) => {
+      const { database, catalog, owner, project, clip, tracks, rangeOver } =
+        await publishedSourceFixture({ englishOriginal: true });
+      const fresh = (key: string) =>
+        createLoggedExportFromClip(
+          catalog,
+          owner,
+          project.id,
+          clip.id,
+          key,
+          "h264",
+          "confirmed_english",
+          "clip_library",
+        );
+      const siblings =
+        kind === "batch"
+          ? await createBatchClips(catalog, owner, project.id, 1)
+          : [];
+      const batchCommand = await createBatchCommand(
+        catalog,
+        owner,
+        project.id,
+        [clip, ...siblings],
+      );
+      const batch =
+        kind === "batch"
+          ? await catalog.createLoggedExportBatch(
+              owner,
+              project.id,
+              batchCommand,
+            )
+          : undefined;
+      const a = batch
+        ? await catalog.getLoggedExportRequest(
+            owner,
+            project.id,
+            batch.items[0]!.currentRequest.id,
+          )
+        : await fresh("completed-a");
+      const worker = {
+        workerId: randomUUID(),
+        epoch: 1,
+        ...currentExportWorkerAdvertisement({
+          ffmpegVersion: "8.1.2",
+          encoders: ["libx264", "mov_text"],
+          muxers: ["mp4"],
+          filters: ["scale", "fps"],
+        }),
+      };
+      await catalog.registerExportWorker(owner, worker);
+      const complete = async (requests: ExportRequest[]) => {
+        const reserved = (
+          await catalog.claimLoggedExportDelivery(owner, {
+            workerId: worker.workerId,
+            workerEpoch: worker.epoch,
+          })
+        ).delivery!;
+        const request = requests.find(
+          (candidate) => candidate.id === reserved.request.id,
+        );
+        expect(request).toBeDefined();
+        const accepted = await catalog.acceptLoggedExportDelivery(owner, {
+          workerId: worker.workerId,
+          workerEpoch: worker.epoch,
+          deliveryId: reserved.deliveryId,
+          generation: reserved.generation,
+          reservationToken: reserved.reservationToken,
+        });
+        return catalog.reconcileLoggedExportSuccess(owner, {
+          workerId: accepted.workerId,
+          workerEpoch: accepted.workerEpoch,
+          deliveryId: accepted.deliveryId,
+          generation: accepted.generation,
+          reservationToken: accepted.reservationToken,
+          result: loggedExportSuccessFixture(
+            request!,
+            new Date().toISOString(),
+          ),
+        });
+      };
+      const pending = batch
+        ? await Promise.all(
+            batch.items.map((item) =>
+              catalog.getLoggedExportRequest(
+                owner,
+                project.id,
+                item.currentRequest.id,
+              ),
+            ),
+          )
+        : [a];
+      const first = await complete(pending);
+      const completedA =
+        first.result.requestId === a.id ? first : await complete([a]);
+      if (batch && first.result.requestId === a.id) {
+        await complete(pending.filter((request) => request.id !== a.id));
+      }
+      const completedRequestA = await catalog.getLoggedExportRequest(
+        owner,
+        project.id,
+        a.id,
+      );
+      const current = () =>
+        catalog.getClipCandidate(owner, project.id, clip.id);
+      const before = await current();
+      expect(before.exportStatus).toBe("complete");
+      const artifactA = await catalog.getArtifactVersion(
+        owner,
+        project.id,
+        clip.id,
+        completedA.id,
+      );
+      const tables = [
+        "export_requests",
+        "jobs",
+        "logged_export_deliveries",
+        "logged_export_success_results",
+        "logged_export_batches",
+        "logged_export_batch_items",
+      ];
+      const snapshot = async () =>
+        Promise.all(
+          tables.map(
+            async (table) =>
+              (await database.query(`SELECT * FROM ${table} ORDER BY id`)).rows,
+          ),
+        );
+      const historyA = await snapshot();
+      const revised = await catalog.reviseClipRange(
+        owner,
+        project.id,
+        clip.id,
+        {
+          expectedVersion: before.version,
+          ...rangeOver(tracks.english, 1, 1, false),
+        },
+      );
+      expect(revised).toMatchObject({
+        version: before.version + 1,
+        rangeRevision: before.rangeRevision! + 1,
+        exportStatus: "not_requested",
+      });
+      expect(revised.selection).not.toEqual(a.selection);
+      expect(await snapshot()).toEqual(historyA);
+      const settingsSelection = {
+        base: "application_default" as const,
+        overrides: {},
+      };
+      const preview = await catalog.previewProjectExportSettings(
+        owner,
+        project.id,
+        {
+          sourceLanguageClass: "confirmed_english",
+          selection: settingsSelection,
+        },
+      );
+      await expect(
+        catalog.reexportArtifactVersion(
+          owner,
+          project.id,
+          clip.id,
+          completedA.id,
+          {
+            idempotencyKey: "old-artifact",
+            requestOrigin: "clip_library",
+            sourceLanguageClass: "confirmed_english",
+            settingsSelection,
+            expectedResolutionFingerprint:
+              preview.snapshot.resolutionFingerprint!,
+            sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+          },
+        ),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      const b = await fresh("completed-b");
+      expect(b.id).not.toBe(a.id);
+      expect(b.selection).toEqual(revised.selection);
+      expect(b.batchItemId).toBeUndefined();
+      expect(await fresh("completed-b")).toEqual(b);
+      await expect(fresh("duplicate-b")).rejects.toMatchObject({
+        statusCode: 409,
+      });
+      if (!batch) expect(await fresh("completed-a")).toEqual(completedRequestA);
+      await complete([b]);
+      expect((await current()).exportStatus).toBe("complete");
+      expect(
+        await catalog.getArtifactVersion(
+          owner,
+          project.id,
+          clip.id,
+          completedA.id,
+        ),
+      ).toEqual(artifactA);
+      const after = await snapshot();
+      for (const [i, rows] of historyA.entries()) {
+        expect(after[i]).toEqual(expect.arrayContaining(rows));
+      }
+      expect(after[0]).toHaveLength(historyA[0]!.length + 1);
+      expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+      if (batch) {
+        const old = await catalog.getLoggedExportBatch(
+          owner,
+          project.id,
+          batch.id,
+        );
+        expect(old.items[0]!.currentRequest.id).toBe(a.id);
+        expect(old.summary.complete).toBe(2);
+        expect(
+          await catalog.createLoggedExportBatch(
+            owner,
+            project.id,
+            batchCommand,
+          ),
+        ).toEqual(old);
+      }
+    },
+  );
+
   it("failed export range correction preserves A and only permits a fresh Library export and retry of B", async () => {
     const { database, catalog, owner, project, clip, tracks, rangeOver } =
       await publishedSourceFixture({ englishOriginal: true });
@@ -15783,7 +16002,7 @@ describe("revision-aware export", () => {
       "SELECT export_status FROM clip_candidates WHERE id = $1",
       [clipId],
     );
-    expect(stored.rows[0]!.export_status).toBe("complete");
+    expect(stored.rows[0]!.export_status).toBe("not_requested");
   });
 
   it("adopts an export queued after the initial key lookup missed", async () => {
