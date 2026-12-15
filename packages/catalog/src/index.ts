@@ -4778,17 +4778,23 @@ export class SharedProjectCatalog {
           return "unknown";
         }
         const window = windows.find(
-          (w) => version >= w.first && version <= w.last,
+          (w) => version > w.first && version <= w.last,
         );
         if (!window || window.fingerprint !== hash) return "unknown";
         return window.revision === revision ? "current" : "historical";
       }
       // Legacy rows without enqueue evidence may only be historical when
       // the full snapshot matches archived evidence and cannot be current.
-      if (windows.at(-1)!.fingerprint === hash) return "current";
-      return windows.slice(0, -1).some((w) => w.fingerprint === hash)
-        ? "historical"
-        : "unknown";
+      const currentMatch = windows.at(-1)!.fingerprint === hash;
+      const archivedMatch = windows
+        .slice(0, -1)
+        .some((w) => w.fingerprint === hash);
+      if (currentMatch && archivedMatch) return "unknown";
+      return currentMatch
+        ? "current"
+        : archivedMatch
+          ? "historical"
+          : "unknown";
     };
     return requests.map((request) => ({
       request,
@@ -6662,6 +6668,9 @@ export class SharedProjectCatalog {
         `SELECT er.*, j.state, j.payload AS retry_parent_job_payload,
                 retry_clip.export_status AS retry_clip_export_status,
                 retry_clip.selection_snapshot AS retry_clip_selection_snapshot,
+                retry_clip.range_revision AS retry_clip_range_revision,
+                retry_clip.range_revision_first_version AS retry_clip_range_revision_first_version,
+                retry_clip.version AS retry_clip_version,
                 failure.id AS retry_failure_id,
                 failure.result_json AS retry_failure_result_json,
                 failure.delivery_generation AS retry_failure_generation,
@@ -6738,6 +6747,38 @@ export class SharedProjectCatalog {
         throw new CatalogConflictError(
           "This failed export was requested from an earlier range of the clip. Export the current range as a new request instead.",
         );
+      }
+
+      // Equal selections can recur after A → B → A. A fresh retry must
+      // belong to this revision, not merely have the same selection.
+      if (Number(parentRow.retry_clip_range_revision) > 1) {
+        const history = await this.lockedExportHistory(
+          projectId,
+          parent.clipId!,
+          {
+            range_revision: parentRow.retry_clip_range_revision,
+            range_revision_first_version:
+              parentRow.retry_clip_range_revision_first_version,
+            version: parentRow.retry_clip_version,
+            selection_snapshot: parentRow.retry_clip_selection_snapshot,
+          },
+        );
+        if (
+          !history.some(
+            ({ request, relation }) =>
+              request.id === parent.id && relation === "current",
+          ) ||
+          history.some(
+            ({ request }) =>
+              !["complete", "failed", "canceled"].includes(
+                String(request.state),
+              ),
+          )
+        ) {
+          throw new CatalogConflictError(
+            "This failed export belongs to an earlier or unverified range, or another export is in progress.",
+          );
+        }
       }
 
       const requestId = randomUUID();

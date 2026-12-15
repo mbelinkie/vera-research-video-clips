@@ -58,7 +58,11 @@ describe.skipIf(!enabled)(
           userId: randomUUID(),
           externalSubject: "fixture:" + randomUUID(),
         };
-        await left.registerUser(owner, "Revision owner", "revision_owner");
+        const user = await left.registerUser(
+          owner,
+          "Revision owner",
+          "revision_owner",
+        );
         const project = await left.createProject(owner, {
           name: "Range serialization",
         });
@@ -445,7 +449,166 @@ describe.skipIf(!enabled)(
             failures: 1,
             successes: 0,
           });
-          // Leave no queued retry that the next fixture could claim.
+          if (winner === "save") {
+            // The same historical failed A is now archived. Give the revised
+            // clip exportable synthetic silence, then race both key shapes.
+            const attestation = {
+              schemaVersion: 1 as const,
+              actor: {
+                id: user.id,
+                handle: user.handle,
+                displayName: user.displayName,
+              },
+              attestedAt: new Date().toISOString(),
+            };
+            const saved = await left.reviseClipRange(
+              owner,
+              raceProject.id,
+              candidate.id,
+              {
+                expectedVersion: current.version,
+                selection: {
+                  ...range(6000),
+                  speechStatus: "no_speech" as const,
+                  noSpeechAttestation: attestation,
+                },
+              },
+            );
+            const enqueue = (catalog: SharedProjectCatalog, key: string) =>
+              catalog.createClipExport(owner, raceProject.id, candidate.id, {
+                idempotencyKey: key,
+                requestOrigin: "clip_library",
+                sourceLanguageClass: "confirmed_english",
+                noSpeechAttestation: attestation,
+                settingsSelection,
+                expectedResolutionFingerprint:
+                  preview.snapshot.resolutionFingerprint!,
+                sourceRights: {
+                  schemaVersion: 1,
+                  source: "youtube",
+                  youtubeVideoId: candidate.video.youtubeVideoId,
+                  confirmation: "authorized_to_process",
+                  disclosureVersion: 1,
+                },
+              });
+            const pids: number[] = [];
+            const contenders = new SharedProjectCatalog(
+              {
+                ...secondCloud,
+                transaction: (action, options) =>
+                  secondCloud.transaction(async () => {
+                    pids.push(
+                      (
+                        await second.query<{ pid: number }>(
+                          "SELECT pg_backend_pid() AS pid",
+                        )
+                      ).rows[0]!.pid,
+                    );
+                    return action();
+                  }, options),
+              },
+              store,
+            );
+            let pending:
+              | Promise<
+                  PromiseSettledResult<Awaited<ReturnType<typeof enqueue>>>[]
+                >
+              | undefined;
+            let observed = false;
+            const holder = new SharedProjectCatalog(
+              {
+                ...cloud,
+                query: async <Row extends Record<string, unknown>>(
+                  sql: string,
+                  params?: readonly unknown[],
+                ) => {
+                  const result = await cloud.query<Row>(sql, params);
+                  if (
+                    !pending &&
+                    sql.includes("SELECT * FROM clip_candidates") &&
+                    sql.includes("FOR UPDATE")
+                  ) {
+                    await expect(
+                      second.query(
+                        "SELECT id FROM clip_candidates WHERE id = $1 FOR UPDATE NOWAIT",
+                        [candidate.id],
+                      ),
+                    ).rejects.toMatchObject({ code: "55P03" });
+                    pending = Promise.allSettled([
+                      enqueue(contenders, "race-b"),
+                      enqueue(contenders, "different-b"),
+                    ]);
+                    const deadline = Date.now() + 5000;
+                    while (Date.now() < deadline) {
+                      if (pids.length === 2) {
+                        const waiting = await first.query<{ blocked: boolean }>(
+                          "SELECT cardinality(pg_blocking_pids($1)) > 0 AND cardinality(pg_blocking_pids($2)) > 0 AS blocked",
+                          pids,
+                        );
+                        if (waiting.rows[0]?.blocked) {
+                          observed = true;
+                          break;
+                        }
+                      }
+                      await new Promise((resolve) => setTimeout(resolve, 20));
+                    }
+                    expect(observed).toBe(true);
+                  }
+                  return result;
+                },
+              },
+              store,
+            );
+            try {
+              const admitted = await enqueue(holder, "race-b");
+              expect(observed).toBe(true);
+              expect(await pending).toEqual([
+                { status: "fulfilled", value: admitted },
+                {
+                  status: "rejected",
+                  reason: expect.objectContaining({ statusCode: 409 }),
+                },
+              ]);
+              const afterRace = await right.getClipCandidate(
+                owner,
+                raceProject.id,
+                candidate.id,
+              );
+              expect(afterRace).toMatchObject({
+                version: saved.version + 1,
+                exportStatus: "queued",
+                selection: saved.selection,
+              });
+              expect(await parentEvidence()).toEqual(priorEvidence);
+              expect(
+                (
+                  await first.query(
+                    "SELECT er.id, er.selection_snapshot FROM export_requests er WHERE er.clip_id = $1 AND er.id <> $2",
+                    [candidate.id, parent.id],
+                  )
+                ).rows,
+              ).toEqual([
+                { id: admitted.id, selection_snapshot: saved.selection },
+              ]);
+              expect(
+                (
+                  await first.query(
+                    "SELECT j.id FROM jobs j LEFT JOIN export_requests er ON er.job_id = j.id WHERE j.project_id = $1 AND j.kind = 'export' AND er.id IS NULL",
+                    [raceProject.id],
+                  )
+                ).rows,
+              ).toEqual([]);
+              await left.cancelLoggedExport(
+                owner,
+                raceProject.id,
+                admitted.id,
+                { idempotencyKey: "cancel-race-b" },
+              );
+            } finally {
+              await pending;
+            }
+          }
+          // Leave no queued revised export that the next fixture could claim.
           // Retry is intentionally the last case.
         }
       } finally {
