@@ -133,25 +133,52 @@ describe("HttpClaimedTranslationClient", () => {
     });
   });
 
-  it("preserves paid-service denial without exposing the remote message", async () => {
-    const client = new HttpClaimedTranslationClient({
-      baseUrl: "https://api.example.test",
-      authorization: "Bearer fixture",
-      fetcher: async () =>
-        new Response(
-          JSON.stringify({
-            error: {
-              code: "paid_service_not_allowed",
-              decision: "off",
-              message: "private fixture detail",
-              retryable: false,
-            },
-          }),
-          { status: 403 },
-        ),
-    });
-    await expect(
-      client.translate({
+  it.each([
+    [
+      "paid_service_not_allowed",
+      403,
+      "This project does not allow this paid service for your role.",
+    ],
+    [
+      "monthly_limit_reached",
+      409,
+      "This project's monthly limit for paid services is reached. Use the free local route instead.",
+    ],
+    [
+      "paid_estimate_unavailable",
+      409,
+      "The paid service estimate is unavailable. Use the free local route instead.",
+    ],
+  ] as const)(
+    "preserves %s without exposing the remote message",
+    async (code, status, message) => {
+      const client = new HttpClaimedTranslationClient({
+        baseUrl: "https://api.example.test",
+        authorization: "Bearer fixture",
+        fetcher: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                code,
+                ...(status === 403
+                  ? { decision: "off" }
+                  : {
+                      details: {
+                        freeRoute: "local",
+                        estimateMicros:
+                          code === "paid_estimate_unavailable" ? null : 100,
+                        fits: false,
+                        remainingMicros: 0,
+                      },
+                    }),
+                message: "private fixture detail",
+                retryable: status === 409,
+              },
+            }),
+            { status },
+          ),
+      });
+      const result = client.translate({
         jobId: "019fbb95-cd76-7920-93fa-e23ba755ee35",
         attempt: 1,
         consent: {
@@ -162,13 +189,67 @@ describe("HttpClaimedTranslationClient", () => {
         uploadId: "019fbb95-cd76-7920-93fa-e23ba755ee36",
         sourceArtifact,
         targetLanguage: "en",
-      }),
-    ).rejects.toMatchObject({
-      code: "paid_service_not_allowed",
-      retryable: false,
-      message: "This project does not allow this paid service for your role.",
-    });
-  });
+      });
+      await expect(result).rejects.toMatchObject({
+        code,
+        retryable: false,
+        message,
+      });
+      await expect(result).rejects.not.toHaveProperty("details");
+      await expect(result).rejects.not.toHaveProperty("cause");
+    },
+  );
+
+  it.each([
+    [
+      {
+        error: {
+          code: "unrelated_conflict",
+          message: "Ordinary conflict.",
+          retryable: false,
+        },
+      },
+      "Ordinary conflict.",
+    ],
+    [
+      {
+        error: {
+          code: "monthly_limit_reached",
+          message: "malformed",
+          retryable: "false",
+        },
+      },
+      "Cloud translation failed (409).",
+    ],
+  ])(
+    "does not classify an unrelated or malformed 409 as a budget refusal",
+    async (payload, message) => {
+      const client = new HttpClaimedTranslationClient({
+        baseUrl: "https://api.example.test",
+        authorization: "Bearer fixture",
+        fetcher: async () =>
+          new Response(JSON.stringify(payload), { status: 409 }),
+      });
+      await expect(
+        client.translate({
+          jobId: "019fbb95-cd76-7920-93fa-e23ba755ee35",
+          attempt: 1,
+          consent: {
+            provider: "amazon-translate",
+            disclosureVersion: 1,
+            transcriptTextTransferAccepted: true,
+          },
+          uploadId: "019fbb95-cd76-7920-93fa-e23ba755ee36",
+          sourceArtifact,
+          targetLanguage: "en",
+        }),
+      ).rejects.toMatchObject({
+        code: "transcript_pipeline_failed",
+        retryable: true,
+        message,
+      });
+    },
+  );
 
   it("returns only the bounded API failure", async () => {
     const client = new HttpClaimedTranslationClient({
