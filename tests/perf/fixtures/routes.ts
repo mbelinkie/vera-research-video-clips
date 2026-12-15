@@ -3,6 +3,8 @@ import {
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
+  TranscriptionBatchListResponseSchema,
+  ReviewInboxResponseSchema,
 } from "@research-video/contracts";
 import {
   type LargeProject,
@@ -177,6 +179,12 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
       switch (resource) {
         case "/members":
           return reply(members);
+        case "/transcription-batches":
+          return reply(
+            TranscriptionBatchListResponseSchema.parse({ batches: [] }),
+          );
+        case "/review-inbox":
+          return reply(ReviewInboxResponseSchema.parse({ items: [] }));
         case "/clip-tags":
           return reply(["Evidence"]);
         case "/source-counts":

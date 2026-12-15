@@ -10,6 +10,8 @@ import {
   SourceCountsSchema,
   ItemCountSchema,
   SourceDiscussionPageSchema,
+  TranscriptionBatchListResponseSchema,
+  ReviewInboxResponseSchema,
 } from "@research-video/contracts";
 import {
   buildLargeProject,
@@ -53,6 +55,14 @@ describe("offline production fixture route model", () => {
     expect(ItemCountSchema.parse(json(scope + "/item-count"))).toEqual({
       total: 300,
     });
+    expect(
+      TranscriptionBatchListResponseSchema.parse(
+        json(scope + "/transcription-batches"),
+      ),
+    ).toEqual({ batches: [] });
+    expect(
+      ReviewInboxResponseSchema.parse(json(scope + "/review-inbox")),
+    ).toEqual({ items: [] });
     expect(json(scope + "/clip-tags")).toEqual(["Evidence"]);
   });
 
