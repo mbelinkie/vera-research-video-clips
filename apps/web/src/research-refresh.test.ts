@@ -204,10 +204,10 @@ describe("scoped Research read lifecycle", () => {
           previous,
           new ResearchRequestError(code, "refused"),
         ),
-      ).toEqual({ error: "refused" });
+      ).toEqual({ error: "refused", refused: true });
     }
     expect(
       researchReadFailure(previous, new ResearchScopeError("wrong scope")),
-    ).toEqual({ error: "wrong scope" });
+    ).toEqual({ error: "wrong scope", refused: true });
   });
 });

@@ -9,6 +9,8 @@ export type ResearchReadState<T> = {
   data?: T;
   error?: string;
   loaded?: boolean;
+  /** A server refusal or mismatched record is not a transient transport error. */
+  refused?: boolean;
 };
 export const researchRefreshMs = 4_000;
 
@@ -30,7 +32,7 @@ export function researchReadFailure<T>(
       [401, 403, 404].includes(error.status)
     );
   return {
-    ...(retain ? previous : {}),
+    ...(retain ? previous : { refused: true }),
     error: researchError(error, "Unable to load Research records."),
   };
 }

@@ -3656,6 +3656,110 @@ test.describe("Research #276 live arrivals", () => {
     }
   });
 
+  test("Library arrivals Show targets the exact record and preserves docked detail across page churn", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const source = await createSource274(
+        a,
+        p.root,
+        "web_page",
+        "Library arrivals source",
+      );
+      const save = async (actor: Actor, marker: string) =>
+        accepted<SharedItem>(
+          await browserWrite(
+            actor,
+            p.root + "/items",
+            "POST",
+            itemIntent("quote", source.id, marker, randomUUID()),
+          ),
+          201,
+        );
+      const first = await save(a, "Oldest library arrival fixture");
+      for (let i = 1; i < 29; i++) await save(a, "Library baseline " + i);
+      await a.page.setViewportSize({ width: 1280, height: 800 });
+      const baseline = a.page.waitForResponse((r) => {
+        const url = new URL(r.url());
+        return (
+          r.request().method() === "GET" &&
+          r.ok() &&
+          url.pathname === p.root + "/items" &&
+          url.searchParams.get("limit") === "100" &&
+          !url.searchParams.has("hidden") &&
+          !url.searchParams.has("kind")
+        );
+      });
+      await a.page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="library"], button:text-is("Library")')
+        .click();
+      await baseline;
+      const library = a.page.getByRole("region", { name: "Research library" });
+      const strip = library.locator('[data-f="livenote"]');
+      const row = (id: string) => library.locator(`[data-row="${id}"]`);
+      await expect(row(first.id)).toBeVisible();
+      await expect(strip).toHaveCount(0);
+      const own = await save(a, "Alice own save must not announce");
+      await expect(row(own.id)).toBeVisible({ timeout: 10_000 });
+      await expect(strip).toHaveCount(0);
+      await row(first.id).click();
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      await expect(detail).toContainText("Oldest library arrival fixture");
+      // The selected row is now the oldest on page one. A collaborator's
+      // insertion displaces it, but must not close or replace its detail.
+      const anchor = row(own.id);
+      await anchor.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      const offset = await anchor.evaluate(
+        (el) => el.getBoundingClientRect().top,
+      );
+      const arrived = await save(b, "Bob exact Library arrival");
+      await expect(strip).toContainText(/1 new item above.*bob/i, {
+        timeout: 10_000,
+      });
+      await expect(row(arrived.id)).toBeVisible();
+      await expect(row(first.id)).toHaveCount(0);
+      await expect(detail).toContainText("Oldest library arrival fixture");
+      expect(
+        Math.abs(
+          (await anchor.evaluate((el) => el.getBoundingClientRect().top)) -
+            offset,
+        ),
+      ).toBeLessThanOrEqual(2);
+      await strip.getByRole("button", { name: "Show" }).click();
+      await expect(row(arrived.id)).toBeFocused();
+      await expect(strip).toHaveCount(0);
+      await expect(detail).toContainText("Oldest library arrival fixture");
+      await expect(row(arrived.id)).toContainText("New");
+
+      // Compact Show closes the existing detail and reveals the exact row.
+      await a.page.setViewportSize({ width: 1024, height: 768 });
+      await expect(detail).toBeVisible();
+      const compact = await save(b, "Bob compact exact arrival");
+      await expect(strip).toContainText(/1 new item above.*bob/i, {
+        timeout: 10_000,
+      });
+      await strip.getByRole("button", { name: "Show" }).click();
+      await expect(detail).toHaveCount(0);
+      await expect(row(compact.id)).toBeVisible();
+      await expect(row(compact.id)).toBeFocused();
+      await expect(strip).toHaveCount(0);
+      // Filtering out a known item and returning to All is not an arrival.
+      const search = library.getByRole("searchbox", { name: "Search Library" });
+      await search.fill("not a real matching fixture");
+      await expect(row(compact.id)).toHaveCount(0);
+      await search.fill("");
+      await expect(row(compact.id)).toBeVisible();
+      await expect(strip).toHaveCount(0);
+    } finally {
+      await p.close();
+    }
+  });
+
   test("open audio selection list refreshes while its name and bounds remain unsaved", async ({
     browser,
   }) => {

@@ -41,6 +41,7 @@ export type LiftedLibraryViewProps = {
   libUndo: ComponentProps<"button">["onClick"];
   anyFilter: unknown;
   resetAll: ComponentProps<"button">["onClick"];
+  arrivals: ReactNode;
   libraryBody: ReactNode;
 };
 
@@ -65,6 +66,7 @@ export function LiftedLibraryView({
   libUndo,
   anyFilter,
   resetAll,
+  arrivals,
   libraryBody,
 }: LiftedLibraryViewProps) {
   return (
@@ -195,6 +197,7 @@ export function LiftedLibraryView({
             </button>
           </Fragment>
         ))}
+        {arrivals}
         {hasLibNote ? (
           <>
             <span

@@ -155,6 +155,31 @@ export async function listSources(
   return rows.map((row) => verifySource(row, projectId));
 }
 
+/** Complete identity read for arrivals, including hidden records. No counts or
+ * mutable recent-sort order: the server's default source order is by ID. */
+export async function listAllSources(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  const rows = new Map<string, LibrarySource>();
+  for (let offset = 0; offset <= 100_000; offset += 100) {
+    const page = await listSources(
+      request,
+      projectId,
+      new URLSearchParams({ limit: "100", offset: String(offset) }),
+      signal,
+    );
+    signal.throwIfAborted();
+    for (const row of page) {
+      const prior = rows.get(row.id);
+      if (!prior || prior.version < row.version) rows.set(row.id, row);
+    }
+    if (page.length < 100) return [...rows.values()];
+  }
+  throw new Error("Research source pagination exceeded its supported bound.");
+}
+
 /** Sources list rows must carry the requested server aggregate, including []. */
 export type CountedSource = LibrarySource & {
   loggedCounts: SourceLoggedCounts;
@@ -282,6 +307,28 @@ export async function setItemHidden(
     jsonWrite("PUT", { hidden, ...(undoHiddenAt ? { undoHiddenAt } : {}) }),
   );
   return verifyItem(saved, item.projectId);
+}
+
+export async function getResearchItem(
+  request: ResearchRequest,
+  projectId: string,
+  itemId: string,
+  signal: AbortSignal,
+) {
+  const item = verifyItem(
+    await readResearch(
+      request,
+      `${projectPath(projectId)}/items/${encodeURIComponent(itemId)}`,
+      LibraryItemSchema,
+      { signal },
+    ),
+    projectId,
+  );
+  if (item.id !== itemId)
+    throw new ResearchScopeError(
+      "Item does not belong to the selected record.",
+    );
+  return item;
 }
 
 export async function getResearchSource(

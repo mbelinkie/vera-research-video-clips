@@ -533,7 +533,7 @@ export async function liftFiles(root, config) {
   for (const region of config.regions) {
     const { html, relative, sha256 } = await lockedDesign(
       root,
-      config.references,
+      region.references ?? config.references,
       region.design,
       region.file,
     );
