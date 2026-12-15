@@ -155,6 +155,77 @@ describe("registered video display dimension repair", () => {
     expect((await repair(stale)).statusCode).toBe(409);
   });
 
+  it("rejects a repeated stale expected version before identical geometry no-op", async () => {
+    const originalIdentity = { ...identity, sha256: "f".repeat(64) };
+    const source = await catalog.library.publishLocalVisual(
+      owner,
+      project,
+      CreateSourceRequestSchema.parse({
+        kind: "local_video",
+        bibliography: {
+          title: { value: "Stale repair fixture", state: "confirmed" },
+        },
+        details: {
+          localFile: originalIdentity,
+          width: 720,
+          height: 480,
+          durationMs: 1000,
+        },
+      }),
+      new Uint8Array([1]),
+      new Uint8Array([2]),
+    );
+    const request = { ...input(source), identity: originalIdentity };
+    const before = await raw(source);
+    const beforeAssets = await assets();
+    const first = await repair(source, request);
+    expect(first.statusCode, first.body).toBe(200);
+    const updated = first.json<LibrarySource>();
+    expect(updated).toEqual({
+      ...source,
+      version: source.version + 1,
+      details: {
+        ...source.details,
+        width: request.width,
+        height: request.height,
+      },
+    });
+    const saved = await raw(source);
+    expect(saved).toEqual({
+      ...before,
+      version: source.version + 1,
+      details: {
+        ...(before.details as object),
+        width: request.width,
+        height: request.height,
+      },
+    });
+    const currentRequest = { ...request, expectedVersion: updated.version };
+    const noOp = await repair(updated, currentRequest, producer);
+    expect(noOp.statusCode, noOp.body).toBe(200);
+    expect(noOp.json()).toEqual(updated);
+
+    // The stale request has identical geometry. The SQL CAS cannot protect
+    // this no-op path if the earlier version check is omitted.
+    const replay = await repair(source, request, producer);
+    expect(replay.statusCode, replay.body).toBe(409);
+    expect(replay.json()).toMatchObject({
+      error: {
+        message: "Reload the updated source before repairing dimensions.",
+      },
+    });
+    await expect(
+      catalog.library.repairLocalVideoDisplayDimensions(
+        owner,
+        project,
+        source.id,
+        request,
+      ),
+    ).rejects.toThrow("Reload the updated source before repairing dimensions.");
+    expect(await raw(source)).toEqual(saved);
+    expect(await assets()).toEqual(beforeAssets);
+  });
+
   it("rejects wrong identity, wrong scope, manual sources, unauthorized roles and invalid bodies without writing", async () => {
     const source = await catalog.library.getSource(owner, project, stale.id);
     const before = await raw(source);
