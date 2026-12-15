@@ -3,6 +3,7 @@ import {
   copyFile,
   readFile,
   readdir,
+  rename,
   rm,
   stat,
   writeFile,
@@ -1150,8 +1151,15 @@ describe("saved range revisions of a logged clip", () => {
     const original = makeClip();
     const f = await fakeCutter([original]);
     const [first] = await cutLoggedClips(f.request, f.deps);
+    const recordPath = join(
+      f.exportDirectory,
+      ".cut-digests",
+      `${original.id}.json`,
+    );
+    const committedDigest = await readFile(recordPath);
     await rm(first!.folder, { recursive: true });
     const [again] = await cutLoggedClips(f.request, f.deps);
+    expect(await readFile(recordPath)).toEqual(committedDigest);
     await expect(
       locateVerifiedClipCut({
         exportDirectory: f.exportDirectory,
@@ -1500,15 +1508,110 @@ describe("saved range revisions of a logged clip", () => {
     }
   });
 
+  it("recovers a pre-rename orphan digest for a distinct retry of the same pin", async () => {
+    const original = makeClip();
+    const f = await fakeCutter([original]);
+    const recordPath = join(
+      f.exportDirectory,
+      ".cut-digests",
+      `${original.id}.json`,
+    );
+    const heldStage = join(f.root, "interrupted-stage");
+    const heldRecord = join(f.root, "interrupted-digest");
+    const target = join(f.exportDirectory, original.id);
+    let interruptedStage = "";
+    let digestA = "";
+    let inodeA = 0n;
+    const lookup = () =>
+      locatePinnedClipCut(
+        {
+          projectId,
+          clipId: original.id,
+          clipVersion: original.version,
+          authorization: f.request.authorization,
+        },
+        {
+          revisions: {
+            getAuthorizedRangeRevisions: async () =>
+              revisionHistory(original, revisedClip(original, 2)),
+          },
+          exportDirectory: f.exportDirectory,
+        },
+      );
+    await expect(
+      cutLoggedClips(f.request, {
+        ...f.deps,
+        beforePromote: async (stage, destination) => {
+          expect(destination).toBe(target);
+          await expect(stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+          await expect(lookup()).resolves.toEqual({
+            state: "unavailable",
+            reason: "not_cut",
+          });
+          digestA = await readFile(recordPath, "utf8");
+          interruptedStage = stage;
+          inodeA = (await stat(stage, { bigint: true })).ino;
+          expect(
+            await readFile(join(stage, `${original.id}.mp4`), "utf8"),
+          ).toBe("rendered fixture");
+          // Preserve the actual directory and record inodes through ordinary
+          // exception cleanup, then restore them after the owner exits.
+          await rename(stage, heldStage);
+          await rename(recordPath, heldRecord);
+          throw new Error("simulated interruption before rename");
+        },
+      }),
+    ).rejects.toThrow("simulated interruption before rename");
+    expect(interruptedStage).not.toBe("");
+    await rename(heldStage, interruptedStage);
+    await rename(heldRecord, recordPath);
+    expect((await stat(interruptedStage, { bigint: true })).ino).toBe(inodeA);
+    expect(await readFile(recordPath, "utf8")).toBe(digestA);
+    await expect(stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    f.renderer.render.mockImplementationOnce(async ({ outputPath }) => {
+      await writeFile(outputPath, "distinct valid fixture bytes");
+    });
+    const [retried] = await cutLoggedClips(f.request, f.deps);
+    await expect(lookup()).resolves.toMatchObject({
+      state: "available",
+      cut: { folder: target },
+    });
+    expect(await readFile(retried!.mediaPath, "utf8")).toBe(
+      "distinct valid fixture bytes",
+    );
+    const digestB = await readFile(recordPath, "utf8");
+    expect(digestB).not.toBe(digestA);
+    expect(JSON.parse(digestB)).toMatchObject({
+      manifestSha256: await hashMediaFile(retried!.manifestPath),
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({
+          name: `${original.id}.mp4`,
+          sha256: await hashMediaFile(retried!.mediaPath),
+          byteSize: (await stat(retried!.mediaPath)).size,
+        }),
+      ]),
+    });
+    await expect(stat(interruptedStage)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("rejects a byte-different recut for a pin to an earlier range", async () => {
     const original = makeClip();
     const f = await fakeCutter([original]);
     const [first] = await cutLoggedClips(f.request, f.deps);
+    const recordPath = join(
+      f.exportDirectory,
+      ".cut-digests",
+      `${original.id}.json`,
+    );
+    const committedDigest = await readFile(recordPath);
     await rm(first!.folder, { recursive: true });
     f.renderer.render.mockImplementationOnce(async ({ outputPath }) => {
       await writeFile(outputPath, "different rendered bytes");
     });
     await cutLoggedClips(f.request, f.deps);
+    expect(await readFile(recordPath)).toEqual(committedDigest);
 
     await expect(
       locatePinnedClipCut(
