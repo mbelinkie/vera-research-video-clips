@@ -15449,7 +15449,7 @@ describe("revision-aware export", () => {
       selection: correctedRange,
     });
     const snapshot = await retryState(database);
-    expect(await retry()).toEqual(terminalReplay);
+    await expect(retry()).resolves.toEqual(terminalReplay);
     await expect(
       retry(parent.id, { idempotencyKey: "branch-old-parent" }),
     ).rejects.toMatchObject({
@@ -15534,7 +15534,11 @@ describe("revision-aware export", () => {
       parent.jobId,
     ]);
     const before = await retryState(database);
-    const child = (await retry()).request;
+    const response = retry();
+    await expect(response).resolves.toMatchObject({
+      request: { retryOfRequestId: parent.id },
+    });
+    const child = (await response).request;
     expect(retrySnapshot(child)).toEqual(retrySnapshot(parent));
     expect(await retry()).toMatchObject({ request: child });
     const snapshots = (
