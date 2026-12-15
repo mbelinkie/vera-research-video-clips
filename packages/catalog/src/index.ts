@@ -4682,6 +4682,126 @@ export class SharedProjectCatalog {
     return this.getClipCandidate(actor, projectId, clipId);
   }
 
+  // Call only while holding the clip row lock. Enqueue events and archived
+  // version windows distinguish even repeated, identical range selections.
+  private async lockedExportHistory(
+    projectId: string,
+    clipId: string,
+    clipRow: DbRow,
+  ) {
+    const requests = (
+      await this.database.query<DbRow>(
+        `SELECT er.id, er.job_id, er.selection_snapshot, er.batch_item_id,
+              er.retry_of_request_id, j.state
+       FROM export_requests er
+       LEFT JOIN jobs j ON j.id = er.job_id AND j.project_id = er.project_id
+       WHERE er.project_id = $1 AND er.clip_id = $2`,
+        [projectId, clipId],
+      )
+    ).rows;
+    const revision = Number(clipRow.range_revision);
+    if (revision === 1 || !requests.length) {
+      return requests.map((request) => ({
+        request,
+        relation: "current" as const,
+      }));
+    }
+    const archives = (
+      await this.database.query<DbRow>(
+        `SELECT range_revision, first_clip_version, last_clip_version, selection_snapshot
+       FROM clip_range_revisions WHERE project_id = $1 AND clip_id = $2
+       ORDER BY range_revision`,
+        [projectId, clipId],
+      )
+    ).rows;
+    const events = (
+      await this.database.query<DbRow>(
+        `SELECT event_type, server_version, payload FROM sync_events
+       WHERE project_id = $1 AND entity_id = $2
+       AND event_type IN ('clip_candidate.export_queued', 'clip_candidate.export_retried')`,
+        [projectId, clipId],
+      )
+    ).rows;
+    const fingerprint = (selection: unknown) => {
+      const normalized = normalizeHistoricalSelection(selection);
+      return ClipSelectionSchema.safeParse(normalized).success
+        ? sha256Fingerprint(normalized)
+        : undefined;
+    };
+    const windows = [
+      ...archives,
+      {
+        range_revision: revision,
+        first_clip_version: clipRow.range_revision_first_version,
+        last_clip_version: clipRow.version,
+        selection_snapshot: clipRow.selection_snapshot,
+      },
+    ].map((row) => ({
+      revision: Number(row.range_revision),
+      first: Number(row.first_clip_version),
+      last: Number(row.last_clip_version),
+      fingerprint: fingerprint(row.selection_snapshot),
+    }));
+    const valid =
+      windows.length === revision &&
+      windows.every(
+        (window, i) =>
+          window.revision === i + 1 &&
+          Number.isSafeInteger(window.first) &&
+          Number.isSafeInteger(window.last) &&
+          window.first === (i === 0 ? 1 : windows[i - 1]!.last + 1) &&
+          window.last >= window.first &&
+          window.fingerprint !== undefined,
+      );
+    const classify = (request: DbRow): "current" | "historical" | "unknown" => {
+      const hash = fingerprint(request.selection_snapshot);
+      if (!valid || !hash) return "unknown";
+      const matches = events.filter(
+        (event) =>
+          (event.payload as DbRow | null)?.exportRequestId === request.id,
+      );
+      if (matches.length) {
+        const event = matches[0]!;
+        const payload = event.payload as DbRow;
+        const version = Number(event.server_version);
+        if (
+          matches.length !== 1 ||
+          !Number.isSafeInteger(version) ||
+          payload.clipId !== clipId ||
+          payload.jobId !== request.job_id ||
+          (request.retry_of_request_id
+            ? event.event_type !== "clip_candidate.export_retried" ||
+              payload.parentExportRequestId !== request.retry_of_request_id
+            : event.event_type !== "clip_candidate.export_queued" ||
+              (payload.batchItemId ?? null) !== (request.batch_item_id ?? null))
+        ) {
+          return "unknown";
+        }
+        const window = windows.find(
+          (w) => version > w.first && version <= w.last,
+        );
+        if (!window || window.fingerprint !== hash) return "unknown";
+        return window.revision === revision ? "current" : "historical";
+      }
+      // Legacy rows without enqueue evidence may only be historical when
+      // the full snapshot matches archived evidence and cannot be current.
+      const currentMatch = windows.at(-1)!.fingerprint === hash;
+      const archivedMatch = windows
+        .slice(0, -1)
+        .some((w) => w.fingerprint === hash);
+      if (currentMatch && archivedMatch) return "unknown";
+      return currentMatch
+        ? "current"
+        : archivedMatch
+          ? "historical"
+          : "unknown";
+    };
+    return requests.map((request) => ({
+      request,
+      relation: classify(request),
+    }));
+  }
+
   /**
    * Saves a new in/out range for an existing logged clip. The superseded range,
    * evidence and source snapshot are archived as an immutable revision in the
@@ -4719,21 +4839,27 @@ export class SharedProjectCatalog {
           "This clip has an export in progress. Wait for it to finish or cancel it before saving a new range.",
         );
       }
-      if (row.export_status === "failed") {
-        // Failed batch items still belong to their original batch lineage.
-        // Independent Library export of a revised batch item is not supported.
-        const batchMembership = await this.database.query(
-          `SELECT 1 FROM export_requests
-           WHERE project_id = $1 AND clip_id = $2
-             AND batch_item_id IS NOT NULL
-           LIMIT 1`,
-          [projectId, clipId],
+      const history = await this.lockedExportHistory(projectId, clipId, row);
+      if (
+        history.some(
+          ({ request }) =>
+            !["complete", "failed", "canceled"].includes(String(request.state)),
+        )
+      ) {
+        throw new CatalogConflictError(
+          "This clip has an export in progress. Wait for it to finish or cancel it before saving a new range.",
         );
-        if (batchMembership.rows[0]) {
-          throw new CatalogConflictError(
-            "This clip has a failed batch export. Recover the batch item before saving a new range.",
-          );
-        }
+      }
+      if (
+        row.export_status === "failed" &&
+        history.some(
+          ({ request, relation }) =>
+            request.batch_item_id && relation !== "historical",
+        )
+      ) {
+        throw new CatalogConflictError(
+          "This clip has a failed batch export. Recover the batch item before saving a new range.",
+        );
       }
       const selection =
         parsed.selection.selectionType === "player_time_range"
@@ -4872,7 +4998,7 @@ export class SharedProjectCatalog {
              no_speech_attested_by = $7, no_speech_attested_handle = $8,
              no_speech_attested_display_name = $9, no_speech_attested_at = $10,
              no_speech_attestation_version = $11,
-             export_status = CASE WHEN export_status = 'failed'
+             export_status = CASE WHEN export_status IN ('failed', 'complete')
                                   THEN 'not_requested' ELSE export_status END,
              range_revision = range_revision + 1,
              range_revision_first_version = version + 1,
@@ -5849,6 +5975,7 @@ export class SharedProjectCatalog {
     // so a save cannot slip in between the check and the queued request.
     return this.createClipExportInternal(actor, projectId, clipId, parsed, {
       artifactVersionId,
+      sourceRequestId: source.requestId,
       selectionFingerprint: sha256Fingerprint(
         normalizeHistoricalSelection(source.selection),
       ),
@@ -5860,7 +5987,11 @@ export class SharedProjectCatalog {
     projectId: string,
     clipId: string,
     input: CreateClipExportRequest,
-    reexport?: { artifactVersionId: string; selectionFingerprint: string },
+    reexport?: {
+      artifactVersionId: string;
+      sourceRequestId: string;
+      selectionFingerprint: string;
+    },
   ): Promise<ExportRequest> {
     await this.authorize(actor, projectId, "write");
     const noSpeechAttestationOf = (candidate: ClipCandidate) =>
@@ -5970,25 +6101,68 @@ export class SharedProjectCatalog {
       }
       assertExportable(clip);
       const clipNoSpeechAttestation = noSpeechAttestationOf(clip);
-      if (
+      const clipRow = lockedClip.rows[0];
+      const revised = Number(clipRow.range_revision) > 1;
+      const history = await this.lockedExportHistory(
+        projectId,
+        clipId,
+        clipRow,
+      );
+      if (revised) {
+        const active = history.some(
+          ({ request }) =>
+            !["complete", "failed", "canceled"].includes(String(request.state)),
+        );
+        if (active) {
+          throw new CatalogConflictError(
+            "This clip has an export in progress.",
+          );
+        }
+        if (reexport) {
+          if (
+            !history.some(
+              ({ request, relation }) =>
+                request.id === reexport.sourceRequestId &&
+                relation === "current",
+            )
+          ) {
+            throw new CatalogConflictError(
+              "This artifact version was exported from an earlier or unverified range of the clip.",
+            );
+          }
+        } else {
+          const allHistorical = history.every(
+            ({ relation }) => relation === "historical",
+          );
+          const eligibleStatus =
+            clipRow.export_status === "not_requested" ||
+            (clipRow.export_status === "complete" &&
+              history.some(
+                ({ request, relation }) =>
+                  relation === "historical" && request.state === "complete",
+              ));
+          if (!allHistorical || !eligibleStatus) {
+            throw new CatalogConflictError(
+              "A new export requires a not-requested range; recover the existing request instead.",
+            );
+          }
+        }
+      } else if (
         !reexport &&
         input.requestOrigin === "clip_library" &&
-        lockedClip.rows[0].export_status !== "not_requested"
+        clipRow.export_status !== "not_requested"
       ) {
         throw new CatalogConflictError(
           "A new Clip Library export requires a not-requested clip; recover the existing request instead.",
         );
       }
-      const batchMembership = reexport
-        ? { rows: [] }
-        : await this.database.query(
-            `SELECT 1 FROM export_requests
-         WHERE project_id = $1 AND clip_id = $2
-           AND batch_item_id IS NOT NULL
-         LIMIT 1`,
-            [projectId, clipId],
-          );
-      if (batchMembership.rows[0]) {
+      if (
+        !reexport &&
+        history.some(
+          ({ request, relation }) =>
+            request.batch_item_id && relation !== "historical",
+        )
+      ) {
         throw new CatalogConflictError(
           "A batch clip cannot receive a second independent export request.",
         );
@@ -6196,6 +6370,15 @@ export class SharedProjectCatalog {
           throw new CatalogNotFoundError("Batch clip candidate not found.");
         }
         if (String(clipRow.export_status) !== "not_requested") {
+          throw new CatalogConflictError(
+            "Every batch clip must be eligible and not previously exported.",
+          );
+        }
+        if (
+          Number(clipRow.range_revision) > 1 &&
+          (await this.lockedExportHistory(projectId, item.clipId, clipRow))
+            .length
+        ) {
           throw new CatalogConflictError(
             "Every batch clip must be eligible and not previously exported.",
           );
@@ -6485,6 +6668,9 @@ export class SharedProjectCatalog {
         `SELECT er.*, j.state, j.payload AS retry_parent_job_payload,
                 retry_clip.export_status AS retry_clip_export_status,
                 retry_clip.selection_snapshot AS retry_clip_selection_snapshot,
+                retry_clip.range_revision AS retry_clip_range_revision,
+                retry_clip.range_revision_first_version AS retry_clip_range_revision_first_version,
+                retry_clip.version AS retry_clip_version,
                 failure.id AS retry_failure_id,
                 failure.result_json AS retry_failure_result_json,
                 failure.delivery_generation AS retry_failure_generation,
@@ -6561,6 +6747,38 @@ export class SharedProjectCatalog {
         throw new CatalogConflictError(
           "This failed export was requested from an earlier range of the clip. Export the current range as a new request instead.",
         );
+      }
+
+      // Equal selections can recur after A → B → A. A fresh retry must
+      // belong to this revision, not merely have the same selection.
+      if (Number(parentRow.retry_clip_range_revision) > 1) {
+        const history = await this.lockedExportHistory(
+          projectId,
+          parent.clipId!,
+          {
+            range_revision: parentRow.retry_clip_range_revision,
+            range_revision_first_version:
+              parentRow.retry_clip_range_revision_first_version,
+            version: parentRow.retry_clip_version,
+            selection_snapshot: parentRow.retry_clip_selection_snapshot,
+          },
+        );
+        if (
+          !history.some(
+            ({ request, relation }) =>
+              request.id === parent.id && relation === "current",
+          ) ||
+          history.some(
+            ({ request }) =>
+              !["complete", "failed", "canceled"].includes(
+                String(request.state),
+              ),
+          )
+        ) {
+          throw new CatalogConflictError(
+            "This failed export belongs to an earlier or unverified range, or another export is in progress.",
+          );
+        }
       }
 
       const requestId = randomUUID();

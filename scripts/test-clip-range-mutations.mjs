@@ -10,13 +10,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const light = process.argv.includes("--light");
+const revisedExport = process.argv.includes("--revised-export");
 const root = realpathSync(".");
 const managed = root.startsWith("/tmp/vera-validation-managed-");
 if (
   process.platform !== "linux" ||
   process.getuid?.() === 0 ||
   !process.env.VERA_GATE_EXECUTION ||
-  (!managed && !(light && root.startsWith("/tmp/vera121-final.")))
+  (!managed &&
+    !(light && root.startsWith("/tmp/vera121-final.")) &&
+    !(revisedExport && root.startsWith("/tmp/vera222-phase1.")))
 ) {
   throw Error("Use an unprivileged disposable validation checkout.");
 }
@@ -163,7 +166,140 @@ const cases = [
     ],
   ],
 ];
-const selected = light ? cases.filter(([, file]) => file === cutter) : cases;
+const revisedCases = [
+  [
+    "completed reset",
+    catalog,
+    catalogTest,
+    "corrects a completed library export",
+    [["export_status IN ('failed', 'complete')", "export_status = 'failed'"]],
+  ],
+  [
+    "lifetime batch membership",
+    catalog,
+    catalogTest,
+    "corrects a completed batch export",
+    [
+      [
+        '!reexport &&\n        history.some(\n          ({ request, relation }) =>\n            request.batch_item_id && relation !== "historical",',
+        "!reexport &&\n        history.some(\n          ({ request }) => request.batch_item_id,",
+      ],
+    ],
+  ],
+  [
+    "current independent root",
+    catalog,
+    catalogTest,
+    "corrects a completed library export",
+    [["if (!allHistorical || !eligibleStatus)", "if (!eligibleStatus)"]],
+  ],
+  [
+    "ambiguous legacy identity",
+    catalog,
+    catalogTest,
+    "corrects a completed ambiguous export",
+    [
+      [
+        'if (currentMatch && archivedMatch) return "unknown";',
+        'if (currentMatch && archivedMatch) return "historical";',
+      ],
+    ],
+  ],
+  [
+    "enqueue evidence job identity",
+    catalog,
+    catalogTest,
+    "corrects a completed library export",
+    [["payload.jobId !== request.job_id ||", "false ||"]],
+  ],
+  [
+    "enqueue version lower bound",
+    catalog,
+    catalogTest,
+    "corrects a completed library export",
+    [
+      [
+        "version > w.first && version <= w.last",
+        "version >= w.first && version <= w.last",
+      ],
+    ],
+  ],
+  [
+    "repeated selection old artifact",
+    catalog,
+    catalogTest,
+    "corrects a completed repeat export",
+    [
+      [
+        'request.id === reexport.sourceRequestId &&\n                relation === "current"',
+        "request.id === reexport.sourceRequestId",
+      ],
+    ],
+  ],
+  [
+    "historical active job",
+    catalog,
+    catalogTest,
+    "corrects a completed active export",
+    [["if (active) {", "if (false) {"]],
+  ],
+  [
+    "revised clip cannot re-batch",
+    catalog,
+    catalogTest,
+    "corrects a completed batch export",
+    [
+      [
+        "Number(clipRow.range_revision) > 1 &&\n          (await this.lockedExportHistory(projectId, item.clipId, clipRow))",
+        "false &&\n          (await this.lockedExportHistory(projectId, item.clipId, clipRow))",
+      ],
+    ],
+  ],
+  [
+    "failed current batch save",
+    catalog,
+    catalogTest,
+    "rolls back invalid siblings and keeps retry lineage on its batch item",
+    [
+      [
+        'row.export_status === "failed" &&\n        history.some(',
+        "false &&\n        history.some(",
+      ],
+    ],
+  ],
+  [
+    "repeated selection stale retry",
+    catalog,
+    catalogTest,
+    "failed export range correction preserves A",
+    [
+      [
+        'request.id === parent.id && relation === "current"',
+        "request.id === parent.id",
+      ],
+    ],
+  ],
+  ...cases.filter(([label]) =>
+    ["range-save authorization", "replay before current range"].includes(label),
+  ),
+  [
+    "raced replay",
+    catalog,
+    catalogTest,
+    "adopts an export queued after the initial key lookup missed",
+    [
+      [
+        "if (racedReplay.rows[0]) {\n        resolvedRequestId = adoptCompatibleReplay",
+        "if (false && racedReplay.rows[0]) {\n        resolvedRequestId = adoptCompatibleReplay",
+      ],
+    ],
+  ],
+];
+const selected = revisedExport
+  ? revisedCases
+  : light
+    ? cases.filter(([, file]) => file === cutter)
+    : cases;
 const scratch = mkdtempSync(join(tmpdir(), "vera121-mutations-"));
 const report = join(scratch, "report.json");
 function run(suite, name) {

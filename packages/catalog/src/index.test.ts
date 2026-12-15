@@ -13787,7 +13787,10 @@ async function createBatchCommand(
   catalog: SharedProjectCatalog,
   actor: AuthenticatedActor,
   projectId: string,
-  clips: Awaited<ReturnType<typeof createBatchClips>>,
+  clips: Pick<
+    Awaited<ReturnType<typeof createBatchClips>>[number],
+    "id" | "video"
+  >[],
 ) {
   const selection = {
     base: "application_default" as const,
@@ -15134,9 +15137,488 @@ describe("revision-aware export", () => {
     };
   }
 
+  it.each([
+    "batch",
+    "library",
+    "legacy",
+    "ambiguous",
+    "repeat",
+    "failed-b",
+    "active",
+  ] as const)(
+    "corrects a completed %s export without rewriting its history",
+    async (kind) => {
+      const {
+        database,
+        catalog,
+        owner,
+        project,
+        clip,
+        tracks,
+        rangeOver,
+        first: originalRange,
+      } = await publishedSourceFixture({ englishOriginal: true });
+      const fresh = (
+        key: string,
+        origin:
+          | "clip_library"
+          | "selection_action"
+          | "authoring_build" = "clip_library",
+      ) =>
+        createLoggedExportFromClip(
+          catalog,
+          owner,
+          project.id,
+          clip.id,
+          key,
+          "h264",
+          "confirmed_english",
+          origin,
+        );
+      const siblings =
+        kind === "batch" || kind === "failed-b"
+          ? await createBatchClips(catalog, owner, project.id, 1)
+          : [];
+      const batchCommand = await createBatchCommand(
+        catalog,
+        owner,
+        project.id,
+        [clip, ...siblings],
+      );
+      const batch =
+        kind === "batch" || kind === "failed-b"
+          ? await catalog.createLoggedExportBatch(
+              owner,
+              project.id,
+              batchCommand,
+            )
+          : undefined;
+      const a = batch
+        ? await catalog.getLoggedExportRequest(
+            owner,
+            project.id,
+            batch.items[0]!.currentRequest.id,
+          )
+        : await fresh("completed-a");
+      const worker = {
+        workerId: randomUUID(),
+        epoch: 1,
+        ...currentExportWorkerAdvertisement({
+          ffmpegVersion: "8.1.2",
+          encoders: ["libx264", "mov_text"],
+          muxers: ["mp4"],
+          filters: ["scale", "fps"],
+        }),
+      };
+      await catalog.registerExportWorker(owner, worker);
+      const accept = async (requests: ExportRequest[]) => {
+        const reserved = (
+          await catalog.claimLoggedExportDelivery(owner, {
+            workerId: worker.workerId,
+            workerEpoch: worker.epoch,
+          })
+        ).delivery!;
+        const request = requests.find(
+          (candidate) => candidate.id === reserved.request.id,
+        );
+        expect(request).toBeDefined();
+        const accepted = await catalog.acceptLoggedExportDelivery(owner, {
+          workerId: worker.workerId,
+          workerEpoch: worker.epoch,
+          deliveryId: reserved.deliveryId,
+          generation: reserved.generation,
+          reservationToken: reserved.reservationToken,
+        });
+        return { accepted, request: request! };
+      };
+      const complete = async (requests: ExportRequest[]) => {
+        const { accepted, request } = await accept(requests);
+        return catalog.reconcileLoggedExportSuccess(owner, {
+          workerId: accepted.workerId,
+          workerEpoch: accepted.workerEpoch,
+          deliveryId: accepted.deliveryId,
+          generation: accepted.generation,
+          reservationToken: accepted.reservationToken,
+          result: loggedExportSuccessFixture(
+            request!,
+            new Date().toISOString(),
+          ),
+        });
+      };
+      const pending = batch
+        ? await Promise.all(
+            batch.items.map((item) =>
+              catalog.getLoggedExportRequest(
+                owner,
+                project.id,
+                item.currentRequest.id,
+              ),
+            ),
+          )
+        : [a];
+      const first = await complete(pending);
+      const completedA =
+        first.result.requestId === a.id ? first : await complete([a]);
+      if (batch && first.result.requestId === a.id) {
+        await complete(pending.filter((request) => request.id !== a.id));
+      }
+      const completedRequestA = await catalog.getLoggedExportRequest(
+        owner,
+        project.id,
+        a.id,
+      );
+      const current = () =>
+        catalog.getClipCandidate(owner, project.id, clip.id);
+      const before = await current();
+      expect(before.exportStatus).toBe("complete");
+      const artifactA = await catalog.getArtifactVersion(
+        owner,
+        project.id,
+        clip.id,
+        completedA.id,
+      );
+      const tables = [
+        "export_requests",
+        "jobs",
+        "logged_export_deliveries",
+        "logged_export_success_results",
+        "logged_export_batches",
+        "logged_export_batch_items",
+      ];
+      const snapshot = async () =>
+        Promise.all(
+          tables.map(
+            async (table) =>
+              (await database.query(`SELECT * FROM ${table} ORDER BY id`)).rows,
+          ),
+        );
+      if (kind === "legacy" || kind === "ambiguous") {
+        // Simulate a pre-event request with historical normalized JSON.
+        await database.exec("SET session_replication_role = replica");
+        try {
+          await database.query(
+            `UPDATE export_requests SET selection_snapshot = (selection_snapshot - 'selectionType') || '{"endTiming":null}'::jsonb WHERE id = $1`,
+            [a.id],
+          );
+          await database.query(
+            "DELETE FROM sync_events WHERE entity_id = $1 AND payload->>'exportRequestId' = $2 AND event_type = 'clip_candidate.export_queued'",
+            [clip.id, a.id],
+          );
+        } finally {
+          await database.exec("SET session_replication_role = origin");
+        }
+      }
+      if (kind === "active") {
+        const pendingA = await fresh("other-active-a", "selection_action");
+        // Legacy independent requests could coexist; one terminal result can
+        // leave a misleading denormalized complete status.
+        await database.query(
+          "UPDATE clip_candidates SET export_status = 'complete' WHERE id = $1",
+          [clip.id],
+        );
+        const misleading = await current();
+        const prior = await retryState(database);
+        await expect(
+          catalog.reviseClipRange(owner, project.id, clip.id, {
+            expectedVersion: misleading.version,
+            ...rangeOver(tracks.english, 1, 1, false),
+          }),
+        ).rejects.toMatchObject({
+          statusCode: 409,
+          message: expect.stringContaining("export in progress"),
+        });
+        expect(await retryState(database)).toEqual(prior);
+        await database.query(
+          "UPDATE clip_candidates SET export_status = 'queued' WHERE id = $1",
+          [clip.id],
+        );
+        await complete([pendingA]);
+      }
+      const beforeSave = await current();
+      const historyA = await snapshot();
+      const revised = await catalog.reviseClipRange(
+        owner,
+        project.id,
+        clip.id,
+        {
+          expectedVersion: beforeSave.version,
+          ...rangeOver(tracks.english, 1, 1, false),
+        },
+      );
+      expect(revised).toMatchObject({
+        version: beforeSave.version + 1,
+        rangeRevision: before.rangeRevision! + 1,
+        exportStatus: "not_requested",
+      });
+      expect(revised.selection).not.toEqual(a.selection);
+      expect(await snapshot()).toEqual(historyA);
+      const settingsSelection = {
+        base: "application_default" as const,
+        overrides: {},
+      };
+      const preview = await catalog.previewProjectExportSettings(
+        owner,
+        project.id,
+        {
+          sourceLanguageClass: "confirmed_english",
+          selection: settingsSelection,
+        },
+      );
+      await expect(
+        catalog.reexportArtifactVersion(
+          owner,
+          project.id,
+          clip.id,
+          completedA.id,
+          {
+            idempotencyKey: "old-artifact",
+            requestOrigin: "clip_library",
+            sourceLanguageClass: "confirmed_english",
+            settingsSelection,
+            expectedResolutionFingerprint:
+              preview.snapshot.resolutionFingerprint!,
+            sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+          },
+        ),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      if (kind === "repeat" || kind === "ambiguous") {
+        const repeated = await catalog.reviseClipRange(
+          owner,
+          project.id,
+          clip.id,
+          {
+            expectedVersion: revised.version,
+            ...originalRange,
+          },
+        );
+        expect(repeated.selection).toEqual(a.selection);
+        const beforeRefusal = await retryState(database);
+        await expect(
+          catalog.reexportArtifactVersion(
+            owner,
+            project.id,
+            clip.id,
+            completedA.id,
+            {
+              idempotencyKey: "same-selection-old-artifact",
+              requestOrigin: "clip_library",
+              sourceLanguageClass: "confirmed_english",
+              settingsSelection,
+              expectedResolutionFingerprint:
+                preview.snapshot.resolutionFingerprint!,
+              sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+            },
+          ),
+        ).rejects.toMatchObject({ statusCode: 409 });
+        if (kind === "ambiguous") {
+          await expect(fresh("ambiguous-fresh")).rejects.toMatchObject({
+            statusCode: 409,
+          });
+          expect(await retryState(database)).toEqual(beforeRefusal);
+          expect((await fresh("completed-a")).id).toBe(a.id);
+          return;
+        }
+        expect(await retryState(database)).toEqual(beforeRefusal);
+      }
+      if (kind === "legacy") {
+        // Previously saved rows could retain complete from historical A.
+        await database.query(
+          "UPDATE clip_candidates SET export_status = 'complete' WHERE id = $1",
+          [clip.id],
+        );
+      }
+      const newSibling = await catalog.createClipCandidate(
+        owner,
+        project.id,
+        clipCandidateFixtureInput("new-batch-sibling"),
+      );
+      const reBatch = await createBatchCommand(catalog, owner, project.id, [
+        await current(),
+        newSibling,
+      ]);
+      const beforeBatch = await retryState(database);
+      await expect(
+        catalog.createLoggedExportBatch(owner, project.id, {
+          ...reBatch,
+          idempotencyKey: "new-batch",
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(await retryState(database)).toEqual(beforeBatch);
+      if (kind === "active") {
+        // Fixture-only corrupt legacy denormalization: an old job remains
+        // active while the corrected clip advertises not_requested.
+        await database.query("UPDATE jobs SET state = 'queued' WHERE id = $1", [
+          a.jobId,
+        ]);
+        const prior = await retryState(database);
+        await expect(fresh("old-active")).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(await retryState(database)).toEqual(prior);
+        await database.query(
+          "UPDATE jobs SET state = 'complete' WHERE id = $1",
+          [a.jobId],
+        );
+      }
+      if (kind === "library") {
+        const event = (
+          await database.query<{
+            sequence: number;
+            server_version: number;
+            payload: Record<string, unknown>;
+          }>(
+            "SELECT sequence, server_version, payload FROM sync_events WHERE entity_id = $1 AND event_type = 'clip_candidate.export_queued' AND payload->>'exportRequestId' = $2",
+            [clip.id, a.id],
+          )
+        ).rows[0]!;
+        await database.query(
+          "UPDATE sync_events SET payload = $1 WHERE sequence = $2",
+          [
+            JSON.stringify({ ...event.payload, jobId: randomUUID() }),
+            event.sequence,
+          ],
+        );
+        const prior = await retryState(database);
+        await expect(fresh("contradictory-proof")).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(await retryState(database)).toEqual(prior);
+        await database.query(
+          "UPDATE sync_events SET payload = $1 WHERE sequence = $2",
+          [JSON.stringify(event.payload), event.sequence],
+        );
+        // A request cannot have been enqueued at the first version of its range.
+        await database.query(
+          "UPDATE sync_events SET server_version = 1 WHERE sequence = $1",
+          [event.sequence],
+        );
+        const invalidWindow = await retryState(database);
+        await expect(fresh("invalid-window")).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(await retryState(database)).toEqual(invalidWindow);
+        await database.query(
+          "UPDATE sync_events SET server_version = $1 WHERE sequence = $2",
+          [event.server_version, event.sequence],
+        );
+      }
+      const expectedSelection = (await current()).selection;
+      const race = await Promise.allSettled(
+        kind === "repeat"
+          ? [fresh("completed-b"), fresh("distinct-b", "authoring_build")]
+          : [fresh("completed-b"), fresh("completed-b")],
+      );
+      const successes = race.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      const b = successes[0]!;
+      expect(b).toBeDefined();
+      expect(new Set(successes.map((request) => request.id)).size).toBe(1);
+      expect(successes).toHaveLength(kind === "repeat" ? 1 : 2);
+      expect(
+        race
+          .filter((result) => result.status === "rejected")
+          .map((result) => result.reason.statusCode),
+      ).toEqual(kind === "repeat" ? [409] : []);
+      const winningKey =
+        race[0]!.status === "fulfilled" ? "completed-b" : "distinct-b";
+      expect(b.id).not.toBe(a.id);
+      expect(b.selection).toEqual(expectedSelection);
+      expect(b.batchItemId).toBeUndefined();
+      expect(await fresh(winningKey)).toEqual(b);
+      for (const origin of [
+        "clip_library",
+        "selection_action",
+        "authoring_build",
+      ] as const) {
+        await expect(fresh("duplicate-b", origin)).rejects.toMatchObject({
+          statusCode: 409,
+        });
+      }
+      if (!batch) expect(await fresh("completed-a")).toEqual(completedRequestA);
+      if (kind === "failed-b") {
+        const { accepted } = await accept([b]);
+        await catalog.reconcileLoggedExportFailure(owner, {
+          workerId: accepted.workerId,
+          workerEpoch: accepted.workerEpoch,
+          deliveryId: accepted.deliveryId,
+          generation: accepted.generation,
+          reservationToken: accepted.reservationToken,
+          result: loggedExportFailureFixture(b),
+        });
+        const failed = await current();
+        expect(failed.exportStatus).toBe("failed");
+        const saved = await catalog.reviseClipRange(
+          owner,
+          project.id,
+          clip.id,
+          {
+            expectedVersion: failed.version,
+            ...rangeOver(tracks.english, 2, 2, false),
+          },
+        );
+        expect(saved.exportStatus).toBe("not_requested");
+      } else {
+        await complete([b]);
+        expect((await current()).exportStatus).toBe("complete");
+        const completedHistory = await snapshot();
+        for (const origin of [
+          "clip_library",
+          "selection_action",
+          "authoring_build",
+        ] as const) {
+          await expect(
+            fresh("duplicate-completed-b", origin),
+          ).rejects.toMatchObject({
+            statusCode: 409,
+          });
+        }
+        expect(await snapshot()).toEqual(completedHistory);
+      }
+      expect(
+        await catalog.getArtifactVersion(
+          owner,
+          project.id,
+          clip.id,
+          completedA.id,
+        ),
+      ).toEqual(artifactA);
+      const after = await snapshot();
+      for (const [i, rows] of historyA.entries()) {
+        expect(after[i]).toEqual(expect.arrayContaining(rows));
+      }
+      expect(after[0]).toHaveLength(historyA[0]!.length + 1);
+      expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+      if (batch) {
+        const old = await catalog.getLoggedExportBatch(
+          owner,
+          project.id,
+          batch.id,
+        );
+        expect(old.items[0]!.currentRequest.id).toBe(a.id);
+        expect(old.summary.complete).toBe(2);
+        expect(
+          await catalog.createLoggedExportBatch(
+            owner,
+            project.id,
+            batchCommand,
+          ),
+        ).toEqual(old);
+      }
+    },
+  );
+
   it("failed export range correction preserves A and only permits a fresh Library export and retry of B", async () => {
-    const { database, catalog, owner, project, clip, tracks, rangeOver } =
-      await publishedSourceFixture({ englishOriginal: true });
+    const {
+      database,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+      first: originalRange,
+    } = await publishedSourceFixture({ englishOriginal: true });
     const a = await createLoggedExportFromClip(
       catalog,
       owner,
@@ -15360,6 +15842,48 @@ describe("revision-aware export", () => {
     expect(final.jobs).toHaveLength(3);
     expect(final.failures).toHaveLength(2);
     expect(final.successes).toHaveLength(1);
+    expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+
+    // Returning to A's exact selection does not return to A's revision.
+    const completed = await current();
+    const repeated = await catalog.reviseClipRange(owner, project.id, clip.id, {
+      expectedVersion: completed.version,
+      ...originalRange,
+    });
+    expect(repeated.selection).toEqual(a.selection);
+    const repeatedExport = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      project.id,
+      clip.id,
+      "range-a-again",
+      "h264",
+      "confirmed_english",
+      "clip_library",
+    );
+    const acceptedAgain = await accept(repeatedExport);
+    await catalog.reconcileLoggedExportFailure(owner, {
+      workerId: acceptedAgain.workerId,
+      workerEpoch: acceptedAgain.workerEpoch,
+      deliveryId: acceptedAgain.deliveryId,
+      generation: acceptedAgain.generation,
+      reservationToken: acceptedAgain.reservationToken,
+      result: loggedExportFailureFixture(repeatedExport),
+    });
+    const priorRepeated = await state();
+    await expect(
+      catalog.retryLoggedExport(owner, project.id, a.id, {
+        idempotencyKey: "old-a-again",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await state()).toEqual(priorRepeated);
+    const repeatedRetry = await catalog.retryLoggedExport(
+      owner,
+      project.id,
+      repeatedExport.id,
+      { idempotencyKey: "current-a-again" },
+    );
+    expect(repeatedRetry.request.retryOfRequestId).toBe(repeatedExport.id);
     expect(await countOrphanExportJobs(database, project.id)).toBe(0);
   });
 
@@ -15783,7 +16307,7 @@ describe("revision-aware export", () => {
       "SELECT export_status FROM clip_candidates WHERE id = $1",
       [clipId],
     );
-    expect(stored.rows[0]!.export_status).toBe("complete");
+    expect(stored.rows[0]!.export_status).toBe("not_requested");
   });
 
   it("adopts an export queued after the initial key lookup missed", async () => {
@@ -15854,12 +16378,9 @@ describe("revision-aware export", () => {
       },
     });
 
-    const replayed = await racing.createClipExport(
-      owner,
-      project.id,
-      clip.id,
-      command,
-    );
+    const replay = racing.createClipExport(owner, project.id, clip.id, command);
+    await expect(replay).resolves.toBeDefined();
+    const replayed = await replay;
     expect(persisted).toBeDefined();
     expect(replayed).toEqual(persisted);
     expect(replayed.selection).toEqual(revised.selection);
