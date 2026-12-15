@@ -133,6 +133,10 @@ import {
   HostedTranscriptionApprovalSchema,
   JobSchema,
   AddProjectMemberRequestSchema,
+  AssignableProjectRoleSchema,
+  ProjectRoleSchema,
+  CreateProjectInvitationByEmailRequestSchema,
+  ChangeProjectMemberRoleRequestSchema,
   CreateProjectRequestSchema,
   CreateProjectInvitationRequestSchema,
   DecideProjectInvitationRequestSchema,
@@ -3442,14 +3446,8 @@ describe("shared contracts", () => {
     expect(
       CreateProjectRequestSchema.parse({ name: "Personal", kind: "personal" }),
     ).toMatchObject({ kind: "personal", visibility: "private" });
-    expect(
-      CreateProjectRequestSchema.parse({
-        name: "Open",
-        kind: "shared",
-        visibility: "open_to_join",
-      }),
-    ).toMatchObject({ kind: "shared", visibility: "open_to_join" });
     for (const project of [
+      { name: "Open", kind: "shared", visibility: "open_to_join" },
       {
         name: "Invalid personal",
         kind: "personal",
@@ -3461,16 +3459,116 @@ describe("shared contracts", () => {
     }
   });
 
-  it("keeps new role assignments closed to Administrator and Researcher", () => {
-    for (const role of ["administrator", "researcher"]) {
+  it("closes stored and assignable role contracts without opening legacy direct grants", () => {
+    const roles = [
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+      "unknown",
+      "Producer",
+    ];
+    for (const role of roles) {
+      const assignable = [
+        "administrator",
+        "editor",
+        "researcher",
+        "viewer",
+      ].includes(role);
+      expect(ProjectRoleSchema.safeParse(role).success).toBe(
+        role === "owner" || assignable,
+      );
+      expect(AssignableProjectRoleSchema.safeParse(role).success).toBe(
+        assignable,
+      );
+      expect(
+        CreateProjectInvitationRequestSchema.safeParse({
+          handle: "invitee",
+          idempotencyKey: "invite",
+          role,
+        }).success,
+      ).toBe(assignable);
+      expect(
+        CreateProjectInvitationByEmailRequestSchema.safeParse({
+          email: "person@example.test",
+          idempotencyKey: "invite",
+          role,
+        }).success,
+      ).toBe(assignable);
+      expect(
+        ChangeProjectMemberRoleRequestSchema.safeParse({
+          role,
+          expectedVersion: 2,
+        }).success,
+      ).toBe(assignable);
+      expect(
+        UpdateProjectGovernanceRequestSchema.safeParse({
+          idempotencyKey: "change",
+          expectedVersion: 2,
+          action: {
+            type: "set_member_role",
+            userId: id,
+            role,
+            expectedMemberVersion: 1,
+          },
+        }).success,
+      ).toBe(assignable);
       expect(
         AddProjectMemberRequestSchema.safeParse({ userId: id, role }).success,
-      ).toBe(true);
+      ).toBe(["administrator", "researcher"].includes(role));
     }
-    for (const role of ["owner", "editor", "viewer"]) {
+    expect(
+      CreateProjectInvitationByEmailRequestSchema.parse({
+        email: " Person@EXAMPLE.TEST ",
+        idempotencyKey: "invite",
+        role: "editor",
+      }),
+    ).toEqual({
+      email: "person@example.test",
+      idempotencyKey: "invite",
+      role: "editor",
+      expiresInDays: 7,
+    });
+    for (const extra of [
+      { expiresInDays: 0 },
+      { expiresInDays: 31 },
+      { userId: id },
+      { idempotencyKey: undefined },
+    ]) {
       expect(
-        AddProjectMemberRequestSchema.safeParse({ userId: id, role }).success,
+        CreateProjectInvitationByEmailRequestSchema.safeParse({
+          email: "person@example.test",
+          idempotencyKey: "invite",
+          role: "viewer",
+          ...extra,
+        }).success,
       ).toBe(false);
+    }
+  });
+
+  it("requires explicit owner-open confirmation and disallows implicit open conversion", () => {
+    const parse = (action: unknown) =>
+      UpdateProjectGovernanceRequestSchema.safeParse({
+        idempotencyKey: "visibility",
+        expectedVersion: 1,
+        action,
+      }).success;
+    expect(parse({ type: "convert_to_shared" })).toBe(true);
+    expect(
+      parse({ type: "convert_to_shared", visibility: "open_to_join" }),
+    ).toBe(false);
+    expect(
+      parse({ type: "set_visibility", visibility: "invitation_only" }),
+    ).toBe(true);
+    for (const confirmOpenToJoin of [undefined, false, "true", 1, null, true]) {
+      expect(
+        parse({
+          type: "set_visibility",
+          visibility: "open_to_join",
+          confirmOpenToJoin,
+        }),
+      ).toBe(confirmOpenToJoin === true);
     }
   });
 

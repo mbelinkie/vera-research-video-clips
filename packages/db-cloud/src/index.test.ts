@@ -238,6 +238,7 @@ describe("cloud migrations", () => {
           "0077_library_pages",
           "0078_library_page_reviews",
           "0079_project_keyword_settings",
+          "0082_one_vera_project_roles",
         ]);
         expect(
           (
@@ -376,6 +377,7 @@ describe("cloud migrations", () => {
       "0077_library_pages",
       "0078_library_page_reviews",
       "0079_project_keyword_settings",
+      "0082_one_vera_project_roles",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(
@@ -1571,6 +1573,168 @@ describe("cloud migrations", () => {
     },
     60_000,
   );
+
+  it("widens roles forward without rewriting memberships, invitations, receipts or owner protection", async () => {
+    const directory = mkdtempSync(
+      join(tmpdir(), "research-video-pglite-0082-roles-"),
+    );
+    temporaryDirectories.add(directory);
+    const migrations = join(directory, "migrations");
+    mkdirSync(migrations);
+    for (const filename of readdirSync(cloudMigrationDirectory)) {
+      if (filename < "0082")
+        copyFileSync(
+          join(cloudMigrationDirectory, filename),
+          join(migrations, filename),
+        );
+    }
+    const database = new PGlite();
+    databases.add(database);
+    await runCloudMigrations(database, migrations);
+    const project = randomUUID();
+    const users = Array.from({ length: 12 }, () => randomUUID());
+    const owner = users[0]!;
+    for (const [index, user] of users.entries()) {
+      const handle = `role_fixture_${index}`;
+      await database.query(
+        `INSERT INTO users (id, external_subject, handle, normalized_handle, display_name, preferred_language, created_at, updated_at) VALUES ($1, $2, $3, $3, $3, 'en', now(), now())`,
+        [user, `fixture:${handle}`, handle],
+      );
+    }
+    await database.query(
+      `INSERT INTO projects (id, name, created_by, kind, visibility, version, created_at, updated_at) VALUES ($1, 'Role migration', $2, 'shared', 'invitation_only', 7, now(), now())`,
+      [project, owner],
+    );
+    const member = (user: string, role: string, version = 5) =>
+      database.query(
+        `INSERT INTO project_members (project_id, user_id, role, version, created_at, updated_at) VALUES ($1, $2, $3, $4, now(), now())`,
+        [project, user, role, version],
+      );
+    for (const [index, role] of [
+      "owner",
+      "administrator",
+      "researcher",
+      "viewer",
+    ].entries())
+      await member(users[index]!, role, index + 2);
+    const invite = (user: string, role: string, state = "pending") =>
+      database.query(
+        `INSERT INTO project_invitations (id, project_id, invitee_user_id, inviter_user_id, role, state, version, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 3, now() + interval '7 days', now(), now())`,
+        [randomUUID(), project, user, owner, role, state],
+      );
+    for (const [index, state] of [
+      "pending",
+      "accepted",
+      "rejected",
+      "revoked",
+      "expired",
+    ].entries())
+      await invite(
+        users[index + 4]!,
+        index % 2 === 0 ? "administrator" : "researcher",
+        state,
+      );
+    await invite(users[9]!, "researcher");
+    await database.query(
+      `INSERT INTO revoked_project_member_versions (project_id, user_id, last_version) VALUES ($1, $2, 9)`,
+      [project, users[8]],
+    );
+    await database.query(
+      `INSERT INTO project_governance_commands (idempotency_key, project_id, actor_user_id, command_type, request_hash, result_json, created_at) VALUES ('prior-invite', $1, $2, 'invitation.create', $3, '{"role":"researcher","version":3}', now())`,
+      [project, owner, "a".repeat(64)],
+    );
+    await database.query(
+      `INSERT INTO project_governance_audit_events (id, project_id, event_type, actor_user_id, target_user_id, created_at) VALUES ($1, $2, 'invitation_created', $3, $4, now())`,
+      [randomUUID(), project, owner, users[9]],
+    );
+    const snapshot = async () => {
+      const result = [];
+      for (const table of [
+        "projects",
+        "project_members",
+        "project_invitations",
+        "revoked_project_member_versions",
+        "project_governance_commands",
+        "project_governance_audit_events",
+      ]) {
+        result.push(
+          (
+            await database.query(
+              `SELECT row_to_json(t)::text AS row FROM ${table} t ORDER BY row_to_json(t)::text`,
+            )
+          ).rows,
+        );
+      }
+      return result;
+    };
+    const indexes = async () =>
+      (
+        await database.query(
+          `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname IN ('project_owner_once', 'project_invitations_one_pending_target') ORDER BY indexname`,
+        )
+      ).rows;
+    const before = await snapshot();
+    const beforeIndexes = await indexes();
+    expect(beforeIndexes).toHaveLength(2);
+    await expect(member(users[10]!, "editor")).rejects.toMatchObject({
+      code: "23514",
+      constraint: "project_members_role_check",
+    });
+    await expect(invite(users[10]!, "viewer")).rejects.toMatchObject({
+      code: "23514",
+      constraint: "project_invitations_role_check",
+    });
+    const filename = "0082_one_vera_project_roles.sql";
+    copyFileSync(
+      join(cloudMigrationDirectory, filename),
+      join(migrations, filename),
+    );
+    expect(await runCloudMigrations(database, migrations)).toEqual([
+      "0082_one_vera_project_roles",
+    ]);
+    expect(await snapshot()).toEqual(before);
+    expect(await indexes()).toEqual(beforeIndexes);
+    await member(users[10]!, "editor");
+    await invite(users[11]!, "editor");
+    await invite(users[10]!, "viewer");
+    expect(
+      (
+        await database.query(
+          `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2`,
+          [project, users[10]],
+        )
+      ).rows,
+    ).toEqual([{ role: "editor" }]);
+    expect(
+      (
+        await database.query(
+          `SELECT role FROM project_invitations WHERE project_id = $1 AND invitee_user_id IN ($2, $3) ORDER BY role`,
+          [project, users[10], users[11]],
+        )
+      ).rows,
+    ).toEqual([{ role: "editor" }, { role: "viewer" }]);
+    await expect(member(users[11]!, "unknown")).rejects.toMatchObject({
+      code: "23514",
+      constraint: "project_members_role_check",
+    });
+    await expect(member(users[11]!, "owner")).rejects.toMatchObject({
+      code: "23505",
+      constraint: "project_owner_once",
+    });
+    await expect(invite(users[8]!, "owner")).rejects.toMatchObject({
+      code: "23514",
+      constraint: "project_invitations_role_check",
+    });
+    await expect(invite(users[8]!, "unknown")).rejects.toMatchObject({
+      code: "23514",
+      constraint: "project_invitations_role_check",
+    });
+    await expect(invite(users[4]!, "viewer")).rejects.toMatchObject({
+      code: "23505",
+      constraint: "project_invitations_one_pending_target",
+    });
+    expect(await runCloudMigrations(database, migrations)).toEqual([]);
+  }, 60_000);
 
   it("adds latest scan projection and preserves legacy phrase owners on upgrade", async () => {
     const directory = mkdtempSync(

@@ -93,16 +93,12 @@ export const LanguageTagSchema = z
 export const ProjectRoleSchema = z.enum([
   "owner",
   "administrator",
-  // Compatibility-only roles. New membership commands cannot assign these.
   "editor",
   "researcher",
   "viewer",
 ]);
 
-export const AssignableProjectRoleSchema = z.enum([
-  "administrator",
-  "researcher",
-]);
+export const AssignableProjectRoleSchema = ProjectRoleSchema.exclude(["owner"]);
 
 export const ProjectKindSchema = z.enum(["personal", "shared"]);
 export const ProjectVisibilitySchema = z.enum([
@@ -905,22 +901,23 @@ export const CreateProjectRequestSchema = z
       (project.kind === "personal" ? "private" : "invitation_only");
     if (
       (project.kind === "personal" && visibility !== "private") ||
-      (project.kind === "shared" && visibility === "private")
+      (project.kind === "shared" && visibility !== "invitation_only")
     ) {
       context.addIssue({
         code: "custom",
         path: ["visibility"],
         message:
-          "Personal projects must be private; shared projects must use invitation-only or open-to-join visibility.",
+          "New personal projects must be private; new shared projects must be invitation-only.",
       });
       return z.NEVER;
     }
     return { ...project, visibility };
   });
 
+// Legacy direct grant stays narrow until the route is retired in #285 phase 3.
 export const AddProjectMemberRequestSchema = z.object({
   userId: IdSchema,
-  role: AssignableProjectRoleSchema,
+  role: z.enum(["administrator", "researcher"]),
 });
 
 export const MemberEmailSchema = z
@@ -930,13 +927,29 @@ export const MemberEmailSchema = z
   .pipe(z.email())
   .transform((email) => email.toLowerCase());
 
+// Legacy immediate grant: do not widen; replace with pending invitation in phase 3.
 export const GrantProjectMemberByEmailSchema = z.strictObject({
   email: MemberEmailSchema,
   role: z.enum(["editor", "viewer"]),
 });
 
+// Legacy PATCH remains narrow until the transactional role decision is connected.
 export const UpdateProjectMemberRequestSchema = z.object({
   role: z.enum(["editor", "viewer"]),
+  expectedVersion: z.number().int().positive(),
+});
+
+/** Pending email admission; replaces the legacy immediate grant in phase 3. */
+export const CreateProjectInvitationByEmailRequestSchema = z.strictObject({
+  email: MemberEmailSchema,
+  role: AssignableProjectRoleSchema,
+  idempotencyKey: z.string().trim().min(1).max(512),
+  expiresInDays: z.number().int().min(1).max(30).default(7),
+});
+
+/** Versioned membership change, to be connected to the locked decision. */
+export const ChangeProjectMemberRoleRequestSchema = z.strictObject({
+  role: AssignableProjectRoleSchema,
   expectedVersion: z.number().int().positive(),
 });
 
@@ -1076,17 +1089,25 @@ export const UpdateProjectGovernanceRequestSchema = z
       z
         .object({
           type: z.literal("convert_to_shared"),
-          visibility: z
-            .enum(["invitation_only", "open_to_join"])
-            .default("invitation_only"),
+          visibility: z.literal("invitation_only").default("invitation_only"),
         })
         .strict(),
       z
         .object({
           type: z.literal("set_visibility"),
           visibility: z.enum(["invitation_only", "open_to_join"]),
+          confirmOpenToJoin: z.literal(true).optional(),
         })
-        .strict(),
+        .strict()
+        .refine(
+          (action) =>
+            action.visibility !== "open_to_join" ||
+            action.confirmOpenToJoin === true,
+          {
+            path: ["confirmOpenToJoin"],
+            message: "Opening a project requires explicit confirmation.",
+          },
+        ),
       z
         .object({ type: z.literal("transfer_ownership"), userId: IdSchema })
         .strict(),
@@ -9450,6 +9471,12 @@ export const HealthResponseSchema = z.object({
 export type Project = z.infer<typeof ProjectSchema>;
 export type ProjectRole = z.infer<typeof ProjectRoleSchema>;
 export type AssignableProjectRole = z.infer<typeof AssignableProjectRoleSchema>;
+export type CreateProjectInvitationByEmailRequest = z.infer<
+  typeof CreateProjectInvitationByEmailRequestSchema
+>;
+export type ChangeProjectMemberRoleRequest = z.infer<
+  typeof ChangeProjectMemberRoleRequestSchema
+>;
 export type ProjectKind = z.infer<typeof ProjectKindSchema>;
 export type ProjectVisibility = z.infer<typeof ProjectVisibilitySchema>;
 export type ProjectSummary = z.infer<typeof ProjectSummarySchema>;
