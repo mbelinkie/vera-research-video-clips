@@ -69,6 +69,7 @@ async function connectSavedStill(
     [key: string]: unknown;
   }> = [];
   const pictureWrites: Array<Record<string, unknown>> = [];
+  let cropSaved = false;
   const sources = [
     { id: sourceId, title: "Page A", url: pageA },
     { id: secondSourceId, title: "Page B", url: pageB },
@@ -105,12 +106,18 @@ async function connectSavedStill(
     if (path === `/api/projects/${projectId}/items`)
       return route.fulfill({
         json: [
+          // Newest first, as the API lists a saved crop once it exists.
+          ...(cropSaved ? [item(childId, "Synthetic saved still crop")] : []),
           item(
             parentId,
             "Synthetic saved still",
             options.byReference ? referenceSourceId : sourceId,
           ),
         ],
+      });
+    if (path === `/api/projects/${projectId}/items/${childId}` && cropSaved)
+      return route.fulfill({
+        json: item(childId, "Synthetic saved still crop"),
       });
     if (path === `/api/projects/${projectId}/items/${parentId}`)
       return route.fulfill({
@@ -226,6 +233,7 @@ async function connectSavedStill(
             },
           },
         });
+      cropSaved = true;
       return route.fulfill({
         status: 201,
         json: item(childId, "Synthetic saved still crop"),
