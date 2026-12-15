@@ -750,7 +750,10 @@ describe("cloud API", () => {
             },
             acquirer: {
               acquireAuthorizedVideo: async ({ videoId, scratchDirectory }) => {
-                const scratchPath = join(scratchDirectory, "synthetic.mp4");
+                const scratchPath = join(
+                  scratchDirectory,
+                  `video-${videoId}.mp4`,
+                );
                 await copyFile(source, scratchPath);
                 return {
                   videoId,
