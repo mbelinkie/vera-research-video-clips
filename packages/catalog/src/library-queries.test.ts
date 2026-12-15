@@ -1,0 +1,309 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, expect, it } from "vitest";
+import type { PGlite } from "@electric-sql/pglite";
+import {
+  CreateSourceRequestSchema,
+  CreateItemRequestSchema,
+  CreateClipCandidateRequestSchema,
+  SourceListQuerySchema,
+  ItemListQuerySchema,
+} from "@research-video/contracts";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { SharedProjectCatalog } from "./index.ts";
+import { CatalogNotFoundError } from "./catalog-errors.ts";
+import {
+  listLibrarySources,
+  readLibrarySource,
+  readLibrarySourceCounts,
+  listLibraryItems,
+  readLibraryItemCount,
+  readLibraryItemRow,
+} from "./library-queries.ts";
+
+let database: PGlite | undefined;
+afterAll(async () => {
+  await database?.close();
+});
+const confirmed = (value: string) => ({ value, state: "confirmed" as const });
+const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
+const sorted = (...values: string[]) => values.sort();
+
+it("queries real scoped library rows, including hidden, legacy, and page records, with stable ordering and exact counts", async () => {
+  const db = (database = await createMigratedCloudTestDatabase());
+  let now = new Date("2026-01-01T00:00:00Z");
+  const catalog = new SharedProjectCatalog(
+    db,
+    new MemoryTranscriptObjectStore(),
+    () => now,
+  );
+  const owner = {
+    userId: randomUUID(),
+    externalSubject: "fixture:query-owner",
+  };
+  const colleague = {
+    userId: randomUUID(),
+    externalSubject: "fixture:query-colleague",
+  };
+  await catalog.registerUser(owner, "Query Owner");
+  await catalog.registerUser(colleague, "Query Colleague");
+  const a = await catalog.createProject(owner, {
+    name: "Query A",
+    kind: "shared",
+  });
+  const b = await catalog.createProject(owner, {
+    name: "Query B",
+    kind: "shared",
+  });
+  await catalog.addMember(owner, a.id, colleague.userId, "researcher");
+  const lib = catalog.library;
+  const makeSource = (project: string, title: string) =>
+    lib.createSource(
+      owner,
+      project,
+      CreateSourceRequestSchema.parse({
+        kind: "offline",
+        bibliography: { title: confirmed(title) },
+        details: { subtype: "book" },
+      }),
+    );
+  const old = await makeSource(a.id, "Alpha 100%_literal");
+  now = new Date("2026-01-02T00:00:00Z");
+  const recent = await makeSource(a.id, "Beta");
+  const tied = await makeSource(a.id, "Empty");
+  const unknown = await makeSource(a.id, "Unknown");
+  const foreign = await makeSource(b.id, "Alpha 100%_literal");
+  // Sources may share the same ID across projects. Exercise the actual
+  // compound-key join with a different title, hidden flag and sort time.
+  await db.query(
+    "INSERT INTO library_sources(project_id,id,kind,bibliography,details,recent_sort_at) VALUES($1,$2,'offline',$3,$4,NULL)",
+    [
+      b.id,
+      old.id,
+      JSON.stringify({ title: confirmed("Foreign same ID") }),
+      JSON.stringify({ subtype: "book" }),
+    ],
+  );
+  const quote = (
+    project: string,
+    sourceId: string,
+    actor = owner,
+    text = "needle",
+  ) =>
+    lib.createItem(
+      actor,
+      project,
+      CreateItemRequestSchema.parse({
+        kind: "quote",
+        sourceId,
+        content: { text },
+        topics: ["Archive", "Zebra"],
+        notes: "A note",
+      }),
+    );
+  const q1 = await quote(a.id, old.id);
+  const q2 = await quote(a.id, recent.id, colleague, "different text");
+  const qb = await quote(b.id, foreign.id);
+  const sharedIdForeignItem = await quote(b.id, old.id);
+  now = new Date("2026-01-03T00:00:00Z");
+  const still = await lib.createItem(
+    owner,
+    a.id,
+    CreateItemRequestSchema.parse({
+      kind: "still",
+      sourceId: old.id,
+      content: { title: "Recent still" },
+    }),
+  );
+  const pageId = randomUUID();
+  // A page is a separate library kind, not a logged item. Its row alone
+  // is sufficient for the list/count boundary (revision APIs tested separately).
+  await db.query(
+    "INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at) VALUES($1,$2,$3,'page','{}'::jsonb,$4,$5,$5)",
+    [pageId, a.id, old.id, owner.userId, now.toISOString()],
+  );
+  // Seed a genuine legacy clip through the existing catalog entry point.
+  const clip = await catalog.createClipCandidate(
+    owner,
+    a.id,
+    CreateClipCandidateRequestSchema.parse({
+      idempotencyKey: "queries-legacy",
+      video: {
+        youtubeVideoId: "M7lc1UVf-VE",
+        canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+        title: "Legacy archive",
+      },
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 1000,
+        sourceEndMs: 2000,
+        exportStartMs: 1000,
+        exportEndMs: 2000,
+        origin: "manual_player",
+        speechStatus: "transcript_unavailable",
+      },
+      notes: "Legacy clip notes",
+      tags: ["Archive"],
+    }),
+  );
+  const legacyRow = await readLibraryItemRow(db, a.id, clip.id);
+  const legacySourceId = legacyRow.item.sourceId;
+  expect(legacyRow).toMatchObject({
+    legacy: true,
+    item: { id: clip.id, kind: "clip", projectId: a.id },
+  });
+  // Assign explicit ordering values after the real writes, including ties
+  // and the nullable legacy timestamp, independent of trigger behavior.
+  await db.query(
+    "UPDATE library_sources SET recent_sort_at = CASE WHEN id=$2 THEN '2026-01-01'::timestamptz WHEN id=$3 OR id=$4 THEN '2026-01-02'::timestamptz WHEN id=$5 THEN '2026-01-03'::timestamptz ELSE NULL END WHERE project_id=$1",
+    [a.id, old.id, recent.id, tied.id, legacySourceId],
+  );
+  await lib.updateSource(owner, a.id, recent.id, {
+    expectedVersion: recent.version,
+    hidden: true,
+  });
+  await lib.setItemHidden(owner, a.id, q1.id, true);
+  const sources = (q: unknown = {}) =>
+    listLibrarySources(db, a.id, SourceListQuerySchema.parse(q));
+  const items = (q: unknown = {}) =>
+    listLibraryItems(db, a.id, ItemListQuerySchema.parse(q));
+  const sourceIds = sorted(
+    old.id,
+    recent.id,
+    tied.id,
+    unknown.id,
+    legacySourceId,
+  );
+  const recentIds = [
+    legacySourceId,
+    ...sorted(recent.id, tied.id),
+    old.id,
+    unknown.id,
+  ];
+  expect(await readLibrarySourceCounts(db, a.id)).toEqual({
+    visible: 4,
+    hidden: 1,
+  });
+  expect(await readLibrarySourceCounts(db, b.id)).toEqual({
+    visible: 2,
+    hidden: 0,
+  });
+  expect(ids(await sources())).toEqual(sourceIds);
+  expect(ids(await sources({ sort: "recent" }))).toEqual(recentIds);
+  expect(ids(await sources({ sort: "recent", limit: 2, offset: 1 }))).toEqual(
+    recentIds.slice(1, 3),
+  );
+  expect(ids(await sources({ limit: 2 }))).toEqual(sourceIds.slice(0, 2));
+  expect(ids(await sources({ limit: 2, offset: 2 }))).toEqual(
+    sourceIds.slice(2, 4),
+  );
+  expect(ids(await sources({ limit: 2, offset: 4 }))).toEqual(
+    sourceIds.slice(4),
+  );
+  expect(await sources({ offset: 5 })).toEqual([]);
+  expect(ids(await sources({ hidden: "only" }))).toEqual([recent.id]);
+  expect(ids(await sources({ hidden: "exclude" }))).toEqual(
+    sourceIds.filter((id) => id !== recent.id),
+  );
+  expect(ids(await sources({ kind: "offline", q: "%_LITERAL" }))).toEqual([
+    old.id,
+  ]);
+  expect(ids(await sources({ topic: "aRCHive" }))).toEqual(
+    sorted(old.id, recent.id, legacySourceId),
+  );
+  expect(await sources({ q: "Foreign same ID" })).toEqual([]);
+  expect(await readLibrarySource(db, a.id, old.id)).toMatchObject({
+    projectId: a.id,
+    bibliography: { title: confirmed("Alpha 100%_literal") },
+    addedAt: "2026-01-01T00:00:00.000Z",
+    hidden: false,
+  });
+  expect(await readLibrarySource(db, a.id, recent.id)).toMatchObject({
+    hidden: true,
+  });
+  expect(await readLibrarySource(db, a.id, unknown.id)).toMatchObject({
+    addedAt: null,
+  });
+  await expect(readLibrarySource(db, a.id, foreign.id)).rejects.toBeInstanceOf(
+    CatalogNotFoundError,
+  );
+  await expect(
+    readLibrarySource(db, a.id, randomUUID()),
+  ).rejects.toBeInstanceOf(CatalogNotFoundError);
+
+  expect(
+    (await sources()).every((source) => source.loggedCounts === undefined),
+  ).toBe(true);
+  const counted = await sources({
+    sort: "recent",
+    includeLoggedCounts: "true",
+  });
+  expect(ids(counted)).toEqual(recentIds);
+  expect(
+    Object.fromEntries(counted.map((s) => [s.id, s.loggedCounts])),
+  ).toEqual({
+    [old.id]: [
+      { kind: "still", count: 1 },
+      { kind: "quote", count: 1 },
+    ],
+    [recent.id]: [{ kind: "quote", count: 1 }],
+    [tied.id]: [],
+    [unknown.id]: [],
+    [legacySourceId]: [{ kind: "clip", count: 1 }],
+  });
+  expect(
+    await sources({
+      sort: "recent",
+      includeLoggedCounts: "true",
+      limit: 2,
+      offset: 2,
+    }),
+  ).toEqual(counted.slice(2, 4));
+  expect(await readLibraryItemCount(db, a.id)).toEqual({ total: 4 });
+  expect(await readLibraryItemCount(db, b.id)).toEqual({ total: 2 });
+  const itemIds = [...sorted(still.id, clip.id), ...sorted(q1.id, q2.id)];
+  expect(ids(await items())).toEqual(itemIds);
+  expect(ids(await items({ limit: 2 }))).toEqual(itemIds.slice(0, 2));
+  expect(ids(await items({ limit: 2, offset: 2 }))).toEqual(itemIds.slice(2));
+  expect(await items({ offset: 4 })).toEqual([]);
+  expect(ids(await items({ hidden: "only" }))).toEqual([q1.id]);
+  expect(ids(await items({ hidden: "exclude" }))).toEqual(
+    itemIds.filter((id) => id !== q1.id),
+  );
+  expect(
+    ids(
+      await items({
+        sourceId: recent.id,
+        logger: colleague.userId,
+        kind: "quote",
+      }),
+    ),
+  ).toEqual([q2.id]);
+  expect(
+    ids(await items({ topic: "archive", kind: "quote", q: "NEEDLE" })),
+  ).toEqual([q1.id]);
+  expect(ids(await items({ q: "%_literal" }))).toEqual([still.id, q1.id]);
+  expect(ids(await items({ q: "A NOTE" }))).toEqual(sorted(q1.id, q2.id));
+  expect(await items({ q: "Foreign same ID" })).toEqual([]);
+  const hidden = await readLibraryItemRow(db, a.id, q1.id);
+  expect(hidden).toMatchObject({
+    legacy: false,
+    item: {
+      id: q1.id,
+      projectId: a.id,
+      sourceId: old.id,
+      hidden: true,
+      hiddenAt: now.toISOString(),
+      topics: ["Archive", "Zebra"],
+    },
+  });
+  expect(await readLibraryItemRow(db, a.id, q2.id)).toMatchObject({
+    legacy: false,
+    item: { hidden: false, hiddenAt: null },
+  });
+  for (const id of [qb.id, sharedIdForeignItem.id, pageId, randomUUID()]) {
+    await expect(readLibraryItemRow(db, a.id, id)).rejects.toBeInstanceOf(
+      CatalogNotFoundError,
+    );
+  }
+}, 120_000);

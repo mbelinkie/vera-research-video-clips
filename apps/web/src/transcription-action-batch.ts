@@ -73,3 +73,21 @@ export function findRetryableTranscriptionItem(
   }
   return undefined;
 }
+
+/** A reuse notice is about this acknowledged batch item, never a preflight guess. */
+export function reusedBatchSource(
+  projectId: string,
+  batch: { id: string; projectId: string },
+  item: {
+    batchId: string;
+    sourceDisposition?: string | undefined;
+    catalogVideoId?: string | undefined;
+  },
+): string | undefined {
+  return batch.projectId === projectId &&
+    item.batchId === batch.id &&
+    item.sourceDisposition === "reused" &&
+    item.catalogVideoId
+    ? item.catalogVideoId
+    : undefined;
+}

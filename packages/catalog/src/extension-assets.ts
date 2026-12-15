@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 
-import type { ExtensionCaptureRequest } from "@research-video/contracts";
+import type {
+  ExtensionCaptureRequest,
+  SourceDisposition,
+} from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type {
   StoredObject,
@@ -73,6 +76,7 @@ export type ExtensionCaptureReceipt = {
   captureId: string;
   kind: ExtensionCaptureRequest["kind"];
   sourceId: string;
+  sourceDisposition?: SourceDisposition;
   itemId?: string;
   pageUrl?: string;
   assets: ExtensionCaptureAssetReceipt[];
@@ -106,7 +110,18 @@ export function extensionCaptureObjectKey(
   role: ExtensionCaptureAssetRole,
   sha256: string,
 ) {
+  if (
+    !z.uuid().safeParse(projectId).success ||
+    !z.uuid().safeParse(captureId).success ||
+    (role !== "top" && role !== "passage") ||
+    !/^[a-f0-9]{64}$/u.test(sha256)
+  )
+    throw new ExtensionCaptureAssetUnavailable();
   return `projects/${projectId.toLowerCase()}/extension-captures/${captureId.toLowerCase()}/${role}/${sha256}`;
+}
+
+function storageFailure(): never {
+  throw new ExtensionCaptureAssetUnavailable();
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array) {
@@ -135,7 +150,7 @@ async function verifyStored(
   // Verify the exact immutable version returned by the store. A store may
   // return a provisional put result, and a later read is the only evidence
   // that the pinned bytes are actually available.
-  const pinned = await store.get(key, stored.versionId);
+  const pinned = await store.get(key, stored.versionId).catch(storageFailure);
   if (
     !pinned ||
     pinned.versionId !== stored.versionId ||
@@ -173,13 +188,15 @@ export async function keepExtensionCaptureAssets(
     const sha256 = digest(raster.bytes);
     const key = extensionCaptureObjectKey(projectId, captureId, role, sha256);
     const object =
-      (await store.get(key)) ??
-      (await store.put({
-        key,
-        bytes: raster.bytes,
-        contentType: raster.mimeType,
-        sha256,
-      }));
+      (await store.get(key).catch(storageFailure)) ??
+      (await store
+        .put({
+          key,
+          bytes: raster.bytes,
+          contentType: raster.mimeType,
+          sha256,
+        })
+        .catch(storageFailure));
     const stored = await verifyStored(store, key, object, raster, sha256);
     references.push({ role, key, stored, raster });
   }
@@ -276,7 +293,7 @@ export async function readExtensionCaptureReceipt(
   captureId: string,
 ): Promise<ExtensionCaptureReceipt> {
   const { rows } = await db.query<Record<string, unknown>>(
-    `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,
+    `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,c.source_disposition,
        a.role,a.revision_id,a.object_version_id,a.sha256,a.byte_size,a.mime_type,a.width,a.height,
        a.normalized_rectangles,a.pixel_rectangles,a.provenance
      FROM extension_captures c
@@ -295,6 +312,9 @@ export async function readExtensionCaptureReceipt(
     captureId: String(first.capture_id),
     kind: first.kind as ExtensionCaptureRequest["kind"],
     sourceId: String(first.source_id),
+    ...(first.source_disposition
+      ? { sourceDisposition: first.source_disposition as SourceDisposition }
+      : {}),
     ...(first.item_id ? { itemId: String(first.item_id) } : {}),
     ...(first.page_url ? { pageUrl: String(first.page_url) } : {}),
     assets,
@@ -323,7 +343,12 @@ export async function readExtensionCaptureAsset(
   if (!row) throw new CatalogNotFoundError("Captured browser image not found.");
   const key = String(row.object_key);
   const versionId = String(row.object_version_id);
-  const object = await store.get(key, versionId);
+  if (
+    key !==
+    extensionCaptureObjectKey(projectId, captureId, role, String(row.sha256))
+  )
+    throw new ExtensionCaptureAssetUnavailable();
+  const object = await store.get(key, versionId).catch(storageFailure);
   if (
     !object ||
     object.key !== key ||

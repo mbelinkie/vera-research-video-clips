@@ -382,75 +382,81 @@ async function drag(
   await page.mouse.up();
 }
 
-test("draw, move and corner-resize a contained saved still; keyboard and failed-save retry use one crop", async ({
-  page,
-}) => {
-  test.setTimeout(90_000); // Real browser image decode and gestures on slower CI hosts.
-  const { writes } = await connectSavedStill(page, { failFirstSave: true });
-  await page.getByRole("button", { name: "Crop this still" }).click();
-  const surface = page.locator(".stills-crop-surface");
-  await expect(surface).toBeVisible();
-  await surface.scrollIntoViewIfNeeded();
-  const image = page.locator(".stills-crop-preview img");
-  const imageBox = (await image.boundingBox())!;
-  const bounds = (await surface.boundingBox())!;
-  expect(bounds.width).toBeLessThan(imageBox.width / 2);
-  expect(bounds.x - imageBox.x).toBeGreaterThan(60);
-  expect(
-    Math.abs(bounds.x + bounds.width / 2 - (imageBox.x + imageBox.width / 2)),
-  ).toBeLessThan(2);
-  await expectCrop(page, { x: 0, y: 0, width: 1, height: 1 });
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`draw, move and corner-resize a contained saved still; keyboard and failed-save retry use one crop at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    test.setTimeout(90_000); // Real browser image decode and gestures on slower CI hosts.
+    const { writes } = await connectSavedStill(page, { failFirstSave: true });
+    await page.getByRole("button", { name: "Crop this still" }).click();
+    const surface = page.locator(".stills-crop-surface");
+    await expect(surface).toBeVisible();
+    await surface.scrollIntoViewIfNeeded();
+    const image = page.locator(".stills-crop-preview img");
+    const imageBox = (await image.boundingBox())!;
+    const bounds = (await surface.boundingBox())!;
+    expect(bounds.width).toBeLessThan(imageBox.width / 2);
+    expect(bounds.x - imageBox.x).toBeGreaterThan(60);
+    expect(
+      Math.abs(bounds.x + bounds.width / 2 - (imageBox.x + imageBox.width / 2)),
+    ).toBeLessThan(2);
+    await expectCrop(page, { x: 0, y: 0, width: 1, height: 1 });
 
-  await drag(page, [0.1, 0.2], [0.6, 0.65], bounds);
-  await expectCrop(page, { x: 0.1, y: 0.2, width: 0.5, height: 0.45 });
-  await drag(page, [0.3, 0.4], [0.4, 0.45], bounds);
-  await expectCrop(page, { x: 0.2, y: 0.25, width: 0.5, height: 0.45 });
-  await drag(page, [0.7, 0.7], [0.8, 0.78], bounds);
-  await expectCrop(page, { x: 0.2, y: 0.25, width: 0.6, height: 0.53 });
+    await drag(page, [0.1, 0.2], [0.6, 0.65], bounds);
+    await expectCrop(page, { x: 0.1, y: 0.2, width: 0.5, height: 0.45 });
+    await drag(page, [0.3, 0.4], [0.4, 0.45], bounds);
+    await expectCrop(page, { x: 0.2, y: 0.25, width: 0.5, height: 0.45 });
+    await drag(page, [0.7, 0.7], [0.8, 0.78], bounds);
+    await expectCrop(page, { x: 0.2, y: 0.25, width: 0.6, height: 0.53 });
 
-  // Browser number-input arrow editing and the rectangle share React state.
-  const width = coordinates(page).width;
-  await width.focus();
-  await width.press("ArrowDown");
-  await expectCrop(page, { x: 0.2, y: 0.25, width: 0.59, height: 0.53 });
-  expect(
-    await page
-      .locator(".stills-import-panel")
-      .evaluate((form) => (form as HTMLFormElement).checkValidity()),
-  ).toBe(true);
-  await page.getByRole("button", { name: "Save cropped still" }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "Temporary storage failure" }),
-  ).toBeVisible();
-  expect(writes).toHaveLength(1);
-  expect(writes[0]).toMatchObject({
-    title: "Synthetic saved still crop",
-    topics: ["Research", "Synthetic"],
-    credit: "Fixture photographer",
-    licence: "CC BY 4.0",
-    usageNote: "Generated test image",
+    // Browser number-input arrow editing and the rectangle share React state.
+    const width = coordinates(page).width;
+    await width.focus();
+    await width.press("ArrowDown");
+    await expectCrop(page, { x: 0.2, y: 0.25, width: 0.59, height: 0.53 });
+    expect(
+      await page
+        .locator(".stills-import-panel")
+        .evaluate((form) => (form as HTMLFormElement).checkValidity()),
+    ).toBe(true);
+    await page.getByRole("button", { name: "Save cropped still" }).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Temporary storage failure" }),
+    ).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      title: "Synthetic saved still crop",
+      topics: ["Research", "Synthetic"],
+      credit: "Fixture photographer",
+      licence: "CC BY 4.0",
+      usageNote: "Generated test image",
+    });
+    expect(writes[0]).not.toHaveProperty("pageUrl");
+    await expectCrop(page, { x: 0.2, y: 0.25, width: 0.59, height: 0.53 });
+    await page.getByRole("button", { name: "Save cropped still" }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Still saved" }),
+    ).toBeVisible();
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toEqual(writes[1]);
+    expect(writes[1]!.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+    for (const key of ["x", "y", "width", "height"] as const)
+      expect(writes[1]!.crop[key]).toBeCloseTo(
+        { x: 0.2, y: 0.25, width: 0.59, height: 0.53 }[key],
+        2,
+      );
+    await expect(
+      page.getByRole("button", { name: /Synthetic saved still crop/ }).first(),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByRole("button", { name: /Synthetic saved still/ }).first(),
+    ).toBeVisible();
   });
-  expect(writes[0]).not.toHaveProperty("pageUrl");
-  await expectCrop(page, { x: 0.2, y: 0.25, width: 0.59, height: 0.53 });
-  await page.getByRole("button", { name: "Save cropped still" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Still saved" }),
-  ).toBeVisible();
-  expect(writes).toHaveLength(2);
-  expect(writes[0]).toEqual(writes[1]);
-  expect(writes[1]!.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
-  for (const key of ["x", "y", "width", "height"] as const)
-    expect(writes[1]!.crop[key]).toBeCloseTo(
-      { x: 0.2, y: 0.25, width: 0.59, height: 0.53 }[key],
-      2,
-    );
-  await expect(
-    page.getByRole("button", { name: /Synthetic saved still crop/ }).first(),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(
-    page.getByRole("button", { name: /Synthetic saved still/ }).first(),
-  ).toBeVisible();
-});
+}
 
 test("off-center resize handle grab preserves crop and saves only the pointer displacement", async ({
   page,

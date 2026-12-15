@@ -1,3 +1,4 @@
+import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   PlannedDowntimeAccount,
   PlannedDowntimeBanner,
@@ -155,6 +156,10 @@ function App() {
     published?: PublishedClipEvidenceTracks;
   }>();
   const [transcriptStatus, setTranscriptStatus] = useState("");
+  const [reusedImmediateSource, setReusedImmediateSource] = useState<{
+    scope: string;
+    sourceId: string;
+  }>();
   const [reloadNotice, setReloadNotice] = useState<{
     scope: string;
     message: string;
@@ -662,6 +667,16 @@ function App() {
             },
           ),
         );
+        const reusedId = reusedBatchSource(
+          projectId,
+          initial.batch.batch,
+          initial.item,
+        );
+        if (active() && reusedId)
+          setReusedImmediateSource({
+            scope: transcriptScope,
+            sourceId: reusedId,
+          });
         let item = initial.item;
         while (active()) {
           const progress = immediateProgress(item);
@@ -1692,6 +1707,19 @@ function App() {
               : transcriptStatus ||
                 "Paste an authorized YouTube link to load its verified transcript.")}
         </p>
+        {reusedImmediateSource?.scope === transcriptScope && (
+          <p role="status">
+            Already in this project.{" "}
+            <button
+              type="button"
+              onClick={() =>
+                openSourceReceipt(projectId, reusedImmediateSource.sourceId)
+              }
+            >
+              Open source
+            </button>
+          </p>
+        )}
       </form>
 
       <section

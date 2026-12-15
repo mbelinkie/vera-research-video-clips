@@ -33,6 +33,7 @@ import {
 import {
   PaidServiceSchema,
   UpdatePaidServicePolicySchema,
+  UpdatePaidServiceLimitSchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   UpdateProjectMemberRequestSchema,
@@ -1305,6 +1306,16 @@ export function createCloudApi(
       );
     },
   );
+
+  app.put("/api/projects/:projectId/paid-service-limit", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectPaidServiceLimit(
+      actor,
+      projectId,
+      UpdatePaidServiceLimitSchema.parse(request.body),
+    );
+  });
 
   app.post("/api/projects", async (request, reply) => {
     const project = await catalog.createProject(
@@ -2877,6 +2888,7 @@ export function createCloudApi(
           body.inputs,
           options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
+          true,
         );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
@@ -2896,6 +2908,8 @@ export function createCloudApi(
             dependencies.verifyActiveTranscriptArtifacts,
           ),
         });
+        // A named batch is newly created even when its individual sources or jobs
+        // were reused. The catalog records each source disposition transactionally.
         return reply.status(201).send(created);
       },
     );
@@ -3585,6 +3599,7 @@ export async function preflightTranscriptionBatch(
   inputs: readonly string[],
   options: BatchOptions,
   verifyActiveTranscriptArtifacts = false,
+  refuseOverBudget = false,
 ): Promise<BatchPreflightResponse> {
   const normalized = inputs.map((input, inputIndex) => {
     try {
@@ -3729,10 +3744,18 @@ export async function preflightTranscriptionBatch(
       });
     }
   }
+  const budget = await catalog.estimateProjectPaidBatch(
+    actor,
+    projectId,
+    items,
+    options,
+    refuseOverBudget,
+  );
   return BatchPreflightResponseSchema.parse({
     projectId,
     options,
     items,
+    ...budget,
     summary: {
       total: items.length,
       ready: items.filter((item) => item.status === "ready").length,

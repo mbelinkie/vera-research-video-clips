@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page, type Locator } from "@playwright/test";
+import sharp from "sharp";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
@@ -7022,4 +7023,603 @@ test.describe("RS-DF-17 still Library and source operations", () => {
       stills.getByRole("tab", { name: "Public image URL" }),
     ).toHaveCount(0);
   });
+});
+
+test.describe("saved Chrome picture crop (#97)", () => {
+  test.describe.configure({ timeout: 90_000 });
+  const captureId = id(891);
+  const quoteId = id(892);
+  const highlight = { x: 0.2, y: 0.3, width: 0.5, height: 0.15 };
+  const quoteText = "followed by a quote.";
+  const assets = [
+    {
+      role: "top",
+      revisionId: id(893),
+      width: 100,
+      height: 300,
+      normalizedRectangles: [],
+    },
+    {
+      role: "passage",
+      revisionId: id(894),
+      width: 240,
+      height: 120,
+      normalizedRectangles: [highlight],
+    },
+  ] as const;
+  type Role = (typeof assets)[number]["role"];
+  type Crop = { x: number; y: number; width: number; height: number };
+  type Write = {
+    idempotencyKey: string;
+    title: string;
+    sourceId: string;
+    captureId: string;
+    role: Role;
+    revisionId: string;
+    crop: Crop;
+  };
+  const prefix = `/cloud-api/api/projects/${projectId}`;
+
+  async function connect(page: Page, reader = false) {
+    const { items, sent } = await research(page, { reader });
+    const quote = LibraryItemSchema.parse({
+      id: quoteId,
+      kind: "quote",
+      projectId,
+      sourceId: articleId,
+      createdBy: userId,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      topics: [],
+      notes: "",
+      content: { text: quoteText, highlight: { rectangles: [highlight] } },
+    });
+    items.push(quote);
+    // Synthetic clean rasters. The top image has a conspicuous red banner
+    // above its green body; the passage is deliberately a different aspect ratio.
+    const top = await sharp({
+      create: { width: 100, height: 300, channels: 3, background: "#21a840" },
+    })
+      .composite([
+        {
+          input: {
+            create: {
+              width: 100,
+              height: 150,
+              channels: 3,
+              background: "#db1833",
+            },
+          },
+          top: 0,
+          left: 0,
+        },
+      ])
+      .png()
+      .toBuffer();
+    const passage = await sharp({
+      create: { width: 240, height: 120, channels: 3, background: "#175bbb" },
+    })
+      .png()
+      .toBuffer();
+    const originals = { top, passage };
+    const receipt = { captureId, sourceId: articleId, itemId: quoteId, assets };
+    const reads: Role[] = [];
+    const writes: Write[] = [];
+    const derived = new Map<string, Buffer>();
+    const state: {
+      preview: "ok" | "mime" | "dimensions" | "missing";
+      save: "ok" | "stale" | "wrong-source";
+      hold?: { wait: Promise<void>; finished: () => void };
+      holdPreview?: { role: Role; wait: Promise<void>; finished: () => void };
+    } = { preview: "ok", save: "ok" };
+    await page.route(`**${prefix}/sources/${articleId}/page`, (route) =>
+      route.fulfill({ json: null }),
+    );
+    await page.route(
+      `**${prefix}/sources/${articleId}/extension-captures?*`,
+      (route) => route.fulfill({ json: [receipt] }),
+    );
+    await page.route(
+      `**${prefix}/items/${quoteId}/extension-capture`,
+      (route) => route.fulfill({ json: receipt }),
+    );
+    await page.route(
+      `**${prefix}/extension-captures/${captureId}/assets/*`,
+      async (route) => {
+        const url = new URL(route.request().url());
+        const asset = assets.find((candidate) =>
+          url.pathname.endsWith("/" + candidate.role),
+        );
+        expect(asset).toBeDefined();
+        expect(route.request().method()).toBe("GET");
+        expect([...url.searchParams]).toEqual([
+          ["revisionId", asset!.revisionId],
+        ]);
+        reads.push(asset!.role);
+        const holdPreview = state.holdPreview;
+        if (holdPreview?.role === asset!.role) {
+          await holdPreview.wait;
+          try {
+            await route.fulfill({
+              contentType: "image/png",
+              body: originals[asset!.role],
+            });
+          } finally {
+            holdPreview.finished();
+          }
+          return;
+        }
+        if (state.preview === "missing") return route.fulfill({ status: 404 });
+        return route.fulfill({
+          contentType:
+            state.preview === "mime" ? "application/octet-stream" : "image/png",
+          body:
+            state.preview === "dimensions"
+              ? originals[asset!.role === "top" ? "passage" : "top"]
+              : originals[asset!.role],
+        });
+      },
+    );
+    await page.route(
+      `**${prefix}/stills/from-capture-picture`,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        expect(route.request().headers()["content-type"]).toBe(
+          "application/json",
+        );
+        const body = route.request().postDataJSON() as Write;
+        writes.push(body);
+        const asset = assets.find((candidate) => candidate.role === body.role)!;
+        expect(body).toEqual({
+          idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+          title: expect.any(String),
+          sourceId: articleId,
+          captureId,
+          role: asset.role,
+          revisionId: asset.revisionId,
+          crop: {
+            x: expect.any(Number),
+            y: expect.any(Number),
+            width: expect.any(Number),
+            height: expect.any(Number),
+          },
+        });
+        const hold = state.hold;
+        if (hold) {
+          await hold.wait;
+          // A delayed success from a retired context must not be selected.
+          try {
+            await route.fulfill({
+              status: 201,
+              json: LibraryItemSchema.parse({
+                ...quote,
+                kind: "still",
+                id: id(899),
+                content: { title: "Retired crop response" },
+              }),
+            });
+          } finally {
+            hold.finished();
+          }
+          return;
+        }
+        if (state.save === "stale")
+          return route.fulfill({
+            status: 409,
+            json: {
+              error: {
+                code: "conflict",
+                message: "Saved picture revision changed",
+                retryable: false,
+              },
+            },
+          });
+        const child = LibraryItemSchema.parse({
+          ...quote,
+          kind: "still",
+          id: id(895 + writes.length),
+          sourceId: state.save === "wrong-source" ? videoId : articleId,
+          content: { title: body.title },
+        });
+        if (state.save === "ok") {
+          // Mock the retained assets with a pixel crop, not an unrelated thumbnail.
+          // Real server publication/pixel integrity is verified separately in phase 4.
+          const left = Math.floor(body.crop.x * asset.width);
+          const top = Math.floor(body.crop.y * asset.height);
+          const right = Math.min(
+            asset.width,
+            Math.ceil((body.crop.x + body.crop.width) * asset.width),
+          );
+          const bottom = Math.min(
+            asset.height,
+            Math.ceil((body.crop.y + body.crop.height) * asset.height),
+          );
+          derived.set(
+            child.id,
+            await sharp(originals[body.role])
+              .extract({ left, top, width: right - left, height: bottom - top })
+              .png()
+              .toBuffer(),
+          );
+          items.unshift(child);
+        }
+        return route.fulfill({ status: 201, json: child });
+      },
+    );
+    await page.route(`**${prefix}/stills/*/assets/*`, (route) => {
+      const itemId = new URL(route.request().url()).pathname.split("/").at(-3)!;
+      const body = derived.get(itemId);
+      return body
+        ? route.fulfill({ contentType: "image/png", body })
+        : route.fulfill({ status: 404 });
+    });
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    await expect(
+      page.getByRole("img", {
+        name: "Saved picture of the top of the article",
+      }),
+    ).toBeVisible();
+    const cropButton = page.getByRole("button", {
+      name: "Crop picture",
+      exact: true,
+    });
+    const stills = page.getByRole("region", { name: "Stills", exact: true });
+    const form = stills.locator(".stills-import-panel");
+    const save = form.getByRole("button", { name: "Save cropped still" });
+    async function openCrop(role: Role) {
+      await cropButton.click();
+      await expect(
+        form.getByRole("heading", { name: "Crop a saved picture" }),
+      ).toBeVisible();
+      await expect(
+        form.getByText(new RegExp("Saved " + role + " picture")),
+      ).toBeVisible();
+      await expect(form.getByLabel("Image file")).toHaveCount(0);
+      await expect(form.getByLabel("Page URL (optional)")).toHaveCount(0);
+    }
+    async function selectPassage() {
+      await page
+        .locator('[data-f="list"] [data-open]')
+        .filter({ hasText: quoteText })
+        .click();
+      await expect(
+        page.getByRole("img", { name: "Saved picture of the quoted passage" }),
+      ).toBeVisible();
+      const overlay = page.locator(
+        '.research-page-picture > span[aria-hidden="true"]',
+      );
+      await expect(overlay).toHaveCount(1);
+      await expect(overlay).toHaveCSS("pointer-events", "none");
+      expect(
+        await overlay.evaluate((node) => {
+          const style = (node as HTMLElement).style;
+          return [style.left, style.top, style.width, style.height];
+        }),
+      ).toEqual(["20%", "30%", "50%", "15%"]);
+    }
+    return {
+      items,
+      sent,
+      reads,
+      writes,
+      state,
+      cropButton,
+      stills,
+      form,
+      save,
+      openCrop,
+      selectPassage,
+    };
+  }
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ]) {
+    test(`top banner and passage crop retain exact picture identity at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const {
+        items,
+        sent,
+        reads,
+        writes,
+        form,
+        save,
+        openCrop,
+        selectPassage,
+        stills,
+      } = await connect(page);
+      await openCrop("top");
+      const surface = form.locator(".stills-crop-surface");
+      await expect(surface).toBeVisible();
+      await surface.scrollIntoViewIfNeeded();
+      const bounds = (await surface.boundingBox())!;
+      const image = (await form
+        .locator(".stills-crop-preview img")
+        .boundingBox())!;
+      expect(bounds.width / bounds.height).toBeCloseTo(1 / 3, 2);
+      expect(bounds.x - image.x).toBeGreaterThan(10);
+      expect(
+        Math.abs(bounds.x + bounds.width / 2 - image.x - image.width / 2),
+      ).toBeLessThan(2);
+      // Drag below the banner using the raster bounds, never the containing box.
+      await page.mouse.move(
+        bounds.x + bounds.width * 0.1,
+        bounds.y + bounds.height * 0.55,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        bounds.x + bounds.width * 0.9,
+        bounds.y + bounds.height * 0.95,
+        { steps: 8 },
+      );
+      await page.mouse.up();
+      await expect
+        .poll(async () => Number(await form.getByLabel("Top (y)").inputValue()))
+        .toBeGreaterThan(0.5);
+      await expect(save).toBeEnabled();
+      await save.click();
+      await expect(
+        stills.getByRole("status").filter({ hasText: "Still saved" }),
+      ).toBeVisible();
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        role: "top",
+        revisionId: assets[0].revisionId,
+        title: "Top picture crop",
+      });
+      for (const [key, value] of Object.entries({
+        x: 0.1,
+        y: 0.55,
+        width: 0.8,
+        height: 0.4,
+      }))
+        expect(
+          Math.abs(writes[0]!.crop[key as keyof Crop] - value),
+        ).toBeLessThan(0.02);
+      await expect(
+        stills.getByRole("button", { name: /Top picture crop/ }),
+      ).toHaveAttribute("aria-pressed", "true");
+
+      await selectPassage();
+      await openCrop("passage");
+      await expect(surface).toBeVisible();
+      // The crop surface is the clean PNG, not the article's highlight overlay.
+      await expect(form.locator(".research-page-picture > span")).toHaveCount(
+        0,
+      );
+      await expect
+        .poll(() =>
+          form
+            .locator(".stills-crop-preview img")
+            .evaluate((img: HTMLImageElement) => [
+              img.naturalWidth,
+              img.naturalHeight,
+            ]),
+        )
+        .toEqual([240, 120]);
+      await form.getByLabel("Width", { exact: true }).fill("0.5");
+      await expect(save).toBeEnabled();
+      await save.click();
+      await expect(
+        stills.getByRole("status").filter({ hasText: "Still saved" }),
+      ).toBeVisible();
+      expect(writes[1]).toMatchObject({
+        role: "passage",
+        revisionId: assets[1].revisionId,
+        crop: { x: 0, y: 0, width: 0.5, height: 1 },
+      });
+      expect(writes[1]!.idempotencyKey).not.toBe(writes[0]!.idempotencyKey);
+      await selectPassage();
+      await page
+        .getByRole("button", { name: "Top picture", exact: true })
+        .click();
+      await expect(
+        page.getByRole("img", {
+          name: "Saved picture of the top of the article",
+        }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: "Quote picture", exact: true })
+        .click();
+      await selectPassage();
+      expect(new Set(reads)).toEqual(new Set(["top", "passage"]));
+      expect(sent).toEqual([]);
+      expect(items.find((item) => item.id === quoteId)?.content).toEqual({
+        text: quoteText,
+        highlight: { rectangles: [highlight] },
+      });
+
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      const library = page.getByRole("region", { name: "Research library" });
+      await library
+        .getByRole("combobox", { name: "Kind", exact: true })
+        .selectOption("still");
+      await library
+        .getByRole("option")
+        .filter({ hasText: "Passage picture crop" })
+        .click();
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      const retained = detail.getByRole("img", {
+        name: "Passage picture crop",
+      });
+      await expect(retained).toBeVisible();
+      await expect
+        .poll(() =>
+          retained.evaluate((img: HTMLImageElement) => [
+            img.naturalWidth,
+            img.naturalHeight,
+          ]),
+        )
+        .toEqual([120, 120]);
+      await detail.getByRole("button", { name: "Open source" }).click();
+      await expect(page).toHaveURL(new RegExp("sourceId=" + articleId));
+    });
+
+    test(`preview failures, stale retry and late role/source switch at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const {
+        items,
+        writes,
+        state,
+        cropButton,
+        form,
+        save,
+        openCrop,
+        selectPassage,
+        stills,
+      } = await connect(page);
+      state.preview = "mime";
+      await openCrop("top");
+      const retry = form.getByRole("button", { name: "Try picture again" });
+      for (const failure of ["dimensions", "missing", "ok"] as const) {
+        await expect(retry).toBeVisible();
+        await expect(save).toBeDisabled();
+        await expect(form.locator(".stills-crop-surface")).toHaveCount(0);
+        state.preview = failure;
+        await Promise.all([
+          page.waitForResponse((response) =>
+            response
+              .url()
+              .includes(`/extension-captures/${captureId}/assets/top?`),
+          ),
+          retry.click(),
+        ]);
+      }
+      await expect(save).toBeEnabled();
+      await form.getByLabel("Width", { exact: true }).fill("0.5");
+      await form.getByRole("button", { name: "Cancel crop" }).click();
+      expect(writes).toEqual([]);
+      await openCrop("top");
+      await expect(save).toBeEnabled();
+      await expect(form.getByLabel("Width", { exact: true })).toHaveValue("1");
+      await form.getByLabel("Width", { exact: true }).fill("0.5");
+      state.save = "stale";
+      await save.click();
+      await expect(form.getByRole("alert")).toContainText(
+        "Saved picture revision changed",
+      );
+      expect(
+        items.filter(
+          (item) => item.sourceId === articleId && item.kind === "still",
+        ),
+      ).toHaveLength(0);
+      state.save = "wrong-source";
+      await save.click();
+      await expect(form.getByRole("alert")).toContainText(
+        "Item does not belong",
+      );
+      expect(writes[1]).toEqual(writes[0]);
+      await expect(form.getByLabel("Width", { exact: true })).toHaveValue(
+        "0.5",
+      );
+
+      let release!: () => void;
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      state.hold = {
+        wait: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+        finished: finish,
+      };
+      try {
+        await save.click();
+        await expect.poll(() => writes.length).toBe(3);
+        expect(writes[2]).toEqual(writes[0]);
+        await selectPassage();
+        await expect(
+          form.getByRole("heading", { name: "Crop a saved picture" }),
+        ).toHaveCount(0);
+        await openCrop("passage");
+        await expect(save).toBeEnabled();
+        await expect(form.getByLabel("Width", { exact: true })).toHaveValue(
+          "1",
+        );
+      } finally {
+        release();
+      }
+      await finished;
+      await expect(form.getByText(/Saved passage picture/)).toBeVisible();
+      await expect(save).toBeEnabled();
+      await expect(stills.getByText("Retired crop response")).toHaveCount(0);
+
+      // Retire a pinned raster read too, independently from the delayed POST.
+      let releasePreview!: () => void;
+      let finishPreview!: () => void;
+      const previewFinished = new Promise<void>((resolve) => {
+        finishPreview = resolve;
+      });
+      state.holdPreview = {
+        role: "top",
+        wait: new Promise<void>((resolve) => {
+          releasePreview = resolve;
+        }),
+        finished: finishPreview,
+      };
+      const requested = page.waitForRequest((request) =>
+        request.url().includes(`/extension-captures/${captureId}/assets/top?`),
+      );
+      try {
+        await page
+          .getByRole("button", { name: "Top picture", exact: true })
+          .click();
+        await requested;
+        const cropRequested = page.waitForRequest((request) =>
+          request
+            .url()
+            .includes(`/extension-captures/${captureId}/assets/top?`),
+        );
+        await openCrop("top");
+        await cropRequested;
+        await expect(save).toBeDisabled();
+        await page
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+        await page
+          .getByRole("button", { name: "A fixture video", exact: true })
+          .click();
+      } finally {
+        releasePreview();
+      }
+      await previewFinished;
+      await expect(page).toHaveURL(new RegExp("sourceId=" + videoId));
+      await expect(page.getByText("Retired crop response")).toHaveCount(0);
+      await expect(cropButton).toHaveCount(0);
+      await expect(stills).toHaveCount(0);
+      expect(writes).toHaveLength(3);
+    });
+
+    test(`viewer cannot crop saved Chrome pictures at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { cropButton, form, writes, selectPassage } = await connect(
+        page,
+        true,
+      );
+      await expect(cropButton).toHaveCount(0);
+      await selectPassage();
+      await expect(cropButton).toHaveCount(0);
+      await expect(form).toHaveCount(0);
+      expect(writes).toEqual([]);
+    });
+  }
 });

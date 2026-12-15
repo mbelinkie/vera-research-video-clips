@@ -30,6 +30,7 @@ let reasonRevision = 0;
 const reasonDrafts = new Map();
 const reasonDirty = new Map();
 const reasonVersions = new Map();
+const existingSources = new Map();
 const reasonConflicts = new Set();
 let reviewedWhy;
 const intentRequestIds = new Map();
@@ -53,6 +54,26 @@ function picture(title, src) {
 function formatTime(milliseconds) {
   const seconds = Math.floor(milliseconds / 1000);
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+// Only the acknowledged project/source pair may become a navigation target.
+function verifiedSourceLink(receipt, projectId, origin) {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+  if (!uuid.test(projectId) || !uuid.test(receipt?.sourceId ?? "")) return;
+  const expected = new URL("/", origin);
+  expected.search = new URLSearchParams({
+    projectId,
+    sourceId: receipt.sourceId,
+  });
+  if (receipt.sourcePath !== undefined) {
+    try {
+      const actual = new URL(receipt.sourcePath, origin);
+      if (actual.href !== expected.href) return;
+    } catch {
+      return;
+    }
+  }
+  return expected.href;
 }
 
 function freshRequestId() {
@@ -93,6 +114,7 @@ function setProjectDraft(projectId) {
   reviewedWhy = undefined;
   byId("why-accept").hidden = true;
   byId("why-saved").textContent = "";
+  byId("existing-source").hidden = !existingSources.get(projectId);
   activeProjectId = projectId;
   reason.value = reasonDrafts.get(projectId) ?? "";
   note.value = noteDrafts.get(projectId) ?? "";
@@ -110,7 +132,7 @@ async function prefillYouTubeReason(projectId) {
     const result = await gateway(
       paired.origin,
       "projects/" + encodeURIComponent(projectId) + "/youtube-source",
-      { url: draft.url },
+      { url: draft.url, reasonScope: "author" },
       paired.key,
     );
     if (
@@ -127,6 +149,8 @@ async function prefillYouTubeReason(projectId) {
     )
       throw new Error("The saved Why revision is unavailable.");
     reasonVersions.set(projectId, result.reasonVersion);
+    existingSources.set(projectId, result.sourceId);
+    byId("existing-source").hidden = !result.sourceId;
     const text =
       typeof result?.reason?.text === "string" ? result.reason.text : "";
     reasonDrafts.set(projectId, text);
@@ -220,6 +244,7 @@ projects.onchange = () => {
 };
 
 async function load() {
+  prefillGeneration++;
   byId("fields").disabled = true;
   const previousProject = projects.value || activeProjectId;
   const previousReason = reason.value;
@@ -282,9 +307,18 @@ async function load() {
           "data:" + draft.mimeType + ";base64," + draft.data,
         );
     }
-    paired = await connection();
-    if (!paired)
+    const connected = await connection();
+    if (
+      paired &&
+      connected &&
+      (connected.origin !== paired.origin || connected.key !== paired.key)
+    )
+      throw new Error(
+        "The connection changed. Reopen the capture to use a different account.",
+      );
+    if (!connected)
       throw new Error("Connect to VERA in Settings, then refresh projects.");
+    paired = connected;
     const list = await gateway(paired.origin, "projects", {}, paired.key);
     projects.replaceChildren(new Option("Choose a project", ""));
     for (const project of list)
@@ -319,16 +353,18 @@ byId("why-reload").onclick = async () => {
   const projectId = projects.value;
   if (busy || !reasonConflicts.has(projectId)) return;
   reviewedWhy = undefined;
+  const generation = ++prefillGeneration;
   byId("why-accept").hidden = true;
   try {
     const latest = await gateway(
       paired.origin,
       "projects/" + encodeURIComponent(projectId) + "/youtube-source",
-      { url: draft.url },
+      { url: draft.url, reasonScope: "author" },
       paired.key,
     );
     if (
       projects.value !== projectId ||
+      generation !== prefillGeneration ||
       complete ||
       !reasonConflicts.has(projectId)
     )
@@ -340,10 +376,15 @@ byId("why-reload").onclick = async () => {
       throw new Error("Saved Why revision unavailable.");
     reviewedWhy = { projectId, version: latest.reasonVersion };
     byId("why-saved").textContent =
-      "Saved Why: " + (latest.reason?.text || "(empty)");
+      "Your saved Why: " + (latest.reason?.text || "(empty)");
     byId("why-accept").hidden = false;
   } catch (error) {
-    status.textContent = error.message;
+    if (
+      !complete &&
+      projects.value === projectId &&
+      generation === prefillGeneration
+    )
+      status.textContent = error.message;
   }
 };
 byId("why-accept").onclick = () => {
@@ -375,7 +416,7 @@ byId("save").onsubmit = async (event) => {
       current.key !== paired.key
     )
       throw new Error(
-        "The connection changed. Refresh projects before saving.",
+        "The connection changed. Reopen the capture before saving.",
       );
     let body = draft;
     if (draft.kind === "youtube") {
@@ -386,7 +427,7 @@ byId("save").onsubmit = async (event) => {
             note: note.value.trim(),
           }
         : {
-            kind: "general",
+            kind: "author-reason",
             ...(reasonDirty.get(projectId) && {
               reason: reason.value.trim(),
               expectedReasonVersion: reasonVersions.get(projectId),
@@ -403,7 +444,7 @@ byId("save").onsubmit = async (event) => {
         );
       }
       if (
-        details.kind === "general" &&
+        details.kind === "author-reason" &&
         (!reasonVersions.has(projectId) || reasonConflicts.has(projectId))
       )
         throw new Error(
@@ -451,12 +492,30 @@ byId("save").onsubmit = async (event) => {
         body = { ...body, repairCaptureId: code };
       }
     }
+    if (draft.kind !== "youtube") {
+      const { requestId: _original, ...payload } = body;
+      const intent = JSON.stringify({ projectId, payload });
+      if (!intentRequestIds.has(intent))
+        intentRequestIds.set(
+          intent,
+          attemptedIntent === undefined ? writeRequestId : freshRequestId(),
+        );
+      attemptedIntent = intent;
+      body = { ...body, requestId: intentRequestIds.get(intent) };
+    }
     const receipt = await gateway(
       paired.origin,
       "projects/" + encodeURIComponent(projectId) + "/captures",
       body,
       paired.key,
     );
+    const reused = receipt.sourceDisposition === "reused";
+    const link = byId("open-source");
+    const href = verifiedSourceLink(receipt, projectId, paired.origin);
+    if (href) {
+      link.href = href;
+      link.hidden = false;
+    }
     if (draft.kind === "youtube") {
       const action =
         body.youtubeDetails.kind === "moment" ? "Moment saved" : "Video saved";
@@ -470,15 +529,16 @@ byId("save").onsubmit = async (event) => {
               : ["blocked", "canceled"].includes(receipt.status)
                 ? "Open the batch in Research to check its status."
                 : "Transcription is in progress.";
-      status.textContent = action + " in " + projectName + ". " + stateMessage;
-      if (body.youtubeDetails.kind === "general") {
+      status.textContent =
+        (reused ? "Already in this project — " : "") +
+        action +
+        " in " +
+        projectName +
+        ". " +
+        stateMessage;
+      if (body.youtubeDetails.kind === "author-reason") {
         reasonDrafts.set(projectId, reason.value);
         reasonDirty.set(projectId, false);
-      }
-      const link = byId("open-source");
-      if (link && receipt.sourcePath) {
-        link.href = new URL(receipt.sourcePath, paired.origin).href;
-        link.hidden = false;
       }
     } else if (receipt.missingPictures?.length) {
       status.textContent =
@@ -494,19 +554,28 @@ byId("save").onsubmit = async (event) => {
         projectName +
         ".";
     } else status.textContent = "Saved to " + projectName + ".";
+    if (
+      reused &&
+      (draft.kind === "quote" || draft.kind === "page") &&
+      !body.repairCaptureId
+    )
+      status.textContent =
+        "Already in this project — existing source citation retained. " +
+        status.textContent;
     complete = true;
     draft = undefined;
     byId("cancel").textContent = "Close";
     byId("settings").hidden = true;
     byId("cancel").focus();
-    if (body.kind === "quote" && !receipt.missingPictures?.length)
+    if (body.kind === "quote" && !reused && !receipt.missingPictures?.length)
       setTimeout(() => window.close(), 900);
   } catch (error) {
     status.textContent = error.message;
     if (
       draft?.kind === "youtube" &&
       !time.checked &&
-      (error.message.startsWith("Why changed by ") ||
+      (error.message.startsWith("Your Why changed;") ||
+        error.message.startsWith("Why changed by ") ||
         error.message === "Reload the saved Why before editing it.")
     ) {
       reasonConflicts.add(projectId);

@@ -83,6 +83,19 @@ export function nextQuoteReceipt(
   return `Logged your quote to “${short}”${location ? `, ${location}` : ""}. Type the next quote.`;
 }
 
+/** Start the next quote on the same source, keeping only the entry defaults. */
+export function nextTypeQuoteDraft(
+  source: LibrarySource,
+  item: QuoteItem,
+  previous: TypeQuoteDraft,
+): TypeQuoteDraft {
+  return {
+    ...emptyTypeQuote(nextQuoteReceipt(source, item)),
+    locKind: previous.locKind,
+    topics: previous.topics,
+  };
+}
+
 function sourceSub(source: LibrarySource, currentUserId?: string) {
   const { bibliography: b } = source;
   return [
