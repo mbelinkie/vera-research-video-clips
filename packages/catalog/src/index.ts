@@ -4713,15 +4713,27 @@ export class SharedProjectCatalog {
           "This clip changed elsewhere. Reload it before saving a new range.",
         );
       }
-      if (
-        ["queued", "processing", "failed"].includes(String(row.export_status))
-      ) {
-        // A queued, running or retryable export is bound to the range it was
-        // requested for; saving a new range now would let it finish (or be
-        // retried) and mark the clip complete under a different range.
+      if (["queued", "processing"].includes(String(row.export_status))) {
+        // An in-flight export must finish against the selection it requested.
         throw new CatalogConflictError(
-          "This clip has an export in progress or awaiting retry. Wait for it to finish or cancel it before saving a new range.",
+          "This clip has an export in progress. Wait for it to finish or cancel it before saving a new range.",
         );
+      }
+      if (row.export_status === "failed") {
+        // Failed batch items still belong to their original batch lineage.
+        // Independent Library export of a revised batch item is not supported.
+        const batchMembership = await this.database.query(
+          `SELECT 1 FROM export_requests
+           WHERE project_id = $1 AND clip_id = $2
+             AND batch_item_id IS NOT NULL
+           LIMIT 1`,
+          [projectId, clipId],
+        );
+        if (batchMembership.rows[0]) {
+          throw new CatalogConflictError(
+            "This clip has a failed batch export. Recover the batch item before saving a new range.",
+          );
+        }
       }
       const selection =
         parsed.selection.selectionType === "player_time_range"
@@ -4860,6 +4872,8 @@ export class SharedProjectCatalog {
              no_speech_attested_by = $7, no_speech_attested_handle = $8,
              no_speech_attested_display_name = $9, no_speech_attested_at = $10,
              no_speech_attestation_version = $11,
+             export_status = CASE WHEN export_status = 'failed'
+                                  THEN 'not_requested' ELSE export_status END,
              range_revision = range_revision + 1,
              range_revision_first_version = version + 1,
              range_revised_by = $12, range_revised_at = $13,
@@ -6468,6 +6482,7 @@ export class SharedProjectCatalog {
       const parentResult = await this.database.query<DbRow>(
         `SELECT er.*, j.state, j.payload AS retry_parent_job_payload,
                 retry_clip.export_status AS retry_clip_export_status,
+                retry_clip.selection_snapshot AS retry_clip_selection_snapshot,
                 failure.id AS retry_failure_id,
                 failure.result_json AS retry_failure_result_json,
                 failure.delivery_generation AS retry_failure_generation,
@@ -6533,6 +6548,18 @@ export class SharedProjectCatalog {
         );
       }
       assertRetryableLoggedExportParent(parentRow);
+      // Replay above returns immutable history. Only a fresh retry must
+      // match the current selection, while the clip row is still locked.
+      if (
+        sha256Fingerprint(normalizeHistoricalSelection(parent.selection)) !==
+        sha256Fingerprint(
+          normalizeHistoricalSelection(parentRow.retry_clip_selection_snapshot),
+        )
+      ) {
+        throw new CatalogConflictError(
+          "This failed export was requested from an earlier range of the clip. Export the current range as a new request instead.",
+        );
+      }
 
       const requestId = randomUUID();
       const jobId = randomUUID();
