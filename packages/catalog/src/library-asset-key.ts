@@ -3,7 +3,6 @@
 // alone would not reject an ID containing an otherwise legal slash.
 export function assetKeyId(id: string): string {
   if (
-    id.length !== 36 ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(id)
   )
     throw new Error("Invalid library asset ID.");
@@ -11,7 +10,7 @@ export function assetKeyId(id: string): string {
 }
 
 export function assetKeyDigest(sha256: string): string {
-  if (sha256.length !== 64 || !/^[0-9a-f]{64}$/u.test(sha256))
+  if (!/^[0-9a-f]{64}$/u.test(sha256))
     throw new Error("Invalid library asset digest.");
   return sha256;
 }
