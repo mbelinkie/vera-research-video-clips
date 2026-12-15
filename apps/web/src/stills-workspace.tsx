@@ -12,6 +12,7 @@ import {
   ApiErrorSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
+  StillAssetManifestSchema,
   type LibraryItem,
   type LibrarySource,
   type Project,
@@ -20,10 +21,14 @@ import {
 import {
   researchCloudFetch as cloudFetch,
   researchRequest,
+  readResearch,
+  ResearchRequestError,
+  projectPath,
   listAllItems,
   verifySource,
 } from "./research-library-data.ts";
 import { registeredFile } from "./local-file-player.tsx";
+import { useResearchRead } from "./research-catalog.tsx";
 import {
   acceptsStillWrite,
   canCropStill,
@@ -58,6 +63,7 @@ type StillsWorkspaceProps = {
   initialMode?: ImportMode;
   initialCaptureTarget?: CaptureCropTarget;
   captureSequence?: number;
+  onCaptureFinished?: () => void;
   initialUrl?: string;
   onClose?: () => void;
   canWrite: boolean;
@@ -331,8 +337,8 @@ export function StillsWorkspace(props: StillsWorkspaceProps) {
         props.memberId,
         props.canWrite,
         props.source?.id,
-        props.initialCaptureTarget &&
-          captureCropKey(props.initialCaptureTarget),
+        // The sequence changes on a new capture or navigation away from an
+        // active crop, not when the current crop is saved or cancelled.
         props.captureSequence,
       ])}
       {...props}
@@ -350,6 +356,7 @@ function StillWorkspaceSession({
   projects,
   initialMode,
   initialCaptureTarget,
+  onCaptureFinished,
   initialUrl = "",
   onClose,
   canWrite: writeAllowed,
@@ -802,7 +809,52 @@ function StillWorkspaceSession({
     selectedSource?.id === selectedItem?.sourceId
       ? selectedSource
       : selectedItemSource;
-  const selectedSourceLink = sourceUrl(provenanceSource);
+  // A kept page picture belongs to the page URL at capture time, not to
+  // the source's editable citation. Older stills may have no kept manifest.
+  const pageStill = provenanceSource?.kind === "web_page";
+  const loadManifest = useCallback(
+    async (signal: AbortSignal) => {
+      const request = researchRequest({
+        authorization,
+        csrfToken,
+        onUnavailable: browserSession ? onAuthUnavailable : undefined,
+      });
+      try {
+        return await readResearch(
+          request,
+          `${projectPath(projectId)}/stills/${selectedItemId}/assets`,
+          StillAssetManifestSchema,
+          { signal },
+        );
+      } catch (error) {
+        if (error instanceof ResearchRequestError && error.status === 404)
+          return null;
+        throw error;
+      }
+    },
+    [
+      authorization,
+      browserSession,
+      csrfToken,
+      onAuthUnavailable,
+      projectId,
+      selectedItemId,
+    ],
+  );
+  const manifest = useResearchRead(
+    loadManifest,
+    open &&
+      !!authorization &&
+      !!projectId &&
+      pageStill &&
+      selectedItem?.kind === "still",
+  );
+  const selectedSourceLink = pageStill
+    ? manifest.loaded
+      ? (safeExternalUrl(manifest.data?.provenance.pageUrl) ??
+        sourceUrl(provenanceSource))
+      : undefined
+    : sourceUrl(provenanceSource);
   const provenanceDetails = provenanceSource?.details;
   const selectedPageLink = safeExternalUrl(
     provenanceDetails && "pageUrl" in provenanceDetails
@@ -1023,7 +1075,10 @@ function StillWorkspaceSession({
   }
 
   function resetForm() {
-    if (captureTarget) captureHeading.current?.focus();
+    if (captureTarget) {
+      captureHeading.current?.focus();
+      onCaptureFinished?.();
+    }
     abandonCropGesture();
     lastSave.current = null;
     setDraft({
@@ -1823,6 +1878,9 @@ function StillWorkspaceSession({
                     </span>
                     {selectedSourceName ? (
                       <span>{selectedSourceName}</span>
+                    ) : null}
+                    {pageStill && manifest.error ? (
+                      <span>Saved picture provenance unavailable.</span>
                     ) : null}
                     {selectedSourceLink ? (
                       <a

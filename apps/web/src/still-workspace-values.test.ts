@@ -7,6 +7,8 @@ import {
   captureCropKey,
   captureCropPath,
   captureCropTarget,
+  chooseCaptureCropSession,
+  finishCaptureCropSession,
   verifyStillReceipt,
 } from "./still-workspace-values.ts";
 
@@ -153,6 +155,23 @@ describe("pinned capture crop", () => {
         "top",
       ),
     ).toBeUndefined();
+  });
+
+  it("retires a finished target but keeps the workspace sequence across picture navigation", () => {
+    const request = async () => new Response();
+    const active = chooseCaptureCropSession(undefined, request, target)!;
+    expect(active.target).toBe(target);
+    const finished = finishCaptureCropSession(active, active)!;
+    expect(finished).toEqual({ ...scope, request, sequence: 1 });
+    expect(chooseCaptureCropSession(finished, request)).toBe(finished);
+    const reopened = chooseCaptureCropSession(finished, request, target)!;
+    expect(reopened.sequence).toBe(2);
+    expect(reopened.target).toBe(target);
+    expect(finishCaptureCropSession(reopened, active)).toBe(reopened);
+    expect(chooseCaptureCropSession(reopened, request)).toBeUndefined();
+    expect(chooseCaptureCropSession(reopened, async () => new Response())).toBe(
+      reopened,
+    );
   });
 
   it("requires writer, matching scope and exact decoded image identity", () => {

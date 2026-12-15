@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { LibraryItem } from "@research-video/contracts";
 import {
   type CaptureReceiptSchema,
+  type ResearchRequest,
   verifyItem,
 } from "./research-library-data.ts";
 
@@ -56,6 +57,43 @@ export type CaptureCropTarget = {
   width: number;
   height: number;
 };
+
+// Keep the session identity after finishing a crop so a view change does not
+// remount an open Stills workspace or discard a subsequent ordinary draft.
+export type CaptureCropSession = {
+  request: ResearchRequest;
+  projectId: string;
+  sourceId: string;
+  sequence: number;
+  target?: CaptureCropTarget;
+};
+
+export function chooseCaptureCropSession(
+  previous: CaptureCropSession | undefined,
+  request: ResearchRequest,
+  target?: CaptureCropTarget,
+): CaptureCropSession | undefined {
+  if (!target)
+    return previous?.request === request && previous.target
+      ? undefined
+      : previous;
+  return {
+    request,
+    projectId: target.projectId,
+    sourceId: target.sourceId,
+    sequence: (previous?.sequence ?? 0) + 1,
+    target,
+  };
+}
+
+export function finishCaptureCropSession(
+  current: CaptureCropSession | undefined,
+  expected: CaptureCropSession,
+): CaptureCropSession | undefined {
+  if (current !== expected || !current.target) return current;
+  const { target: _target, ...finished } = current;
+  return finished;
+}
 
 export function captureCropTarget(
   projectId: string,
