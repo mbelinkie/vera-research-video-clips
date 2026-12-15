@@ -30,6 +30,7 @@ import {
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
+import { WorkerBudgetDeniedError } from "./budget-denial.ts";
 import {
   createTranscriptPipelineExecutor,
   LocalTranslationUnavailableError,
@@ -926,9 +927,24 @@ describe("transcript pipeline", () => {
     expect(publication.finalize).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])(
-    "cloud translation failure: policy denial=%s (only execution failure may fall back)",
-    async (denied) => {
+  it.each([
+    { mode: "execution", local: "available" },
+    { mode: "policy", local: "available" },
+    ...(
+      ["monthly_limit_reached", "paid_estimate_unavailable"] as const
+    ).flatMap(
+      (mode) =>
+        [
+          { mode, local: "available" },
+          { mode, local: "missing" },
+          { mode, local: "unsupported" },
+          { mode, local: "aborted" },
+          { mode, local: "fails" },
+        ] as const,
+    ),
+  ] as const)(
+    "cloud translation failure: $mode, $local",
+    async ({ mode, local }) => {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
       temporaryDirectories.add(scratchRoot);
       const publication = publicationFixture();
@@ -941,20 +957,30 @@ describe("transcript pipeline", () => {
           transcriptTextTransferAccepted: true,
         },
       };
+      const abort = new AbortController();
+      const abortReason = new Error("lease lost");
+      const localFailure = new Error("local translation failed");
+      const upload = vi.spyOn(publication.client, "upload");
       const cloudTranslate = vi.fn(async () => {
-        if (denied) throw new PaidServiceDeniedError();
-        throw new ProviderExecutionError("fixture cloud failure");
+        if (mode === "policy") throw new PaidServiceDeniedError();
+        if (mode === "execution")
+          throw new ProviderExecutionError("fixture cloud failure");
+        if (local === "aborted") abort.abort(abortReason);
+        throw new WorkerBudgetDeniedError(mode);
       });
-      const localTranslate = vi.fn(async (request) => ({
-        provider: "argos-local",
-        model: "fixture-es-en",
-        segments: request.segments.map(
-          (segment: { id: string; text: string }) => ({
-            sourceSegmentId: segment.id,
-            text: "Local English.",
-          }),
-        ),
-      }));
+      const localTranslate = vi.fn(async (request) => {
+        if (local === "fails") throw localFailure;
+        return {
+          provider: "argos-local",
+          model: "fixture-es-en",
+          segments: request.segments.map(
+            (segment: { id: string; text: string }) => ({
+              sourceSegmentId: segment.id,
+              text: "Local English.",
+            }),
+          ),
+        };
+      });
       const executor = createTranscriptPipelineExecutor({
         scratchRoot,
         publication: publication.client,
@@ -986,19 +1012,53 @@ describe("transcript pipeline", () => {
         media: { acquireAuthorizedSource: vi.fn() },
         speechToText: { transcribe: vi.fn() },
         claimedTranslation: { translate: cloudTranslate },
-        translation: { translate: localTranslate },
+        ...(local === "missing"
+          ? {}
+          : {
+              translation: {
+                translate: localTranslate,
+                ...(local === "unsupported"
+                  ? {
+                      checkLanguagePair: () => ({
+                        state: "unsupported" as const,
+                        provider: "argos-local",
+                        operation: "translation" as const,
+                        sourceLanguage: "es",
+                        targetLanguage: "en",
+                        reason: "language_not_supported" as const,
+                      }),
+                    }
+                  : {}),
+              },
+            }),
       });
 
-      if (denied) {
-        await expect(
-          executor(claimed, executionContext()),
-        ).rejects.toMatchObject({ code: "paid_service_not_allowed" });
+      const execution = executor(
+        claimed,
+        executionContext({ signal: abort.signal }),
+      );
+      if (mode === "policy" || local !== "available") {
+        if (local === "aborted") {
+          await expect(execution).rejects.toBe(abortReason);
+        } else if (local === "fails") {
+          await expect(execution).rejects.toBe(localFailure);
+        } else {
+          await expect(execution).rejects.toMatchObject({
+            code: mode === "policy" ? "paid_service_not_allowed" : mode,
+            retryable: false,
+          });
+        }
         expect(cloudTranslate).toHaveBeenCalledOnce();
-        expect(localTranslate).not.toHaveBeenCalled();
+        expect(localTranslate).toHaveBeenCalledTimes(local === "fails" ? 1 : 0);
         expect(publication.finalize).not.toHaveBeenCalled();
+        expect([...publication.uploaded.keys()]).toEqual([
+          "original-normalized",
+        ]);
+        expect(upload).toHaveBeenCalledOnce();
+        expect(await readdir(scratchRoot)).toEqual([]);
         return;
       }
-      await executor(claimed, executionContext());
+      await execution;
 
       expect(cloudTranslate).toHaveBeenCalledOnce();
       expect(localTranslate).toHaveBeenCalledOnce();
@@ -1015,6 +1075,24 @@ describe("transcript pipeline", () => {
         ).track,
       ).toMatchObject({ provider: "argos-local", model: "fixture-es-en" });
       expect(publication.finalize).toHaveBeenCalledOnce();
+      expect(
+        new TextDecoder().decode(
+          publication.uploaded.get("original-normalized"),
+        ),
+      ).toContain("Hola mundo.");
+      expect(
+        new TextDecoder().decode(publication.uploaded.get("english-srt")),
+      ).toContain("Local English.");
+      for (const type of [
+        "original-normalized",
+        "english-normalized",
+        "english-srt",
+      ]) {
+        expect(
+          upload.mock.calls.filter(([target]) => target.type === type),
+        ).toHaveLength(1);
+      }
+      expect(await readdir(scratchRoot)).toEqual([]);
     },
   );
 
@@ -1289,27 +1367,77 @@ describe("transcript pipeline", () => {
     expect(await readdir(scratchRoot)).toEqual([]);
   });
 
-  it.each([false, true])(
-    "cloud transcription start after capability lookup: policy denial=%s",
-    async (denied) => {
+  it.each([
+    {
+      mode: "execution",
+      local: "supported",
+      fallback: "local",
+      succeeds: true,
+    },
+    { mode: "policy", local: "supported", fallback: "local", succeeds: false },
+    { mode: "success", local: "supported", fallback: "local", succeeds: true },
+    ...(
+      ["monthly_limit_reached", "paid_estimate_unavailable"] as const
+    ).flatMap(
+      (mode) =>
+        [
+          { mode, local: "supported", fallback: "local", succeeds: true },
+          { mode, local: "supported", fallback: "none", succeeds: false },
+          { mode, local: "missing", fallback: "local", succeeds: false },
+          { mode, local: "unsupported", fallback: "local", succeeds: false },
+          { mode, local: "unknown", fallback: "local", succeeds: false },
+          { mode, local: "aborted", fallback: "local", succeeds: false },
+          { mode, local: "fails", fallback: "local", succeeds: false },
+        ] as const,
+    ),
+  ] as const)(
+    "cloud transcription start: $mode, $local, $fallback",
+    async ({ mode, local, fallback, succeeds }) => {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
       temporaryDirectories.add(scratchRoot);
       const publication = publicationFixture();
-      const localTranscribe = vi.fn(async () =>
-        normalizeGeneratedTranscript({
+      const abort = new AbortController();
+      const abortReason = new Error("lease lost");
+      const localFailure = new ProviderExecutionError(
+        "local recognition failed",
+      );
+      const finishCloudSpeechToText = vi.fn(async () => undefined);
+      const localTranscribe = vi.fn(async () => {
+        if (local === "fails") throw localFailure;
+        return normalizeGeneratedTranscript({
           videoId: "M7lc1UVf-VE",
           language: "en",
           provider: "whisper-local",
           model: "fixture-local",
           segments: [{ startMs: 0, endMs: 1_000, text: "Local fallback." }],
-        }),
-      );
+        });
+      });
       const cloudTranscribe = vi.fn(async () => {
-        throw new ProviderExecutionError("fixture cloud failure");
+        if (mode !== "success")
+          throw new ProviderExecutionError("fixture cloud failure");
+        return normalizeGeneratedTranscript({
+          videoId: "M7lc1UVf-VE",
+          language: "en",
+          provider: "provider-beta",
+          model: "fixture-cloud",
+          segments: [{ startMs: 0, endMs: 2_000, text: "Paid result." }],
+        });
       });
       const resolveCloudSpeechToText = vi.fn(
         (providerId: string, context: { start: boolean }) => {
-          if (denied && context.start) throw new PaidServiceDeniedError();
+          if (context.start) {
+            if (mode === "policy") throw new PaidServiceDeniedError();
+            if (
+              mode === "monthly_limit_reached" ||
+              mode === "paid_estimate_unavailable"
+            ) {
+              if (local === "aborted") abort.abort(abortReason);
+              throw Object.assign(new Error("private budget detail"), {
+                code: mode,
+                retryable: false,
+              });
+            }
+          }
           return providerId === "provider-beta"
             ? {
                 checkLanguageSupport: () => ({
@@ -1333,51 +1461,122 @@ describe("transcript pipeline", () => {
           schemaVersion: 1,
           execution: "cloud",
           providerId: "provider-beta",
-          fallback: "local",
+          fallback,
         },
         transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
       };
+      const acquireAuthorizedSource = vi.fn(
+        async (videoId: string, scratch: string) => {
+          const scratchPath = join(scratch, "audio.flac");
+          await writeFile(scratchPath, "fixture audio");
+          return {
+            videoId,
+            scratchPath,
+            byteSize: 13,
+            format: "flac" as const,
+            provider: "fixture",
+            contentSha256: "0".repeat(64),
+          };
+        },
+      );
       const executor = createTranscriptPipelineExecutor({
         scratchRoot,
         publication: publication.client,
-        media: {
-          acquireAuthorizedSource: async (videoId, scratch) => {
-            const scratchPath = join(scratch, "audio.flac");
-            await writeFile(scratchPath, "fixture audio");
-            return {
-              videoId,
-              scratchPath,
-              byteSize: 13,
-              format: "flac",
-              provider: "fixture",
-              contentSha256: "0".repeat(64),
-            };
-          },
-        },
-        speechToText: {
-          checkLanguageSupport: () => ({
-            state: "supported",
-            provider: "whisper-local",
-            operation: "speech_to_text",
-            sourceLanguage: "en",
-            version: "fixture-local-v1",
-          }),
-          transcribe: localTranscribe,
-        },
+        media: { acquireAuthorizedSource },
+        ...(local === "missing"
+          ? {}
+          : {
+              speechToText: {
+                ...(local === "unknown"
+                  ? {}
+                  : {
+                      checkLanguageSupport: () => ({
+                        ...(local === "unsupported"
+                          ? {
+                              state: "unsupported" as const,
+                              reason: "language_not_supported" as const,
+                            }
+                          : { state: "supported" as const }),
+                        provider: "whisper-local",
+                        operation: "speech_to_text" as const,
+                        sourceLanguage: "en",
+                        version: "fixture-local-v1",
+                      }),
+                    }),
+                transcribe: localTranscribe,
+              },
+            }),
         resolveCloudSpeechToText,
+        finishCloudSpeechToText,
       });
 
-      if (denied) {
-        await expect(
-          executor(claimed, executionContext()),
-        ).rejects.toMatchObject({ code: "paid_service_not_allowed" });
-        expect(cloudTranscribe).not.toHaveBeenCalled();
-        expect(localTranscribe).not.toHaveBeenCalled();
+      const execution = executor(
+        claimed,
+        executionContext({ signal: abort.signal }),
+      );
+      if (succeeds) {
+        await execution;
+        const transcript = NormalizedTranscriptSchema.parse(
+          JSON.parse(
+            new TextDecoder().decode(
+              publication.uploaded.get("english-normalized"),
+            ),
+          ),
+        );
+        expect(transcript.track.provider).toBe(
+          mode === "success" ? "provider-beta" : "whisper-local",
+        );
+        expect(transcript.segments[0]?.text).toBe(
+          mode === "success" ? "Paid result." : "Local fallback.",
+        );
+        expect(publication.finalize).toHaveBeenCalledOnce();
       } else {
-        await executor(claimed, executionContext());
-        expect(cloudTranscribe).toHaveBeenCalledOnce();
-        expect(localTranscribe).toHaveBeenCalledOnce();
+        if (local === "aborted") {
+          await expect(execution).rejects.toBe(abortReason);
+        } else if (local === "fails") {
+          await expect(execution).rejects.toBe(localFailure);
+        } else if (mode === "policy") {
+          await expect(execution).rejects.toMatchObject({
+            code: "paid_service_not_allowed",
+          });
+        } else {
+          await expect(execution).rejects.toBeInstanceOf(
+            WorkerBudgetDeniedError,
+          );
+          await expect(execution).rejects.toMatchObject({
+            code: mode,
+            retryable: false,
+          });
+        }
+        expect(publication.finalize).not.toHaveBeenCalled();
+        expect(publication.uploaded.size).toBe(0);
       }
+      expect(cloudTranscribe).toHaveBeenCalledTimes(
+        mode === "execution" || mode === "success" ? 1 : 0,
+      );
+      expect(localTranscribe).toHaveBeenCalledTimes(
+        (succeeds && mode !== "success") || local === "fails" ? 1 : 0,
+      );
+      if (mode === "execution") {
+        expect(finishCloudSpeechToText).toHaveBeenCalledExactlyOnceWith({
+          operationId: claimed.job.id,
+          attempt: claimed.lease.attempt,
+          state: "failed",
+          sanitizedFailureCode: expect.any(String),
+        });
+      } else if (mode === "success") {
+        expect(finishCloudSpeechToText).toHaveBeenCalledExactlyOnceWith({
+          operationId: claimed.job.id,
+          attempt: claimed.lease.attempt,
+          state: "succeeded",
+          quantity: 2,
+        });
+      } else {
+        expect(finishCloudSpeechToText).not.toHaveBeenCalled();
+      }
+      expect(acquireAuthorizedSource).toHaveBeenCalledOnce();
+      expect(resolveCloudSpeechToText).toHaveBeenCalledTimes(2);
+      expect(await readdir(scratchRoot)).toEqual([]);
       expect(resolveCloudSpeechToText).toHaveBeenNthCalledWith(
         1,
         "provider-beta",
