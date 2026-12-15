@@ -13,6 +13,7 @@ import {
   addAnotherReceipt,
   emptyTypeQuote,
   nextQuoteReceipt,
+  nextTypeQuoteDraft,
   typeQuotePanelValues,
   typeQuoteRequestDraft,
   type TypeQuoteDraft,
@@ -166,6 +167,102 @@ describe("Type a quote panel (RS-DF-16)", () => {
         quoteKey: "quote-intent-2",
         signal: new AbortController().signal,
       }),
+    ).resolves.toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("saves successive quotes to the same source with distinct intents and current receipts", async () => {
+    const second = {
+      ...item,
+      id: "019fbb95-cd76-7920-93fa-e23ba755ee43",
+      content: { text: "Second", location: "Section: Next" },
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(item))
+      .mockResolvedValueOnce(Response.json(second));
+    const firstDraft = {
+      ...emptyTypeQuote(),
+      text: item.content.text,
+      locKind: "Section" as const,
+      loc: "Metro",
+      topics: "Trees",
+    };
+    const signal = new AbortController().signal;
+    const first = await saveTypeQuote({
+      request,
+      source,
+      canWrite: true,
+      draft: firstDraft,
+      quoteKey: "first-intent",
+      signal,
+    });
+    expect(first).toEqual(item);
+    if (!first) throw new Error("Expected first quote");
+    const next = nextTypeQuoteDraft(source, first, firstDraft);
+    const result = await saveTypeQuote({
+      request,
+      source,
+      canWrite: true,
+      draft: { ...next, text: "Second", loc: "Next" },
+      quoteKey: "second-intent",
+      signal,
+    });
+    expect(result).toEqual(second);
+    if (!result) throw new Error("Expected second quote");
+    expect(nextTypeQuoteDraft(source, result, next).receipt).toBe(
+      "Logged your quote to “The Ledger”, Section: Next. Type the next quote.",
+    );
+    expect(
+      request.mock.calls.map(([url, init]) => [
+        url,
+        init?.method,
+        JSON.parse(String(init?.body)),
+      ]),
+    ).toEqual([
+      [
+        `/api/projects/${projectId}/items`,
+        "POST",
+        {
+          sourceId,
+          kind: "quote",
+          idempotencyKey: "first-intent",
+          content: { text: item.content.text, location: "Section: Metro" },
+          topics: ["Trees"],
+          notes: "",
+        },
+      ],
+      [
+        `/api/projects/${projectId}/items`,
+        "POST",
+        {
+          sourceId,
+          kind: "quote",
+          idempotencyKey: "second-intent",
+          content: { text: "Second", location: "Section: Next" },
+          topics: ["Trees"],
+          notes: "",
+        },
+      ],
+    ]);
+  });
+
+  it("refuses blank quote data or an already-aborted save without posting", async () => {
+    const request = vi.fn<ResearchRequest>();
+    const controller = new AbortController();
+    const args = {
+      request,
+      source,
+      canWrite: true,
+      quoteKey: "intent",
+      signal: controller.signal,
+    };
+    await expect(
+      saveTypeQuote({ ...args, draft: { ...emptyTypeQuote(), text: "   " } }),
+    ).rejects.toThrow();
+    controller.abort();
+    await expect(
+      saveTypeQuote({ ...args, draft: { ...emptyTypeQuote(), text: "Quote" } }),
     ).resolves.toBeUndefined();
     expect(request).not.toHaveBeenCalled();
   });
