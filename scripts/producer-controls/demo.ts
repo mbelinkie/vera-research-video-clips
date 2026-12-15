@@ -1,4 +1,8 @@
-import { demoPeoplePanel } from "./people-providers.ts";
+import type {
+  PilotQueueList,
+  PilotQueueCancelResult,
+} from "../../packages/contracts/src/index.ts";
+import { demoPeoplePanel, type QueueProvider } from "./people-providers.ts";
 /**
  * Example-data provider for the clickable walkthrough and tests. It touches
  * nothing on this Mac: actions change an in-memory snapshot the way the real
@@ -226,9 +230,66 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
   }
 }
 
+function demoQueue(): QueueProvider {
+  const jobs: PilotQueueList["jobs"] = [
+    {
+      jobId: "10000000-0000-4000-8000-000000000001",
+      project: "Example project",
+      title: "Example queued video",
+      submitter: "Example researcher",
+      admittedAt: "2026-01-01T09:00:00.000Z",
+      attempt: 0,
+      generation: 1,
+      state: "queued",
+    },
+    {
+      jobId: "10000000-0000-4000-8000-000000000002",
+      project: "Example project",
+      title: "Example running video",
+      submitter: "Example Producer",
+      admittedAt: "2026-01-01T08:00:00.000Z",
+      attempt: 1,
+      generation: 1,
+      state: "running",
+    },
+  ];
+  const commands = new Map<
+    string,
+    { input: string; result: PilotQueueCancelResult }
+  >();
+  return {
+    async list() {
+      return { jobs: jobs.map((job) => ({ ...job })), truncated: false };
+    },
+    async cancel(input) {
+      const prior = commands.get(input.idempotencyKey);
+      const encoded = JSON.stringify(input);
+      if (prior) {
+        if (prior.input !== encoded) throw new Error("Conflict");
+        return prior.result;
+      }
+      const index = jobs.findIndex(
+        (job) =>
+          job.jobId === input.jobId &&
+          job.attempt === input.expectedAttempt &&
+          job.generation === input.expectedGeneration,
+      );
+      if (index < 0) throw new Error("Conflict");
+      const result: PilotQueueCancelResult = {
+        outcome: jobs[index]!.state === "queued" ? "canceled" : "canceling",
+      };
+      if (result.outcome === "canceled") jobs.splice(index, 1);
+      else jobs[index]!.state = "canceling";
+      commands.set(input.idempotencyKey, { input: encoded, result });
+      return result;
+    },
+  };
+}
+
 export class DemoProvider implements Provider {
   readonly mode = "demo" as const;
   people = demoPeoplePanel();
+  queue = demoQueue();
   private current: Snapshot;
   private controls: ControlsState;
   scenarioId: ScenarioId;
@@ -266,6 +327,7 @@ export class DemoProvider implements Provider {
 
   setScenario(id: ScenarioId) {
     this.people = demoPeoplePanel();
+    this.queue = demoQueue();
     this.scenarioId = id;
     this.current = scenario(id);
     this.controls = this.freshControls(id);

@@ -787,6 +787,80 @@ describe("local-only server", () => {
       req.end(options.body);
     });
 
+  it("uses a private synthetic queue with exact origin and stale-selection refusal", async () => {
+    const controls = await startControls({
+      provider: new DemoProvider(),
+      port: 0,
+      token: "q".repeat(32),
+    });
+    try {
+      const port = controls.port,
+        path = "/api/transcription-queue",
+        auth = { "x-controls-token": "q".repeat(32) };
+      const list = () => call(port, { path, headers: auth });
+      expect((await call(port, { path })).status).toBe(403);
+      expect(
+        (
+          await call(port, {
+            path,
+            headers: { ...auth, "x-forwarded-host": "wrong" },
+          })
+        ).status,
+      ).toBe(403);
+      const before = JSON.parse((await list()).body);
+      expect(before.jobs).toHaveLength(2);
+      const job = before.jobs[0];
+      const command = {
+        jobId: job.jobId,
+        expectedAttempt: job.attempt,
+        expectedGeneration: job.generation,
+        idempotencyKey: "demo",
+      };
+      const post = (body: object, origin?: string) =>
+        call(port, {
+          path,
+          method: "POST",
+          headers: {
+            ...auth,
+            "content-type": "application/json",
+            ...(origin ? { origin } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+      const origin = "http://127.0.0.1:" + port;
+      expect((await post(command)).status).toBe(403);
+      expect((await post(command, "https://wrong.example")).status).toBe(403);
+      expect((await post({ ...command, extra: "x" }, origin)).status).toBe(400);
+      expect(
+        (await post({ ...command, expectedAttempt: 99 }, origin)).status,
+      ).toBe(409);
+      expect((await post(command, origin)).status).toBe(200);
+      expect((await post(command, origin)).status).toBe(200);
+      const remaining = JSON.parse((await list()).body).jobs;
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].state).toBe("running");
+      expect(
+        (
+          await post(
+            {
+              jobId: remaining[0].jobId,
+              expectedAttempt: remaining[0].attempt,
+              expectedGeneration: remaining[0].generation,
+              idempotencyKey: "running",
+            },
+            origin,
+          )
+        ).status,
+      ).toBe(200);
+      expect(JSON.parse((await list()).body).jobs[0].state).toBe("canceling");
+      expect((await call(port, { path: "/app.js" })).body).not.toContain(
+        "x-vera-people-token",
+      );
+    } finally {
+      await controls.close();
+    }
+  });
+
   it("serves the page with a token and refuses anything not from this Mac's page", async () => {
     const controls = await startControls({
       provider: new DemoProvider(),

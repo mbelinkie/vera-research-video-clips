@@ -29,7 +29,12 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { Pool } from "pg";
-import { PeoplePanel, livePeopleBackend } from "./people-providers.ts";
+import {
+  PeoplePanel,
+  livePeopleBackend,
+  localQueueProvider,
+  type QueueProvider,
+} from "./people-providers.ts";
 import { FilePeopleJournal } from "./people-journal.ts";
 
 import { keyId, readKeyFile } from "../pilot-host/backup-crypto.ts";
@@ -107,6 +112,7 @@ export type ActionResult = { ok: boolean; message: string; output?: string };
 export interface Provider {
   readonly mode: "live" | "demo";
   readonly people?: PeoplePanel;
+  readonly queue?: QueueProvider;
   snapshot(): Promise<Snapshot>;
   state(): Promise<ControlsState>;
   act(action: ActionId, input: Record<string, unknown>): Promise<ActionResult>;
@@ -561,6 +567,7 @@ export class LiveProvider implements Provider {
   private readonly home: string;
   private readonly stateFile: string;
   readonly people: PeoplePanel;
+  readonly queue: QueueProvider;
 
   constructor(envFile = process.env.PILOT_ENV_FILE ?? defaultEnvFile) {
     if (!isAbsolute(envFile))
@@ -568,6 +575,12 @@ export class LiveProvider implements Provider {
     this.envFile = envFile;
     this.home = dirname(envFile);
     this.stateFile = join(this.home, "state", "producer-controls.json");
+    const queue = async () =>
+      localQueueProvider(await readPrivateEnvFile(this.envFile));
+    this.queue = {
+      list: async () => (await queue()).list(),
+      cancel: async (input) => (await queue()).cancel(input),
+    };
     this.people = new PeoplePanel(async () => {
       const env = await readPrivateEnvFile(this.envFile);
       await ensurePrivateDir(this.home);

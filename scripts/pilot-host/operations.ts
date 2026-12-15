@@ -24,6 +24,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import { Pool } from "pg";
+import { loadConfig, pilotQueuePolicy } from "@research-video/config";
 
 import {
   backupPilot,
@@ -61,6 +62,7 @@ export type HostSettings = {
   pgUrl: string;
   transcriptionEnabled?: boolean;
   producerSubject?: string;
+  pilotAdmission?: ReturnType<typeof pilotQueuePolicy>;
   objectRoot: string;
   operatorPort: number;
   publicPort: number;
@@ -102,6 +104,14 @@ export function hostSettings(
     monitor: monitorConfig(env),
     pgUrl: need("PILOT_PG_URL"),
     transcriptionEnabled: env.PILOT_TRANSCRIPTION_ENABLED === "true",
+    ...(env.PILOT_INVITED_TRANSCRIPTION_ENABLED === "true"
+      ? {
+          pilotAdmission: pilotQueuePolicy(
+            loadConfig(env),
+            env.PILOT_PEOPLE_PRODUCER_SUBJECT,
+          ),
+        }
+      : {}),
     ...(env.PILOT_PEOPLE_PRODUCER_SUBJECT
       ? { producerSubject: env.PILOT_PEOPLE_PRODUCER_SUBJECT }
       : {}),
@@ -826,6 +836,9 @@ export async function collectStatus(
       const catalog = new SharedProjectCatalog(
         new ConnectionAffineDatabase(pool),
         new LocalTranscriptObjectStore(s.objectRoot),
+        undefined,
+        undefined,
+        s.pilotAdmission,
       );
       counts = await catalog.producerTranscriptionCounts(s.producerSubject);
     } catch {

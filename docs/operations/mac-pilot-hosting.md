@@ -332,7 +332,48 @@ The fifth LaunchAgent, `com.vera-research.pilot.worker`, uses the same
 PostgreSQL catalog and private object store as the API. It opens no port.
 Only the configured Producer's submissions are eligible. Keep the existing
 browser restrictions and tunnel rules. Invited researchers' submissions
-and per-person scheduling belong to #277.
+and per-person scheduling are introduced by #277. The configuration
+foundation defines the following private `pilot.env` settings; do not enable
+invited processing until the complete implementation has passed acceptance.
+
+```dotenv
+PILOT_INVITED_TRANSCRIPTION_ENABLED=false
+PILOT_TRANSCRIPTION_PERSON_OUTSTANDING=5
+PILOT_TRANSCRIPTION_PROJECT_OUTSTANDING=20
+PILOT_TRANSCRIPTION_PERSON_DAILY=10
+PILOT_TRANSCRIPTION_PROJECT_DAILY=50
+```
+
+The opt-in accepts only literal `true` or `false`; limits are positive integers
+from 1 to 10,000. The intended enabled policy applies to the Producer and
+invited writers alike, with per-person limits across pilot projects and
+per-project limits across writers. Outstanding means queued (including
+paused) plus claimed/processing work, including unsettled cancellations.
+Daily admissions use UTC calendar days; each new executable job or explicit
+retry consumes a slot, not duplicate attachment, reuse, or lease recovery.
+Canceling or failing work does not refund daily admissions. Historical
+admission backfill records only the known initial creation event, not
+unverifiable retries; unknown historical submitters remain unattributed
+and must not grant invited eligibility. New local YouTube admissions
+retain their history even when the opt-in is off. Quotas apply only to
+projects owned by the configured Producer; paused work still occupies
+outstanding capacity. An automatic backlog resume or manual batch that
+exceeds a limit is refused atomically, without changing the existing
+policy or partially queuing the batch. Automatic backfill requires a
+known, currently authorized original submitter when enabled; an unknown
+or revoked submitter cannot be silently charged to the Producer.
+Existing over-limit admissions are not removed. The existing worker
+enable flag and disk/backup fences remain separate.
+
+Producer Controls Overview has a private Transcription queue card: refresh
+to inspect up to 100 outstanding jobs, including paused or no-longer-eligible
+submissions. Cancel affects the selected job and all requests attached to it,
+not its source video or completed transcripts. A running cancellation remains
+pending until its worker/lease settles; refreshing shows the current state.
+The private operator token, issuer, audience, origin and configured Producer
+must match. Backup, release updates and disk pause refuse cancellation while
+queue inspection remains available. No private queue endpoint is exposed by
+the public Research API.
 
 Existing installations default to disabled. To enable local transcription
 in a reviewed release, first confirm that `PILOT_PEOPLE_PRODUCER_SUBJECT`

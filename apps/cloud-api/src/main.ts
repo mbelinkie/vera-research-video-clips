@@ -26,7 +26,7 @@ import {
 } from "@research-video/catalog/local-model-operation-runner";
 import { LanguageServiceControlPlane } from "@research-video/catalog/language-services";
 import { createCognitoSessionProvider } from "@research-video/auth";
-import { loadConfig } from "@research-video/config";
+import { loadConfig, pilotQueuePolicy } from "@research-video/config";
 import {
   asCloudDatabase,
   createPostgresCloudDatabase,
@@ -247,11 +247,22 @@ const localModelRunner = new DurableLocalModelOperationRunner(
     },
   }),
 );
+let pilotAdmission: ReturnType<typeof pilotQueuePolicy>;
+try {
+  pilotAdmission = pilotQueuePolicy(
+    config,
+    process.env.PILOT_PEOPLE_PRODUCER_SUBJECT,
+  );
+} catch (error) {
+  await database.close();
+  throw error;
+}
 const catalog = new SharedProjectCatalog(
   database,
   objectStore,
   () => new Date(),
   uploadUrlIssuer,
+  pilotAdmission,
 );
 if (config.runtimeMode === "managed-local") {
   const authorization = process.env.MANAGED_RESEARCH_AUTHORIZATION;
@@ -550,6 +561,7 @@ const people =
         audience: config.cloudflareAccessAud,
         producerSubject: peopleProducerSubject,
         catalog,
+        ...(pilotAdmission ? { queue: catalog } : {}),
         sessions: browserAuth,
         releasePending: awaitingPilotUpdate,
       }

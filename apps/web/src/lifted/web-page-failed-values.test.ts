@@ -7,7 +7,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { WebPageQuote } from "./web-page-article-values.ts";
-import { webPageFailedValues } from "./web-page-failed-values.ts";
+import {
+  webPageFailedHeadValues,
+  webPageFailedValues,
+} from "./web-page-failed-values.ts";
 import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
 
 const source: LibrarySource = {
@@ -63,6 +66,27 @@ describe("failed article values", () => {
       expect(values.oRetry).toBeUndefined();
       expect(values.oRetryNote).toBe("");
     }
+  });
+
+  it("says nothing was logged once the quotes have loaded and there are none (r14)", () => {
+    const data = {
+      source,
+      canWrite: true,
+      onTypeQuote: vi.fn(),
+      onEditQuote: vi.fn(),
+    };
+    const blocked = webPageExtractionMessages.blocked;
+    expect(
+      webPageFailedValues({ ...data, quotes: [], quotesLoaded: true }).other
+        .body,
+    ).toBe(`${blocked} Nothing was logged from it.`);
+    expect(webPageFailedValues({ ...data, quotes: [] }).other.body).toBe(
+      blocked,
+    );
+    expect(
+      webPageFailedValues({ ...data, quotes: [quote], quotesLoaded: true })
+        .other.body,
+    ).toBe(blocked);
   });
 
   it("shows only real source-bound quotes and passes the same quote to existing actions", () => {
@@ -129,5 +153,21 @@ describe("failed article values", () => {
       whoText: "No quoted person",
       edit: undefined,
     });
+  });
+
+  it("heads the page as r14 does, with an inert Why this? chip", () => {
+    const onBack = vi.fn();
+    const head = webPageFailedHeadValues("Actual article", "Web page", onBack);
+    expect(head).toMatchObject({
+      backLabel: "Sources",
+      other: { title: "Actual article", kind: "Web page", hasWhy: false },
+      oWhyLabel: "+ Why this?",
+      oWhyOpenAttr: "false",
+      oWhyAria: "Add a Why this? note",
+      whyPopover: null,
+    });
+    expect(head.oWhyChip).toContain("border:1px solid #2f3540");
+    head.capBack?.({} as never);
+    expect(onBack).toHaveBeenCalledOnce();
   });
 });
