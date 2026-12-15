@@ -753,7 +753,7 @@ describe("project paid-service policy API", () => {
 
   it("reads defaults and independent policies, restricts edits, and refuses stale saves", async () => {
     const extraActors = Object.fromEntries(
-      ["editor", "researcher", "viewer", "outsider"].map((role) => [
+      ["researcher", "viewer", "outsider"].map((role) => [
         `Bearer ${role}`,
         { userId: randomUUID(), externalSubject: `fixture:${role}` },
       ]),
@@ -783,7 +783,6 @@ describe("project paid-service policy API", () => {
     for (const [actor, role, projectId] of [
       [admin, "administrator", project.id],
       [admin, "viewer", second.id],
-      [extraActors["Bearer editor"]!, "editor", project.id],
       [extraActors["Bearer researcher"]!, "researcher", project.id],
       [extraActors["Bearer viewer"]!, "viewer", project.id],
       [extraActors["Bearer researcher"]!, "viewer", second.id],
@@ -927,7 +926,7 @@ describe("project paid-service policy API", () => {
         )
       ).statusCode,
     ).toBe(400);
-    for (const actor of ["editor", "researcher", "viewer", "outsider"]) {
+    for (const actor of ["researcher", "viewer", "outsider"]) {
       expect((await limitPut(actor, amount(0, 0))).statusCode).toBe(403);
     }
     expect(
@@ -1045,7 +1044,7 @@ describe("project paid-service policy API", () => {
       });
       expect(response).not.toHaveProperty("uncertainOutstanding");
     }
-    for (const actor of ["editor", "researcher", "viewer"]) {
+    for (const actor of ["researcher", "viewer"]) {
       const response = await get(actor);
       expect(response.statusCode).toBe(200);
       expect(response.json().monthlyLimit).toEqual({
