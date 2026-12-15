@@ -131,14 +131,14 @@ It picks the design's first fixture basename through the real File panel,
 checks that Add by reference is disabled before picking and enabled afterward,
 and never confirms Add. The bridge permits only authenticated reads from the
 fixture host; it cannot register a source or access an original. The Web
-opener does not install it. The Producer approved the exact 438×167 design / 438×117 app geometry at
-both sizes (RS-DF-21, #264); the named exception records only that size.
+opener does not install it. The Producer approved the exact 438×167 design /
+438×117 app geometry at both sizes (RS-DF-21, #264); the named exception records only that size.
 Desktop remains `pending` because the simulated radio list and real native
 picker have different structure and pixels beyond the size comparison. The
 scoped report verifier requires the exact approved geometry and element counts;
 the remaining differences are visible to the PR reviewer, not blanket masked.
-Native acceptance is deferred to the #99 friends pilot by the Producer. The ticket's other
-states (original missing, the relink prompt, relink refused for a different
+Native acceptance is deferred to the #99 friends pilot by the Producer. The
+ticket's other states (original missing, the relink prompt, relink refused for a different
 file, and the shared preview other members see) have no region: neither the
 state book nor any accepted design draws them (r14's map lists them only as
 the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the

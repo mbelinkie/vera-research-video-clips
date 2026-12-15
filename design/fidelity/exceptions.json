@@ -15,46 +15,18 @@
           "viewport": "1280x800",
           "difference": "Row 1 is 1252×42 in the app and 1250×42 in the design; compared over the design's 1250 px, with the right-aligned controls (x 946–1244) masked",
           "size": {
-            "design": {
-              "width": 1250,
-              "height": 42
-            },
-            "app": {
-              "width": 1252,
-              "height": 42
-            }
+            "design": { "width": 1250, "height": 42 },
+            "app": { "width": 1252, "height": 42 }
           },
           "pixels": {
-            "rectangles": [
-              {
-                "x": 946,
-                "y": 6,
-                "width": 299,
-                "height": 30
-              }
-            ]
+            "rectangles": [{ "x": 946, "y": 6, "width": 299, "height": 30 }]
           },
           "structure": {
             "ignore": [
-              {
-                "path": "div",
-                "properties": ["box.width"]
-              },
-              {
-                "path": "div>div:6",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
-              {
-                "path": "div>div:7",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
-              {
-                "path": "div>div:8",
-                "subtree": true,
-                "properties": ["box.x"]
-              }
+              { "path": "div", "properties": ["box.width"] },
+              { "path": "div>div:6", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:7", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:8", "subtree": true, "properties": ["box.x"] }
             ]
           }
         },
@@ -63,22 +35,11 @@
           "viewport": "1280x800",
           "difference": "Row 2 is 1252×38 in the app and 1250×38 in the design; compared over the design's 1250 px",
           "size": {
-            "design": {
-              "width": 1250,
-              "height": 38
-            },
-            "app": {
-              "width": 1252,
-              "height": 38
-            }
+            "design": { "width": 1250, "height": 38 },
+            "app": { "width": 1252, "height": 38 }
           },
           "structure": {
-            "ignore": [
-              {
-                "path": "div",
-                "properties": ["box.width"]
-              }
-            ]
+            "ignore": [{ "path": "div", "properties": ["box.width"] }]
           }
         },
         {
@@ -86,46 +47,18 @@
           "viewport": "1024x768",
           "difference": "Row 1 is 1004×42 in the app and 1002×42 in the design; compared over the design's 1002 px, with the right-aligned controls (x 779–996) masked",
           "size": {
-            "design": {
-              "width": 1002,
-              "height": 42
-            },
-            "app": {
-              "width": 1004,
-              "height": 42
-            }
+            "design": { "width": 1002, "height": 42 },
+            "app": { "width": 1004, "height": 42 }
           },
           "pixels": {
-            "rectangles": [
-              {
-                "x": 779,
-                "y": 6,
-                "width": 218,
-                "height": 30
-              }
-            ]
+            "rectangles": [{ "x": 779, "y": 6, "width": 218, "height": 30 }]
           },
           "structure": {
             "ignore": [
-              {
-                "path": "div",
-                "properties": ["box.width"]
-              },
-              {
-                "path": "div>div:6",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
-              {
-                "path": "div>div:7",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
-              {
-                "path": "div>div:8",
-                "subtree": true,
-                "properties": ["box.x"]
-              }
+              { "path": "div", "properties": ["box.width"] },
+              { "path": "div>div:6", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:7", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:8", "subtree": true, "properties": ["box.x"] }
             ]
           }
         },
@@ -134,22 +67,11 @@
           "viewport": "1024x768",
           "difference": "Row 2 is 1004×38 in the app and 1002×38 in the design; compared over the design's 1002 px",
           "size": {
-            "design": {
-              "width": 1002,
-              "height": 38
-            },
-            "app": {
-              "width": 1004,
-              "height": 38
-            }
+            "design": { "width": 1002, "height": 38 },
+            "app": { "width": 1004, "height": 38 }
           },
           "structure": {
-            "ignore": [
-              {
-                "path": "div",
-                "properties": ["box.width"]
-              }
-            ]
+            "ignore": [{ "path": "div", "properties": ["box.width"] }]
           }
         }
       ]
@@ -169,18 +91,8 @@
           "difference": "Anti-aliasing differs at the VERA button's two top corners.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 2,
-                "y": 0,
-                "width": 4,
-                "height": 3
-              },
-              {
-                "x": 53,
-                "y": 0,
-                "width": 4,
-                "height": 3
-              }
+              { "x": 2, "y": 0, "width": 4, "height": 3 },
+              { "x": 53, "y": 0, "width": 4, "height": 3 }
             ]
           }
         },
@@ -190,18 +102,8 @@
           "difference": "Anti-aliasing differs at the role chip's text and the sync dot and text.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 10,
-                "y": 6,
-                "width": 51,
-                "height": 10
-              },
-              {
-                "x": 82,
-                "y": 7,
-                "width": 57,
-                "height": 12
-              }
+              { "x": 10, "y": 6, "width": 51, "height": 10 },
+              { "x": 82, "y": 7, "width": 57, "height": 12 }
             ]
           }
         },
@@ -211,30 +113,10 @@
           "difference": "Anti-aliasing differs at the role chip's top corners and text, and the sync dot and text.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 7,
-                "y": 0,
-                "width": 5,
-                "height": 2
-              },
-              {
-                "x": 59,
-                "y": 0,
-                "width": 5,
-                "height": 2
-              },
-              {
-                "x": 10,
-                "y": 6,
-                "width": 51,
-                "height": 10
-              },
-              {
-                "x": 78,
-                "y": 7,
-                "width": 57,
-                "height": 12
-              }
+              { "x": 7, "y": 0, "width": 5, "height": 2 },
+              { "x": 59, "y": 0, "width": 5, "height": 2 },
+              { "x": 10, "y": 6, "width": 51, "height": 10 },
+              { "x": 78, "y": 7, "width": 57, "height": 12 }
             ]
           }
         },
@@ -244,18 +126,8 @@
           "difference": "Anti-aliasing differs at the gear glyph and the View settings caret.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 9,
-                "y": 9,
-                "width": 12,
-                "height": 12
-              },
-              {
-                "x": 141,
-                "y": 13,
-                "width": 6,
-                "height": 7
-              }
+              { "x": 9, "y": 9, "width": 12, "height": 12 },
+              { "x": 141, "y": 13, "width": 6, "height": 7 }
             ]
           }
         },
@@ -265,54 +137,14 @@
           "difference": "Anti-aliasing differs at the gear, View settings and account buttons' top corners, the gear glyph, the View settings label and caret, and the avatar's initials.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 2,
-                "y": 0,
-                "width": 4,
-                "height": 3
-              },
-              {
-                "x": 24,
-                "y": 0,
-                "width": 4,
-                "height": 2
-              },
-              {
-                "x": 40,
-                "y": 0,
-                "width": 4,
-                "height": 3
-              },
-              {
-                "x": 147,
-                "y": 0,
-                "width": 4,
-                "height": 2
-              },
-              {
-                "x": 9,
-                "y": 9,
-                "width": 11,
-                "height": 12
-              },
-              {
-                "x": 49,
-                "y": 8,
-                "width": 82,
-                "height": 14
-              },
-              {
-                "x": 136,
-                "y": 13,
-                "width": 7,
-                "height": 7
-              },
-              {
-                "x": 184,
-                "y": 9,
-                "width": 16,
-                "height": 9
-              }
+              { "x": 2, "y": 0, "width": 4, "height": 3 },
+              { "x": 24, "y": 0, "width": 4, "height": 2 },
+              { "x": 40, "y": 0, "width": 4, "height": 3 },
+              { "x": 147, "y": 0, "width": 4, "height": 2 },
+              { "x": 9, "y": 9, "width": 11, "height": 12 },
+              { "x": 49, "y": 8, "width": 82, "height": 14 },
+              { "x": 136, "y": 13, "width": 7, "height": 7 },
+              { "x": 184, "y": 9, "width": 16, "height": 9 }
             ]
           }
         },
@@ -322,18 +154,8 @@
           "difference": "Anti-aliasing differs at the top and bottom edges of the Sources | Library group (rows 7–13 and 31–37); the labels are compared.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 0,
-                "y": 7,
-                "width": 177,
-                "height": 7
-              },
-              {
-                "x": 0,
-                "y": 31,
-                "width": 177,
-                "height": 7
-              }
+              { "x": 0, "y": 7, "width": 177, "height": 7 },
+              { "x": 0, "y": 31, "width": 177, "height": 7 }
             ]
           }
         },
@@ -343,18 +165,8 @@
           "difference": "Anti-aliasing differs at the two 11.5 px lines “Signed in to VERA as” and “Signs you out of VERA in this browser.”.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 15,
-                "y": 36,
-                "width": 117,
-                "height": 13
-              },
-              {
-                "x": 15,
-                "y": 92,
-                "width": 207,
-                "height": 13
-              }
+              { "x": 15, "y": 36, "width": 117, "height": 13 },
+              { "x": 15, "y": 92, "width": 207, "height": 13 }
             ]
           }
         }
@@ -374,14 +186,7 @@
           "viewport": "1280x800",
           "difference": "The project title, and the switch, role chip and sync status it moves (x 86–604); the presence sample (Jonah Lee) the app does not have.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 86,
-                "y": 6,
-                "width": 519,
-                "height": 30
-              }
-            ]
+            "rectangles": [{ "x": 86, "y": 6, "width": 519, "height": 30 }]
           },
           "structure": {
             "ignore": [
@@ -390,20 +195,9 @@
                 "subtree": true,
                 "properties": ["text", "box.width"]
               },
-              {
-                "path": "div>div:3",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
-              {
-                "path": "div>div:4",
-                "properties": ["box.x", "box.width"]
-              },
-              {
-                "path": "div>div:4",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
+              { "path": "div>div:3", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:4", "properties": ["box.x", "box.width"] },
+              { "path": "div>div:4", "subtree": true, "properties": ["box.x"] },
               {
                 "path": "div>div:4>span:2",
                 "subtree": true,
@@ -415,10 +209,7 @@
                   "box.y"
                 ]
               },
-              {
-                "path": "div>span:5",
-                "properties": ["box.x", "box.width"]
-              },
+              { "path": "div>span:5", "properties": ["box.x", "box.width"] },
               {
                 "path": "div>div:8>button:0",
                 "properties": ["aria.aria-label"]
@@ -431,14 +222,7 @@
           "viewport": "1024x768",
           "difference": "The project title, and the switch, role chip and sync status it moves (x 78–582); the presence sample (Jonah Lee) the app does not have.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 78,
-                "y": 6,
-                "width": 505,
-                "height": 30
-              }
-            ]
+            "rectangles": [{ "x": 78, "y": 6, "width": 505, "height": 30 }]
           },
           "structure": {
             "ignore": [
@@ -447,20 +231,9 @@
                 "subtree": true,
                 "properties": ["text", "box.width"]
               },
-              {
-                "path": "div>div:3",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
-              {
-                "path": "div>div:4",
-                "properties": ["box.x", "box.width"]
-              },
-              {
-                "path": "div>div:4",
-                "subtree": true,
-                "properties": ["box.x"]
-              },
+              { "path": "div>div:3", "subtree": true, "properties": ["box.x"] },
+              { "path": "div>div:4", "properties": ["box.x", "box.width"] },
+              { "path": "div>div:4", "subtree": true, "properties": ["box.x"] },
               {
                 "path": "div>div:4>span:2",
                 "subtree": true,
@@ -472,10 +245,7 @@
                   "box.y"
                 ]
               },
-              {
-                "path": "div>span:5",
-                "properties": ["box.x", "box.width"]
-              },
+              { "path": "div>span:5", "properties": ["box.x", "box.width"] },
               {
                 "path": "div>div:8>button:0",
                 "properties": ["aria.aria-label"]
@@ -488,18 +258,8 @@
           "difference": "The Sources and Library counts (12 / 153 vs 10 / 9), and the Library tab and group edge they move.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 71,
-                "y": 18,
-                "width": 7,
-                "height": 8
-              },
-              {
-                "x": 88,
-                "y": 8,
-                "width": 89,
-                "height": 30
-              }
+              { "x": 71, "y": 18, "width": 7, "height": 8 },
+              { "x": 88, "y": 8, "width": 89, "height": 30 }
             ]
           },
           "structure": {
@@ -517,10 +277,7 @@
           "difference": "The account button's label names the email in the design (Account: Alex Rivera, alex@harborlights.org); the app has none.",
           "structure": {
             "ignore": [
-              {
-                "path": "div:2>button:0",
-                "properties": ["aria.aria-label"]
-              }
+              { "path": "div:2>button:0", "properties": ["aria.aria-label"] }
             ]
           }
         },
@@ -529,30 +286,10 @@
           "difference": "The name and email lines (Dana Reyes, dana@harborlights.org in the design's non-admin menu; the member's name twice in the app), and the page under the menu's two bottom corners.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 15,
-                "y": 18,
-                "width": 74,
-                "height": 13
-              },
-              {
-                "x": 132,
-                "y": 36,
-                "width": 124,
-                "height": 13
-              },
-              {
-                "x": 0,
-                "y": 113,
-                "width": 8,
-                "height": 8
-              },
-              {
-                "x": 292,
-                "y": 113,
-                "width": 8,
-                "height": 8
-              }
+              { "x": 15, "y": 18, "width": 74, "height": 13 },
+              { "x": 132, "y": 36, "width": 124, "height": 13 },
+              { "x": 0, "y": 113, "width": 8, "height": 8 },
+              { "x": 292, "y": 113, "width": 8, "height": 8 }
             ]
           },
           "structure": {
@@ -633,30 +370,17 @@
           "viewport": "1280x800",
           "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 30,
-                "y": 15,
-                "width": 94,
-                "height": 18
-              }
-            ]
+            "rectangles": [{ "x": 30, "y": 15, "width": 94, "height": 18 }]
           },
           "structure": {
             "ignore": [
-              {
-                "path": "section",
-                "properties": ["aria.aria-label"]
-              },
+              { "path": "section", "properties": ["aria.aria-label"] },
               {
                 "path": "section>div:0>h2:0",
                 "properties": ["box.width"],
                 "subtree": true
               },
-              {
-                "path": "section>div:0>h2:0>span:0",
-                "properties": ["text"]
-              },
+              { "path": "section>div:0>h2:0>span:0", "properties": ["text"] },
               {
                 "path": "section>div:0>span:1",
                 "properties": ["box.x"],
@@ -683,30 +407,17 @@
           "viewport": "1024x768",
           "difference": "The heading “S-0003” vs “Still”, the boxes it moves 9 px, and the section and ⋯ labels.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 146,
-                "y": 10,
-                "width": 99,
-                "height": 28
-              }
-            ]
+            "rectangles": [{ "x": 146, "y": 10, "width": 99, "height": 28 }]
           },
           "structure": {
             "ignore": [
-              {
-                "path": "section",
-                "properties": ["aria.aria-label"]
-              },
+              { "path": "section", "properties": ["aria.aria-label"] },
               {
                 "path": "section>div:0>h2:1",
                 "properties": ["box.width"],
                 "subtree": true
               },
-              {
-                "path": "section>div:0>h2:1>span:0",
-                "properties": ["text"]
-              },
+              { "path": "section>div:0>h2:1>span:0", "properties": ["text"] },
               {
                 "path": "section>div:0>span:2",
                 "properties": ["box.x"],
@@ -744,14 +455,7 @@
           "viewport": "1280x800",
           "difference": "The position text and its width.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 115,
-                "y": 15,
-                "width": 53,
-                "height": 18
-              }
-            ]
+            "rectangles": [{ "x": 115, "y": 15, "width": 53, "height": 18 }]
           },
           "structure": {
             "ignore": [
@@ -760,10 +464,7 @@
                 "properties": ["box.width"],
                 "subtree": true
               },
-              {
-                "path": "section>div:0>span:2>span:0",
-                "properties": ["text"]
-              }
+              { "path": "section>div:0>span:2>span:0", "properties": ["text"] }
             ]
           }
         },
@@ -772,14 +473,7 @@
           "viewport": "1024x768",
           "difference": "The position text and its width.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 245,
-                "y": 10,
-                "width": 55,
-                "height": 28
-              }
-            ]
+            "rectangles": [{ "x": 245, "y": 10, "width": 55, "height": 28 }]
           },
           "structure": {
             "ignore": [
@@ -788,10 +482,7 @@
                 "properties": ["box.width"],
                 "subtree": true
               },
-              {
-                "path": "section>div:0>span:3>span:0",
-                "properties": ["text"]
-              }
+              { "path": "section>div:0>span:3>span:0", "properties": ["text"] }
             ]
           }
         }
@@ -810,14 +501,7 @@
           "region": "research.stills.detail",
           "difference": "The source card's line under the title.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 33,
-                "y": 435,
-                "width": 186,
-                "height": 13
-              }
-            ]
+            "rectangles": [{ "x": 33, "y": 435, "width": 186, "height": 13 }]
           },
           "structure": {
             "ignore": [
@@ -844,18 +528,8 @@
           "difference": "The Open source button's colours, weight and padding, Copy moved 2.6 px right, and the design's note under the buttons.",
           "pixels": {
             "rectangles": [
-              {
-                "x": 20,
-                "y": 506,
-                "width": 280,
-                "height": 30
-              },
-              {
-                "x": 20,
-                "y": 553,
-                "width": 443,
-                "height": 11
-              }
+              { "x": 20, "y": 506, "width": 280, "height": 30 },
+              { "x": 20, "y": 553, "width": 443, "height": 11 }
             ]
           },
           "structure": {
@@ -903,29 +577,14 @@
           "viewport": "1280x800",
           "difference": "The detail is 520×564 in the app and 520×624 in the design; compared over the app's 564 px. The design has 40 elements and the app 35: the five trailing ones are the comments block.",
           "size": {
-            "design": {
-              "width": 520,
-              "height": 624
-            },
-            "app": {
-              "width": 520,
-              "height": 564
-            }
+            "design": { "width": 520, "height": 624 },
+            "app": { "width": 520, "height": 564 }
           },
           "structure": {
-            "elements": {
-              "design": 40,
-              "app": 35
-            },
+            "elements": { "design": 40, "app": 35 },
             "ignore": [
-              {
-                "path": "section",
-                "properties": ["box.height"]
-              },
-              {
-                "path": "section>div:1",
-                "properties": ["box.height"]
-              }
+              { "path": "section", "properties": ["box.height"] },
+              { "path": "section>div:1", "properties": ["box.height"] }
             ]
           }
         },
@@ -934,29 +593,14 @@
           "viewport": "1024x768",
           "difference": "The detail is 1008×564 in the app and 1024×594 in the design; compared over the app's 1008×564 (the width is rs-df-17-compact-page-scrollbar). The design has 40 elements and the app 35: the five trailing ones are the comments block.",
           "size": {
-            "design": {
-              "width": 1024,
-              "height": 594
-            },
-            "app": {
-              "width": 1008,
-              "height": 564
-            }
+            "design": { "width": 1024, "height": 594 },
+            "app": { "width": 1008, "height": 564 }
           },
           "structure": {
-            "elements": {
-              "design": 40,
-              "app": 35
-            },
+            "elements": { "design": 40, "app": 35 },
             "ignore": [
-              {
-                "path": "section",
-                "properties": ["box.height"]
-              },
-              {
-                "path": "section>div:1",
-                "properties": ["box.height"]
-              }
+              { "path": "section", "properties": ["box.height"] },
+              { "path": "section>div:1", "properties": ["box.height"] }
             ]
           }
         }
@@ -976,25 +620,12 @@
           "viewport": "1024x768",
           "difference": "The section and header are 16 px narrower; ⋯, Previous / Next and Close move 16 px left.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 802,
-                "y": 10,
-                "width": 202,
-                "height": 28
-              }
-            ]
+            "rectangles": [{ "x": 802, "y": 10, "width": 202, "height": 28 }]
           },
           "structure": {
             "ignore": [
-              {
-                "path": "section",
-                "properties": ["box.width"]
-              },
-              {
-                "path": "section>div:0",
-                "properties": ["box.width"]
-              },
+              { "path": "section", "properties": ["box.width"] },
+              { "path": "section>div:0", "properties": ["box.width"] },
               {
                 "path": "section>div:0>div:5",
                 "properties": ["box.x"],
@@ -1029,14 +660,7 @@
           "viewport": "1024x768",
           "difference": "The heading's focus outline and its 3 px corner radius.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 146,
-                "y": 10,
-                "width": 57,
-                "height": 28
-              }
-            ]
+            "rectangles": [{ "x": 146, "y": 10, "width": 57, "height": 28 }]
           },
           "structure": {
             "ignore": [
@@ -1071,14 +695,7 @@
           "viewport": "1280x800",
           "difference": "The note's text only, rows 6-19 and columns 1-473 of the text and Undo (2,309 px, max channel delta 228). The Undo button is identical.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 1,
-                "y": 6,
-                "width": 473,
-                "height": 14
-              }
-            ]
+            "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
           }
         },
         {
@@ -1086,14 +703,7 @@
           "viewport": "1024x768",
           "difference": "The note's text only, rows 6-19 and columns 1-473 of the text and Undo (2,309 px, max channel delta 228). The Undo button is identical.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 1,
-                "y": 6,
-                "width": 473,
-                "height": 14
-              }
-            ]
+            "rectangles": [{ "x": 1, "y": 6, "width": 473, "height": 14 }]
           }
         },
         {
@@ -1101,14 +711,7 @@
           "viewport": "1280x800",
           "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 21,
-                "y": 17,
-                "width": 473,
-                "height": 14
-              }
-            ]
+            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
           }
         },
         {
@@ -1116,14 +719,7 @@
           "viewport": "1024x768",
           "difference": "The same approved text-only rectangle translated by the measured content origin (20, 11); 2,177 raw pixels, zero outside it including corners.",
           "pixels": {
-            "rectangles": [
-              {
-                "x": 21,
-                "y": 17,
-                "width": 473,
-                "height": 14
-              }
-            ]
+            "rectangles": [{ "x": 21, "y": 17, "width": 473, "height": 14 }]
           }
         }
       ]

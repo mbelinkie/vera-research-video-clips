@@ -1056,6 +1056,14 @@ test("desktop File region and state book reach the selected panel at both sizes 
   assert.equal(region.status, "pending");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
   for (const viewport of region.viewports) {
+    const allowed = exceptionsFor(inputs.exceptions, region.id, viewport);
+    assert.deepEqual(allowed.ids, ["rs-df-21-native-file-panel-height"]);
+    assert.deepEqual(allowed.sizes, [
+      { design: { width: 438, height: 167 }, app: { width: 438, height: 117 } },
+    ]);
+    assert.deepEqual(allowed.rectangles, []);
+    assert.deepEqual(allowed.ignore, []);
+    assert.deepEqual(allowed.ignoreProperties, []);
     const mapped = regionAt(region, viewport);
     assert.equal(mapped.app.state, "add-file-desktop");
     assert.equal(
