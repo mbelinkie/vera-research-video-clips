@@ -15,6 +15,7 @@ import {
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
   normalizeTranscriptFixture,
+  normalizeSelectionText,
   normalizeGeneratedTranscript,
   normalizeManualTimedBilingualImport,
   normalizeTranslatedTranscript,
@@ -282,6 +283,10 @@ describe("deterministic project keyword scanning", () => {
 });
 
 describe("transcript range selection", () => {
+  it("normalizes whitespace without changing quoted words or punctuation", () => {
+    expect(normalizeSelectionText("  One,\n\t two!  ")).toBe("One, two!");
+    expect(normalizeSelectionText("ONE, two!")).not.toBe("One, two!");
+  });
   it("uses exact caption starts and derived last-word ends for reverse selection and export padding", async () => {
     const transcript = await normalizeWebVttCaption({
       contents: await readFile(autoWordTimedFixture),

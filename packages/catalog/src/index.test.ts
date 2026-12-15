@@ -18,6 +18,7 @@ import {
   type ArtifactCompatibilityRequirements,
   type ArtifactVersionSummary,
   type AuthenticatedActor,
+  type ClipCandidate,
   type ExportRequest,
   type LoggedExportFailureResult,
   type LoggedExportSuccessResult,
@@ -36,6 +37,7 @@ import {
   derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
+  normalizeGeneratedTranscript,
 } from "@research-video/transcript";
 import {
   MemoryTranscriptObjectStore,
@@ -6637,7 +6639,35 @@ describe("player-range clip authority and export eligibility", () => {
           attestedAt: "2026-08-24T12:00:01.000Z",
         },
       }),
-    ).rejects.toMatchObject({ code: "invalid_language_evidence" });
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "idempotency_conflict",
+    });
+    // A new command still validates against the logged speech evidence.
+    await expect(
+      catalog.createClipExport(owner, project.id, created.id, {
+        ...exportCommand,
+        idempotencyKey: "player-no-speech-export-invalid-new",
+        noSpeechAttestation: {
+          ...noSpeechAttestation,
+          attestedAt: "2026-08-24T12:00:01.000Z",
+        },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 422,
+      code: "invalid_language_evidence",
+    });
+    await expect(
+      catalog.createClipExport(owner, project.id, created.id, exportCommand),
+    ).resolves.toEqual(requested);
+    expect(
+      (
+        await database.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM export_requests WHERE clip_id = $1",
+          [created.id],
+        )
+      ).rows[0]!.count,
+    ).toBe("1");
 
     const advertisement = currentExportWorkerAdvertisement({
       ffmpegVersion: "8.1.2",
@@ -14745,6 +14775,762 @@ describe("local video transcript excerpt authority", () => {
     });
     expect(updated.content).toEqual(manualEdit);
     expect(await get(manual.id)).toEqual(updated);
+  });
+});
+
+function racingCatalog(
+  database: PGlite,
+  store: TranscriptObjectStore,
+  hooks: {
+    /** Runs once before the next write transaction opens. */
+    beforeWriteTransaction?: (() => Promise<void>) | undefined;
+    /** Runs once after the next query whose text contains the fragment. */
+    afterQuery?: { sqlFragment: string; run: () => Promise<void> } | undefined;
+  },
+  now?: () => Date,
+) {
+  const inner = asCloudDatabase(database);
+  const racing: CloudDatabase = {
+    ...inner,
+    query: (async (sql: string, values?: readonly unknown[]) => {
+      const result = await inner.query(sql, values);
+      const pending = hooks.afterQuery;
+      if (pending && sql.includes(pending.sqlFragment)) {
+        hooks.afterQuery = undefined;
+        await pending.run();
+      }
+      return result;
+    }) as CloudDatabase["query"],
+    transaction: async (action, options) => {
+      const pending = hooks.beforeWriteTransaction;
+      if (pending && !options?.repeatableRead) {
+        hooks.beforeWriteTransaction = undefined;
+        await pending();
+      }
+      return inner.transaction(action, options);
+    },
+  };
+  return new SharedProjectCatalog(racing, store, now);
+}
+
+describe("revision-aware export", () => {
+  async function publishedSourceFixture(
+    options: {
+      cue?: boolean;
+      englishOriginal?: boolean;
+      generatedEnglish?: boolean;
+      untimedSecondSegment?: boolean;
+    } = {},
+  ) {
+    const precision = options.generatedEnglish
+      ? ("cue" as const)
+      : options.untimedSecondSegment
+        ? ("estimated" as const)
+        : options.cue
+          ? ("cue" as const)
+          : ("word" as const);
+    const database = await createCatalogTestDatabase();
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
+    const owner = fixtureActor("published-owner");
+    await catalog.registerUser(owner, "Published owner", "published_owner");
+    if (!options.englishOriginal) {
+      await catalog.updateSessionProfile(owner, { preferredLanguage: "fr" });
+    }
+    const project = await catalog.createProject(owner, {
+      name: "Published source fixture",
+    });
+    const youtubeVideoId = "RangeRevise01";
+    const video = await catalog.addVideo(
+      owner,
+      project.id,
+      {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+        durationMs: 60_000,
+        sourceLanguage: options.englishOriginal ? "en" : "es",
+      },
+      { automaticLocalProcessing: false },
+    );
+    const lines = {
+      es: ["Hola amigos", "Esto es una prueba", "Adios por ahora"],
+      en: ["Hello friends", "This is a test", "Goodbye for now"],
+      fr: ["Bonjour les amis", "Ceci est un test", "Au revoir pour l'instant"],
+    };
+    const track = (
+      language: "es" | "en" | "fr",
+      overrides: Partial<NormalizedTranscript["track"]> = {},
+    ): NormalizedTranscript => {
+      const trackId = randomUUID();
+      const segments = lines[language].map((text, ordinal) => ({
+        id: randomUUID(),
+        trackId,
+        ordinal,
+        startMs: ordinal * 2_000,
+        endMs: ordinal * 2_000 + 2_000,
+        text,
+      }));
+      const tokens = options.cue
+        ? []
+        : segments.flatMap((segment) => {
+            const words = segment.text.split(" ");
+            const step = Math.floor(2_000 / words.length);
+            return words.map((word, ordinal) => ({
+              id: randomUUID(),
+              segmentId: segment.id,
+              ordinal,
+              text: word,
+              ...(options.untimedSecondSegment && segment.ordinal === 1
+                ? { alignmentStatus: "unaligned" as const }
+                : {
+                    startMs: segment.startMs + ordinal * step,
+                    endMs:
+                      ordinal === words.length - 1
+                        ? segment.endMs
+                        : segment.startMs + (ordinal + 1) * step,
+                  }),
+            }));
+          });
+      return {
+        track: {
+          id: trackId,
+          videoId: youtubeVideoId,
+          language,
+          kind: language === "es" ? "original" : "english",
+          source: language === "es" ? "generated" : "translated",
+          provider: "fixture",
+          timingPrecision: precision,
+          schemaVersion: 1,
+          contentSha256: createHash("sha256").update(trackId).digest("hex"),
+          version: 1,
+          ...overrides,
+        },
+        segments,
+        tokens,
+      };
+    };
+    const englishTrack = options.englishOriginal
+      ? options.generatedEnglish
+        ? await normalizeGeneratedTranscript({
+            videoId: youtubeVideoId,
+            language: "en",
+            provider: "fixture",
+            model: "fixture",
+            segments: lines.en.map((text, ordinal) => ({
+              text,
+              startMs: ordinal * 2000,
+              endMs: (ordinal + 1) * 2000,
+            })),
+          })
+        : track("en", { kind: "english", source: "generated" })
+      : undefined;
+    const original = englishTrack ?? track("es");
+    const english =
+      englishTrack ?? track("en", { sourceTrackId: original.track.id });
+    const french = track("fr", {
+      kind: "translation",
+      sourceTrackId: original.track.id,
+    });
+    const put = async (key: string, value: unknown) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const stored = await store.put({
+        key,
+        bytes,
+        contentType: "application/json",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      return {
+        objectKey: stored.key,
+        objectVersionId: stored.versionId,
+        byteSize: bytes.byteLength,
+        sha256: stored.sha256,
+      };
+    };
+    const prefix = `projects/${project.id}/videos/${video.id}/fixture`;
+    const originalArtifact = {
+      type: "original-normalized" as const,
+      ...(await put(`${prefix}/original.json`, original)),
+    };
+    const englishArtifact = {
+      type: "english-normalized" as const,
+      ...(await put(`${prefix}/english.json`, english)),
+    };
+    const transcriptVersionId = randomUUID();
+    const manifest: TranscriptManifest = {
+      schemaVersion: 1,
+      id: transcriptVersionId,
+      projectId: project.id,
+      catalogVideoId: video.id,
+      videoId: youtubeVideoId,
+      lineageId: randomUUID(),
+      version: 1,
+      sourceLanguage: options.englishOriginal ? "en" : "es",
+      targetLanguage: "en",
+      timingPrecision: precision,
+      provider: "fixture",
+      normalizationSchemaVersion: 1,
+      jobId: randomUUID(),
+      createdBy: owner.userId,
+      createdAt: new Date().toISOString(),
+      artifacts: options.englishOriginal
+        ? [englishArtifact]
+        : [originalArtifact, englishArtifact],
+    };
+    const manifestArtifact = await put(`${prefix}/manifest.json`, manifest);
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_object_version_id, manifest_sha256,
+          finalized_at)
+       VALUES ($1, $2, $3, $4, 1, 1, $9, 'en', $8, $5, $6, $7, now())`,
+      [
+        transcriptVersionId,
+        project.id,
+        video.id,
+        manifest.lineageId,
+        manifestArtifact.objectKey,
+        manifestArtifact.objectVersionId,
+        manifestArtifact.sha256,
+        precision,
+        options.englishOriginal ? "en" : "es",
+      ],
+    );
+    for (const [type, artifact] of [
+      ["manifest", manifestArtifact],
+      ...(options.englishOriginal
+        ? []
+        : ([["original-normalized", originalArtifact]] as const)),
+      ["english-normalized", englishArtifact],
+    ] as const) {
+      await database.query(
+        `INSERT INTO transcript_artifacts
+           (transcript_version_id, artifact_type, object_key,
+            object_version_id, byte_size, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          transcriptVersionId,
+          type,
+          artifact.objectKey,
+          artifact.objectVersionId,
+          artifact.byteSize,
+          artifact.sha256,
+        ],
+      );
+    }
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id = $1
+       WHERE project_id = $2 AND video_id = $3`,
+      [transcriptVersionId, project.id, video.id],
+    );
+    if (!options.englishOriginal) {
+      await catalog.publishDerivedTranslation(owner, project.id, {
+        identity: {
+          projectId: project.id,
+          catalogVideoId: video.id,
+          baseTranscriptVersionId: transcriptVersionId,
+          originalTrackId: original.track.id,
+          originalContentSha256: original.track.contentSha256,
+          targetLanguage: "fr",
+          provider: "fixture",
+          normalizationSchemaVersion: 1,
+        },
+        idempotencyKey: "published-source-fr",
+        transcript: french,
+      });
+    }
+
+    const tracks = { original, english, french };
+    /** A range over whole segments of `display`, with its exact evidence. */
+    const rangeOver = (
+      display: NormalizedTranscript,
+      firstIndex: number,
+      lastIndex: number,
+      withPreferred = true,
+    ) => {
+      const boundary = (segmentIndex: number, last: boolean) => {
+        const segment = display.segments[segmentIndex]!;
+        const tokens = display.tokens.filter(
+          (token) =>
+            token.segmentId === segment.id && !options.generatedEnglish,
+        );
+        return {
+          segmentId: segment.id,
+          ...(tokens.length
+            ? { tokenId: (last ? tokens.at(-1)! : tokens[0]!).id }
+            : {}),
+        };
+      };
+      const selection = deriveTranscriptSelection({
+        transcript: display,
+        anchor: boundary(firstIndex, false),
+        focus: boundary(lastIndex, true),
+        paddingAfterMs: 300,
+        sourceDurationMs: 60_000,
+      });
+      const languageEvidence = buildClipLanguageEvidence({
+        original,
+        english,
+        ...(withPreferred && !options.englishOriginal
+          ? { preferred: french }
+          : {}),
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      });
+      return { selection, languageEvidence };
+    };
+    const first = options.englishOriginal
+      ? rangeOver(english, 0, 0, false)
+      : rangeOver(french, 0, 0);
+    const clip = await catalog.createClipCandidate(owner, project.id, {
+      idempotencyKey: "published-source-clip",
+      video: {
+        youtubeVideoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+        title: "Published source",
+      },
+      ...first,
+      notes: "",
+      tags: [],
+    });
+    return {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      video,
+      clip,
+      tracks,
+      rangeOver,
+      first,
+    };
+  }
+
+  it("builds a new export from the range under the clip lock, not an earlier read", async () => {
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture();
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(database, store, hooks);
+    let revised: ClipCandidate | undefined;
+    hooks.beforeWriteTransaction = async () => {
+      revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
+        expectedVersion: clip.version,
+        ...rangeOver(tracks.french, 1, 2),
+      });
+    };
+    const exported = await racing.createClipExport(owner, project.id, clip.id, {
+      idempotencyKey: "export-while-revising",
+      sourceLanguageClass: "foreign",
+      subtitleTracks: {
+        original: { trackId: tracks.original.track.id, trackVersion: 1 },
+        english: { trackId: tracks.english.track.id, trackVersion: 1 },
+      },
+      sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+      preset: {
+        presetVersion: 1,
+        name: "MP4",
+        settings: {
+          container: "mp4",
+          videoCodec: "h264",
+          videoRateControl: { mode: "crf", value: 20 },
+          maxWidth: 1_920,
+          frameRate: "source",
+          audioCodec: "aac",
+          audioKilobitsPerSecond: 192,
+          omitSubtitleFilesForConfirmedEnglish: false,
+          embedEnglishSubtitleTrack: false,
+        },
+      },
+    });
+    expect(revised).toBeDefined();
+    expect(exported.selection).toEqual(revised!.selection);
+    expect(exported.selection).not.toEqual(clip.selection);
+    const queuedJob = await database.query<{ payload: { selection: unknown } }>(
+      `SELECT j.payload FROM export_requests er JOIN jobs j ON j.id = er.job_id
+       WHERE er.id = $1`,
+      [exported.id],
+    );
+    expect(queuedJob.rows[0]!.payload.selection).toEqual(revised!.selection);
+  });
+
+  it("does not re-export an earlier version under a range saved after the guard", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const hooks: Parameters<typeof racingCatalog>[2] = {};
+    const racing = racingCatalog(
+      fixture.database,
+      new MemoryTranscriptObjectStore(),
+      hooks,
+      () => clock.now,
+    );
+    hooks.beforeWriteTransaction = async () => {
+      await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+        expectedVersion: before.version,
+        selection: {
+          selectionType: "player_time_range" as const,
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+          origin: "manual_player" as const,
+          speechStatus: "speech" as const,
+        },
+      });
+    };
+    await expect(
+      racing.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: "reexport-racing-revision",
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      ),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    expect(hooks.beforeWriteTransaction).toBeUndefined();
+    const requests = await fixture.database.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM export_requests WHERE clip_id = $1",
+      [clipId],
+    );
+    expect(requests.rows[0]!.n).toBe("1");
+    const stored = await fixture.database.query<{ export_status: string }>(
+      "SELECT export_status FROM clip_candidates WHERE id = $1",
+      [clipId],
+    );
+    expect(stored.rows[0]!.export_status).toBe("complete");
+  });
+
+  it("adopts an export queued after the initial key lookup missed", async () => {
+    const {
+      database,
+      store,
+      catalog,
+      owner,
+      project,
+      clip,
+      tracks,
+      rangeOver,
+    } = await publishedSourceFixture({ englishOriginal: true });
+    const unexportable = await catalog.reviseClipRange(
+      owner,
+      project.id,
+      clip.id,
+      {
+        expectedVersion: clip.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+          origin: "manual_player",
+          speechStatus: "speech",
+        },
+      },
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const sourceLanguageClass = "confirmed_english" as const;
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      project.id,
+      {
+        sourceLanguageClass,
+        selection: settingsSelection,
+      },
+    );
+    const command = {
+      idempotencyKey: "raced-range-export",
+      sourceLanguageClass,
+      settingsSelection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
+    };
+    let persisted: ExportRequest | undefined;
+    const revised = rangeOver(tracks.english, 1, 1, false);
+    const racing = racingCatalog(database, store, {
+      afterQuery: {
+        sqlFragment: "WHERE j.idempotency_key = $1 AND er.project_id = $2",
+        run: async () => {
+          await catalog.reviseClipRange(owner, project.id, clip.id, {
+            expectedVersion: unexportable.version,
+            ...revised,
+          });
+          persisted = await catalog.createClipExport(
+            owner,
+            project.id,
+            clip.id,
+            command,
+          );
+        },
+      },
+    });
+
+    const replayed = await racing.createClipExport(
+      owner,
+      project.id,
+      clip.id,
+      command,
+    );
+    expect(persisted).toBeDefined();
+    expect(replayed).toEqual(persisted);
+    expect(replayed.selection).toEqual(revised.selection);
+  });
+
+  it("replays a completed export's request after the clip's range changed", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const stored = await fixture.database.query<{ idempotency_key: string }>(
+      `SELECT j.idempotency_key FROM export_requests er
+       JOIN jobs j ON j.id = er.job_id WHERE er.id = $1`,
+      [fixture.accepted.request.id],
+    );
+    const idempotencyKey = stored.rows[0]!.idempotency_key.replace(
+      `clip-export:${clipId}:`,
+      "",
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const command = {
+      idempotencyKey,
+      sourceLanguageClass: "confirmed_english" as const,
+      settingsSelection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+    };
+    // The clip moves to a speech range with no attached transcript, which is
+    // not exportable.
+    await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 500,
+        sourceEndMs: 2_500,
+        exportStartMs: 100,
+        exportEndMs: 3_000,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+    });
+    await expect(
+      fixture.catalog.createClipExport(
+        fixture.owner,
+        projectId,
+        clipId,
+        command,
+      ),
+    ).resolves.toMatchObject({
+      id: fixture.accepted.request.id,
+      selection: before.selection,
+    });
+    // A divergent replay is still a conflict, and a new key still has to
+    // export the current range.
+    await expect(
+      fixture.catalog.createClipExport(fixture.owner, projectId, clipId, {
+        ...command,
+        expectedResolutionFingerprint: "0".repeat(64),
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      fixture.catalog.createClipExport(fixture.owner, projectId, clipId, {
+        ...command,
+        idempotencyKey: "a-new-key",
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    const requests = await fixture.database.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM export_requests WHERE clip_id = $1",
+      [clipId],
+    );
+    expect(requests.rows[0]!.n).toBe("1");
+  });
+
+  it("compares a pre-0037 export's selection after normalizing both sides", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    // History from before 0037: no selectionType, nulls where a field was
+    // unset, keys in no particular order.
+    await fixture.database.exec("SET session_replication_role = replica");
+    await fixture.database.query(
+      `UPDATE export_requests
+       SET selection_snapshot =
+         (SELECT jsonb_object_agg(key, value ORDER BY key DESC)
+            FROM jsonb_each(selection_snapshot) WHERE key <> 'selectionType')
+         || '{"endTiming": null}'::jsonb
+       WHERE id = $1`,
+      [fixture.accepted.request.id],
+    );
+    await fixture.database.exec("SET session_replication_role = origin");
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const reexport = (key: string) =>
+      fixture.catalog.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: key,
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      );
+    // Unchanged range: the old artifact still re-exports.
+    await expect(reexport("legacy-reexport")).resolves.toMatchObject({
+      clipId,
+    });
+  });
+
+  it("answers 409 for a pre-0037 export after the range was saved", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const fixture = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    const completed = await fixture.catalog.reconcileLoggedExportSuccess(
+      fixture.owner,
+      reconcileSuccessCommand(fixture),
+    );
+    await fixture.database.exec("SET session_replication_role = replica");
+    await fixture.database.query(
+      `UPDATE export_requests
+       SET selection_snapshot = selection_snapshot - 'selectionType'
+       WHERE id = $1`,
+      [fixture.accepted.request.id],
+    );
+    await fixture.database.exec("SET session_replication_role = origin");
+    const before = await fixture.catalog.getClipCandidate(
+      fixture.owner,
+      projectId,
+      clipId,
+    );
+    await fixture.catalog.reviseClipRange(fixture.owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 500,
+        sourceEndMs: 2_500,
+        exportStartMs: 100,
+        exportEndMs: 3_000,
+        origin: "manual_player",
+        speechStatus: "speech",
+      },
+    });
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await fixture.catalog.previewProjectExportSettings(
+      fixture.owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    await expect(
+      fixture.catalog.reexportArtifactVersion(
+        fixture.owner,
+        projectId,
+        clipId,
+        completed.id,
+        {
+          idempotencyKey: "legacy-reexport-after-save",
+          requestOrigin: "clip_library",
+          sourceLanguageClass: "confirmed_english",
+          settingsSelection,
+          expectedResolutionFingerprint:
+            preview.snapshot.resolutionFingerprint!,
+          sourceRights: sourceRightsForVideo(before.video.youtubeVideoId),
+        },
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 });
 
