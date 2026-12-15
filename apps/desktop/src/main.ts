@@ -23,7 +23,6 @@ import {
   DesktopApiResponseSchema,
   ApiErrorSchema,
   LibrarySourceSchema,
-  LocalFileOriginalPath,
   LocalFilePickerRequestSchema,
   LocalFilePickRequestSchema,
   LocalFileSelectionReceiptSchema,
@@ -74,12 +73,14 @@ import {
 } from "./electron-auth-adapters.ts";
 import {
   desktopIpcChannels,
+  desktopLocalMediaTarget,
   isLocalFileProjectRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
 } from "./ipc.ts";
+import { serveDesktopLocalMedia } from "./desktop-local-media.ts";
 import {
   applyModelPinAvailability,
   mergeDesktopReadiness,
@@ -308,22 +309,15 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     await protocol.handle("rvc", (request) => {
-      const target = new URL(request.url);
-      if (
-        target.host === "app" &&
-        !target.username &&
-        !target.password &&
-        !target.search &&
-        !target.hash &&
-        request.method === "GET" &&
-        LocalFileOriginalPath.test(target.pathname)
-      )
-        return serveDesktopOriginal(
-          request,
-          target.pathname,
-          localAgentEndpoint.currentPort(),
-          broker,
-        );
+      const path = desktopLocalMediaTarget(request.url, request.method);
+      if (path)
+        return serveDesktopLocalMedia(request, path, {
+          port: localAgentEndpoint.currentPort(),
+          getAccessToken: async () => broker?.getAccessTokenForTrustedProxy(),
+          origin: trustedRendererOrigin,
+          sessionSecret,
+          nativeActionSecret,
+        });
       return serveTrustedRenderer(request);
     });
     installYouTubePlayerIdentification(session.defaultSession);
@@ -465,37 +459,6 @@ async function serveTrustedRenderer(request: Request): Promise<Response> {
     });
   } catch {
     return new Response("Not found", { status: 404 });
-  }
-}
-
-async function serveDesktopOriginal(
-  request: Request,
-  path: string,
-  port: number | undefined,
-  broker: DesktopAuthenticationBroker | undefined,
-) {
-  if (!port) return new Response(null, { status: 503 });
-  try {
-    const accessToken = await broker?.getAccessTokenForTrustedProxy();
-    if (!accessToken) return new Response(null, { status: 401 });
-    const range = request.headers.get("range");
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-        origin: trustedRendererOrigin,
-        "x-research-video-session": sessionSecret,
-        "x-research-video-native-action": nativeActionSecret,
-        ...(range && { range }),
-      },
-      redirect: "error",
-      signal: request.signal,
-    });
-    return new Response(response.body, {
-      status: response.status,
-      headers: response.headers,
-    });
-  } catch {
-    return new Response(null, { status: 503 });
   }
 }
 

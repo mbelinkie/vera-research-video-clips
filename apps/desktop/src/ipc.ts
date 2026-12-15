@@ -4,6 +4,9 @@ import {
   LocalFileOriginalPath,
 } from "@research-video/contracts";
 
+const LocalFilePlayablePath =
+  /^\/api\/projects\/[0-9a-f-]{36}\/local-files\/[0-9a-f-]{36}\/playable$/iu;
+
 export const desktopIpcChannels = {
   getStatus: "desktop:get-status",
   signIn: "desktop:sign-in",
@@ -33,8 +36,36 @@ export function isPrivateLocalFilePath(path: string) {
   const pathname = new URL(path, "https://desktop.invalid").pathname;
   return (
     LocalFileNativeSelectionPath.test(pathname) ||
-    LocalFileOriginalPath.test(pathname)
+    LocalFileOriginalPath.test(pathname) ||
+    LocalFilePlayablePath.test(pathname)
   );
+}
+
+/** Only canonical, private media GETs may use the native streaming proxy. */
+export function desktopLocalMediaTarget(url: string, method: string) {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const path = target.pathname + target.search;
+  if (method !== "GET" || url !== `rvc://app${path}`) return undefined;
+  if (LocalFileOriginalPath.test(target.pathname))
+    return target.search ? undefined : target.pathname;
+  if (!LocalFilePlayablePath.test(target.pathname)) return undefined;
+  if (!target.search) return target.pathname;
+  const start = target.searchParams.get("start");
+  if (
+    !/^\?start=[^&]+$/u.test(target.search) ||
+    target.searchParams.size !== 1 ||
+    start === null ||
+    !/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(start) ||
+    !Number.isFinite(Number(start)) ||
+    Number(start) < 0
+  )
+    return undefined;
+  return path;
 }
 
 export function isLocalFileProjectRequest(input: {

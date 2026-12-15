@@ -24,6 +24,7 @@ import {
   LocalTranscriptObjectStore,
   type StoredObjectMetadata,
 } from "../packages/storage/src/index.ts";
+import { drainPilotWorker } from "./pilot-host/worker-gate.ts";
 import { pilotBackupGatePath } from "../packages/db-cloud/src/maintenance.ts";
 import {
   readPilotObjectReferences,
@@ -434,6 +435,7 @@ export async function backupPilot(
   try {
     await syncDir(objectRoot);
     await drain(options.apiOrigin, options.offline, pool);
+    await drainPilotWorker(pool);
     const dump = join(stage, "catalog.dump");
     const snapshot = await readSnapshot(
       pool,

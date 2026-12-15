@@ -1,12 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Run just the Sources attribution scenarios with a synthetic signed-in
+// Run Sources attribution and Find capture eligibility with a synthetic signed-in
 // browser session. The ordinary catalog suite uses development bearer mode,
 // which deliberately does not infer a user ID from the credential string.
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: "research-catalog.spec.ts",
-  grep: /Sources creator attribution and scoped roster/,
+  grep: /Sources creator attribution and scoped roster|Find wraps, seeks and scrolls without changing capture/,
   fullyParallel: false,
   retries: 0,
   use: {

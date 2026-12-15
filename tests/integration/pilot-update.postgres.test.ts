@@ -156,7 +156,7 @@ async function allCatalogRows(pool: Pool) {
 }
 
 it.skipIf(!adminUrl || !pgBin)(
-  "preserves the legacy catalog on failure and moves all four LaunchAgents to a healthy release",
+  "preserves the legacy catalog on failure and moves all five LaunchAgents to a healthy release",
   async () => {
     if (!adminUrl || !pgBin)
       throw new Error("Disposable PostgreSQL is not configured");
@@ -182,6 +182,7 @@ it.skipIf(!adminUrl || !pgBin)(
     const settings: HostSettings = {
       home,
       pgUrl: url.toString(),
+      transcriptionEnabled: true,
       drillPgUrl: adminUrl,
       objectRoot: join(home, "objects"),
       destination: join(root, "backups"),
@@ -209,7 +210,10 @@ it.skipIf(!adminUrl || !pgBin)(
     let migratedCandidate: Awaited<ReturnType<typeof snapshot>> | undefined;
     const launchd = {
       loaded: async (job: PilotJob) => jobs.has(job),
-      setEnabled: async (job: "api" | "tunnel", enabled: boolean) => {
+      setEnabled: async (
+        job: "api" | "tunnel" | "worker",
+        enabled: boolean,
+      ) => {
         if (enabled) disabled.delete(job);
         else disabled.add(job);
       },
@@ -363,11 +367,18 @@ it.skipIf(!adminUrl || !pgBin)(
         expect(contents).not.toContain(previousRoot);
       }
       expect(jobs.has("tunnel")).toBe(false);
+      expect(jobs.has("worker")).toBe(true);
       await runRestoreDrill(settings);
       const status = await collectStatus(settings, new Date(), async (job) => ({
         loaded: jobs.has(job),
-        running: job === "api",
+        running: job === "api" || job === "worker",
       }));
+      expect(status.transcription).toEqual({
+        enabled: true,
+        queued: null,
+        running: null,
+      });
+      expect(formatStatus(status)).toContain("Local transcription: running");
       expect(formatStatus(status)).toContain(`Research API release: ${commit}`);
       expect(status.problems).toEqual([
         "WARNING: a folder on this Mac, not off-device",

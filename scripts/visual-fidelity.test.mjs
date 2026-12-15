@@ -230,6 +230,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.capture-tools",
       "research.stills.detail",
       "research.local-files.web",
+      "research.sources.hide-status",
       "research.sources.hidden-row",
       "research.frame.row1",
       "research.frame.row2",
@@ -1328,12 +1329,12 @@ test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
   assert.equal(region.app?.state, "add");
 });
 
-test("the hide note's text and Undo are locked; its bottom corners are not accepted (RS-DF-20, #263)", () => {
+test("the whole hide note is locked without masking its corners (RS-DF-20, #263)", () => {
   const { regions, exceptions } = inputs;
   const byId = (id) => regions.regions.find((region) => region.id === id);
-  // The whole note keeps the frame's bottom corners (RS-DF-10): pending, and
-  // no accepted difference touches it (Producer, 2026-12-10: not accepted).
-  assert.equal(byId("research.sources.hide-status").status, "pending");
+  const whole = byId("research.sources.hide-status");
+  assert.equal(whole.status, "locked");
+  assert.deepEqual(whole.viewports, ["1280x800", "1024x768"]);
   const content = byId("research.sources.hide-status.content");
   assert.equal(content.status, "locked");
   assert.deepEqual(content.viewports, ["1280x800", "1024x768"]);
@@ -1365,17 +1366,25 @@ test("the hide note's text and Undo are locked; its bottom corners are not accep
       part.pixels.rectangles,
       part.structure,
     ]),
-    ["1280x800", "1024x768"].map((viewport) => [
-      "research.sources.hide-status.content",
-      viewport,
-      [{ x: 1, y: 6, width: 473, height: 14 }],
-      undefined,
-    ]),
+    [
+      ...["1280x800", "1024x768"].map((viewport) => [
+        "research.sources.hide-status.content",
+        viewport,
+        [{ x: 1, y: 6, width: 473, height: 14 }],
+        undefined,
+      ]),
+      ...["1280x800", "1024x768"].map((viewport) => [
+        "research.sources.hide-status",
+        viewport,
+        [{ x: 21, y: 17, width: 473, height: 14 }],
+        undefined,
+      ]),
+    ],
   );
   for (const viewport of ["1280x800", "1024x768"]) {
     assert.deepEqual(
       exceptionsFor(exceptions, "research.sources.hide-status", viewport).ids,
-      [],
+      ["hide-status-subpixel-text"],
     );
   }
 });
