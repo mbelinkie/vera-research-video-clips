@@ -107,11 +107,9 @@ export function rangePlayable(
   return (
     positiveFinite(loadedSeconds) &&
     range.startMs >= offsetMs &&
-    range.endMs <=
-      offsetMs +
-        (mode === "converted"
-          ? loadedSeconds * 1000
-          : Math.round(loadedSeconds * 1000))
+    (mode === "converted"
+      ? (range.endMs - offsetMs) / 1000 <= loadedSeconds
+      : range.endMs <= offsetMs + Math.round(loadedSeconds * 1000))
   );
 }
 
@@ -155,13 +153,12 @@ export function stopLocalRange(
   offsetMs: number,
   endMs: number,
 ) {
-  if (
-    !Number.isFinite(media.currentTime) ||
-    offsetMs + media.currentTime * 1000 < endMs
-  )
+  // Compare in media seconds: multiplying a fractional clock by 1000
+  // can round an exact Out down (e.g. 1.001 seconds).
+  const relative = (endMs - offsetMs) / 1000;
+  if (!Number.isFinite(media.currentTime) || media.currentTime < relative)
     return false;
   media.pause();
-  const relative = (endMs - offsetMs) / 1000;
   if (mode !== "converted") {
     media.currentTime = relative;
   } else if (canSeek(media, relative)) {

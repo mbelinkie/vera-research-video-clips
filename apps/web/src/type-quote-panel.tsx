@@ -6,7 +6,7 @@ import type { QuoteItem } from "./typed-quote-model.ts";
 import { LiftedTypeQuotePanel } from "./lifted/type-quote-panel.generated.tsx";
 import {
   emptyTypeQuote,
-  nextQuoteReceipt,
+  nextTypeQuoteDraft,
   typeQuotePanelValues,
   typeQuoteRequestDraft,
   type TypeQuoteDraft,
@@ -107,12 +107,7 @@ export function TypeQuotePanel({
       });
       if (!item || controller.signal.aborted) return;
       quoteKey.current = crypto.randomUUID();
-      if (more)
-        setDraft({
-          ...emptyTypeQuote(nextQuoteReceipt(source, item)),
-          locKind: draft.locKind,
-          topics: draft.topics,
-        });
+      if (more) setDraft(nextTypeQuoteDraft(source, item, draft));
       onSaved(item, more);
       if (more) queueMicrotask(focusText);
     } catch (cause) {

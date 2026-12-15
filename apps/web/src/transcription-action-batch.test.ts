@@ -562,6 +562,8 @@ describe("desktop Retry transcript action through the fake API bridge", () => {
         await database.close();
       }
     },
-    30_000,
+    // Match the shared validation slot's existing timeout policy while
+    // retaining this database-backed suite's 30-second CI timeout.
+    Number(process.env.VERA_TEST_TIMEOUT_MS) || 30_000,
   );
 });
