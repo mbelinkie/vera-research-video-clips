@@ -1,10 +1,15 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { z } from "zod";
 
 import {
   DesktopApiRequestSchema,
   DesktopApiResponseSchema,
   LibrarySourceSchema,
   LocalFilePickerRequestSchema,
+  LocalFilePickRequestSchema,
+  LocalFileSelectionReceiptSchema,
+  LocalFileCommitRequestSchema,
+  LocalFileDiscardRequestSchema,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopTimedTranscriptUploadResponseSchema,
   DesktopAuthStatusSchema,
@@ -98,6 +103,29 @@ contextBridge.exposeInMainWorld("researchVideoDesktop", {
         LocalFilePickerRequestSchema.parse(input),
       ),
     ),
+  pickLocalFile: async (input: unknown) =>
+    LocalFileSelectionReceiptSchema.nullable().parse(
+      await ipcRenderer.invoke(
+        desktopIpcChannels.pickLocalFile,
+        LocalFilePickRequestSchema.parse(input),
+      ),
+    ),
+  commitLocalFile: async (input: unknown) =>
+    LibrarySourceSchema.parse(
+      await ipcRenderer.invoke(
+        desktopIpcChannels.commitLocalFile,
+        LocalFileCommitRequestSchema.parse(input),
+      ),
+    ),
+  discardLocalFile: async (input: unknown) =>
+    z
+      .undefined()
+      .parse(
+        await ipcRenderer.invoke(
+          desktopIpcChannels.discardLocalFile,
+          LocalFileDiscardRequestSchema.parse(input),
+        ),
+      ),
   uploadTimedTranscript: async (input: unknown) =>
     DesktopTimedTranscriptUploadResponseSchema.parse(
       await ipcRenderer.invoke(
