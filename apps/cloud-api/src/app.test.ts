@@ -3055,6 +3055,178 @@ describe("cloud API", () => {
       expect(created.statusCode, role + " create source: " + created.body).toBe(
         writer ? 201 : 403,
       );
+      // Each role gets a fresh, real fixture with known current versions,
+      // so forbidden requests cannot accidentally pass on missing data.
+      const request = (
+        method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+        path: string,
+        payload?: object,
+        actorHeaders = headers,
+      ) =>
+        app.inject({
+          method,
+          url: base + path,
+          headers: actorHeaders,
+          ...(payload === undefined ? {} : { payload }),
+        });
+      const seededSource = await request(
+        "POST",
+        "/sources",
+        {
+          kind: "offline",
+        },
+        owner.headers,
+      );
+      expect(seededSource.statusCode, seededSource.body).toBe(201);
+      const source = seededSource.json<{ id: string; version: number }>();
+      const sourcePath = "/sources/" + source.id;
+      const sourceBefore = (
+        await request("GET", sourcePath, undefined, owner.headers)
+      ).json();
+      expect((await request("GET", sourcePath)).statusCode).toBe(
+        member ? 200 : 403,
+      );
+      const sourceEdit = await request("PATCH", sourcePath, {
+        expectedVersion: source.version,
+        bibliography: {
+          title: { value: "Fixture " + role, state: "confirmed" },
+        },
+      });
+      expect(
+        sourceEdit.statusCode,
+        role + " source edit: " + sourceEdit.body,
+      ).toBe(writer ? 200 : 403);
+      const sourceAfter = (
+        await request("GET", sourcePath, undefined, owner.headers)
+      ).json();
+      if (writer) {
+        expect(sourceAfter).toMatchObject({
+          version: source.version + 1,
+          bibliography: { title: { value: "Fixture " + role } },
+        });
+      } else {
+        expect(sourceAfter).toEqual(sourceBefore);
+      }
+      const sourceHide = await request("PATCH", sourcePath, {
+        expectedVersion: sourceAfter.version,
+        hidden: true,
+      });
+      expect(
+        sourceHide.statusCode,
+        role + " source hide: " + sourceHide.body,
+      ).toBe(producer ? 200 : 403);
+      const sourceHidden = (
+        await request("GET", sourcePath, undefined, owner.headers)
+      ).json();
+      if (producer) expect(sourceHidden.hidden).toBe(true);
+      else expect(sourceHidden).toEqual(sourceAfter);
+      if (producer) {
+        const restore = await request(
+          "PATCH",
+          sourcePath,
+          { expectedVersion: sourceHidden.version, hidden: false },
+          owner.headers,
+        );
+        expect(restore.statusCode, restore.body).toBe(200);
+      }
+
+      const discussionPath = sourcePath + "/discussion";
+      const discussion = await request("GET", discussionPath);
+      expect(discussion.statusCode).toBe(member ? 200 : 403);
+      const priorReply = { id: randomUUID(), body: "Seed reply " + role };
+      expect(
+        (await request("POST", discussionPath, priorReply, owner.headers))
+          .statusCode,
+      ).toBe(200);
+      const reply = { id: randomUUID(), body: "Reply " + role };
+      const addedReply = await request("POST", discussionPath, reply);
+      expect(addedReply.statusCode, role + " reply: " + addedReply.body).toBe(
+        writer ? 200 : 403,
+      );
+      const comments = (
+        await request("GET", discussionPath, undefined, owner.headers)
+      ).json().comments;
+      expect(
+        comments.some((comment: { id: string }) => comment.id === reply.id),
+      ).toBe(writer);
+      expect(
+        (await request("GET", "/source-discussion-counts?ids=" + source.id))
+          .statusCode,
+      ).toBe(member ? 200 : 403);
+      const marker = await request("POST", discussionPath + "/read", [
+        priorReply.id,
+      ]);
+      expect(marker.statusCode, role + " mark read: " + marker.body).toBe(
+        member ? 200 : 403,
+      );
+
+      const itemPayload = {
+        sourceId: source.id,
+        kind: "quote",
+        content: { text: "Fixture quote " + role },
+      };
+      const createdItem = await request("POST", "/items", itemPayload);
+      expect(
+        createdItem.statusCode,
+        role + " create item: " + createdItem.body,
+      ).toBe(writer ? 201 : 403);
+      const seededItem = await request(
+        "POST",
+        "/items",
+        itemPayload,
+        owner.headers,
+      );
+      expect(seededItem.statusCode, seededItem.body).toBe(201);
+      const item = seededItem.json<{ id: string; version: number }>();
+      const itemPath = "/items/" + item.id;
+      const beforeItem = (
+        await request("GET", itemPath, undefined, owner.headers)
+      ).json();
+      expect((await request("GET", itemPath)).statusCode).toBe(
+        member ? 200 : 403,
+      );
+      const edit = await request("PATCH", itemPath, {
+        expectedVersion: item.version,
+        notes: "Role edit " + role,
+      });
+      expect(edit.statusCode, role + " item edit: " + edit.body).toBe(
+        writer ? 200 : 403,
+      );
+      const afterItem = (
+        await request("GET", itemPath, undefined, owner.headers)
+      ).json();
+      if (writer)
+        expect(afterItem).toMatchObject({
+          notes: "Role edit " + role,
+          version: item.version + 1,
+        });
+      else expect(afterItem).toEqual(beforeItem);
+      const hidden = await request("PUT", itemPath + "/hidden", {
+        hidden: true,
+      });
+      expect(hidden.statusCode, role + " item hide: " + hidden.body).toBe(
+        writer ? 200 : 403,
+      );
+      const hiddenItem = (
+        await request("GET", itemPath, undefined, owner.headers)
+      ).json();
+      if (writer) expect(hiddenItem.hidden).toBe(true);
+      else expect(hiddenItem).toEqual(afterItem);
+      const deleted = await request("DELETE", itemPath, {
+        expectedVersion: hiddenItem.version,
+      });
+      expect(deleted.statusCode, role + " delete quote: " + deleted.body).toBe(
+        writer ? 204 : 403,
+      );
+      const afterDelete = await request(
+        "GET",
+        itemPath,
+        undefined,
+        owner.headers,
+      );
+      expect(afterDelete.statusCode).toBe(writer ? 404 : 200);
+      if (!writer) expect(afterDelete.json()).toEqual(hiddenItem);
+
       const newPreset = await app.inject({
         method: "POST",
         url: base + "/export-presets",
