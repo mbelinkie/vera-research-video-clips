@@ -52,6 +52,7 @@ type YouTubeReceipt = {
   status: string;
   sourceId: string;
   sourcePath: string;
+  sourceDisposition?: string;
 };
 
 function youtubeReceipt(value: unknown, origin: string) {
@@ -69,6 +70,9 @@ function youtubeReceipt(value: unknown, origin: string) {
     status: String(receipt.status),
     sourceId: String(receipt.sourceId),
     sourcePath: String(receipt.sourcePath),
+    ...(typeof receipt.sourceDisposition === "string" && {
+      sourceDisposition: receipt.sourceDisposition,
+    }),
     projectId: projectId!,
   } satisfies YouTubeReceipt & { projectId: string };
 }
@@ -106,6 +110,10 @@ async function saveYouTubeConfirmation(
     await expect(page.locator("#status")).not.toContainText("Saving", {
       timeout: 10_000,
     });
+    if (receipt.sourceDisposition === "reused")
+      await expect(page.locator("#status")).toContainText(
+        "Already in this project",
+      );
     if (receipt.status === "queued")
       await expect(page.locator("#status")).toContainText("queue");
     await expect(page.locator("#open-source")).toHaveAttribute(
@@ -512,7 +520,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
     await fixture?.close();
   });
 
-  test("captures an authenticated quote, page and YouTube playhead", async () => {
+  test("Research #275 captures an authenticated quote, reuses its page and samples YouTube playhead", async () => {
     if (!projectName)
       throw new Error("A disposable fixture project is required");
     const destinationUrl = new URL(destination!);
@@ -748,6 +756,14 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       expect(pageResponse.status()).toBe(201);
       const pageReceipt = await pageResponse.json();
       expect(pageReceipt.sourceId).toBe(receipt.sourceId);
+      expect(pageReceipt.sourceDisposition).toBe("reused");
+      await expect(pageConfirmation.locator("#status")).toContainText(
+        "existing source citation retained",
+      );
+      await expect(pageConfirmation.locator("#open-source")).toHaveAttribute(
+        "href",
+        `${destinationUrl.origin}/?projectId=${projectId}&sourceId=${receipt.sourceId}`,
+      );
       expect(pageReceipt.itemId).toBeUndefined();
       expect(
         pageReceipt.assets.map((asset: { role: string }) => asset.role).sort(),
@@ -817,7 +833,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
     }
   });
 
-  test("saves an attributed YouTube reason and independent source moments", async () => {
+  test("Research #275 saves an attributed YouTube reason and independent source moments", async () => {
     test.setTimeout(180_000);
     test.skip(
       process.env.VERA_EXTENSION_CREATE_PROJECT !== "1",
@@ -904,6 +920,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         destinationUrl.origin,
       );
       expect(reasonSave.receipt.sourceId).toBe(primarySourceId);
+      expect(reasonSave.receipt.sourceDisposition).toBe("reused");
 
       const editConfirmation = await openYouTubeConfirmation(
         watch,
@@ -1087,15 +1104,17 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         primarySourceId,
       );
       const finalMoments = array(finalPrimary.moments).map(record);
-      const finalReason = record(finalPrimary.reason);
+      expect(finalPrimary.reason).toBeNull();
+      expect(array(finalPrimary.contributorReasons)).toHaveLength(1);
+      const finalReason = record(array(finalPrimary.contributorReasons)[0]);
       expect(finalPrimary.sourceId).toBe(primarySourceId);
       expect(finalPrimary.url).toBe(
         `https://www.youtube.com/watch?v=${FIXTURE_YOUTUBE_ID}`,
       );
       expect(finalPrimary.title).toEqual(expect.any(String));
       expect(finalReason.text).toBe("Updated source reason");
-      expect(finalReason.updatedBy).toMatch(UUID_PATTERN);
-      expect(finalReason.updatedByName).toBe("Local researcher");
+      expect(finalReason.authorId).toMatch(UUID_PATTERN);
+      expect(finalReason.authorName).toBe("Local researcher");
       expect(finalReason.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
       expect(finalMoments).toHaveLength(2);
       expect(finalMoments.map((moment) => moment.note)).toEqual([
@@ -1103,8 +1122,8 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         null,
       ]);
       expect(finalMoments.map((moment) => moment.authorId)).toEqual([
-        finalReason.updatedBy,
-        finalReason.updatedBy,
+        finalReason.authorId,
+        finalReason.authorId,
       ]);
       expect(
         finalMoments.every(
@@ -1131,6 +1150,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         unavailableSave.receipt.sourceId,
       );
       expect(finalIsolated.reason).toBeNull();
+      expect(array(finalIsolated.contributorReasons)).toHaveLength(0);
       expect(array(finalIsolated.moments)).toHaveLength(0);
 
       const primarySources = array(
@@ -1201,7 +1221,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       );
       await expect(sourceView.getByTestId("youtube-source-view")).toBeVisible();
       await expect(
-        sourceView.getByTestId("youtube-source-reason"),
+        sourceView.getByTestId("youtube-contributor-reason"),
       ).toContainText("Updated source reason");
       const sourceMoments = sourceView.getByTestId("youtube-source-moment");
       await expect(sourceMoments).toHaveCount(2);

@@ -3270,6 +3270,10 @@ function App() {
               },
             })
           }
+          onOpenSource={(sourceId) => {
+            setResearchSource({ projectId, sourceId });
+            setDestination("videos");
+          }}
           onOpenReadyVideo={(target) => {
             openProjectVideo(target);
             window.scrollTo({ top: 0, behavior: "smooth" });
