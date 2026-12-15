@@ -1171,6 +1171,10 @@ for (const viewport of [
   test(`registers and relinks a local original through the desktop picker bridge at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
+    // Six staged picks, three confirmation attempts and three relinks now
+    // share one scenario. Allow the full sequence on the shared runner;
+    // leave the normal individual assertion deadlines in place.
+    test.setTimeout(60_000);
     await page.setViewportSize(viewport);
     const { sources } = await research(page, { localVideo: true });
     const source = sources.find(({ id }) => id === localVideoId)!;
@@ -1190,34 +1194,61 @@ for (const viewport of [
       (route) => route.fulfill({ json: { transcript: null } }),
     );
     await page.evaluate(
-      ({ source, userId }) => {
+      ({ source, userId, firstToken, secondToken }) => {
         const picks: { projectId: string; sourceId?: string }[] = [];
         let linked = false;
+        const commits: { projectId: string; token: string }[] = [];
+        const discards: typeof commits = [];
+        let selected: { token: string; name: string } | null = null;
         let registrations = 0;
+        let pickNumber = 0;
         let relinks = 0;
         Object.assign(window, {
           localFileTestPicks: picks,
+          localFileTestCommits: commits,
+          localFileTestDiscards: discards,
           researchVideoDesktop: {
+            async pickLocalFile(input: { projectId: string }) {
+              picks.push(input);
+              if (++pickNumber === 1 || pickNumber === 4)
+                return await new Promise<null>((resolve) => {
+                  Object.assign(window, {
+                    cancelLocalFileTestPick: () => resolve(null),
+                  });
+                });
+              selected =
+                pickNumber === 5
+                  ? { token: secondToken, name: "replacement.wav" }
+                  : { token: firstToken, name: "synthetic-4s.mp4" };
+              return selected;
+            },
+            async discardLocalFile(input: (typeof discards)[number]) {
+              discards.push(input);
+              if (selected?.token === input.token) selected = null;
+            },
+            async commitLocalFile(input: (typeof commits)[number]) {
+              commits.push(input);
+              if (selected?.token !== input.token)
+                throw new Error("Stale fixture selection");
+              if (++registrations === 1) {
+                selected = null;
+                return { ...source, projectId: userId };
+              }
+              if (registrations === 2)
+                throw new Error("Fixture retry required");
+              selected = null;
+              return source;
+            },
             async chooseLocalFile(input: (typeof picks)[number]) {
               picks.push(input);
-              if (input.sourceId) {
-                if (++relinks === 1)
-                  throw new Error(
-                    "This file does not match the registered original.",
-                  );
-                if (relinks === 2) return { ...source, id: userId };
-                linked = true;
-              } else {
-                registrations++;
-                if (registrations === 1)
-                  return await new Promise<null>((resolve) => {
-                    Object.assign(window, {
-                      cancelLocalFileTestPick: () => resolve(null),
-                    });
-                  });
-                if (registrations === 2)
-                  return { ...source, projectId: userId };
-              }
+              if (!input.sourceId)
+                throw new Error("Combined registration is forbidden");
+              if (++relinks === 1)
+                throw new Error(
+                  "This file does not match the registered original.",
+                );
+              if (relinks === 2) return { ...source, id: userId };
+              linked = true;
               return source;
             },
             async request(input: {
@@ -1259,13 +1290,21 @@ for (const viewport of [
           },
         });
       },
-      { source, userId },
+      { source, userId, firstToken: id(501), secondToken: id(502) },
     );
     const catalog = page.getByRole("region", { name: "Research sources" });
     const add = catalog.getByRole("button", { name: "+ Add source" });
     const dialog = catalog.getByRole("dialog", { name: "Add a source" });
     const picks = () =>
       page.evaluate(() => Reflect.get(window, "localFileTestPicks"));
+    const commits = () =>
+      page.evaluate(() => Reflect.get(window, "localFileTestCommits"));
+    const discards = () =>
+      page.evaluate(() => Reflect.get(window, "localFileTestDiscards"));
+    const confirm = dialog.getByRole("button", {
+      name: "Add by reference",
+      exact: true,
+    });
     const openFile = async () => {
       await add.click();
       await dialog.getByRole("tab", { name: "File", exact: true }).click();
@@ -1274,6 +1313,7 @@ for (const viewport of [
         exact: true,
       });
       await expect(panel).toBeVisible();
+      await expect(confirm).toBeDisabled();
       await expect(panel).toContainText("available shared previews");
       await expect(panel.getByRole("radio")).toHaveCount(0);
       await expect(
@@ -1291,30 +1331,59 @@ for (const viewport of [
     expect(await picks()).toEqual([]);
     await expect(add).toBeFocused();
     await openFile();
-    await panel.getByRole("button", { name: "File from this Mac" }).click();
+    const pick = panel.getByRole("button", { name: "File from this Mac" });
+    await pick.click();
     await expect(
-      page.getByText(
-        "Choose a file in the Mac picker. Research will prepare its shared preview.",
-      ),
+      dialog.getByText("Choose a file in the Mac picker."),
     ).toBeVisible();
     expect(await picks()).toEqual([{ projectId }]);
-    await expect(
-      page.getByRole("button", { name: "Choose file again" }),
-    ).toHaveCount(0);
+    expect(await commits()).toEqual([]);
+    await expect(confirm).toBeDisabled();
     await page.evaluate(() => Reflect.get(window, "cancelLocalFileTestPick")());
+    await expect(pick).toBeEnabled();
+    await expect(dialog).toBeVisible();
+    await expect(confirm).toBeDisabled();
+    await expect(page).not.toHaveURL(/sourceId=/);
+    await pick.click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await expect(confirm).toBeEnabled();
+    expect(await commits()).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(add).toBeFocused();
-    await expect(page).not.toHaveURL(/sourceId=/);
-    expect(await picks()).toEqual([{ projectId }]);
+    await expect.poll(discards).toEqual([{ projectId, token: id(501) }]);
     await openFile();
-    // The footer uses the same guarded native picker path.
-    await dialog.getByRole("button", { name: "Add file", exact: true }).click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toHaveCount(0);
+    await pick.click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await pick.click();
     await expect(
-      page.getByRole("alert").filter({
-        hasText: "Source does not belong to the selected project or workspace",
-      }),
+      dialog.getByText("Choose a file in the Mac picker."),
     ).toBeVisible();
+    await page.evaluate(() => Reflect.get(window, "cancelLocalFileTestPick")());
+    await expect(confirm).toBeEnabled();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await pick.click();
+    await expect(panel.getByText("Selected: replacement.wav")).toBeVisible();
+    expect(await commits()).toEqual([]);
+    await confirm.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Source does not belong to the selected project or workspace",
+    );
+    await expect(confirm).toBeDisabled();
     await expect(page).not.toHaveURL(/sourceId=/);
-    await page.getByRole("button", { name: "Choose file again" }).click();
+    await pick.click();
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await confirm.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Fixture retry required",
+    );
+    await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+    await confirm.click();
+    expect(await commits()).toEqual([
+      { projectId, token: id(502) },
+      { projectId, token: id(501) },
+      { projectId, token: id(501) },
+    ]);
     await expect(page.getByText("Relink required on this Mac")).toBeVisible();
     await expect(
       page.getByLabel("Shared video preview", { exact: true }),
@@ -1348,9 +1417,7 @@ for (const viewport of [
     expect(
       await page.evaluate(() => Reflect.get(window, "localFileTestPicks")),
     ).toEqual([
-      { projectId },
-      { projectId },
-      { projectId },
+      ...Array.from({ length: 6 }, () => ({ projectId })),
       { projectId, sourceId: localVideoId },
       { projectId, sourceId: localVideoId },
       { projectId, sourceId: localVideoId },
