@@ -936,7 +936,12 @@ it("concurrent first adds share one video and job while retaining both authored 
     "https://www.youtube.com/watch?v=M7lc1UVf-VE",
     "Alice's Why",
   );
-  const second = payload("https://youtu.be/M7lc1UVf-VE?t=20", "Bob's Why");
+  // The same client-generated key belongs to each authenticated author,
+  // not to the project globally.
+  const second = {
+    ...payload("https://youtu.be/M7lc1UVf-VE?t=20", "Bob's Why"),
+    requestId: first.requestId,
+  };
   expect((await post(path, bob.client, second)).statusCode).toBe(403);
   expect(
     (
@@ -1073,6 +1078,31 @@ it("concurrent first adds share one video and job while retaining both authored 
   expect(
     (await post(path, alice.client, payload(first.url, "ABA"))).statusCode,
   ).toBe(409);
+  const afterClear = await countReceipts();
+  expect(
+    (
+      await post(path, alice.client, {
+        ...payload(first.url, "Stale nonzero version"),
+        youtubeDetails: {
+          kind: "author-reason",
+          reason: "Stale nonzero version",
+          expectedReasonVersion: 1,
+        },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(await countReceipts()).toEqual(afterClear);
+  const bobOwn = (
+    await post(
+      "/extension/v1/projects/" + projectId + "/youtube-source",
+      bob.client,
+      { url: first.url, reasonScope: "author" },
+    )
+  ).json();
+  expect(bobOwn).toMatchObject({
+    reasonVersion: 1,
+    reason: { text: "Bob's Why", updatedBy: bob.userId },
+  });
   const other = await post("/api/projects", alice.web, {
     name: "Other author-note project",
   });
