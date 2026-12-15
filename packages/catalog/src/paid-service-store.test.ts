@@ -48,12 +48,10 @@ async function fixture() {
       [id, accounts.owner],
     );
   }
-  for (const role of [
-    "administrator",
-    "editor",
-    "researcher",
-    "viewer",
-  ] as const) {
+  // Migration 0027 removed persisted editor memberships. The editor
+  // account stays a nonmember; the compatibility role is exercised below
+  // through the trusted internal read projection, not a fabricated DB row.
+  for (const role of ["administrator", "researcher", "viewer"] as const) {
     await db.query(
       "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,$3)",
       [project, accounts[role], role],
