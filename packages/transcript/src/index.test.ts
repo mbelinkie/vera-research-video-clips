@@ -20,6 +20,9 @@ import {
   normalizeManualTimedBilingualImport,
   normalizeTranslatedTranscript,
   normalizeWebVttCaption,
+  normalizeSrtCaption,
+  SrtNormalizationError,
+  SrtValidationError,
   parseSrt,
   resolvePreferredTranscript,
   scanProjectKeywords,
@@ -1866,5 +1869,108 @@ describe("manual timed bilingual import", () => {
         english: { format: "vtt", bytes: englishVtt },
       }),
     ).rejects.toMatchObject({ code: "manual_import_invalid_language" });
+  });
+});
+
+describe("provider-acquired SRT normalization", () => {
+  const input = {
+    videoId: "M7lc1UVf-VE",
+    language: "en",
+    source: "youtube-manual" as const,
+    provider: "yt-dlp",
+  };
+  it("shares canonical cue identity with VTT, sorting overlap and skipping empty cues", async () => {
+    const srt =
+      "\uFEFF5\r\n00:00:02,000 --> 00:00:04,000 X1:5\r\n<i>Second</i>\r\n\r\n8\r\n00:00:01,000 --> 00:00:03,000\r\n<b>First</b> &amp; last\r\n\r\n9\r\n00:00:04,000 --> 00:00:05,000\r\n";
+    const vtt =
+      "WEBVTT\n\n00:01.000 --> 00:03.000\nFirst & last\n\n00:02.000 --> 00:04.000\nSecond";
+    const normalized = await normalizeSrtCaption({
+      ...input,
+      contents: new TextEncoder().encode(srt),
+    });
+    expect(normalized.segments).toMatchObject([
+      { ordinal: 0, startMs: 1000, endMs: 3000, text: "First & last" },
+      { ordinal: 1, startMs: 2000, endMs: 4000, text: "Second" },
+    ]);
+    expect(normalized.track.timingPrecision).toBe("cue");
+    await expect(
+      normalizeWebVttCaption({ ...input, contents: vtt }),
+    ).resolves.toEqual(normalized);
+  });
+
+  it("retains automatic rolling semantics without assigning inline word timing to SRT", async () => {
+    const normalized = await normalizeSrtCaption({
+      ...input,
+      source: "youtube-auto",
+      contents:
+        "1\n00:00:00,000 --> 00:00:02,000\nFirst\n\n2\n00:00:01,000 --> 00:00:03,000\nFirst\n<00:00:01.500>Second\n\n3\n00:00:02,000 --> 00:00:03,000\nSecond",
+    });
+    expect(normalized.track).toMatchObject({
+      source: "youtube-auto",
+      timingPrecision: "cue",
+      schemaVersion: 1,
+    });
+    expect(normalized.segments.map((cue) => cue.text)).toEqual([
+      "First",
+      "Second",
+    ]);
+    expect(
+      normalized.tokens.map(({ startMs, endMs }) => [startMs, endMs]),
+    ).toEqual([
+      [undefined, undefined],
+      [undefined, undefined],
+    ]);
+  });
+
+  it.each([
+    ["missing index", "00:00:00,000 --> 00:00:01,000\ntext"],
+    ["nonpositive index", "0\n00:00:00,000 --> 00:00:01,000\ntext"],
+    ["malformed timing", "1\n00:00:00.000 --> 00:00:01.000\ntext"],
+    [
+      "unsafe timing",
+      "1\n9999999999999999:00:00,000 --> 9999999999999999:00:01,000\ntext",
+    ],
+    ["reversed empty cue", "1\n00:00:02,000 --> 00:00:01,000"],
+    ["zero duration", "1\n00:00:01,000 --> 00:00:01,000\ntext"],
+    ["no usable text", "1\n00:00:00,000 --> 00:00:01,000\n<i></i>"],
+    ["empty input", ""],
+  ])("rejects %s with typed normalization error", async (_name, contents) => {
+    const pending = normalizeSrtCaption({ ...input, contents });
+    await expect(pending).rejects.toBeInstanceOf(SrtNormalizationError);
+    await expect(pending).rejects.toMatchObject({
+      code: "invalid_srt",
+      retryable: false,
+    });
+  });
+
+  it("rejects invalid UTF-8 and inputs larger than 20 MB", async () => {
+    await expect(
+      normalizeSrtCaption({ ...input, contents: Uint8Array.of(0xff) }),
+    ).rejects.toThrow(/valid UTF-8/);
+    await expect(
+      normalizeSrtCaption({
+        ...input,
+        contents: new Uint8Array(20 * 1024 * 1024 + 1),
+      }),
+    ).rejects.toThrow(/20 MB limit/);
+  });
+
+  it("counts empty cues towards the 100,000-cue cap", async () => {
+    const contents = "1\n00:00:00,000 --> 00:00:01,000\n\n".repeat(100_001);
+    await expect(normalizeSrtCaption({ ...input, contents })).rejects.toThrow(
+      /100,000 cue limit/,
+    );
+  });
+
+  it("leaves strict export sidecar parsing unchanged", () => {
+    for (const invalid of [
+      "2\n00:00:00,000 --> 00:00:01,000\ntext",
+      "1\n00:00:00,000 --> 00:00:01,000 X1:5\ntext",
+      "1\n00:00:00,000 --> 00:00:01,000",
+    ])
+      expect(() => parseSrt(invalid)).toThrow(SrtValidationError);
+    expect(parseSrt("1\n00:00:00,000 --> 00:00:01,000\ntext")).toEqual([
+      { startMs: 0, endMs: 1000, text: "text" },
+    ]);
   });
 });
