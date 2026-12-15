@@ -4,9 +4,12 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   AudioPeakCount,
+  MaxAudioBytes,
   type AudioSpeechTranscript,
 } from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
+import { InvalidAudio } from "@research-video/providers/library-audio-media";
+import { CaptureDenied } from "@research-video/providers/public-egress";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
@@ -143,6 +146,219 @@ function importFile(key: string, changes = {}) {
     },
   });
 }
+
+function importUrl(key: string, url = sourceUrl, user = owner) {
+  return cloud.inject({
+    method: "POST",
+    url: audioPath + "/from-url",
+    headers: auth(user),
+    payload: { idempotencyKey: key, title: "Rejected public audio", url },
+  });
+}
+
+async function audioPublicationRows() {
+  return {
+    sources: (await db.query("SELECT id FROM library_sources ORDER BY id"))
+      .rows,
+    assets: (
+      await db.query(
+        "SELECT project_id, source_id FROM library_audio_assets ORDER BY project_id, source_id",
+      )
+    ).rows,
+    objects: await store.list(""),
+  };
+}
+
+it("refuses a downloaded original over MaxAudioBytes before preparation or publication", async () => {
+  const before = await audioPublicationRows();
+  reader.mockClear();
+  prepare.mockClear();
+  const oversized = Buffer.alloc(MaxAudioBytes + 1);
+  reader.mockResolvedValueOnce(oversized);
+  try {
+    const response = await importUrl("oversized-original");
+    expect(response.statusCode, response.body).toBe(413);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: "This audio exceeds the import size limit.",
+        retryable: false,
+      },
+    });
+    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await audioPublicationRows()).toEqual(before);
+  } finally {
+    reader.mockReset().mockResolvedValue(fullAudio);
+    prepare.mockClear();
+  }
+});
+
+it.each([
+  {
+    code: "dns_not_public",
+    phase: "dns",
+    message: "The host did not resolve to a public address.",
+    status: 400,
+  },
+  {
+    code: "response_too_large",
+    phase: "response",
+    message: "The response exceeded the capture limit.",
+    status: 413,
+  },
+] as const)(
+  "maps reader denial $code without preparing or publishing",
+  async ({ code, phase, message, status }) => {
+    const before = await audioPublicationRows();
+    reader.mockClear();
+    prepare.mockClear();
+    reader.mockRejectedValueOnce(new CaptureDenied(code, message, phase));
+    try {
+      const response = await importUrl("reader-" + code);
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.json()).toEqual({
+        error: { code: "audio_import_failed", message, retryable: false },
+      });
+      expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(await audioPublicationRows()).toEqual(before);
+    } finally {
+      reader.mockReset().mockResolvedValue(fullAudio);
+      prepare.mockClear();
+    }
+  },
+);
+
+it("maps InvalidAudio from preparation to 422 without publishing", async () => {
+  const before = await audioPublicationRows();
+  const invalid = new InvalidAudio("Synthetic undecodable audio.");
+  reader.mockClear();
+  prepare.mockClear();
+  prepare.mockRejectedValueOnce(invalid);
+  try {
+    const response = await importUrl("invalid-original");
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: invalid.message,
+        retryable: false,
+      },
+    });
+    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(fullAudio);
+    expect(await audioPublicationRows()).toEqual(before);
+  } finally {
+    reader.mockClear();
+    prepare
+      .mockReset()
+      .mockResolvedValue({ mimeType: "audio/wav", durationMs, peaks });
+  }
+});
+
+it("refuses unsafe URLs before reader or preparation and leaves publication unchanged", async () => {
+  const before = await audioPublicationRows();
+  reader.mockClear();
+  prepare.mockClear();
+  const unsafeUrls = [
+    [
+      "http://127.0.0.1/private.wav",
+      "Capture URLs must use a public DNS name.",
+    ],
+    ["http://localhost/private.wav", "Local host names cannot be captured."],
+    [
+      "https://audio.example.org:8443/file.wav",
+      "Only ports 80 and 443 are allowed.",
+    ],
+    [
+      "https://user:fixture@audio.example.org/file.wav",
+      "Credentials are not allowed in capture URLs.",
+    ],
+    [
+      sourceUrl + "?X-Amz-Signature=fixture",
+      "Credential-shaped query parameters are not allowed.",
+    ],
+  ];
+  for (const [url, message] of unsafeUrls) {
+    const response = await importUrl("unsafe-url", url);
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json()).toEqual({
+      error: { code: "audio_import_failed", message, retryable: false },
+    });
+  }
+  const forbidden = await importUrl("viewer-url", sourceUrl, viewer);
+  expect(forbidden.statusCode, forbidden.body).toBe(403);
+  expect(reader).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(await audioPublicationRows()).toEqual(before);
+});
+
+it("rejects malformed PCM previews and mismatched local identities before publication", async () => {
+  const before = await audioPublicationRows();
+  reader.mockClear();
+  prepare.mockClear();
+  const modified = (mutate: (bytes: Buffer) => void) => {
+    const bytes = Buffer.from(preview);
+    mutate(bytes);
+    return bytes;
+  };
+  const invalidPreviews = [
+    ["short", Buffer.alloc(43)],
+    ["no samples", fixtureWav(1).subarray(0, 44)],
+    ["odd samples", preview.subarray(0, -1)],
+    ["over cap", fixtureWav(15_001)],
+    ["wrong RIFF tag", modified((bytes) => bytes.write("RIFX", 0))],
+    [
+      "wrong RIFF length",
+      modified((bytes) => bytes.writeUInt32LE(bytes.length - 9, 4)),
+    ],
+    ["wrong WAVE tag", modified((bytes) => bytes.write("NOPE", 8))],
+    ["wrong fmt length", modified((bytes) => bytes.writeUInt32LE(18, 16))],
+    ["non-PCM", modified((bytes) => bytes.writeUInt16LE(3, 20))],
+    ["stereo", modified((bytes) => bytes.writeUInt16LE(2, 22))],
+    ["wrong sample rate", modified((bytes) => bytes.writeUInt32LE(16000, 24))],
+    ["wrong byte rate", modified((bytes) => bytes.writeUInt32LE(32000, 28))],
+    ["wrong block align", modified((bytes) => bytes.writeUInt16LE(4, 32))],
+    ["wrong bit depth", modified((bytes) => bytes.writeUInt16LE(8, 34))],
+    ["wrong data tag", modified((bytes) => bytes.write("JUNK", 36))],
+    [
+      "wrong data length",
+      modified((bytes) => bytes.writeUInt32LE(bytes.length - 46, 40)),
+    ],
+    ["duration mismatch", fixtureWav(14_998)],
+  ] as const;
+  for (const [label, bytes] of invalidPreviews) {
+    const response = await importFile("bad-preview", {
+      previewBase64: bytes.toString("base64"),
+    });
+    expect(response.statusCode, label + ": " + response.body).toBe(400);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: "The audio preview is invalid. Select the file again.",
+        retryable: false,
+      },
+    });
+  }
+  for (const localFile of [
+    { sha256: "a".repeat(64), byteSize: fullAudio.length, format: "wav" },
+    { sha256: originalSha256, byteSize: fullAudio.length, format: "mp4" },
+  ]) {
+    const response = await importFile("bad-identity", { localFile });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: "Invalid original audio identity.",
+        retryable: false,
+      },
+    });
+  }
+  expect(reader).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(await audioPublicationRows()).toEqual(before);
+});
 
 it("publishes only the preview for a file and saves a named Library selection", async () => {
   const response = await importFile("file-fixture");
