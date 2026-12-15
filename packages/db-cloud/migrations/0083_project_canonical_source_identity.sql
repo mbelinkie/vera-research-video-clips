@@ -6,7 +6,7 @@ ALTER TABLE library_sources
   ADD COLUMN web_url_canonical text,
   ADD COLUMN web_url_sha256 text;
 
--- VERA_0081_EXACT_WEB_BACKFILL
+-- VERA_0083_EXACT_WEB_BACKFILL
 
 -- The raw citation is bound to the stored key, including URL edits/removals.
 -- SHA256 bounds index size even for maximum-size (4096-character) URLs.

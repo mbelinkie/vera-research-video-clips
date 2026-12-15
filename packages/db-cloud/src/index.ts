@@ -290,11 +290,11 @@ export async function runCloudMigrations(
 
       const sql = readFileSync(resolve(migrationDirectory, filename), "utf8");
       const apply = async () => {
-        if (version === "0081_project_canonical_source_identity") {
-          const parts = sql.split("-- VERA_0081_EXACT_WEB_BACKFILL");
+        if (version === "0083_project_canonical_source_identity") {
+          const parts = sql.split("-- VERA_0083_EXACT_WEB_BACKFILL");
           if (parts.length !== 2)
             throw new Error(
-              "Migration 0081 exact-backfill marker is missing or duplicated.",
+              "Migration 0083 exact-backfill marker is missing or duplicated.",
             );
           await database.execute(parts[0]!);
           await backfillSourceIdentityKeys(database);

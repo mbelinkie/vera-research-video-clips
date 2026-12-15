@@ -14,7 +14,7 @@ import {
   runCloudMigrations,
 } from "./index.ts";
 
-const version = "0081_project_canonical_source_identity";
+const version = "0083_project_canonical_source_identity";
 
 // Default to embedded fixtures. The opt-in native run executes these exact
 // forward and abort assertions against separately owned, empty databases.
@@ -65,7 +65,7 @@ async function beforeIdentity(db: CloudDatabase) {
   const dir = await mkdtemp(join(tmpdir(), "vera275-migrations-"));
   try {
     for (const name of await readdir(migrations)) {
-      if (/^\d+_.+\.sql$/u.test(name) && name < "0081_")
+      if (/^\d+_.+\.sql$/u.test(name) && name < "0083_")
         await copyFile(join(migrations, name), join(dir, name));
     }
     await runCloudMigrations(db, dir);
@@ -178,7 +178,7 @@ it("backfills exact canonical keys without changing records and enforces project
     );
     expect(await runCloudMigrations(db)).toEqual([
       version,
-      "0082_source_contributor_receipts",
+      "0084_source_contributor_receipts",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);

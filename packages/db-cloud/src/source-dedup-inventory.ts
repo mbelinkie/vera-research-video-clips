@@ -137,7 +137,7 @@ export async function inventorySourceIdentityIssues(
   return (await scanSourceIdentities(db)).issues;
 }
 
-/** Called only by migration 0081, inside the schema transaction. */
+/** Called only by migration 0083, inside the schema transaction. */
 export async function backfillSourceIdentityKeys(db: Query) {
   const { issues, links } = await scanSourceIdentities(db);
   if (issues.length)

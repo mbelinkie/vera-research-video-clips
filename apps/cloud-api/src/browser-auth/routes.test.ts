@@ -51,7 +51,11 @@ function identityProvider(
     async revoke() {},
   };
 }
-async function setup(noticeHome?: string, sourceLanguage?: string) {
+async function setup(
+  noticeHome?: string,
+  pilotQuota = false,
+  sourceLanguage?: string,
+) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
     alice: "alice@example.com",
@@ -64,6 +68,18 @@ async function setup(noticeHome?: string, sourceLanguage?: string) {
     db,
     new MemoryTranscriptObjectStore(),
     () => new Date(now),
+    undefined,
+    pilotQuota
+      ? {
+          producerSubject: `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
+          limits: {
+            personOutstanding: 1,
+            projectOutstanding: 10,
+            personDaily: 10,
+            projectDaily: 10,
+          },
+        }
+      : undefined,
   );
   const auth = createBrowserAuth({
     publicOrigin: origin,
@@ -90,6 +106,9 @@ async function setup(noticeHome?: string, sourceLanguage?: string) {
         videoId,
         title: "Synthetic video",
         ...(sourceLanguage ? { sourceLanguage } : {}),
+        ...(pilotQuota && videoId === "QuotaChrome"
+          ? { sourceLanguage: "en" }
+          : {}),
       }),
     },
   });
@@ -666,7 +685,7 @@ describe("browser BFF and catalog authorization", () => {
 });
 
 it("pairs once with same-origin consent, then queues an attributed video from Chrome with no VERA cookie", async () => {
-  const { db, login, inject } = await setup();
+  const { db, login, inject } = await setup(undefined, true);
   const alice = await login("alice");
   const web = { origin, cookie: alice.cookie, "x-vera-csrf": alice.csrf };
   const post = (
@@ -848,6 +867,27 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
       .rows,
   ).toHaveLength(1);
   expect((await db.query("SELECT id FROM jobs")).rows).toHaveLength(1);
+  expect(
+    (await db.query("SELECT * FROM pilot_transcription_admission_events")).rows,
+  ).toHaveLength(1);
+  const refused = await post(path, client, {
+    kind: "youtube",
+    url: "https://www.youtube.com/watch?v=QuotaChrome",
+    requestId: randomUUID(),
+  });
+  expect(refused.statusCode, refused.body).toBe(429);
+  expect(refused.json().error).toMatchObject({
+    code: "transcription_queue_limit",
+    message: expect.stringMatching(/per-person outstanding.*1/i),
+  });
+  expect(
+    (await db.query("SELECT * FROM pilot_transcription_admission_events")).rows,
+  ).toHaveLength(1);
+  expect((await db.query("SELECT id FROM jobs")).rows).toHaveLength(1);
+  expect(
+    (await db.query("SELECT id FROM transcription_batches")).rows,
+  ).toHaveLength(1);
+  expect((await post(path, client, video)).statusCode).toBe(201);
   await db.query(
     "UPDATE transcription_batch_items SET state='ready_for_review' WHERE batch_id=$1",
     [queued.json().batchId],
@@ -878,7 +918,7 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
 // Phase 2: switch these submissions to the new independent contributor protocol, then remove this gate.
 // On main the two legacy general submissions share one job but the second gets a 409.
 it("concurrent first adds share one video and job while retaining both authored Why notes (#275)", async () => {
-  const { db, login, inject } = await setup(undefined, "en");
+  const { db, login, inject } = await setup(undefined, false, "en");
   const extOrigin = "chrome-extension://" + "a".repeat(32);
   const post = (
     url: string,

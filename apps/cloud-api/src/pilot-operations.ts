@@ -12,6 +12,7 @@ import { lstat, open, statfs } from "node:fs/promises";
 import { constants } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { PilotQueueCancelSchema } from "@research-video/contracts";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import type { BrowserAuth } from "./browser-auth/routes.ts";
 
@@ -195,6 +196,7 @@ export async function readPilotPeopleToken(path: string): Promise<string> {
 }
 
 const peoplePath = "/__operator/people";
+const queuePath = "/__operator/transcription-queue";
 const peopleBinding = z.object({
   issuer: z.string().max(512),
   publicOrigin: z.string().max(512),
@@ -214,6 +216,16 @@ const peopleRequest = z.discriminatedUnion("action", [
     })
     .strict(),
 ]);
+const queueBinding = peopleBinding.extend({
+  producerSubject: z.string().max(512),
+});
+const queueRequest = z.discriminatedUnion("action", [
+  queueBinding.extend({ action: z.literal("list") }).strict(),
+  queueBinding
+    .extend(PilotQueueCancelSchema.shape)
+    .extend({ action: z.literal("cancel") })
+    .strict(),
+]);
 export type PilotPeopleOperator = {
   token: string;
   issuer: string;
@@ -226,6 +238,10 @@ export type PilotPeopleOperator = {
     | "pilotPeopleRoster"
     | "pilotPeopleState"
     | "changePilotPerson"
+  >;
+  queue?: Pick<
+    SharedProjectCatalog,
+    "pilotTranscriptionQueue" | "cancelPilotTranscription"
   >;
   sessions: Pick<BrowserAuth, "invalidateSubject">;
   releasePending?: () => Promise<boolean>;
@@ -275,7 +291,8 @@ export function createOperatorApi(options: {
           options.people &&
           options.gate &&
           request.method === "POST" &&
-          request.url === peoplePath
+          (request.url === peoplePath ||
+            (options.people.queue && request.url === queuePath))
         ))
     )
       return reply.code(404).send({ error: { code: "not_found" } });
@@ -289,19 +306,22 @@ export function createOperatorApi(options: {
     )
       throw new Error("Invalid private people operator configuration.");
     const expected = tokenDigest(people.token);
-    app.post(peoplePath, { bodyLimit: 4096 }, async (request, reply) => {
-      reply.header("cache-control", "no-store");
-      const supplied = request.headers["x-vera-people-token"];
-      if (
-        request.headers.origin !== undefined ||
-        request.headers.cookie !== undefined ||
-        request.headers.authorization !== undefined ||
-        Object.keys(request.headers).some((name) =>
-          name.startsWith("sec-fetch-"),
-        ) ||
+    const privateRequest = (
+      headers: import("node:http").IncomingHttpHeaders,
+    ) => {
+      const supplied = headers["x-vera-people-token"];
+      return !(
+        headers.origin !== undefined ||
+        headers.cookie !== undefined ||
+        headers.authorization !== undefined ||
+        Object.keys(headers).some((name) => name.startsWith("sec-fetch-")) ||
         typeof supplied !== "string" ||
         !timingSafeEqual(tokenDigest(supplied), expected)
-      )
+      );
+    };
+    app.post(peoplePath, { bodyLimit: 4096 }, async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      if (!privateRequest(request.headers))
         return reply.code(404).send({ error: { code: "not_found" } });
       const parsed = peopleRequest.safeParse(request.body);
       if (!parsed.success)
@@ -367,6 +387,64 @@ export function createOperatorApi(options: {
         });
       }
     });
+    const queue = people.queue;
+    if (queue)
+      app.post(queuePath, { bodyLimit: 4096 }, async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        if (!privateRequest(request.headers))
+          return reply.code(404).send({ error: { code: "not_found" } });
+        const parsed = queueRequest.safeParse(request.body);
+        if (!parsed.success)
+          return reply.code(400).send({ error: { code: "invalid_target" } });
+        const { issuer, publicOrigin, audience, producerSubject, ...input } =
+          parsed.data;
+        if (
+          issuer !== people.issuer ||
+          publicOrigin !== people.publicOrigin ||
+          audience !== people.audience ||
+          producerSubject !== people.producerSubject
+        )
+          return reply.code(403).send({ error: { code: "invalid_target" } });
+        try {
+          if (input.action === "list")
+            return await queue.pilotTranscriptionQueue(people.producerSubject);
+          if (
+            (await people.releasePending?.()) ||
+            (await gate.writesBlocked()) ||
+            (await gate.diskPaused())
+          )
+            return reply.code(503).send({ error: { code: "writes_paused" } });
+          gate.inFlightWrites++;
+          try {
+            if (
+              (await gate.writesBlocked()) ||
+              (await people.releasePending?.()) ||
+              (await gate.diskPaused())
+            )
+              return reply.code(503).send({ error: { code: "writes_paused" } });
+            const { action: _action, ...command } = input;
+            return await queue.cancelPilotTranscription(
+              people.producerSubject,
+              command,
+            );
+          } finally {
+            gate.inFlightWrites--;
+          }
+        } catch (error) {
+          const e = error as { statusCode?: number; code?: string };
+          const code = e.code === "55P03" ? 409 : e.statusCode;
+          return reply.code(code === 403 || code === 409 ? code : 503).send({
+            error: {
+              code:
+                code === 403
+                  ? "protected"
+                  : code === 409
+                    ? "conflict"
+                    : "unavailable",
+            },
+          });
+        }
+      });
   }
   app.get("/health", async (_request, reply) => {
     try {

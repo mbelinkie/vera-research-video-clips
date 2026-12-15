@@ -10,6 +10,7 @@ import { LocalFileIdentitySchema } from "./local-file-identity.js";
 export * from "./library.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
+export * from "./pilot-queue.js";
 
 const IdSchema = z.string().uuid();
 const UtcTimestampSchema = z.string().datetime({ offset: true });
