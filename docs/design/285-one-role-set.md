@@ -17,16 +17,16 @@ A role is always the live stored project membership of the authenticated
 registered user (exact user ID and external subject, not admission-disabled).
 Never infer it from the UI label, platform capability, request or stale receipt.
 
-| Capability | owner | administrator | editor | researcher | viewer | outsider |
-| --- | --- | --- | --- | --- | --- | --- |
-| R: read project, sources, Library, safe roster/settings | yes | yes | yes | yes | yes | no |
-| W: Research write, add/log/edit/hide Library items | yes | yes | yes | yes | no | no |
-| P: settings, shared project governance, member administration | yes | yes | no | no | no | no |
-| O: transfer, delete, enabling open-to-join | yes | no | no | no | no | no |
-| Import into target AND from source with W | yes | yes | yes | yes | no | no |
-| Authoring script/checkpoint/preview (F2) | yes | yes | yes | no | no | no |
-| Authoring read/comment (F2) | yes | yes | yes | yes | yes | no |
-| Authoring approve/release (F2) | yes | yes | no | no | no | no |
+| Capability                                                    | owner | administrator | editor | researcher | viewer | outsider |
+| ------------------------------------------------------------- | ----- | ------------- | ------ | ---------- | ------ | -------- |
+| R: read project, sources, Library, safe roster/settings       | yes   | yes           | yes    | yes        | yes    | no       |
+| W: Research write, add/log/edit/hide Library items            | yes   | yes           | yes    | yes        | no     | no       |
+| P: settings, shared project governance, member administration | yes   | yes           | no     | no         | no     | no       |
+| O: transfer, delete, enabling open-to-join                    | yes   | no            | no     | no         | no     | no       |
+| Import into target AND from source with W                     | yes   | yes           | yes    | yes        | no     | no       |
+| Authoring script/checkpoint/preview (F2)                      | yes   | yes           | yes    | no         | no     | no       |
+| Authoring read/comment (F2)                                   | yes   | yes           | yes    | yes        | yes    | no       |
+| Authoring approve/release (F2)                                | yes   | yes           | no     | no         | no     | no       |
 
 Producer is display label only for owner/administrator. Editor is no longer
 an alias. Existing researchers remain researchers; no backfill. Existing
@@ -139,23 +139,23 @@ Discovery gives bounded existing open project metadata only, not project read.
 
 ### Membership writer inventory (catalog index.ts at baseline)
 
-| Current writer / SQL anchor | Current behavior | Required disposition |
-| --- | --- | --- |
-| createProject ~3111/3151 | inserts project + owner, permits open | registered actor, atomic owner bootstrap, safe default |
-| listMyProjectInvitations / listProjectInvitations ~6776/6802 | expire pending rows while listing | keep expiry scoped; project list P, personal inbox bound actor |
-| createProjectInvitation ~6816/6901 | pre-lock role check, handle, shared only | locked decision and pending helper, atomic personal conversion |
-| decideProjectInvitation ~6934/6990/6998 | invitee, direct version 1 insert ON CONFLICT DO NOTHING | locked accept branch and shared versioned grant, conflict not ignored |
-| revokeProjectInvitation ~7029/7090 | proposed-role check pre/post invitation lock | project-first P and immutable invitation target |
-| joinOpenProject ~7121/7159 | shared/open, insert researcher v1 | explicit open guard + shared grant and replay discipline |
-| updateProjectGovernance ~7188/7286/7292/7326/7332 | owner-only convert/visibility; transfer any nonviewer; bare delete; role assignment split | same decision and swap/revoke helpers, both Producers settings except open enable |
-| addMemberByVerifiedEmail ~7424 | owner-era immediate grant, email lock | pending helper, preserve registry/limiter |
-| addMember ~7452 | public direct grant, prelock role check | retire ordinary callable path, fixture-only seed |
-| grantMember ~7492/7535 | checks disabled, project kind, existing, revoked version | internal insertion for accepted invite/open join/approved operator only |
-| changeMemberRole ~7542/7571 | legacy memberWrite, alias, owner count | shared ordinary target decision, CAS |
-| removeMember ~7579/7625 | legacy memberWrite/owner check | shared decision and revokeMemberRow |
-| revokeMemberRow ~7608 | revoked version UPSERT and versioned DELETE | common removal helper, require CAS count |
-| transferOwnership ~7630/7667/7677 | owner/versions, no target role gate | same O/administrator swap as governance |
-| changePilotPerson ~1330 | local operator direct grant/revoke, account clock | explicit privileged boundary below |
+| Current writer / SQL anchor                                  | Current behavior                                                                          | Required disposition                                                              |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| createProject ~3111/3151                                     | inserts project + owner, permits open                                                     | registered actor, atomic owner bootstrap, safe default                            |
+| listMyProjectInvitations / listProjectInvitations ~6776/6802 | expire pending rows while listing                                                         | keep expiry scoped; project list P, personal inbox bound actor                    |
+| createProjectInvitation ~6816/6901                           | pre-lock role check, handle, shared only                                                  | locked decision and pending helper, atomic personal conversion                    |
+| decideProjectInvitation ~6934/6990/6998                      | invitee, direct version 1 insert ON CONFLICT DO NOTHING                                   | locked accept branch and shared versioned grant, conflict not ignored             |
+| revokeProjectInvitation ~7029/7090                           | proposed-role check pre/post invitation lock                                              | project-first P and immutable invitation target                                   |
+| joinOpenProject ~7121/7159                                   | shared/open, insert researcher v1                                                         | explicit open guard + shared grant and replay discipline                          |
+| updateProjectGovernance ~7188/7286/7292/7326/7332            | owner-only convert/visibility; transfer any nonviewer; bare delete; role assignment split | same decision and swap/revoke helpers, both Producers settings except open enable |
+| addMemberByVerifiedEmail ~7424                               | owner-era immediate grant, email lock                                                     | pending helper, preserve registry/limiter                                         |
+| addMember ~7452                                              | public direct grant, prelock role check                                                   | retire ordinary callable path, fixture-only seed                                  |
+| grantMember ~7492/7535                                       | checks disabled, project kind, existing, revoked version                                  | internal insertion for accepted invite/open join/approved operator only           |
+| changeMemberRole ~7542/7571                                  | legacy memberWrite, alias, owner count                                                    | shared ordinary target decision, CAS                                              |
+| removeMember ~7579/7625                                      | legacy memberWrite/owner check                                                            | shared decision and revokeMemberRow                                               |
+| revokeMemberRow ~7608                                        | revoked version UPSERT and versioned DELETE                                               | common removal helper, require CAS count                                          |
+| transferOwnership ~7630/7667/7677                            | owner/versions, no target role gate                                                       | same O/administrator swap as governance                                           |
+| changePilotPerson ~1330                                      | local operator direct grant/revoke, account clock                                         | explicit privileged boundary below                                                |
 
 The above matches all non-test non-migration INSERT/UPDATE/DELETE on
 project_members/project_invitations found by case-insensitive source search.
@@ -244,14 +244,14 @@ Fresh main highest `0079_project_keyword_settings.sql` (not prep's stale
 0074). Public GitHub REST open PR list and per-PR changed-file list (all
 six PRs below returned fewer than 100 files, no further pages) checked:
 
-| PR | Head | Cloud migration reservation |
-| --- | --- | --- |
-| #437 | 62f1584ec77c120830dd15964089d2fd1381c5ea | none |
-| #436 | 8fd16d78646a6d74fd7bfb7dfa981588cae38d3e | none |
+| PR   | Head                                     | Cloud migration reservation                                              |
+| ---- | ---------------------------------------- | ------------------------------------------------------------------------ |
+| #437 | 62f1584ec77c120830dd15964089d2fd1381c5ea | none                                                                     |
+| #436 | 8fd16d78646a6d74fd7bfb7dfa981588cae38d3e | none                                                                     |
 | #435 | 41f3487549026ef405b1a7fcacee4e21b93bf951 | 0080_pilot_transcription_queue.sql, 0081_pilot_queue_cancel_commands.sql |
-| #394 | eeecdb7723e0effe4b71e34efaf4dbc89cebf5c3 | none |
-| #386 | e04a918ac9cf42760637642189e758ad0f889b44 | 0072_project_paid_service_limits.sql |
-| #376 | 375b84436ff27fb5ecd14973c5213c0e5596ff77 | 0077_concurrent_editor_attribution.sql |
+| #394 | eeecdb7723e0effe4b71e34efaf4dbc89cebf5c3 | none                                                                     |
+| #386 | e04a918ac9cf42760637642189e758ad0f889b44 | 0072_project_paid_service_limits.sql                                     |
+| #376 | 375b84436ff27fb5ecd14973c5213c0e5596ff77 | 0077_concurrent_editor_attribution.sql                                   |
 
 Reserve `0082_one_vera_project_roles.sql`; recheck open PRs and in-flight
 local reservations before implementation and final integration. Do not reuse
@@ -324,7 +324,6 @@ Real disposable PostgreSQL fixture plus PGlite migration tests; never real DB.
    unchanged npm run check via managed Linux slot, preserve terminal
    evidence. If Mac unavailable hand off READY_FOR_MAC_CHECK exact SHA.
    Independent tier H Opus review + one fix check before merge; no deployment.
-
 
 ## Baseline HTTP route inventory (app.ts)
 
@@ -542,51 +541,51 @@ Lines are at the pinned main SHA. S routes preserve their existing identity, tok
 
 Registered by app.ts ~570–572 and ~2145–2155; Chrome gateway additionally has separate paired identity. The following inventory expands module-local path constants. For writes, upload pre-handler authorization and catalog final-write authorization both need tests.
 
-| Module:line | Method / route | Policy | Direct catalog/library calls |
-| --- | --- | --- | --- |
-| audio-import:191 | `POST /api/projects/:projectId/audio/from-file` | W | module helper; see pre-handler |
-| audio-import:224 | `POST /api/projects/:projectId/audio/from-url` | W | module helper; see pre-handler |
-| audio-import:258 | `GET /api/projects/:projectId/audio/:sourceId` | R | getAudioManifest |
-| audio-import:269 | `GET /api/projects/:projectId/audio/:sourceId/transcript` | R | getAudioTranscript |
-| audio-import:281 | `POST /api/projects/:projectId/audio/:sourceId/transcript` | W+S | getAudioManifest, getAudioPlayback, getAudioTranscript, getSource, publishAudioTranscript |
-| audio-import:372 | `GET /api/projects/:projectId/audio/:sourceId/playback` | R | getAudioPlayback |
-| still-import:257 | `POST /api/projects/:projectId/stills/from-url` | W | module helper; see pre-handler |
-| still-import:283 | `POST /api/projects/:projectId/stills/from-file` | W | module helper; see pre-handler |
-| still-import:298 | `POST /api/projects/:projectId/stills/from-page-picture` | W | getSource |
-| still-import:334 | `POST /api/projects/:projectId/stills/:itemId/crop` | W | getItem, getStillObject |
-| still-import:362 | `GET /api/projects/:projectId/stills/:itemId/assets` | R | getStillManifest |
-| still-import:372 | `GET /api/projects/:projectId/stills/:itemId/assets/:role` | R | getStillObject |
-| local-files:74 | `POST /api/projects/:projectId/local-files` | W | publishLocalVisual |
-| local-files:144 | `POST /api/projects/:projectId/local-files/:sourceId/display-dimensions` | P | repairLocalVideoDisplayDimensions |
-| local-files:155 | `GET /api/projects/:projectId/local-files/:sourceId/:role` | R | getLocalFileAsset |
-| local-files:171 | `GET /api/projects/:projectId/local-files/:sourceId/transcript` | R | getLocalVideoTranscript |
-| local-files:182 | `POST /api/projects/:projectId/local-files/:sourceId/transcript` | W | publishLocalVideoTranscript |
-| library-reference-pictures:131 | `POST /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId` | W | putReferencePicture |
-| library-reference-pictures:159 | `GET /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId` | R | getReferencePictureManifest |
-| library-reference-pictures:170 | `GET /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId/:role` | R | getReferencePictureObject |
-| library-reference-pictures:189 | `DELETE /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId` | W | deleteReferencePicture |
-| page-routes:39 | `POST /api/projects/:projectId/sources/:sourceId/page-captures` | W | authorizeSourceWrite, retainPageCapture |
-| page-routes:97 | `POST /api/projects/:projectId/sources/:sourceId/page` | W | createPage |
-| page-routes:111 | `GET /api/projects/:projectId/sources/:sourceId/page` | R | listPages |
-| page-routes:120 | `GET /api/projects/:projectId/pages` | R | listPages |
-| page-routes:129 | `GET /api/projects/:projectId/pages/:pageId` | R | getPage |
-| page-routes:134 | `GET /api/projects/:projectId/pages/:pageId/revisions/:revision` | R | getPageRevision |
-| page-routes:148 | `GET /api/projects/:projectId/pages/:pageId/revisions/:revision/raster` | R | getPageRaster |
-| page-routes:166 | `POST /api/projects/:projectId/pages/:pageId/edits` | W | editPage |
-| page-routes:176 | `POST /api/projects/:projectId/pages/:pageId/refresh/reviews` | W | preparePageRefresh |
-| page-routes:187 | `POST /api/projects/:projectId/pages/:pageId/refresh` | W | refreshPage |
-| extension-capture:156 | `POST /api/projects/:projectId/extension-captures` | W | authorizeSourceWrite |
-| extension-capture:182 | `GET /api/projects/:projectId/extension-captures/:captureId` | R | getExtensionCapture |
-| extension-capture:195 | `GET /api/projects/:projectId/extension-captures/:captureId/assets/:role` | R | getExtensionCaptureAsset |
-| extension-capture:220 | `GET /api/projects/:projectId/items/:itemId/extension-capture` | R | getExtensionCaptureForItem |
-| extension-capture:233 | `GET /api/projects/:projectId/sources/:sourceId/extension-captures` | R | listExtensionCapturesForSource |
-| chrome-connection:49 | `POST /api/extension-connections` | A+S | connectChrome |
-| chrome-connection:72 | `DELETE /api/extension-connections` | A+S | disconnectChrome |
-| chrome-connection:93 | `POST /pair` | A+S | chromeActor |
-| chrome-connection:133 | `POST /projects` | A+S | listProjects |
-| chrome-connection:139 | `POST /projects/:projectId/youtube-source` | W+S | lookupYouTubeSource |
-| chrome-connection:157 | `POST /disconnect` | A+S | disconnectChrome |
-| chrome-connection:172 | `POST /projects/:projectId/captures` | W+S | authorizeSourceWrite, createTranscriptionBatch, getProjectSourceCaptions |
+| Module:line                    | Method / route                                                                      | Policy | Direct catalog/library calls                                                              |
+| ------------------------------ | ----------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------- |
+| audio-import:191               | `POST /api/projects/:projectId/audio/from-file`                                     | W      | module helper; see pre-handler                                                            |
+| audio-import:224               | `POST /api/projects/:projectId/audio/from-url`                                      | W      | module helper; see pre-handler                                                            |
+| audio-import:258               | `GET /api/projects/:projectId/audio/:sourceId`                                      | R      | getAudioManifest                                                                          |
+| audio-import:269               | `GET /api/projects/:projectId/audio/:sourceId/transcript`                           | R      | getAudioTranscript                                                                        |
+| audio-import:281               | `POST /api/projects/:projectId/audio/:sourceId/transcript`                          | W+S    | getAudioManifest, getAudioPlayback, getAudioTranscript, getSource, publishAudioTranscript |
+| audio-import:372               | `GET /api/projects/:projectId/audio/:sourceId/playback`                             | R      | getAudioPlayback                                                                          |
+| still-import:257               | `POST /api/projects/:projectId/stills/from-url`                                     | W      | module helper; see pre-handler                                                            |
+| still-import:283               | `POST /api/projects/:projectId/stills/from-file`                                    | W      | module helper; see pre-handler                                                            |
+| still-import:298               | `POST /api/projects/:projectId/stills/from-page-picture`                            | W      | getSource                                                                                 |
+| still-import:334               | `POST /api/projects/:projectId/stills/:itemId/crop`                                 | W      | getItem, getStillObject                                                                   |
+| still-import:362               | `GET /api/projects/:projectId/stills/:itemId/assets`                                | R      | getStillManifest                                                                          |
+| still-import:372               | `GET /api/projects/:projectId/stills/:itemId/assets/:role`                          | R      | getStillObject                                                                            |
+| local-files:74                 | `POST /api/projects/:projectId/local-files`                                         | W      | publishLocalVisual                                                                        |
+| local-files:144                | `POST /api/projects/:projectId/local-files/:sourceId/display-dimensions`            | P      | repairLocalVideoDisplayDimensions                                                         |
+| local-files:155                | `GET /api/projects/:projectId/local-files/:sourceId/:role`                          | R      | getLocalFileAsset                                                                         |
+| local-files:171                | `GET /api/projects/:projectId/local-files/:sourceId/transcript`                     | R      | getLocalVideoTranscript                                                                   |
+| local-files:182                | `POST /api/projects/:projectId/local-files/:sourceId/transcript`                    | W      | publishLocalVideoTranscript                                                               |
+| library-reference-pictures:131 | `POST /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId`      | W      | putReferencePicture                                                                       |
+| library-reference-pictures:159 | `GET /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId`       | R      | getReferencePictureManifest                                                               |
+| library-reference-pictures:170 | `GET /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId/:role` | R      | getReferencePictureObject                                                                 |
+| library-reference-pictures:189 | `DELETE /api/projects/:projectId/library-reference-pictures/:ownerKind/:ownerId`    | W      | deleteReferencePicture                                                                    |
+| page-routes:39                 | `POST /api/projects/:projectId/sources/:sourceId/page-captures`                     | W      | authorizeSourceWrite, retainPageCapture                                                   |
+| page-routes:97                 | `POST /api/projects/:projectId/sources/:sourceId/page`                              | W      | createPage                                                                                |
+| page-routes:111                | `GET /api/projects/:projectId/sources/:sourceId/page`                               | R      | listPages                                                                                 |
+| page-routes:120                | `GET /api/projects/:projectId/pages`                                                | R      | listPages                                                                                 |
+| page-routes:129                | `GET /api/projects/:projectId/pages/:pageId`                                        | R      | getPage                                                                                   |
+| page-routes:134                | `GET /api/projects/:projectId/pages/:pageId/revisions/:revision`                    | R      | getPageRevision                                                                           |
+| page-routes:148                | `GET /api/projects/:projectId/pages/:pageId/revisions/:revision/raster`             | R      | getPageRaster                                                                             |
+| page-routes:166                | `POST /api/projects/:projectId/pages/:pageId/edits`                                 | W      | editPage                                                                                  |
+| page-routes:176                | `POST /api/projects/:projectId/pages/:pageId/refresh/reviews`                       | W      | preparePageRefresh                                                                        |
+| page-routes:187                | `POST /api/projects/:projectId/pages/:pageId/refresh`                               | W      | refreshPage                                                                               |
+| extension-capture:156          | `POST /api/projects/:projectId/extension-captures`                                  | W      | authorizeSourceWrite                                                                      |
+| extension-capture:182          | `GET /api/projects/:projectId/extension-captures/:captureId`                        | R      | getExtensionCapture                                                                       |
+| extension-capture:195          | `GET /api/projects/:projectId/extension-captures/:captureId/assets/:role`           | R      | getExtensionCaptureAsset                                                                  |
+| extension-capture:220          | `GET /api/projects/:projectId/items/:itemId/extension-capture`                      | R      | getExtensionCaptureForItem                                                                |
+| extension-capture:233          | `GET /api/projects/:projectId/sources/:sourceId/extension-captures`                 | R      | listExtensionCapturesForSource                                                            |
+| chrome-connection:49           | `POST /api/extension-connections`                                                   | A+S    | connectChrome                                                                             |
+| chrome-connection:72           | `DELETE /api/extension-connections`                                                 | A+S    | disconnectChrome                                                                          |
+| chrome-connection:93           | `POST /pair`                                                                        | A+S    | chromeActor                                                                               |
+| chrome-connection:133          | `POST /projects`                                                                    | A+S    | listProjects                                                                              |
+| chrome-connection:139          | `POST /projects/:projectId/youtube-source`                                          | W+S    | lookupYouTubeSource                                                                       |
+| chrome-connection:157          | `POST /disconnect`                                                                  | A+S    | disconnectChrome                                                                          |
+| chrome-connection:172          | `POST /projects/:projectId/captures`                                                | W+S    | authorizeSourceWrite, createTranscriptionBatch, getProjectSourceCaptions                  |
 
 Module helper publication calls: audio-import publish -> library.publishAudio; still-import publish -> library.publishStill; extension-capture -> library.createExtensionCapture; local-files publishLocalVisual; reference pictures authorizeReferencePictureWrite -> putReferencePicture. Pairing and gateway use catalog.chromeActor, connectChrome/disconnectChrome and listProjects(writableOnly); lookupYouTubeSource/createTranscriptionBatch require W and retain paired-token admission.
 
@@ -597,14 +596,14 @@ registers browser-auth/routes.ts below. These are identity/session or
 operator operations, not project role capabilities. Preserve the existing
 session/CSRF/Access admission rules and planned-downtime operator check.
 
-| Line | Route | Authority |
-| --- | --- | --- |
-| 202 | `GET /auth/login` | A/S, login state |
-| 222 | `GET /auth/callback` | A/S, verified callback |
-| 302 | `GET /api/session` | A, current session |
-| 326 | `PUT /api/planned-downtime` | S, existing operator |
-| 329 | `DELETE /api/planned-downtime` | S, existing operator |
-| 333 | `POST /auth/logout` | A/S, own session |
+| Line | Route                          | Authority              |
+| ---- | ------------------------------ | ---------------------- |
+| 202  | `GET /auth/login`              | A/S, login state       |
+| 222  | `GET /auth/callback`           | A/S, verified callback |
+| 302  | `GET /api/session`             | A, current session     |
+| 326  | `PUT /api/planned-downtime`    | S, existing operator   |
+| 329  | `DELETE /api/planned-downtime` | S, existing operator   |
+| 333  | `POST /auth/logout`            | A/S, own session       |
 
 Additional route fixture distinctions: worklist review completion under
 administrator_only policy is P; under researcher policy it is W, and

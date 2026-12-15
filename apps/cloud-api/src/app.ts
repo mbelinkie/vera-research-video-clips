@@ -1528,12 +1528,10 @@ export function createCloudApi(
       userId: z.uuid(),
       role: AssignableProjectRoleSchema,
     }).parse(request.body);
-    return reply
-      .status(410)
-      .send({
-        code: "direct_grant_retired",
-        message: "Create a pending project invitation instead.",
-      });
+    return reply.status(410).send({
+      code: "direct_grant_retired",
+      message: "Create a pending project invitation instead.",
+    });
   });
 
   app.patch(
