@@ -7590,7 +7590,9 @@ test.describe("saved Chrome picture crop (#97)", () => {
         await openCrop("top");
         await cropRequested;
         await expect(save).toBeDisabled();
-        await page.getByRole("button", { name: "Back to Sources" }).click();
+        await page
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
         await page
           .getByRole("button", { name: "A fixture video", exact: true })
           .click();
