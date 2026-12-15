@@ -1930,7 +1930,10 @@ describe("provider-acquired SRT normalization", () => {
       "unsafe timing",
       "1\n9999999999999999:00:00,000 --> 9999999999999999:00:01,000\ntext",
     ],
-    ["reversed empty cue", "1\n00:00:02,000 --> 00:00:01,000"],
+    [
+      "reversed empty cue",
+      "1\n00:00:02,000 --> 00:00:01,000\n\n2\n00:00:03,000 --> 00:00:04,000\nvalid",
+    ],
     ["zero duration", "1\n00:00:01,000 --> 00:00:01,000\ntext"],
     ["no usable text", "1\n00:00:00,000 --> 00:00:01,000\n<i></i>"],
     ["empty input", ""],
