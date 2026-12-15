@@ -104,6 +104,7 @@ export type ClipCutterDependencies = {
   removeScratch?: (scratchDirectory: string) => Promise<void>;
   /** Test seam at the actual package publication boundary. */
   beforePromote?: (stage: string, target: string) => Promise<void>;
+  afterPromote?: (target: string) => Promise<void>;
 };
 
 type PreparedClip = {
@@ -718,6 +719,7 @@ async function renderClip(
       await rename(stage, target);
       promoted = true;
       preserveStage = false;
+      await deps.afterPromote?.(target);
       await verifyPackage(target, manifestName, manifestSha256, artifacts);
     } catch (error) {
       if (!promoted && preserveStage) {
