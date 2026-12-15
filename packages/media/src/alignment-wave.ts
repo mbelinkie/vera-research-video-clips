@@ -20,9 +20,10 @@ export async function readAlignmentWave(path: string) {
       return buffer;
     }
     const riff = await read(0, 12);
+    // Node's ASCII decoder strips high bits; RIFF identifiers are exact bytes.
     if (
-      riff.toString("ascii", 0, 4) !== "RIFF" ||
-      riff.toString("ascii", 8) !== "WAVE" ||
+      riff.toString("latin1", 0, 4) !== "RIFF" ||
+      riff.toString("latin1", 8) !== "WAVE" ||
       riff.readUInt32LE(4) + 8 !== size
     ) {
       throw new Error("Invalid alignment WAV container");
@@ -31,7 +32,7 @@ export async function readAlignmentWave(path: string) {
     let format = false;
     for (let position = 12; position < size;) {
       const chunk = await read(position, 8);
-      const id = chunk.toString("ascii", 0, 4);
+      const id = chunk.toString("latin1", 0, 4);
       const length = chunk.readUInt32LE(4);
       const start = position + 8;
       const end = start + length;
