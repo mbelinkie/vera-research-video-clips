@@ -3520,3 +3520,229 @@ for (const viewport of [
     }
   });
 }
+
+test.describe("Research #276 live arrivals", () => {
+  test.describe.configure({ timeout: 120_000 });
+  test.skip(
+    process.env.VERA274_NATIVE !== "1",
+    "Explicit native PostgreSQL acceptance only",
+  );
+  test.beforeEach(() => {
+    expect(process.env.VERA48_TEST_PG_URL).toBeTruthy();
+  });
+
+  async function openSource(actor: Actor, projectId: string, title: string) {
+    await actor.page.getByLabel("Target project").selectOption(projectId);
+    await actor.page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    await actor.page.getByRole("button", { name: title, exact: true }).click();
+  }
+
+  async function draftClip(actor: Actor, topics: string) {
+    const text = actor.page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ });
+    await expect(text).toContainText("This fixture has accurate word timing");
+    await text.press("Shift+ArrowRight");
+    await text.press("Shift+ArrowRight");
+    const tools = actor.page.locator('[data-f="tools"]');
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "“This fixture”",
+    );
+    await actor.page.getByRole("textbox", { name: "Topics" }).fill(topics);
+    return tools;
+  }
+
+  async function logClip(actor: Actor, projectId: string, topics: string) {
+    const tools = await draftClip(actor, topics);
+    const response = actor.page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname ===
+          `/cloud-api/api/projects/${projectId}/items`,
+    );
+    await tools.getByRole("button", { name: /Log clip/ }).click();
+    const saved = await response;
+    expect(saved.status()).toBe(201);
+    await expect(tools).toHaveCount(0);
+    return (await saved.json()) as SharedItem;
+  }
+
+  test("open video receives another member's clips without disturbing draft; hidden observer sends no refreshes", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser, 3);
+    try {
+      const [a, b, c] = p.actors as [Actor, Actor, Actor];
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(a.context, `/__fixture/projects/${p.id}/transcript`, "POST"),
+      );
+      for (const actor of [a, b, c]) {
+        await actor.page.route("https://www.youtube.com/**", (route) =>
+          route.abort(),
+        );
+        await openSource(actor, p.id, "Synthetic browser transcript");
+      }
+      const heading = (n: number) =>
+        a.page.getByRole("heading", { name: `Logged clips (${n})` });
+      await expect(heading(0)).toBeVisible();
+      const tools = await draftClip(a, "Alice unsaved draft");
+      const input = a.page.getByRole("textbox", { name: "Topics" });
+      await input.evaluate((el: HTMLInputElement) =>
+        el.setSelectionRange(2, 7),
+      );
+      const draft = () =>
+        input.evaluate((el: HTMLInputElement) => ({
+          value: el.value,
+          start: el.selectionStart,
+          end: el.selectionEnd,
+          focused: document.activeElement === el,
+          scroll: window.scrollY,
+        }));
+      const original = await draft();
+      expect(original.focused).toBe(true);
+      const saved = await logClip(b, p.id, "Bob arrival");
+      expect(saved).toMatchObject({ sourceId, createdBy: b.id, kind: "clip" });
+      await expect(heading(1)).toBeVisible({ timeout: 10_000 });
+      await expect(a.page.getByLabel(/logged by bob,/)).toBeVisible();
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“This fixture”",
+      );
+      expect(await draft()).toEqual(original);
+
+      const requests: string[] = [];
+      a.page.on("request", (req) => {
+        const path = new URL(req.url()).pathname;
+        if (
+          req.method() === "GET" &&
+          path.startsWith(p.root + "/") &&
+          /\/(?:items|sources|item-count|source-counts|members|youtube-details|discussion)(?:\/|$)/.test(
+            path,
+          )
+        )
+          requests.push(path);
+      });
+      await a.page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      const before = requests.length;
+      const third = await logClip(c, p.id, "Carol arrival");
+      expect(third).toMatchObject({ sourceId, createdBy: c.id });
+      await a.page.waitForTimeout(9_000);
+      expect(requests.slice(before)).toEqual([]);
+      await expect(heading(1)).toBeVisible();
+      await a.page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "visible",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await expect(heading(2)).toBeVisible({ timeout: 10_000 });
+      await expect(a.page.getByLabel(/logged by carol,/)).toBeVisible();
+      expect(await draft()).toEqual(original);
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“This fixture”",
+      );
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("open audio selection list refreshes while its name and bounds remain unsaved", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const audio = await createAudio274(a, p.root, "Live PCM");
+      await openSource(a, p.id, "Live PCM");
+      const workspace = a.page.getByRole("region", { name: "Audio workspace" });
+      const saved = workspace.getByRole("region", {
+        name: "Saved audio selections",
+      });
+      await expect(saved.getByText("No selections yet.")).toBeVisible();
+      const name = workspace.getByLabel("Selection name");
+      await name.fill("Unsaved audio");
+      const from = workspace.getByLabel("In (seconds)");
+      const to = workspace.getByLabel("Out (seconds)");
+      await from.fill("0.2");
+      await to.fill("0.8");
+      const item = accepted<SharedItem>(
+        await browserWrite(
+          b,
+          p.root + "/items",
+          "POST",
+          itemIntent("audio", audio.id, "New audio from Bob", randomUUID()),
+        ),
+        201,
+      );
+      expect(item).toMatchObject({ sourceId: audio.id, createdBy: b.id });
+      await expect(
+        saved.getByRole("button", { name: "New audio from Bob" }),
+      ).toBeVisible({ timeout: 10_000 });
+      await expect(name).toHaveValue("Unsaved audio");
+      await expect(from).toHaveValue("0.2");
+      await expect(to).toHaveValue("0.8");
+      await expect(to).toBeFocused();
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("open still source receives a collaborator crop without resetting selected still or draft", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const parent = accepted<SharedItem>(
+        await publishStill274(a, p.root, "Live still", randomUUID()),
+        201,
+      );
+      await openSource(a, p.id, "Live still");
+      const workspace = a.page.getByRole("region", { name: "Stills" });
+      await expect(workspace).toBeVisible();
+      const open = workspace.getByRole("button", { name: "Open stills" });
+      if (await open.isVisible()) await open.click();
+      const list = workspace.getByLabel("Saved stills");
+      const original = list.getByRole("button", { name: /Live still/ });
+      await original.click();
+      await workspace.getByRole("button", { name: "Edit metadata" }).click();
+      const title = workspace.locator(".stills-edit-form").getByLabel("Title");
+      await title.fill("Unsaved still title");
+      const crop = accepted<SharedItem>(
+        await browserWrite(
+          b,
+          p.root + "/stills/" + parent.id + "/crop",
+          "POST",
+          {
+            title: "Bob retained crop",
+            idempotencyKey: randomUUID(),
+            crop: { x: 0, y: 0, width: 0.5, height: 0.5 },
+          },
+        ),
+        201,
+      );
+      expect(crop).toMatchObject({
+        sourceId: parent.sourceId,
+        createdBy: b.id,
+      });
+      await expect(
+        list.getByRole("button", { name: /Bob retained crop/ }),
+      ).toBeVisible({ timeout: 10_000 });
+      await expect(original).toHaveAttribute("aria-pressed", "true");
+      await expect(title).toHaveValue("Unsaved still title");
+      await expect(title).toBeFocused();
+    } finally {
+      await p.close();
+    }
+  });
+});

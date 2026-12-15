@@ -11,6 +11,8 @@ import {
   type SyntheticEvent,
 } from "react";
 import { z } from "zod";
+import { researchError, useResearchRead } from "./research-refresh.ts";
+export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
   LocalOriginalStatus,
   LocalVideoPlayer,
@@ -100,70 +102,6 @@ export function sourceTitle(source: LibrarySource) {
     source.sourceIdentity?.canonicalUrl ??
     sourceKinds[source.kind]
   );
-}
-
-export function researchError(caught: unknown, fallback: string) {
-  return caught instanceof Error && !(caught instanceof z.ZodError)
-    ? caught.message
-    : fallback;
-}
-
-type ReadState<T> = { data?: T; error?: string; loaded?: boolean };
-
-export function useResearchRead<T>(
-  load: (signal: AbortSignal) => Promise<T>,
-  enabled = true,
-  refresh = 0,
-  poll = false,
-): ReadState<T> {
-  const [result, setResult] = useState<{
-    load: typeof load;
-    state: ReadState<T>;
-  }>();
-  useEffect(() => {
-    if (!enabled) return;
-    let current: AbortController | undefined;
-    function run() {
-      if (current) return;
-      const controller = new AbortController();
-      current = controller;
-      void load(controller.signal)
-        .then((data) => {
-          if (!controller.signal.aborted)
-            setResult({ load, state: { data, loaded: true } });
-        })
-        .catch((error: unknown) => {
-          if (!controller.signal.aborted)
-            setResult({
-              load,
-              state: {
-                error: researchError(error, "Unable to load Research records."),
-              },
-            });
-        })
-        .finally(() => {
-          if (current === controller) current = undefined;
-        });
-    }
-    function refreshVisible() {
-      if (document.visibilityState === "visible") run();
-    }
-    run();
-    const interval = poll
-      ? window.setInterval(refreshVisible, 4_000)
-      : undefined;
-    if (poll) {
-      window.addEventListener("focus", refreshVisible);
-      document.addEventListener("visibilitychange", refreshVisible);
-    }
-    return () => {
-      current?.abort();
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshVisible);
-      document.removeEventListener("visibilitychange", refreshVisible);
-    };
-  }, [enabled, load, poll, refresh]);
-  return result?.load === load ? result.state : {};
 }
 
 export function useResearchMutation() {
@@ -351,8 +289,8 @@ export function ResearchCatalog({
       ),
     [projectId, request],
   );
-  const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
-  const memberList = useResearchRead(loadMembers, active, refresh).data;
+  const topics = useResearchRead(loadTopics, active, refresh, true).data ?? [];
+  const memberList = useResearchRead(loadMembers, active, refresh, true).data;
   const members = memberList ?? [];
   // The Library count line (r14 shownLabel): every item, and the items the
   // filters match. A first page shorter than a page is its own count.
@@ -752,7 +690,7 @@ export function ResearchCatalog({
             }
             sListRef={listRef}
             sourceRows={
-              error || (countsRead.error && !sourceRows) ? (
+              !sourceRows && (error || countsRead.error) ? (
                 <div role="listitem" className="research-sources-message">
                   <p role="alert">
                     {error ?? countsRead.error}{" "}

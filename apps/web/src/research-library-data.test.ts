@@ -7,6 +7,8 @@ import {
   createResearchSource,
   jsonWrite,
   listCountedSources,
+  listAllItems,
+  ResearchScopeError,
   listSources,
   readItemCount,
   readSourceCounts,
@@ -170,5 +172,77 @@ describe("source create disposition", () => {
     expect(
       ImportWebPageRequestSchema.parse({ ...input, idempotencyKey: "intent" }),
     ).toEqual({ ...input, idempotencyKey: "intent" });
+  });
+});
+
+describe("scoped paginated reads", () => {
+  const makeItem = (index: number, version = 1) => ({
+    id: `019fbd01-1c70-72ea-8dbc-${String(index + 100).padStart(12, "0")}`,
+    projectId,
+    sourceId: source.id,
+    kind: "quote",
+    createdBy: "019fbd01-1c70-72ea-8dbc-000000000002",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    version,
+    notes: "",
+    topics: [],
+    content: { text: "test" },
+  });
+  const first = Array.from({ length: 100 }, (_, i) => makeItem(i));
+
+  it("does not dispatch a GET for an already canceled scope", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const request = vi.fn(async () => Response.json(first));
+    await expect(
+      listAllItems(request, projectId, controller.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("does not accept or paginate a response after cancellation even if the transport ignores the signal", async () => {
+    const controller = new AbortController();
+    const request = vi.fn(async () => {
+      controller.abort();
+      return Response.json(first);
+    });
+    await expect(
+      listAllItems(request, projectId, controller.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("deduplicates shifted offset pages by stable ID and retains the highest observed version", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json([makeItem(99, 2), makeItem(100)]));
+    const rows = await listAllItems(request, projectId, signal, {
+      sourceId: source.id,
+    });
+    expect(rows).toHaveLength(101);
+    expect(rows[99]).toMatchObject({ id: first[99]!.id, version: 2 });
+    expect(rows[100]).toMatchObject({ id: makeItem(100).id });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects the entire read on a foreign-source second page or authoritative denial", async () => {
+    const wrong = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(
+        Response.json([{ ...makeItem(100), sourceId: makeItem(101).id }]),
+      );
+    await expect(
+      listAllItems(wrong, projectId, signal, { sourceId: source.id }),
+    ).rejects.toBeInstanceOf(ResearchScopeError);
+    const denied = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    await expect(listAllItems(denied, projectId, signal)).rejects.toMatchObject(
+      { status: 403 },
+    );
   });
 });

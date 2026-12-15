@@ -57,6 +57,8 @@ export class ResearchRequestError extends Error {
   }
 }
 
+export class ResearchScopeError extends Error {}
+
 export async function readResearch<T>(
   request: ResearchRequest,
   path: string,
@@ -64,8 +66,14 @@ export async function readResearch<T>(
   init?: RequestInit,
   target?: "cloud" | "local",
 ): Promise<T> {
+  // The desktop bridge or a mocked transport may not honor cancellation.
+  // Guard reads at the boundary without changing write receipt semantics.
+  const read = !init?.method || init.method.toUpperCase() === "GET";
+  if (read) init?.signal?.throwIfAborted();
   const response = await request(path, init, target);
+  if (read) init?.signal?.throwIfAborted();
   const payload: unknown = await response.json().catch(() => undefined);
+  if (read) init?.signal?.throwIfAborted();
   if (!response.ok) {
     const error = ApiErrorSchema.safeParse(payload);
     throw new ResearchRequestError(
@@ -114,7 +122,7 @@ export function verifySource(
   id?: string,
 ) {
   if (source.projectId !== projectId || (id && source.id !== id))
-    throw new Error(
+    throw new ResearchScopeError(
       "Source does not belong to the selected project or workspace.",
     );
   return source;
@@ -126,7 +134,9 @@ export function verifyItem(
   sourceId?: string,
 ) {
   if (item.projectId !== projectId || (sourceId && item.sourceId !== sourceId))
-    throw new Error("Item does not belong to the selected project or source.");
+    throw new ResearchScopeError(
+      "Item does not belong to the selected project or source.",
+    );
   return item;
 }
 
@@ -217,17 +227,23 @@ export async function listAllItems(
   /** Narrows the list, as `kind` and `sourceId` do. */
   filter: Record<string, string> = {},
 ) {
-  const items: LibraryItem[] = [];
-  for (let offset = 0; ; offset += 100) {
+  const items = new Map<string, LibraryItem>();
+  for (let offset = 0; offset <= 100_000; offset += 100) {
     const page = await listItems(
       request,
       projectId,
       new URLSearchParams({ ...filter, limit: "100", offset: String(offset) }),
       signal,
     );
-    items.push(...page);
-    if (page.length < 100) return items;
+    signal.throwIfAborted();
+    for (const item of page) {
+      const previous = items.get(item.id);
+      if (!previous || previous.version < item.version)
+        items.set(item.id, item);
+    }
+    if (page.length < 100) return [...items.values()];
   }
+  throw new Error("Research item pagination exceeded its supported bound.");
 }
 
 /** Hide a source from the Sources list for the whole project, or show it. */
