@@ -395,6 +395,18 @@ export class FfmpegRangeRenderer implements RangeRenderer {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    input.signal?.throwIfAborted();
+    const source = await new FfprobeMediaInspector({
+      executable: this.#ffprobe,
+      runner: this.#runner,
+      timeoutMs: Math.min(this.#timeoutMs, 30_000),
+    }).inspect(input.sourcePath);
+    input.signal?.throwIfAborted();
+    if (input.endMs > source.durationMs) {
+      throw new MediaAcquisitionError(
+        "Video cut bounds are beyond the available source video.",
+      );
+    }
     const render = async (extraArgs: string[]) => {
       await this.#runner.run(
         this.#executable,
