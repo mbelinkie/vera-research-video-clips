@@ -5,6 +5,7 @@ import {
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
+import { assetKeyDigest, assetKeyId } from "./library-asset-key.ts";
 import { CatalogNotFoundError } from "./catalog-errors.ts";
 
 type Session = Pick<SqlDatabase, "query">;
@@ -31,7 +32,7 @@ export function libraryAudioObjectKey(
   sourceId: string,
   sha256: string,
 ) {
-  return `projects/${projectId.toLowerCase()}/library/audio/${sourceId.toLowerCase()}/${sha256}`;
+  return `projects/${assetKeyId(projectId)}/library/audio/${assetKeyId(sourceId)}/${assetKeyDigest(sha256)}`;
 }
 
 export async function readAudioReference(
