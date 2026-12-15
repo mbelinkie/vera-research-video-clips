@@ -1,10 +1,37 @@
 import type { z } from "zod";
-import type { LibraryItem } from "@research-video/contracts";
+import type {
+  LibraryItem,
+  StillAssetManifest,
+} from "@research-video/contracts";
 import {
   type CaptureReceiptSchema,
   type ResearchRequest,
   verifyItem,
 } from "./research-library-data.ts";
+
+export function safeExternalUrl(value: string | undefined) {
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value);
+    return ["http:", "https:"].includes(parsed.protocol) &&
+      !parsed.username &&
+      !parsed.password
+      ? parsed.toString()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function stillProvenanceLink(
+  pageStill: boolean,
+  manifest: { loaded?: boolean; data?: StillAssetManifest | null },
+  citation: string | undefined,
+) {
+  if (!pageStill) return citation;
+  if (!manifest.loaded) return undefined;
+  return safeExternalUrl(manifest.data?.provenance.pageUrl) ?? citation;
+}
 
 export type StillScope = {
   projectId: string;

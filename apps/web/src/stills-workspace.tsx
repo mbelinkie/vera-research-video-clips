@@ -38,6 +38,8 @@ import {
   type CaptureCropTarget,
   type CaptureCropPreview,
   verifyStillReceipt,
+  safeExternalUrl,
+  stillProvenanceLink,
 } from "./still-workspace-values.ts";
 import {
   containedImageRect,
@@ -144,20 +146,6 @@ function splitTopics(value: string) {
 function optionalText(value: string) {
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
-}
-
-function safeExternalUrl(value: string | undefined) {
-  if (!value) return undefined;
-  try {
-    const parsed = new URL(value);
-    return ["http:", "https:"].includes(parsed.protocol) &&
-      !parsed.username &&
-      !parsed.password
-      ? parsed.toString()
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function sourceUrl(source: LibrarySource | undefined) {
@@ -849,12 +837,11 @@ function StillWorkspaceSession({
       pageStill &&
       selectedItem?.kind === "still",
   );
-  const selectedSourceLink = pageStill
-    ? manifest.loaded
-      ? (safeExternalUrl(manifest.data?.provenance.pageUrl) ??
-        sourceUrl(provenanceSource))
-      : undefined
-    : sourceUrl(provenanceSource);
+  const selectedSourceLink = stillProvenanceLink(
+    pageStill,
+    manifest,
+    sourceUrl(provenanceSource),
+  );
   const provenanceDetails = provenanceSource?.details;
   const selectedPageLink = safeExternalUrl(
     provenanceDetails && "pageUrl" in provenanceDetails
@@ -1128,6 +1115,7 @@ function StillWorkspaceSession({
       return;
     abandonCropGesture();
     setSelectedItemId(item.id);
+    if (captureTarget) onCaptureFinished?.();
     setCaptureTarget(undefined);
     setCropTargetId(item.id);
     setImportMode("page_picture");
