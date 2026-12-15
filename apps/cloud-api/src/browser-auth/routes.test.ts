@@ -88,41 +88,45 @@ async function setup(
     provider: identityProvider(() => now, emails),
     now: () => now,
   });
-  const app = createCloudApi({
-    catalog,
-    authenticate: (request) => auth.authenticate(request),
-    browserAuth: auth,
-    ...(noticeHome
-      ? {
-          plannedDowntime: new PlannedDowntime(
-            noticeHome,
-            `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
-            () => now,
-          ),
-        }
-      : {}),
-    videoMetadataProvider: {
-      resolve: async (videoId) => ({
-        videoId,
-        title: "Synthetic video",
-        ...(sourceLanguage ? { sourceLanguage } : {}),
-        ...(pilotQuota && videoId === "QuotaChrome"
-          ? { sourceLanguage: "en" }
-          : {}),
-      }),
-    },
-  });
-  apps.push(app);
-  const inject = (options: {
-    method: "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
-    url: string;
-    headers?: Record<string, string>;
-    payload?: object;
-  }) =>
-    app.inject({
-      ...options,
-      headers: { host: new URL(origin).host, ...options.headers },
+  function makeGateway() {
+    const app = createCloudApi({
+      catalog,
+      authenticate: (request) => auth.authenticate(request),
+      browserAuth: auth,
+      ...(noticeHome
+        ? {
+            plannedDowntime: new PlannedDowntime(
+              noticeHome,
+              `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
+              () => now,
+            ),
+          }
+        : {}),
+      videoMetadataProvider: {
+        resolve: async (videoId) => ({
+          videoId,
+          title: "Synthetic video",
+          ...(sourceLanguage ? { sourceLanguage } : {}),
+          ...(pilotQuota && videoId === "QuotaChrome"
+            ? { sourceLanguage: "en" }
+            : {}),
+        }),
+      },
     });
+    apps.push(app);
+    const inject = (options: {
+      method: "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
+      url: string;
+      headers?: Record<string, string>;
+      payload?: object;
+    }) =>
+      app.inject({
+        ...options,
+        headers: { host: new URL(origin).host, ...options.headers },
+      });
+    return { app, inject };
+  }
+  const { app, inject } = makeGateway();
   async function login(code: "alice" | "bob") {
     const begun = await inject({
       method: "GET",
@@ -173,6 +177,7 @@ async function setup(
     emails,
     login,
     inject,
+    makeGateway,
     advance: (ms: number) => {
       now += ms;
     },
@@ -810,15 +815,17 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
     timecodeMs: 490012,
   };
   const secondSave = await post(path, client, second);
-  expect(secondSave.json()).toEqual(queued.json());
-  expect((await post(path, client, second)).json()).toEqual(queued.json());
+  // A distinct request that lands on the existing source reports it as reused.
+  const reused = { ...queued.json(), sourceDisposition: "reused" };
+  expect(secondSave.json()).toEqual(reused);
+  expect((await post(path, client, second)).json()).toEqual(reused);
   const timestampOnly = await post(path, client, {
     kind: video.kind,
     url: video.url,
     requestId: randomUUID(),
     timecodeMs: 0,
   });
-  expect(timestampOnly.json()).toEqual(queued.json());
+  expect(timestampOnly.json()).toEqual(reused);
   expect(
     (
       await post(path, client, {
@@ -827,7 +834,7 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
         requestId: randomUUID(),
       })
     ).json(),
-  ).toEqual(queued.json());
+  ).toEqual(reused);
   const comments = await read(commentsPath);
   expect(comments).toMatchObject([
     { text: video.comment, timecodeMs: null },
@@ -1176,7 +1183,7 @@ it("concurrent first adds share one video and job while retaining both authored 
 }, 60_000);
 
 it("keeps one project reason and independent YouTube moments across replays", async () => {
-  const { db, login, inject } = await setup();
+  const { db, login, inject, makeGateway } = await setup();
   const extOrigin = "chrome-extension://" + "a".repeat(32);
   const projectsPath = "/extension/v1/projects";
   const post = (
@@ -1348,21 +1355,26 @@ it("keeps one project reason and independent YouTube moments across replays", as
     note: "Interview",
   });
   const timeOnly = capture({ kind: "moment", timecodeMs: 0, note: "" });
+  // Each real gateway admits at most two concurrent captures. Keep the mixed
+  // pair on one gateway and replay the alias on another sharing the catalog.
+  const aliasGateway = makeGateway();
   const replies = await Promise.all([
     post(path, alice.client, moment),
-    post(path, alice.client, { ...moment, url: alias }),
+    post(path, bob.client, timeOnly),
+    aliasGateway.inject({
+      method: "POST",
+      url: path,
+      headers: alice.client,
+      payload: { ...moment, url: alias },
+    }),
   ]);
-  for (const reply of replies)
+  for (const reply of replies) {
+    expect(reply.statusCode, reply.body).toBe(201);
     expect(reply.json()).toEqual({
       ...blank.json(),
       sourceDisposition: "reused",
     });
-  // Cut scope (#398): Bob's time-only save is sent after Alice's pair, so a
-  // noted and a time-only Moment arriving together is not covered here yet.
-  expect((await post(path, bob.client, timeOnly)).json()).toEqual({
-    ...blank.json(),
-    sourceDisposition: "reused",
-  });
+  }
   expect(
     (
       await post(path, alice.client, {
@@ -1375,7 +1387,8 @@ it("keeps one project reason and independent YouTube moments across replays", as
       })
     ).statusCode,
   ).toBe(409);
-  expect(await read(detailsPath)).toMatchObject({
+  const savedDetails = await read(detailsPath);
+  expect(savedDetails).toMatchObject({
     reason,
     moments: [
       {
@@ -1392,6 +1405,10 @@ it("keeps one project reason and independent YouTube moments across replays", as
       },
     ],
   });
+  expect(savedDetails.moments).toHaveLength(2);
+  expect(
+    new Set(savedDetails.moments.map((entry: { id: string }) => entry.id)).size,
+  ).toBe(2);
   expect(await read(sourcePath + "/comments")).toEqual([]);
   expect((await db.query("SELECT id FROM library_items")).rows).toHaveLength(0);
   expect(

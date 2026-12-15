@@ -67,6 +67,8 @@ try {
     "-o",
     `-h 127.0.0.1 -p ${port} -k ${root}`,
     "-w",
+    "-t",
+    "30",
     "start",
   ]);
   started = true;
@@ -236,6 +238,7 @@ try {
       throw new Error("Mutation checkout was not restored");
   }
 } finally {
-  if (started) run("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
+  if (started || existsSync(join(data, "postmaster.pid")))
+    run("pg_ctl", ["-D", data, "-m", "fast", "-w", "-t", "30", "stop"]);
   rmSync(root, { recursive: true, force: true });
 }

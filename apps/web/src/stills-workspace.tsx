@@ -27,6 +27,11 @@ import { registeredFile } from "./local-file-player.tsx";
 import {
   acceptsStillWrite,
   canCropStill,
+  canCropCapture,
+  captureCropKey,
+  captureCropPath,
+  type CaptureCropTarget,
+  type CaptureCropPreview,
   verifyStillReceipt,
 } from "./still-workspace-values.ts";
 import {
@@ -51,6 +56,8 @@ type StillsWorkspaceProps = {
   projectId: string;
   projects: readonly Project[];
   initialMode?: ImportMode;
+  initialCaptureTarget?: CaptureCropTarget;
+  captureSequence?: number;
   initialUrl?: string;
   onClose?: () => void;
   canWrite: boolean;
@@ -324,6 +331,9 @@ export function StillsWorkspace(props: StillsWorkspaceProps) {
         props.memberId,
         props.canWrite,
         props.source?.id,
+        props.initialCaptureTarget &&
+          captureCropKey(props.initialCaptureTarget),
+        props.captureSequence,
       ])}
       {...props}
     />
@@ -339,6 +349,7 @@ function StillWorkspaceSession({
   projectId,
   projects,
   initialMode,
+  initialCaptureTarget,
   initialUrl = "",
   onClose,
   canWrite: writeAllowed,
@@ -346,7 +357,9 @@ function StillWorkspaceSession({
   onSaved,
 }: StillsWorkspaceProps) {
   const [open, setOpen] = useState(
-    Boolean(initialMode || scopedSource?.kind === "image"),
+    Boolean(
+      initialMode || initialCaptureTarget || scopedSource?.kind === "image",
+    ),
   );
   const titleId = useId();
   const cropHelpId = useId();
@@ -362,6 +375,11 @@ function StillWorkspaceSession({
   const [draft, setDraft] = useState<Draft>(() => ({
     ...emptyDraft(),
     url: initialUrl,
+    title: initialCaptureTarget
+      ? initialCaptureTarget.role === "top"
+        ? "Top picture crop"
+        : "Passage picture crop"
+      : "",
     pageUrl:
       scopedSource?.kind === "web_page" ? (sourceUrl(scopedSource) ?? "") : "",
   }));
@@ -372,6 +390,14 @@ function StillWorkspaceSession({
   );
   const [crop, setCrop] = useState<Crop>(emptyCrop);
   const [cropTargetId, setCropTargetId] = useState("");
+  const [captureTarget, setCaptureTarget] = useState(initialCaptureTarget);
+  const [capturePreview, setCapturePreview] = useState<CaptureCropPreview>({
+    key: "",
+    loading: false,
+    unavailable: false,
+  });
+  const captureHeading = useRef<HTMLHeadingElement>(null);
+  const [captureRetry, setCaptureRetry] = useState(0);
   const cropPreviewRef = useRef<HTMLDivElement>(null);
   const cropImageRef = useRef<HTMLImageElement>(null);
   const cropSurfaceRef = useRef<HTMLDivElement>(null);
@@ -415,11 +441,27 @@ function StillWorkspaceSession({
   const selectedPreviewUrl =
     assetState.itemId === selectedItemId ? assetState.displayUrl : undefined;
   const cropTarget = items.find((item) => item.id === cropTargetId);
-  const cropPreviewUrl = cropTargetId
-    ? canCropStill(canWrite, cropTargetId, assetState)
-      ? selectedPreviewUrl
+  const captureReady =
+    captureTarget &&
+    canCropCapture(
+      canWrite,
+      captureTarget,
+      { projectId, sourceId: scopedSource?.id },
+      capturePreview,
+    );
+  const gestureTargetId = captureTarget
+    ? captureCropKey(captureTarget)
+    : cropTargetId;
+  const cropping = Boolean(captureTarget || cropTarget);
+  const cropPreviewUrl = captureTarget
+    ? captureReady
+      ? capturePreview.url
       : undefined
-    : filePreviewUrl;
+    : cropTargetId
+      ? canCropStill(canWrite, cropTargetId, assetState)
+        ? selectedPreviewUrl
+        : undefined
+      : filePreviewUrl;
   const cropBounds =
     cropPreviewUrl && cropLayout?.url === cropPreviewUrl
       ? cropLayout.bounds
@@ -429,7 +471,89 @@ function StillWorkspaceSession({
   );
   const pageSourceUrl = sourceUrl(currentSourceForForm);
   const normalizedCropError = cropError(crop);
-  const formTitle = cropTarget ? "Crop a saved still" : "Save a new still";
+  const formTitle = captureTarget
+    ? "Crop a saved picture"
+    : cropTarget
+      ? "Crop a saved still"
+      : "Save a new still";
+
+  useLayoutEffect(() => {
+    if (captureTarget) captureHeading.current?.focus();
+  }, [captureTarget]);
+
+  useEffect(() => {
+    if (
+      !captureTarget ||
+      !open ||
+      !canWrite ||
+      scopedSource?.kind !== "web_page" ||
+      captureTarget.projectId !== projectId ||
+      captureTarget.sourceId !== scopedSource.id
+    )
+      return;
+    const key = captureCropKey(captureTarget);
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    setCapturePreview({ key, loading: true, unavailable: false });
+    void (async () => {
+      try {
+        const response = await cloudFetch(
+          captureCropPath(captureTarget),
+          {
+            signal: controller.signal,
+            cache: "no-store",
+          },
+          {
+            authorization,
+            csrfToken,
+            onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          },
+        );
+        if (!response.ok) throw new Error("Saved picture unavailable.");
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        if (blob.type !== "image/png")
+          throw new Error("Saved picture is not PNG.");
+        objectUrl = URL.createObjectURL(blob);
+        const raster = new Image();
+        raster.src = objectUrl;
+        await raster.decode();
+        if (controller.signal.aborted) return;
+        if (
+          raster.naturalWidth !== captureTarget.width ||
+          raster.naturalHeight !== captureTarget.height
+        )
+          throw new Error("Saved picture dimensions changed.");
+        setCapturePreview({
+          key,
+          url: objectUrl,
+          width: raster.naturalWidth,
+          height: raster.naturalHeight,
+          loading: false,
+          unavailable: false,
+        });
+      } catch {
+        if (!controller.signal.aborted)
+          setCapturePreview({ key, loading: false, unavailable: true });
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [
+    captureTarget,
+    captureRetry,
+    open,
+    canWrite,
+    projectId,
+    scopedSource?.id,
+    scopedSource?.kind,
+    authorization,
+    csrfToken,
+    browserSession,
+    onAuthUnavailable,
+  ]);
 
   useEffect(() => {
     setItems([]);
@@ -749,14 +873,14 @@ function StillWorkspaceSession({
     if (
       active &&
       (active.previewUrl !== cropPreviewUrl ||
-        active.targetId !== cropTargetId ||
+        active.targetId !== gestureTargetId ||
         active.projectId !== projectId)
     ) {
       abandonCropGesture();
-      if (active.targetId === cropTargetId && active.projectId === projectId)
+      if (active.targetId === gestureTargetId && active.projectId === projectId)
         setCrop(active.original);
     }
-  }, [cropPreviewUrl, cropTargetId, projectId]);
+  }, [cropPreviewUrl, gestureTargetId, projectId]);
 
   useEffect(
     () => () => {
@@ -800,7 +924,7 @@ function StillWorkspaceSession({
   function currentCropGesture(active: CropGesture) {
     return (
       active.previewUrl === cropPreviewUrl &&
-      active.targetId === cropTargetId &&
+      active.targetId === gestureTargetId &&
       active.projectId === projectId
     );
   }
@@ -853,7 +977,7 @@ function StillWorkspaceSession({
       original: crop,
       minimum,
       previewUrl: cropPreviewUrl,
-      targetId: cropTargetId,
+      targetId: gestureTargetId,
       projectId,
     };
     try {
@@ -899,6 +1023,7 @@ function StillWorkspaceSession({
   }
 
   function resetForm() {
+    if (captureTarget) captureHeading.current?.focus();
     abandonCropGesture();
     lastSave.current = null;
     setDraft({
@@ -911,6 +1036,7 @@ function StillWorkspaceSession({
     setFile(undefined);
     setPageSourceId(scopedSource?.kind === "web_page" ? scopedSource.id : "");
     setCrop(emptyCrop);
+    setCaptureTarget(undefined);
     setCropTargetId("");
     setFormMessage(undefined);
     setFormError(undefined);
@@ -947,6 +1073,7 @@ function StillWorkspaceSession({
       return;
     abandonCropGesture();
     setSelectedItemId(item.id);
+    setCaptureTarget(undefined);
     setCropTargetId(item.id);
     setImportMode("page_picture");
     setDraft({
@@ -979,6 +1106,10 @@ function StillWorkspaceSession({
       );
       return;
     }
+    if (captureTarget && (loading || !captureReady || !cropBounds)) {
+      setFormError("A verified saved picture is required to crop.");
+      return;
+    }
     if (
       cropTargetId &&
       (!cropTarget || !canCropStill(canWrite, cropTargetId, assetState))
@@ -987,7 +1118,7 @@ function StillWorkspaceSession({
       return;
     }
     if (
-      !cropTarget &&
+      !cropping &&
       scopedSource &&
       (scopedSource.kind !== "web_page" ||
         importMode !== "page_picture" ||
@@ -998,15 +1129,15 @@ function StillWorkspaceSession({
       setFormError("Add a title for this still.");
       return;
     }
-    if ((cropTarget || importMode === "page_picture") && normalizedCropError) {
+    if ((cropping || importMode === "page_picture") && normalizedCropError) {
       setFormError(normalizedCropError);
       return;
     }
-    if (!cropTarget && importMode !== "url" && !file) {
+    if (!cropping && importMode !== "url" && !file) {
       setFormError("Choose one image file to continue.");
       return;
     }
-    if (!cropTarget && importMode === "page_picture" && !currentSourceForForm) {
+    if (!cropping && importMode === "page_picture" && !currentSourceForForm) {
       setFormError("Choose the existing web-page source for this picture.");
       return;
     }
@@ -1019,6 +1150,7 @@ function StillWorkspaceSession({
       importMode,
       draft,
       cropTargetId,
+      captureTarget,
       crop,
       pageSourceId,
     });
@@ -1052,7 +1184,34 @@ function StillWorkspaceSession({
     };
     try {
       let response: Response;
-      if (cropTarget) {
+      if (captureTarget) {
+        const { pageUrl: _pageUrl, ...cropMetadata } = metadata;
+        const { sourceId, captureId, role, revisionId } = captureTarget;
+        response = await cloudFetch(
+          `/cloud-api/api/projects/${projectId}/stills/from-capture-picture`,
+          {
+            method: "POST",
+            signal: controller.signal,
+            headers: {
+              accept: "application/json",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              ...cropMetadata,
+              sourceId,
+              captureId,
+              role,
+              revisionId,
+              crop,
+            }),
+          },
+          {
+            authorization,
+            csrfToken,
+            onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          },
+        );
+      } else if (cropTarget) {
         const { pageUrl: _pageUrl, ...cropMetadata } = metadata;
         response = await cloudFetch(
           `/cloud-api/api/projects/${projectId}/stills/${cropTarget.id}/crop`,
@@ -1129,6 +1288,7 @@ function StillWorkspaceSession({
         {
           projectId,
           sourceId:
+            captureTarget?.sourceId ??
             cropTarget?.sourceId ??
             (importMode === "page_picture" ? pageSourceId : undefined),
         },
@@ -1379,7 +1539,10 @@ function StillWorkspaceSession({
                       type="button"
                       disabled={formBusy || editBusy}
                       onClick={() => {
-                        if (cropTargetId && cropTargetId !== item.id)
+                        if (
+                          captureTarget ||
+                          (cropTargetId && cropTargetId !== item.id)
+                        )
                           resetForm();
                         setSelectedItemId(item.id);
                       }}
@@ -1708,9 +1871,14 @@ function StillWorkspaceSession({
                 <div className="section-heading">
                   <div>
                     <p className="eyebrow">Retain an image</p>
-                    <h3>{formTitle}</h3>
+                    <h3
+                      ref={captureHeading}
+                      tabIndex={captureTarget ? -1 : undefined}
+                    >
+                      {formTitle}
+                    </h3>
                   </div>
-                  {cropTarget ? (
+                  {cropping ? (
                     <button
                       type="button"
                       className="quiet-button"
@@ -1721,7 +1889,7 @@ function StillWorkspaceSession({
                     </button>
                   ) : null}
                 </div>
-                {!cropTarget && !scopedSource ? (
+                {!cropping && !scopedSource ? (
                   <div
                     className="stills-mode-tabs"
                     role="tablist"
@@ -1750,7 +1918,7 @@ function StillWorkspaceSession({
                     ))}
                   </div>
                 ) : null}
-                {!cropTarget && importMode === "url" ? (
+                {!cropping && importMode === "url" ? (
                   <label>
                     Public image URL
                     <input
@@ -1764,7 +1932,7 @@ function StillWorkspaceSession({
                     />
                   </label>
                 ) : null}
-                {!cropTarget && importMode !== "url" ? (
+                {!cropping && importMode !== "url" ? (
                   <label>
                     Image file
                     <input
@@ -1774,7 +1942,7 @@ function StillWorkspaceSession({
                     />
                   </label>
                 ) : null}
-                {!cropTarget && importMode === "file" ? (
+                {!cropping && importMode === "file" ? (
                   <label>
                     Original image URL (optional)
                     <input
@@ -1786,7 +1954,7 @@ function StillWorkspaceSession({
                     />
                   </label>
                 ) : null}
-                {!cropTarget && importMode === "page_picture" ? (
+                {!cropping && importMode === "page_picture" ? (
                   <label>
                     Existing web-page source
                     <select
@@ -1816,6 +1984,13 @@ function StillWorkspaceSession({
                     {formSourceHint ? <span>{formSourceHint}</span> : null}
                   </label>
                 ) : null}
+                {captureTarget && (
+                  <p>
+                    Saved {captureTarget.role === "top" ? "top" : "passage"}{" "}
+                    picture · {captureTarget.width} × {captureTarget.height}{" "}
+                    pixels · {sourceLabel(scopedSource)}
+                  </p>
+                )}
                 <div className="stills-form-grid">
                   <label>
                     Title
@@ -1855,16 +2030,18 @@ function StillWorkspaceSession({
                       }
                     />
                   </label>
-                  <label>
-                    Page URL (optional)
-                    <input
-                      type="url"
-                      value={draft.pageUrl}
-                      onChange={(event) =>
-                        updateDraft("pageUrl", event.target.value)
-                      }
-                    />
-                  </label>
+                  {!captureTarget && (
+                    <label>
+                      Page URL (optional)
+                      <input
+                        type="url"
+                        value={draft.pageUrl}
+                        onChange={(event) =>
+                          updateDraft("pageUrl", event.target.value)
+                        }
+                      />
+                    </label>
+                  )}
                   <label>
                     Alt text (optional)
                     <input
@@ -1886,7 +2063,7 @@ function StillWorkspaceSession({
                     placeholder="Context, intended use or rights reminder"
                   />
                 </label>
-                {importMode === "page_picture" || cropTarget ? (
+                {importMode === "page_picture" || cropping ? (
                   <div className="stills-crop-editor">
                     <div className="stills-crop-preview" ref={cropPreviewRef}>
                       {cropPreviewUrl ? (
@@ -1896,7 +2073,15 @@ function StillWorkspaceSession({
                             src={cropPreviewUrl}
                             alt={formPreviewAlt}
                             onLoad={measureCropPreview}
-                            onError={() => setCropLayout(undefined)}
+                            onError={() => {
+                              setCropLayout(undefined);
+                              if (captureTarget)
+                                setCapturePreview({
+                                  key: captureCropKey(captureTarget),
+                                  loading: false,
+                                  unavailable: true,
+                                });
+                            }}
                           />
                           {cropBounds ? (
                             <div
@@ -1952,14 +2137,27 @@ function StillWorkspaceSession({
                         </>
                       ) : (
                         <span>
-                          {cropTarget
-                            ? assetState.loading
-                              ? "Loading saved still preview…"
-                              : "Saved still preview unavailable."
-                            : "Choose an image to preview the crop."}
+                          {captureTarget
+                            ? capturePreview.loading
+                              ? "Loading saved picture…"
+                              : "Saved picture preview unavailable."
+                            : cropTarget
+                              ? assetState.loading
+                                ? "Loading saved still preview…"
+                                : "Saved still preview unavailable."
+                              : "Choose an image to preview the crop."}
                         </span>
                       )}
                     </div>
+                    {captureTarget && capturePreview.unavailable && (
+                      <button
+                        type="button"
+                        disabled={formBusy}
+                        onClick={() => setCaptureRetry((n) => n + 1)}
+                      >
+                        Try picture again
+                      </button>
+                    )}
                     <div
                       className="stills-crop-coordinates"
                       aria-describedby={cropHelpId}
@@ -2033,18 +2231,22 @@ function StillWorkspaceSession({
                       editBusy ||
                       !canWrite ||
                       Boolean(
+                        captureTarget &&
+                        (loading || !captureReady || !cropBounds),
+                      ) ||
+                      Boolean(
                         cropTargetId &&
                         !canCropStill(canWrite, cropTargetId, assetState),
                       ) ||
                       Boolean(
                         normalizedCropError &&
-                        (importMode === "page_picture" || cropTarget),
+                        (importMode === "page_picture" || cropping),
                       )
                     }
                   >
                     {formBusy
                       ? "Saving…"
-                      : cropTarget
+                      : cropping
                         ? "Save cropped still"
                         : "Save new still"}
                   </button>

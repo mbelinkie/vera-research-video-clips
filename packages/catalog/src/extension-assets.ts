@@ -110,7 +110,18 @@ export function extensionCaptureObjectKey(
   role: ExtensionCaptureAssetRole,
   sha256: string,
 ) {
+  if (
+    !z.uuid().safeParse(projectId).success ||
+    !z.uuid().safeParse(captureId).success ||
+    (role !== "top" && role !== "passage") ||
+    !/^[a-f0-9]{64}$/u.test(sha256)
+  )
+    throw new ExtensionCaptureAssetUnavailable();
   return `projects/${projectId.toLowerCase()}/extension-captures/${captureId.toLowerCase()}/${role}/${sha256}`;
+}
+
+function storageFailure(): never {
+  throw new ExtensionCaptureAssetUnavailable();
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array) {
@@ -139,7 +150,7 @@ async function verifyStored(
   // Verify the exact immutable version returned by the store. A store may
   // return a provisional put result, and a later read is the only evidence
   // that the pinned bytes are actually available.
-  const pinned = await store.get(key, stored.versionId);
+  const pinned = await store.get(key, stored.versionId).catch(storageFailure);
   if (
     !pinned ||
     pinned.versionId !== stored.versionId ||
@@ -177,13 +188,15 @@ export async function keepExtensionCaptureAssets(
     const sha256 = digest(raster.bytes);
     const key = extensionCaptureObjectKey(projectId, captureId, role, sha256);
     const object =
-      (await store.get(key)) ??
-      (await store.put({
-        key,
-        bytes: raster.bytes,
-        contentType: raster.mimeType,
-        sha256,
-      }));
+      (await store.get(key).catch(storageFailure)) ??
+      (await store
+        .put({
+          key,
+          bytes: raster.bytes,
+          contentType: raster.mimeType,
+          sha256,
+        })
+        .catch(storageFailure));
     const stored = await verifyStored(store, key, object, raster, sha256);
     references.push({ role, key, stored, raster });
   }
@@ -330,7 +343,12 @@ export async function readExtensionCaptureAsset(
   if (!row) throw new CatalogNotFoundError("Captured browser image not found.");
   const key = String(row.object_key);
   const versionId = String(row.object_version_id);
-  const object = await store.get(key, versionId);
+  if (
+    key !==
+    extensionCaptureObjectKey(projectId, captureId, role, String(row.sha256))
+  )
+    throw new ExtensionCaptureAssetUnavailable();
+  const object = await store.get(key, versionId).catch(storageFailure);
   if (
     !object ||
     object.key !== key ||

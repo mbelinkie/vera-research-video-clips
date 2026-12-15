@@ -130,9 +130,11 @@ export class LocalStagedUploadUrlIssuer implements StagedUploadUrlIssuer {
       );
       if (
         payload.method !== method ||
+        !Number.isSafeInteger(payload.expiresAt) ||
         payload.expiresAt <= this.now() ||
         payload.expiresAt > this.now() + 900_000 ||
-        (method === "GET" && !payload.versionId) ||
+        (method === "GET" &&
+          (typeof payload.versionId !== "string" || !payload.versionId)) ||
         (method === "PUT" && payload.versionId !== undefined)
       )
         throw new Error();

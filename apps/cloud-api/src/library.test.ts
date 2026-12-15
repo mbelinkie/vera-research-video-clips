@@ -433,12 +433,12 @@ describe("project Library API", () => {
       ).rows,
       captures: (
         await database.query(
-          "SELECT to_jsonb(c)::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
+          "SELECT (to_jsonb(c)-'source_disposition')::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
         )
       ).rows,
       submissions: (
         await database.query(
-          "SELECT to_jsonb(v)::text AS row FROM chrome_video_submissions v ORDER BY id",
+          "SELECT (to_jsonb(v)-'source_disposition')::text AS row FROM chrome_video_submissions v ORDER BY id",
         )
       ).rows,
       moments: (
