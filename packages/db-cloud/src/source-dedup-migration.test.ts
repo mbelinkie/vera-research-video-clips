@@ -7,6 +7,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { expect, it } from "vitest";
 import {
   asCloudDatabase,
+  createPostgresCloudDatabase,
+  type CloudDatabase,
   canonicalWebLink,
   inventorySourceIdentityIssues,
   runCloudMigrations,
@@ -14,7 +16,51 @@ import {
 
 const version = "0081_project_canonical_source_identity";
 
-async function beforeIdentity(db: PGlite) {
+// Default to embedded fixtures. The opt-in native run executes these exact
+// forward and abort assertions against separately owned, empty databases.
+async function fixtureDatabase(
+  suffix: "forward" | "abort",
+): Promise<CloudDatabase> {
+  const raw = process.env.VERA275_TEST_PG_MIGRATION_BASE;
+  if (!raw) return asCloudDatabase(new PGlite());
+  if (process.env.VERA275_TEST_PG_ALLOW_SCHEMA_CREATE !== "1")
+    throw Error("Explicit disposable database authorization is required");
+  const url = new URL(raw);
+  if (
+    !["postgres:", "postgresql:"].includes(url.protocol) ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+    !/^\/vera275_test_[a-zA-Z0-9_]+$/u.test(url.pathname) ||
+    url.search ||
+    url.hash
+  )
+    throw Error("A disposable loopback vera275_test_ database is required");
+  url.pathname += "_" + suffix;
+  const db = createPostgresCloudDatabase({ connectionString: url.href });
+  try {
+    const {
+      rows: [current],
+    } = await db.query(
+      "SELECT current_database() AS name, inet_server_addr()::text AS address",
+    );
+    if (
+      current?.name !== url.pathname.slice(1) ||
+      !["127.0.0.1/32", "::1/128", "127.0.0.1", "::1"].includes(
+        String(current?.address),
+      )
+    )
+      throw Error("Wrong database");
+    const { rows } = await db.query(
+      "SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' UNION ALL SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' UNION ALL SELECT t.oid FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public'",
+    );
+    if (rows.length) throw Error("An empty database is required");
+    return db;
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
+}
+
+async function beforeIdentity(db: CloudDatabase) {
   const migrations = fileURLToPath(new URL("../migrations/", import.meta.url));
   const dir = await mkdtemp(join(tmpdir(), "vera275-migrations-"));
   try {
@@ -47,7 +93,11 @@ const citation = (url: string | null) =>
     title: { value: "Original citation", state: "confirmed" },
     ...(url === null ? {} : { url: { value: url, state: "confirmed" } }),
   });
-async function legacyPage(db: PGlite, projectId: string, url: string | null) {
+async function legacyPage(
+  db: CloudDatabase,
+  projectId: string,
+  url: string | null,
+) {
   const id = randomUUID();
   await db.query(
     "INSERT INTO library_sources(project_id,id,kind,bibliography) VALUES($1,$2,'web_page',$3)",
@@ -55,7 +105,7 @@ async function legacyPage(db: PGlite, projectId: string, url: string | null) {
   );
   return id;
 }
-async function boundPage(db: PGlite, projectId: string, url: string) {
+async function boundPage(db: CloudDatabase, projectId: string, url: string) {
   const key = canonicalWebLink(url);
   return db.query(
     "INSERT INTO library_sources(project_id,id,kind,bibliography,web_url_raw,web_url_canonical,web_url_sha256) VALUES($1,$2,'web_page',$3,$4,$5,$6)",
@@ -77,7 +127,7 @@ const identity = JSON.stringify({
   providerMediaId: mediaId,
   canonicalUrl,
 });
-async function reserveVideo(db: PGlite) {
+async function reserveVideo(db: CloudDatabase) {
   return (
     await db.query<{ id: string }>(
       "SELECT library_youtube_id($1,$2,$3) AS id",
@@ -85,13 +135,13 @@ async function reserveVideo(db: PGlite) {
     )
   ).rows[0]!.id;
 }
-async function linkVideo(db: PGlite, projectId: string, id: string) {
+async function linkVideo(db: CloudDatabase, projectId: string, id: string) {
   await db.query(
     "INSERT INTO project_videos(project_id,video_id) VALUES($1,$2)",
     [projectId, id],
   );
 }
-async function explicitVideo(db: PGlite, projectId: string, id: string) {
+async function explicitVideo(db: CloudDatabase, projectId: string, id: string) {
   return db.query(
     "INSERT INTO library_sources(project_id,id,kind,source_identity) VALUES($1,$2,'youtube',$3)",
     [projectId, id, identity],
@@ -99,7 +149,7 @@ async function explicitVideo(db: PGlite, projectId: string, id: string) {
 }
 
 it("backfills exact canonical keys without changing records and enforces project-scoped identity", async () => {
-  const db = new PGlite();
+  const db = await fixtureDatabase("forward");
   try {
     const { projectId, otherId, userId } = await beforeIdentity(db);
     const url = "https://example.org/A?k=1&k=2#x";
@@ -215,7 +265,7 @@ it("backfills exact canonical keys without changing records and enforces project
 }, 60_000);
 
 it("reports historical duplicates and invalid URLs read-only, and refuses the migration atomically", async () => {
-  const db = new PGlite();
+  const db = await fixtureDatabase("abort");
   try {
     const { projectId, otherId } = await beforeIdentity(db);
     const url = "https://example.org/private-path?edition=2";
