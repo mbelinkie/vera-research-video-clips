@@ -127,11 +127,11 @@ it("backfills only known initial local admissions, preserving unknown provenance
       DROP TABLE pilot_transcription_scheduler;
       DROP TABLE pilot_transcription_admission_events;
       DROP TABLE pilot_transcription_admissions;
-      DELETE FROM schema_migrations WHERE version IN ('0080_pilot_transcription_queue', '0081_pilot_queue_cancel_commands');
+      DELETE FROM schema_migrations WHERE version IN ('0081_pilot_transcription_queue', '0082_pilot_queue_cancel_commands');
     `);
     expect(await runCloudMigrations(db)).toEqual([
-      "0080_pilot_transcription_queue",
-      "0081_pilot_queue_cancel_commands",
+      "0081_pilot_transcription_queue",
+      "0082_pilot_queue_cancel_commands",
     ]);
     const rows = (
       await db.query<{
