@@ -13426,6 +13426,32 @@ describe("logged export batches", () => {
       reservationToken: accepted.reservationToken,
       result: loggedExportFailureFixture(accepted.request),
     });
+    const failedClip = await catalog.getClipCandidate(
+      owner,
+      project.id,
+      accepted.request.clipId!,
+    );
+    expect(failedClip.exportStatus).toBe("failed");
+    await expect(
+      catalog.reviseClipRange(owner, project.id, failedClip.id, {
+        expectedVersion: failedClip.version,
+        selection: {
+          selectionType: "player_time_range",
+          sourceStartMs: 500,
+          sourceEndMs: 2_500,
+          exportStartMs: 100,
+          exportEndMs: 3_000,
+          origin: "manual_player",
+          speechStatus: "speech",
+        },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("failed batch export"),
+    });
+    expect(
+      await catalog.getClipCandidate(owner, project.id, failedClip.id),
+    ).toEqual(failedClip);
     const retried = await catalog.retryLoggedExport(
       owner,
       project.id,
@@ -15108,6 +15134,526 @@ describe("revision-aware export", () => {
     };
   }
 
+  it("failed export range correction preserves A and only permits a fresh Library export and retry of B", async () => {
+    const { database, catalog, owner, project, clip, tracks, rangeOver } =
+      await publishedSourceFixture({ englishOriginal: true });
+    const a = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      project.id,
+      clip.id,
+      "range-a",
+      "h264",
+    );
+    const worker = {
+      workerId: randomUUID(),
+      epoch: 1,
+      ...currentExportWorkerAdvertisement({
+        ffmpegVersion: "8.1.2",
+        encoders: ["libx264", "mov_text"],
+        muxers: ["mp4"],
+        filters: ["scale", "fps"],
+      }),
+    };
+    await catalog.registerExportWorker(owner, worker);
+    const accept = async (request: ExportRequest) => {
+      const reserved = (
+        await catalog.claimLoggedExportDelivery(owner, {
+          workerId: worker.workerId,
+          workerEpoch: worker.epoch,
+        })
+      ).delivery!;
+      expect(reserved.request.id).toBe(request.id);
+      return catalog.acceptLoggedExportDelivery(owner, {
+        workerId: worker.workerId,
+        workerEpoch: worker.epoch,
+        deliveryId: reserved.deliveryId,
+        generation: reserved.generation,
+        reservationToken: reserved.reservationToken,
+      });
+    };
+    const acceptedA = await accept(a);
+    const failureA = {
+      workerId: acceptedA.workerId,
+      workerEpoch: acceptedA.workerEpoch,
+      deliveryId: acceptedA.deliveryId,
+      generation: acceptedA.generation,
+      reservationToken: acceptedA.reservationToken,
+      result: loggedExportFailureFixture(a),
+    };
+    const failedA = await catalog.reconcileLoggedExportFailure(owner, failureA);
+    const current = () => catalog.getClipCandidate(owner, project.id, clip.id);
+    const rows = async (sql: string, params: string[] = []) =>
+      (await database.query(sql, params)).rows;
+    const exports = async () => ({
+      requests: await rows("SELECT * FROM export_requests ORDER BY id"),
+      jobs: await rows("SELECT * FROM jobs WHERE kind = 'export' ORDER BY id"),
+      deliveries: await rows(
+        "SELECT * FROM logged_export_deliveries ORDER BY id",
+      ),
+      failures: await rows(
+        "SELECT * FROM logged_export_failure_results ORDER BY id",
+      ),
+      successes: await rows(
+        "SELECT * FROM logged_export_success_results ORDER BY id",
+      ),
+    });
+    const evidenceA = await exports();
+    expect(evidenceA.requests).toHaveLength(1);
+    expect(evidenceA.jobs).toHaveLength(1);
+    expect(evidenceA.deliveries).toHaveLength(1);
+    expect(evidenceA.failures).toHaveLength(1);
+    expect(evidenceA.successes).toHaveLength(0);
+    const before = await current();
+    expect(before.exportStatus).toBe("failed");
+    expect(before.selection).toEqual(a.selection);
+    const bRange = rangeOver(tracks.english, 1, 1, false);
+    const revised = await catalog.reviseClipRange(owner, project.id, clip.id, {
+      expectedVersion: before.version,
+      ...bRange,
+    });
+    expect(revised).toMatchObject({
+      id: clip.id,
+      video: before.video,
+      version: before.version + 1,
+      rangeRevision: before.rangeRevision! + 1,
+      exportStatus: "not_requested",
+      selection: bRange.selection,
+    });
+    expect(revised.selection).not.toEqual(a.selection);
+    expect(await current()).toEqual(revised);
+    const history = await catalog.listClipRangeRevisions(
+      owner,
+      project.id,
+      clip.id,
+    );
+    expect(history.currentClipVersion).toBe(revised.version);
+    expect(history.revisions.map((r) => [r.rangeRevision, r.current])).toEqual([
+      [before.rangeRevision, false],
+      [revised.rangeRevision, true],
+    ]);
+    expect(history.revisions[0]).toMatchObject({
+      selection: a.selection,
+      languageEvidence: before.languageEvidence,
+      lastClipVersion: before.version,
+    });
+    expect(history.revisions[1]).toMatchObject({
+      selection: revised.selection,
+      firstClipVersion: revised.version,
+    });
+    expect(
+      await rows(
+        "SELECT range_revision FROM clip_range_revisions WHERE clip_id = $1",
+        [clip.id],
+      ),
+    ).toEqual([{ range_revision: before.rangeRevision }]);
+    expect(await exports()).toEqual(evidenceA);
+
+    const state = async () => ({
+      ...(await exports()),
+      clip: await current(),
+      revisions: await rows(
+        "SELECT * FROM clip_range_revisions WHERE clip_id = $1 ORDER BY range_revision",
+        [clip.id],
+      ),
+      events: await rows(
+        "SELECT * FROM sync_events WHERE entity_id = $1 ORDER BY sequence",
+        [clip.id],
+      ),
+    });
+    const staleRetry = async () => {
+      const prior = await state();
+      await expect(
+        catalog.retryLoggedExport(owner, project.id, a.id, {
+          idempotencyKey: "stale-a-retry",
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(await state()).toEqual(prior);
+      expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+    };
+    await staleRetry();
+    const savedState = await state();
+    await expect(
+      catalog.reconcileLoggedExportFailure(owner, failureA),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await state()).toEqual(savedState);
+
+    const b = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      project.id,
+      clip.id,
+      "range-b",
+      "h264",
+      "confirmed_english",
+      "clip_library",
+    );
+    expect(b.selection).toEqual(revised.selection);
+    expect(b.selection).not.toEqual(a.selection);
+    expect(
+      await rows("SELECT payload FROM jobs WHERE id = $1", [b.jobId]),
+    ).toEqual([
+      { payload: expect.objectContaining({ selection: revised.selection }) },
+    ]);
+    const acceptedB = await accept(b);
+    await catalog.reconcileLoggedExportFailure(owner, {
+      workerId: acceptedB.workerId,
+      workerEpoch: acceptedB.workerEpoch,
+      deliveryId: acceptedB.deliveryId,
+      generation: acceptedB.generation,
+      reservationToken: acceptedB.reservationToken,
+      result: loggedExportFailureFixture(b),
+    });
+    expect((await current()).exportStatus).toBe("failed");
+    expect(
+      await rows(
+        "SELECT id FROM export_requests WHERE retry_of_request_id = $1",
+        [a.id],
+      ),
+    ).toEqual([]);
+    await staleRetry();
+    const failedBState = await state();
+    expect(await catalog.reconcileLoggedExportFailure(owner, failureA)).toEqual(
+      failedA,
+    );
+    expect(await state()).toEqual(failedBState);
+
+    const child = (
+      await catalog.retryLoggedExport(owner, project.id, b.id, {
+        idempotencyKey: "stale-a-retry",
+      })
+    ).request;
+    expect(child.retryOfRequestId).toBe(b.id);
+    expect(child.selection).toEqual(b.selection);
+    const acceptedChild = await accept(child);
+    const result = loggedExportSuccessFixture(child, new Date().toISOString());
+    const success = await catalog.reconcileLoggedExportSuccess(owner, {
+      workerId: acceptedChild.workerId,
+      workerEpoch: acceptedChild.workerEpoch,
+      deliveryId: acceptedChild.deliveryId,
+      generation: acceptedChild.generation,
+      reservationToken: acceptedChild.reservationToken,
+      result,
+    });
+    expect(success.result).toMatchObject({
+      requestId: child.id,
+      resolvedExportBounds: {
+        startMs: revised.selection.exportStartMs,
+        endMs: revised.selection.exportEndMs,
+      },
+    });
+    expect(await current()).toMatchObject({
+      selection: revised.selection,
+      rangeRevision: revised.rangeRevision,
+      exportStatus: "complete",
+    });
+    const final = await exports();
+    for (const original of evidenceA.requests)
+      expect(final.requests).toContainEqual(original);
+    for (const original of evidenceA.jobs)
+      expect(final.jobs).toContainEqual(original);
+    for (const original of evidenceA.deliveries)
+      expect(final.deliveries).toContainEqual(original);
+    for (const original of evidenceA.failures)
+      expect(final.failures).toContainEqual(original);
+    expect(final.requests).toHaveLength(3);
+    expect(final.jobs).toHaveLength(3);
+    expect(final.failures).toHaveLength(2);
+    expect(final.successes).toHaveLength(1);
+    expect(await countOrphanExportJobs(database, project.id)).toBe(0);
+  });
+
+  async function retryState(database: PGlite) {
+    const tables = [
+      "export_requests",
+      "jobs",
+      "logged_export_deliveries",
+      "logged_export_failure_results",
+      "logged_export_success_results",
+      "clip_candidates",
+      "clip_range_revisions",
+      "sync_events",
+    ];
+    return Promise.all(
+      tables.map(
+        async (table) =>
+          (
+            await database.query(
+              `SELECT * FROM ${table} ORDER BY ${table === "sync_events" ? "sequence" : table === "clip_range_revisions" ? "clip_id, range_revision" : "id"}`,
+            )
+          ).rows,
+      ),
+    );
+  }
+
+  const correctedRange = {
+    selectionType: "player_time_range" as const,
+    sourceStartMs: 500,
+    sourceEndMs: 2500,
+    exportStartMs: 100,
+    exportEndMs: 3000,
+    origin: "manual_player" as const,
+    speechStatus: "speech" as const,
+  };
+
+  it("replays an admitted historical retry after correction without crediting its old range", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { database, catalog, owner, worker, accepted } = fixture;
+    const parent = accepted.request;
+    const projectId = parent.projectId!;
+    const clipId = parent.clipId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    const command = { idempotencyKey: "historical-retry" };
+    const retry = (id = parent.id, input = command) =>
+      catalog.retryLoggedExport(owner, projectId, id, input);
+    const child = (await retry()).request;
+    const reserved = (
+      await catalog.claimLoggedExportDelivery(owner, {
+        workerId: worker.workerId,
+        workerEpoch: worker.epoch,
+      })
+    ).delivery!;
+    expect(reserved.request.id).toBe(child.id);
+    const delivery = await catalog.acceptLoggedExportDelivery(owner, {
+      workerId: worker.workerId,
+      workerEpoch: worker.epoch,
+      deliveryId: reserved.deliveryId,
+      generation: reserved.generation,
+      reservationToken: reserved.reservationToken,
+    });
+    await catalog.reconcileLoggedExportFailure(owner, {
+      workerId: delivery.workerId,
+      workerEpoch: delivery.workerEpoch,
+      deliveryId: delivery.deliveryId,
+      generation: delivery.generation,
+      reservationToken: delivery.reservationToken,
+      result: loggedExportFailureFixture(child),
+    });
+    const terminalReplay = await retry();
+    expect(terminalReplay.request).toMatchObject({
+      id: child.id,
+      state: "failed",
+      selection: parent.selection,
+    });
+    const before = await catalog.getClipCandidate(owner, projectId, clipId);
+    const corrected = await catalog.reviseClipRange(owner, projectId, clipId, {
+      expectedVersion: before.version,
+      selection: correctedRange,
+    });
+    expect(corrected).toMatchObject({
+      exportStatus: "not_requested",
+      version: before.version + 1,
+      selection: correctedRange,
+    });
+    const snapshot = await retryState(database);
+    await expect(retry()).resolves.toEqual(terminalReplay);
+    await expect(
+      retry(parent.id, { idempotencyKey: "branch-old-parent" }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("already has a retry child"),
+    });
+    await expect(retry(child.id)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining(
+        "already belongs to another export request",
+      ),
+    });
+    await expect(
+      retry(child.id, { idempotencyKey: "fresh-stale-child" }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await retryState(database)).toEqual(snapshot);
+    expect(await catalog.getClipCandidate(owner, projectId, clipId)).toEqual(
+      corrected,
+    );
+    expect(await countOrphanExportJobs(database, projectId)).toBe(0);
+  });
+
+  it("normalizes only a legacy retry parent job selection and preserves strict payload integrity", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { database, catalog, owner, accepted } = fixture;
+    const parent = accepted.request;
+    const projectId = parent.projectId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    // Fixture-only simulation of pre-0037 immutable request and job bytes.
+    await database.exec("SET session_replication_role = replica");
+    try {
+      await database.query(
+        `UPDATE export_requests SET selection_snapshot = (selection_snapshot - 'selectionType') || '{"endTiming":null}'::jsonb WHERE id = $1`,
+        [parent.id],
+      );
+      await database.query(
+        `UPDATE jobs SET payload = jsonb_set(payload, '{selection}', ((payload->'selection') - 'selectionType') || '{"endTiming":null}'::jsonb) WHERE id = $1`,
+        [parent.jobId],
+      );
+    } finally {
+      await database.exec("SET session_replication_role = origin");
+    }
+    const legacy = (
+      await database.query<{ payload: Record<string, unknown> }>(
+        "SELECT payload FROM jobs WHERE id = $1",
+        [parent.jobId],
+      )
+    ).rows[0]!.payload;
+    expect(legacy.selection).not.toHaveProperty("selectionType");
+    expect(legacy.selection).toHaveProperty("endTiming", null);
+    const command = { idempotencyKey: "legacy-retry" };
+    const retry = () =>
+      catalog.retryLoggedExport(owner, projectId, parent.id, command);
+    for (const payload of [
+      { ...legacy, unexpected: null },
+      { ...legacy, clipId: randomUUID() },
+      {
+        ...legacy,
+        selection: {
+          ...(legacy.selection as object),
+          exportEndMs: parent.selection.exportEndMs + 1,
+        },
+      },
+      { ...legacy, selection: null },
+    ]) {
+      await database.query("UPDATE jobs SET payload = $1 WHERE id = $2", [
+        JSON.stringify(payload),
+        parent.jobId,
+      ]);
+      const tampered = await retryState(database);
+      await expect(retry()).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringContaining("job payload does not match"),
+      });
+      expect(await retryState(database)).toEqual(tampered);
+    }
+    await database.query("UPDATE jobs SET payload = $1 WHERE id = $2", [
+      JSON.stringify(legacy),
+      parent.jobId,
+    ]);
+    const before = await retryState(database);
+    const response = retry();
+    await expect(response).resolves.toMatchObject({
+      request: { retryOfRequestId: parent.id },
+    });
+    const child = (await response).request;
+    expect(retrySnapshot(child)).toEqual(retrySnapshot(parent));
+    expect(await retry()).toMatchObject({ request: child });
+    const snapshots = (
+      await database.query<{
+        selection_snapshot: unknown;
+        payload: Record<string, unknown>;
+      }>(
+        `SELECT er.selection_snapshot, j.payload FROM export_requests er JOIN jobs j ON j.id = er.job_id WHERE er.id = $1`,
+        [child.id],
+      )
+    ).rows[0]!;
+    expect(snapshots.selection_snapshot).toEqual(legacy.selection);
+    expect(snapshots.payload.selection).toEqual(parent.selection);
+    const after = await retryState(database);
+    for (const index of [0, 1, 2, 3, 4]) {
+      for (const row of before[index]!)
+        expect(after[index]).toContainEqual(row);
+    }
+    expect(await countOrphanExportJobs(database, projectId)).toBe(0);
+    // Integrity checks also precede exact command replay.
+    await database.query("UPDATE jobs SET payload = $1 WHERE id = $2", [
+      JSON.stringify({ ...legacy, unexpected: true }),
+      parent.jobId,
+    ]);
+    const tampered = await retryState(database);
+    await expect(retry()).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("job payload does not match"),
+    });
+    expect(await retryState(database)).toEqual(tampered);
+  });
+
+  it.each(["save", "retry"] as const)(
+    "serializes a %s winner before the competing write transaction",
+    async (winner) => {
+      const fixture = await createAcceptedLoggedExportResultFixture();
+      const { database, catalog, owner, accepted } = fixture;
+      const parent = accepted.request;
+      const projectId = parent.projectId!;
+      const clipId = parent.clipId!;
+      await catalog.reconcileLoggedExportFailure(
+        owner,
+        reconcileFailureCommand(fixture),
+      );
+      const before = await catalog.getClipCandidate(owner, projectId, clipId);
+      const save = (
+        target: SharedProjectCatalog,
+        expectedVersion = before.version,
+      ) =>
+        target.reviseClipRange(owner, projectId, clipId, {
+          expectedVersion,
+          selection: correctedRange,
+        });
+      const retry = (target: SharedProjectCatalog) =>
+        target.retryLoggedExport(owner, projectId, parent.id, {
+          idempotencyKey: "retry-save-race",
+        });
+      const hooks: Parameters<typeof racingCatalog>[2] = {};
+      const racing = racingCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+        hooks,
+      );
+      let winningState: Awaited<ReturnType<typeof retryState>> | undefined;
+      hooks.beforeWriteTransaction = async () => {
+        if (winner === "save") await save(catalog);
+        else await retry(catalog);
+        winningState = await retryState(database);
+      };
+      await expect(
+        winner === "save" ? retry(racing) : save(racing),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(hooks.beforeWriteTransaction).toBeUndefined();
+      expect(winningState).toBeDefined();
+      expect(await retryState(database)).toEqual(winningState);
+      const after = await catalog.getClipCandidate(owner, projectId, clipId);
+      expect(after.version).toBe(before.version + 1);
+      if (winner === "save") {
+        expect(after).toMatchObject({
+          selection: correctedRange,
+          exportStatus: "not_requested",
+          rangeRevision: before.rangeRevision! + 1,
+        });
+        expect(
+          (
+            await database.query(
+              "SELECT id FROM export_requests WHERE retry_of_request_id = $1",
+              [parent.id],
+            )
+          ).rows,
+        ).toEqual([]);
+      } else {
+        expect(after).toMatchObject({
+          selection: before.selection,
+          exportStatus: "queued",
+          rangeRevision: before.rangeRevision,
+        });
+        expect(
+          (
+            await database.query(
+              "SELECT selection_snapshot FROM export_requests WHERE retry_of_request_id = $1",
+              [parent.id],
+            )
+          ).rows,
+        ).toEqual([{ selection_snapshot: parent.selection }]);
+        await expect(save(catalog, after.version)).rejects.toMatchObject({
+          statusCode: 409,
+          message: expect.stringContaining("export in progress"),
+        });
+        expect(await retryState(database)).toEqual(winningState);
+      }
+      expect(await countOrphanExportJobs(database, projectId)).toBe(0);
+    },
+  );
+
   it("builds a new export from the range under the clip lock, not an earlier read", async () => {
     const {
       database,
@@ -15958,13 +16504,13 @@ describe("clip range revisions", () => {
     ).toHaveLength(1);
   });
 
-  it("refuses a range save while an export is queued, running or awaiting retry", async () => {
+  it("refuses a range save while an export is queued or running", async () => {
     const f = await revisionFixture("revise-export-state");
     const request = {
       expectedVersion: f.clip.version,
       selection: f.playerSelection(40_000, 41_000),
     };
-    for (const status of ["queued", "processing", "failed"]) {
+    for (const status of ["queued", "processing"]) {
       await f.database.query(
         "UPDATE clip_candidates SET export_status = $2 WHERE id = $1",
         [f.clip.id, status],
