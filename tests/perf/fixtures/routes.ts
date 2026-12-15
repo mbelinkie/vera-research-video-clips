@@ -1,0 +1,199 @@
+import {
+  ProjectSummarySchema,
+  ProjectMemberSummarySchema,
+  ProjectKeywordCatalogSchema,
+  YouTubeSourceDetailsSchema,
+} from "@research-video/contracts";
+import {
+  type LargeProject,
+  itemPage,
+  sourcePage,
+  now,
+  projectId,
+  userId,
+  videoId,
+  videoTitle,
+  providerMediaId,
+} from "./large-project.ts";
+import type { BrowserSession } from "../../../apps/web/src/browser-api.ts";
+
+export const projectName = "Synthetic large Research project";
+const user = { id: userId, displayName: "Perf Fixture Owner" };
+const session = {
+  authenticated: true,
+  registered: true,
+  csrfToken: "fixture-csrf",
+  user,
+} satisfies BrowserSession;
+const projects = [
+  ProjectSummarySchema.parse({
+    id: projectId,
+    name: projectName,
+    description: "",
+    kind: "shared",
+    visibility: "invitation_only",
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+    currentUserRole: "owner",
+    memberCount: 1,
+  }),
+];
+const members = [
+  ProjectMemberSummarySchema.parse({
+    projectId,
+    userId,
+    role: "owner",
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+    user: { ...user, handle: "fixture" },
+  }),
+];
+const keywords = ProjectKeywordCatalogSchema.parse({
+  projectId,
+  keywordSetVersion: 1,
+  counts: {
+    updating: false,
+    pendingSourceCount: 0,
+    failedSourceCount: 0,
+    notCurrentSourceCount: 0,
+    countedSourceCount: 0,
+  },
+  phraseConflicts: [],
+  keywords: [],
+  suggestions: [],
+});
+const youtubeDetails = YouTubeSourceDetailsSchema.parse({
+  sourceId: videoId,
+  title: videoTitle,
+  url: `https://www.youtube.com/watch?v=${providerMediaId}`,
+  reason: null,
+  moments: [],
+});
+
+export type RouteDecision =
+  | { kind: "asset" }
+  | { kind: "json"; status: 200; json: unknown }
+  | { kind: "blocked"; reason: string };
+
+const reply = (json: unknown): RouteDecision => ({
+  kind: "json",
+  status: 200,
+  json,
+});
+const blocked = (reason: string): RouteDecision => ({
+  kind: "blocked",
+  reason,
+});
+
+/**
+ * Pure request allowlist for the production-preview benchmark.
+ * The browser adapter must abort blocked decisions, record them, and only
+ * continue local static assets. The synthetic player is installed separately.
+ * No route falls back to an actual cloud or local-agent service.
+ */
+export function createRouteModel(fixture: LargeProject, origin: string) {
+  const local = new URL(origin);
+  if (
+    local.protocol !== "http:" ||
+    local.hostname !== "127.0.0.1" ||
+    local.origin !== origin
+  )
+    throw new Error("Performance preview must use an explicit loopback origin");
+  const sources = new Map(fixture.sources.map((source) => [source.id, source]));
+  const scope = `/cloud-api/api/projects/${projectId}`;
+  return (request: { url: string; method: string }): RouteDecision => {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return blocked("Invalid request URL");
+    }
+    if (url.origin !== origin || url.username || url.password)
+      return blocked("External request");
+    if (request.method !== "GET") return blocked("Read-only fixture");
+    const path = url.pathname;
+    if (
+      path === "/" ||
+      path === "/index.html" ||
+      path === "/favicon.ico" ||
+      path.startsWith("/assets/")
+    )
+      return { kind: "asset" };
+    if (path === "/cloud-api/api/session" && !url.search) return reply(session);
+    if (path === "/cloud-api/api/projects" && !url.search)
+      return reply(projects);
+    if (!path.startsWith(scope + "/"))
+      return blocked("Unknown route or wrong project");
+    const resource = path.slice(scope.length);
+    const query = url.searchParams;
+    try {
+      if (resource === "/sources") return reply(sourcePage(fixture, query));
+      if (resource === "/items") {
+        const sourceId = query.get("sourceId");
+        if (sourceId && !sources.has(sourceId))
+          return blocked("Unknown source scope");
+        return reply(itemPage(fixture, query));
+      }
+      if (resource === "/source-discussion-counts") {
+        const ids = query.get("ids")?.split(",") ?? [];
+        if (
+          query.size !== 1 ||
+          ids.length === 0 ||
+          ids.some((id) => !sources.has(id))
+        )
+          return blocked("Invalid discussion source scope");
+        return reply(
+          Object.fromEntries(ids.map((id) => [id, { total: 0, unread: 0 }])),
+        );
+      }
+      const match = /^\/sources\/([^/]+)(\/.*)?$/u.exec(resource);
+      if (match) {
+        const source = sources.get(match[1]!);
+        if (!source) return blocked("Unknown source scope");
+        const sub = match[2] ?? "";
+        if (!sub && !url.search) return reply(source);
+        if (sub === "/youtube-details" && source.id === videoId && !url.search)
+          return reply(youtubeDetails);
+        if (sub === "/extension-captures" || sub === "/discussion") {
+          if (
+            query.size > 1 ||
+            (query.size === 1 && !/^\d+$/u.test(query.get("offset") ?? ""))
+          )
+            return blocked("Invalid source page query");
+          return reply(
+            sub === "/extension-captures"
+              ? []
+              : {
+                  canReply: true,
+                  more: false,
+                  comments: [],
+                },
+          );
+        }
+      }
+      if (url.search) return blocked("Unexpected query");
+      switch (resource) {
+        case "/members":
+          return reply(members);
+        case "/clip-tags":
+          return reply(["Evidence"]);
+        case "/source-counts":
+          return reply({ visible: fixture.sources.length, hidden: 0 });
+        case "/item-count":
+          return reply({ total: fixture.quotes.length });
+        case "/keywords":
+          return reply(keywords);
+        case `/transcripts/english/${providerMediaId}`:
+          return reply(fixture.published);
+        default:
+          return blocked("Unknown fixture route");
+      }
+    } catch (error) {
+      return blocked(
+        `Invalid fixture request: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
+}
