@@ -2896,6 +2896,8 @@ export function createCloudApi(
             dependencies.verifyActiveTranscriptArtifacts,
           ),
         });
+        // A named batch is newly created even when its individual sources or jobs
+        // were reused. The catalog records each source disposition transactionally.
         return reply.status(201).send(created);
       },
     );

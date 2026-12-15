@@ -1,3 +1,4 @@
+import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
   sameBatchSnapshot,
@@ -133,6 +134,7 @@ type BatchWorkspaceProps = {
     fallbackNotice?: string;
     sourceTimeMs?: number;
   }): void;
+  onOpenSource?(sourceId: string): void;
   onOpenReadyVideo(target: {
     projectId: string;
     catalogVideoId: string;
@@ -189,6 +191,7 @@ export function BatchWorkspace({
   onDesktopSignOut,
   onOpenSourceClip,
   onOpenReadyVideo,
+  onOpenSource,
   onProjectChange,
   onProjectsChange,
   onUnreadActivityChange,
@@ -779,7 +782,12 @@ export function BatchWorkspace({
       setCsvColumnIndex("");
       if (csvInputRef.current) csvInputRef.current.value = "";
       setPreflight(undefined);
-      setMessage(`Created “${created.batch.name}”.`);
+      const reused = created.items.filter((item) =>
+        reusedBatchSource(projectId, created.batch, item),
+      ).length;
+      setMessage(
+        `Created “${created.batch.name}”.${reused ? ` ${reused} source${reused === 1 ? "" : "s"} already in this project.` : ""}`,
+      );
       await refreshProject(projectId, created.batch.id);
       window.requestAnimationFrame(() => batchNameRef.current?.focus());
     } catch (error) {
@@ -2807,6 +2815,7 @@ export function BatchWorkspace({
                 {selectedBatch ? (
                   <BatchDetail
                     batch={selectedBatch}
+                    onOpenSource={onOpenSource}
                     busy={busy}
                     onControl={controlBatch}
                     onArchive={archiveSelectedBatch}
@@ -4318,6 +4327,7 @@ function TranscriptionStageBar({ item }: { item: TranscriptionBatchItem }) {
 
 function BatchDetail({
   batch,
+  onOpenSource,
   busy,
   onControl,
   onArchive,
@@ -4336,6 +4346,7 @@ function BatchDetail({
   onActivateCandidate,
 }: {
   batch: CreateTranscriptionBatchResponse;
+  onOpenSource?: ((sourceId: string) => void) | undefined;
   busy: boolean;
   onControl(action: TranscriptionBatchControlRequest["action"]): void;
   onArchive(): void;
@@ -4505,6 +4516,23 @@ function BatchDetail({
               <tr key={item.id}>
                 <td>
                   {item.title ?? item.input}
+                  {reusedBatchSource(projectId, batch.batch, item) ? (
+                    <div>
+                      <small>Already in this project</small>
+                      {onOpenSource ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenSource(
+                              reusedBatchSource(projectId, batch.batch, item)!,
+                            )
+                          }
+                        >
+                          Open source
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {item.error ? <small>{item.error.message}</small> : null}
                   {item.catalogVideoId &&
                   timedImportDrafts[

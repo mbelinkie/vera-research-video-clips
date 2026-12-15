@@ -12433,11 +12433,21 @@ export class SharedProjectCatalog {
     let batchId: string = randomUUID();
     const createdAt = this.now().toISOString();
     const details = input.youtubeDetails;
+    let captureReceipt: CreateTranscriptionBatchResponse["captureReceipt"];
+    if (
+      details?.kind === "author-reason" &&
+      (!input.chromeRequestId ||
+        (details.reason !== undefined &&
+          details.expectedReasonVersion === undefined))
+    )
+      throw new CatalogInvalidRequestError(
+        "An author Why capture requires a request key and an edit requires its version.",
+      );
     const detailsFingerprint = details
       ? createHash("sha256")
           .update(
             JSON.stringify(
-              details.kind === "general"
+              details.kind !== "moment"
                 ? [
                     details.kind,
                     details.reason,
@@ -12450,12 +12460,17 @@ export class SharedProjectCatalog {
           )
           .digest("hex")
       : null;
-    const recordSubmission = async (tx: CatalogQuery, sourceId: string) => {
+    const recordSubmission = async (
+      tx: CatalogQuery,
+      sourceId: string,
+      sourceDisposition: "created" | "reused",
+    ) => {
+      captureReceipt = { sourceId, sourceDisposition };
       const id = randomUUID();
       await tx.query(
         `INSERT INTO chrome_video_submissions(
-          id,project_id,source_id,created_by,request_id,batch_id,comment,timecode_ms,source_details_fingerprint
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          id,project_id,source_id,created_by,request_id,batch_id,comment,timecode_ms,source_details_fingerprint,source_disposition
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [
           id,
           input.projectId,
@@ -12466,6 +12481,7 @@ export class SharedProjectCatalog {
           input.submissionComment ?? null,
           input.timecodeMs ?? null,
           detailsFingerprint,
+          sourceDisposition,
         ],
       );
       if (details?.kind === "general" && details.reason !== undefined) {
@@ -12502,6 +12518,36 @@ export class SharedProjectCatalog {
             details.expectedReasonVersion,
           ],
         );
+      } else if (
+        details?.kind === "author-reason" &&
+        details.reason !== undefined
+      ) {
+        const source = await tx.query(
+          "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2 AND kind='youtube' FOR UPDATE",
+          [input.projectId, sourceId],
+        );
+        if (!source.rows.length)
+          throw new CatalogNotFoundError("YouTube source not found.");
+        const args = [
+          input.projectId,
+          sourceId,
+          actor.userId,
+          details.reason || null,
+        ];
+        const changed =
+          details.expectedReasonVersion === 0
+            ? await tx.query(
+                "INSERT INTO youtube_source_author_reasons(project_id,source_id,author_id,note,version,updated_at) VALUES($1,$2,$3,$4,1,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING version",
+                args,
+              )
+            : await tx.query(
+                "UPDATE youtube_source_author_reasons SET note=$4,version=version+1,updated_at=clock_timestamp() WHERE project_id=$1 AND source_id=$2 AND author_id=$3 AND version=$5 RETURNING version",
+                [...args, details.expectedReasonVersion],
+              );
+        if (!changed.rows.length)
+          throw new CatalogConflictError(
+            "Your Why changed; reload to see it before saving.",
+          );
       } else if (details?.kind === "moment") {
         await tx.query(
           `INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,note,created_by,created_at)
@@ -12535,12 +12581,14 @@ export class SharedProjectCatalog {
         );
         const prior = await tx.query<{
           batch_id: string;
+          source_id: string;
+          source_disposition: "created" | "reused" | null;
           youtube_video_id: string;
           comment: string | null;
           timecode_ms: string | null;
           source_details_fingerprint: string | null;
         }>(
-          `SELECT s.batch_id,v.youtube_video_id,s.comment,s.timecode_ms::text,s.source_details_fingerprint
+          `SELECT s.batch_id,s.source_id,s.source_disposition,v.youtube_video_id,s.comment,s.timecode_ms::text,s.source_details_fingerprint
            FROM chrome_video_submissions s
            JOIN videos v ON v.id=s.source_id WHERE s.project_id=$1 AND s.created_by=$2 AND s.request_id=$3`,
           [input.projectId, actor.userId, input.chromeRequestId],
@@ -12559,6 +12607,12 @@ export class SharedProjectCatalog {
               "This capture was already used for a different submission.",
             );
           batchId = saved.batch_id;
+          captureReceipt = {
+            sourceId: saved.source_id,
+            ...(saved.source_disposition
+              ? { sourceDisposition: saved.source_disposition }
+              : {}),
+          };
           return;
         }
         const previous = await tx.query<{
@@ -12569,18 +12623,34 @@ export class SharedProjectCatalog {
            JOIN transcription_batches b ON b.id=bi.batch_id
            JOIN library_sources src ON src.project_id=b.project_id AND src.id=bi.catalog_video_id
            WHERE b.project_id=$1 AND bi.youtube_video_id=$2 AND bi.state NOT IN ('canceled','blocked')
+             AND b.execution_location=$3 AND b.target_language=$4 AND b.transcription_profile=$5 AND b.source_policy=$6
+             AND b.transcription_grant_id IS NULL AND b.translation_grant_id IS NULL AND b.translation_provider IS NULL
+             AND b.transcription_execution_policy=$7::jsonb
            ORDER BY (bi.state='ready_for_review') DESC,bi.created_at DESC,bi.id LIMIT 1`,
-          [input.projectId, videoId],
+          [
+            input.projectId,
+            videoId,
+            input.options.executionLocation,
+            input.options.targetLanguage,
+            input.options.transcriptionProfile,
+            input.options.sourcePolicy,
+            JSON.stringify(
+              input.options.transcriptionExecutionPolicy ??
+                localTranscriptionPolicy,
+            ),
+          ],
         );
         if (previous.rows[0]) {
           batchId = previous.rows[0].batch_id;
-          await recordSubmission(tx, previous.rows[0].source_id);
+          await recordSubmission(tx, previous.rows[0].source_id, "reused");
           return;
         }
         if (input.items[0]?.status === "metadata-failed")
           throw Object.assign(new Error("Video details are unavailable."), {
             statusCode: 422,
           });
+      } else {
+        await this.authorizeLocked(actor, input.projectId, "write");
       }
       await this.insertTranscriptionBatch(
         batchId,
@@ -12595,6 +12665,7 @@ export class SharedProjectCatalog {
         input.translationGrantId,
       );
       for (const item of input.items) {
+        let sourceDisposition: "created" | "reused" | undefined;
         const catalogVideoId = await this.insertTranscriptionBatchItem(
           actor,
           input.projectId,
@@ -12606,13 +12677,26 @@ export class SharedProjectCatalog {
           Boolean(input.trustVerifiedPreflight),
           input.transcriptionGrantId,
           input.translationGrantId,
+          actor.userId,
+          (value) => {
+            sourceDisposition = value;
+          },
         );
         if (input.chromeRequestId && catalogVideoId)
-          await recordSubmission(tx, catalogVideoId);
+          await recordSubmission(
+            tx,
+            catalogVideoId,
+            sourceDisposition ?? "reused",
+          );
       }
       await this.emitTranscriptionNotificationsForBatch(batchId, createdAt);
     });
-    return this.getTranscriptionBatch(actor, input.projectId, batchId);
+    const result = await this.getTranscriptionBatch(
+      actor,
+      input.projectId,
+      batchId,
+    );
+    return captureReceipt ? { ...result, captureReceipt } : result;
   }
 
   async getTranscriptionBatch(
@@ -12756,6 +12840,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     videoId: string,
+    reasonScope?: "author",
   ) {
     await this.authorize(actor, projectId, "write");
     const { rows } = await this.database.query<DbRow>(
@@ -12767,6 +12852,28 @@ export class SharedProjectCatalog {
       [projectId, videoId],
     );
     const row = rows[0];
+    if (reasonScope === "author") {
+      const own = row
+        ? (
+            await this.database.query<DbRow>(
+              "SELECT r.note,r.version,r.updated_at,u.display_name FROM youtube_source_author_reasons r JOIN users u ON u.id=r.author_id WHERE r.project_id=$1 AND r.source_id=$2 AND r.author_id=$3",
+              [projectId, row.id, actor.userId],
+            )
+          ).rows[0]
+        : undefined;
+      return {
+        sourceId: row ? String(row.id) : null,
+        reasonVersion: Number(own?.version ?? 0),
+        reason: own?.note
+          ? {
+              text: own.note,
+              updatedBy: actor.userId,
+              updatedByName: own.display_name,
+              updatedAt: iso(own.updated_at),
+            }
+          : null,
+      };
+    }
     return {
       sourceId: row ? String(row.id) : null,
       reasonVersion: Number(row?.youtube_reason_version ?? 0),
@@ -12796,7 +12903,18 @@ export class SharedProjectCatalog {
        ORDER BY m.timecode_ms,m.id`,
       [projectId, sourceId],
     );
+    const { rows: contributors } = await this.database.query<DbRow>(
+      "SELECT r.note,r.version,r.author_id,r.updated_at,u.display_name FROM youtube_source_author_reasons r JOIN users u ON u.id=r.author_id WHERE r.project_id=$1 AND r.source_id=$2 AND r.note IS NOT NULL ORDER BY r.author_id",
+      [projectId, sourceId],
+    );
     return YouTubeSourceDetailsSchema.parse({
+      contributorReasons: contributors.map((r) => ({
+        text: r.note,
+        version: Number(r.version),
+        authorId: r.author_id,
+        authorName: r.display_name,
+        updatedAt: iso(r.updated_at),
+      })),
       sourceId,
       url: source.sourceIdentity.canonicalUrl,
       title:
@@ -18709,7 +18827,9 @@ export class SharedProjectCatalog {
     transcriptionGrantId?: string,
     translationGrantId?: string,
     submitterId: string | null = actor.userId,
+    onSourceDisposition?: (value: "created" | "reused") => void,
   ): Promise<string | undefined> {
+    let sourceDisposition: "created" | "reused" | undefined;
     let catalogVideoId = item.catalogVideoId;
     if (
       upsertVideo &&
@@ -18723,6 +18843,10 @@ export class SharedProjectCatalog {
         projectId,
         item,
         createdAt,
+        (value) => {
+          sourceDisposition = value;
+          onSourceDisposition?.(value);
+        },
       );
     }
 
@@ -18945,10 +19069,10 @@ export class SharedProjectCatalog {
           job_id, idempotency_key, error_code, error_message, attempt,
          language_gate, language_decision_id, language_decision_video_id,
           version, created_at, updated_at, source_provider, provider_media_id,
-          error_retryable)
+          error_retryable, source_disposition)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                $13, $14, $15, $16, 'unreviewed', $17, $18, $19, $20,
-               $27, $21, $22, $23, 1, $24, $24, $25, $26, $28)`,
+               $27, $21, $22, $23, 1, $24, $24, $25, $26, $28, $29)`,
       [
         randomUUID(),
         batchId,
@@ -18981,6 +19105,7 @@ export class SharedProjectCatalog {
           null,
         attempt,
         terminalJobError?.retryable ?? null,
+        sourceDisposition ?? null,
       ],
     );
     return catalogVideoId;
@@ -19000,6 +19125,7 @@ export class SharedProjectCatalog {
       sourceFingerprint?: SourceFingerprintEvidence | undefined;
     },
     now: string,
+    onSourceDisposition?: (value: "created" | "reused") => void,
   ): Promise<string> {
     if (!item.youtubeVideoId || !item.canonicalUrl || !item.title) {
       throw new CatalogInvalidRequestError(
@@ -19041,6 +19167,14 @@ export class SharedProjectCatalog {
       ],
     );
     const id = String(insertedVideo.rows[0]!.id);
+    // The registry upsert holds the video row lock through project linking.
+    if (onSourceDisposition) {
+      const source = await this.database.query(
+        "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2",
+        [projectId, id],
+      );
+      onSourceDisposition(source.rows.length ? "reused" : "created");
+    }
     await this.database.query(
       `INSERT INTO project_videos
          (project_id, video_id, version, created_at, updated_at, added_by)
@@ -21877,6 +22011,9 @@ function mapBatchItem(row: DbRow): TranscriptionBatchItem {
       videoComments: row.comments,
     }),
     batchId: row.batch_id,
+    ...(row.source_disposition
+      ? { sourceDisposition: row.source_disposition }
+      : {}),
     inputIndex: Number(row.input_index),
     input: row.raw_input,
     status: row.preflight_status,

@@ -78,6 +78,8 @@ describe("browser captures", () => {
       url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
     };
     for (const youtubeDetails of [
+      { kind: "author-reason" },
+      { kind: "author-reason", reason: "", expectedReasonVersion: 0 },
       { kind: "general" },
       { kind: "general", reason: "" },
       { kind: "general", reason: "x".repeat(200) },
@@ -89,6 +91,14 @@ describe("browser captures", () => {
         ExtensionDraftSchema.safeParse({ ...video, youtubeDetails }).success,
       ).toBe(true);
     for (const youtubeDetails of [
+      { kind: "author-reason", reason: "missing revision" },
+      { kind: "author-reason", reason: "", expectedReasonVersion: -1 },
+      {
+        kind: "author-reason",
+        reason: "",
+        expectedReasonVersion: 0,
+        authorId: "spoof",
+      },
       { kind: "general", reason: "x".repeat(201) },
       { kind: "general", reason: "", expectedReasonVersion: -1 },
       { kind: "moment", timecodeMs: 0, expectedReasonVersion: 1 },

@@ -13,7 +13,7 @@ import {
   LibrarySourceSchema,
   UpdateSourceRequestSchema,
 } from "@research-video/contracts";
-import { runCloudMigrations } from "@research-video/db-cloud";
+import { canonicalWebLink, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
@@ -412,7 +412,7 @@ describe("project Library API", () => {
       sources: (
         await database.query(
           // Preserve every original column. Check the later migration fields separately.
-          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by'-'added_by'-'editorial_actor_id'-'editorial_version'-'youtube_reason_version')::text AS row FROM library_sources s ORDER BY project_id,id",
+          "SELECT (to_jsonb(s)-'recent_sort_at'-'hidden_at'-'hidden_by'-'added_by'-'editorial_actor_id'-'editorial_version'-'youtube_reason_version'-'web_url_raw'-'web_url_canonical'-'web_url_sha256'-'explicit_youtube_provider'-'explicit_youtube_media_id')::text AS row FROM library_sources s ORDER BY project_id,id",
         )
       ).rows,
       items: (
@@ -433,12 +433,12 @@ describe("project Library API", () => {
       ).rows,
       captures: (
         await database.query(
-          "SELECT to_jsonb(c)::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
+          "SELECT (to_jsonb(c)-'source_disposition')::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
         )
       ).rows,
       submissions: (
         await database.query(
-          "SELECT to_jsonb(v)::text AS row FROM chrome_video_submissions v ORDER BY id",
+          "SELECT (to_jsonb(v)-'source_disposition')::text AS row FROM chrome_video_submissions v ORDER BY id",
         )
       ).rows,
       moments: (
@@ -1524,8 +1524,9 @@ describe("project Library API", () => {
       "https://example.org/article?edition=2&section=a&section=b#intro";
     const originalUrl = url.replace("#", "&utm_medium=email#");
     const legacyId = randomUUID();
+    const binding = canonicalWebLink(originalUrl);
     await database.query(
-      "INSERT INTO library_sources (project_id,id,kind,bibliography) VALUES($1,$2,'web_page',$3)",
+      "INSERT INTO library_sources (project_id,id,kind,bibliography,web_url_raw,web_url_canonical,web_url_sha256) VALUES($1,$2,'web_page',$3,$4,$5,$6)",
       [
         id,
         legacyId,
@@ -1533,6 +1534,9 @@ describe("project Library API", () => {
           url: confirmed(originalUrl),
           title: confirmed("Saved title"),
         }),
+        binding.raw,
+        binding.canonical,
+        binding.digest,
       ],
     );
     const captured = url.replace("#", "&%75tm_source=one&fbclid=two#");
@@ -1660,6 +1664,21 @@ describe("project Library API", () => {
       ).statusCode,
     ).toBe(409);
     expect((await addSource(captured)).id).not.toBe(legacyId);
+    const removed = await read("PATCH", `${base}/sources/${legacyId}`, {
+      expectedVersion: 2,
+      bibliography: { url: null },
+    });
+    expect(removed.version).toBe(3);
+    expect((await addSource(corrected)).id).not.toBe(legacyId);
+    const replacement = "https://example.org/replaced?edition=2";
+    const relinked = await read("PATCH", `${base}/sources/${legacyId}`, {
+      expectedVersion: removed.version,
+      bibliography: { url: confirmed(replacement) },
+    });
+    expect(relinked.version).toBe(4);
+    expect(
+      (await addSource(replacement + "&utm_medium=email", undefined, 200)).id,
+    ).toBe(legacyId);
   });
 
   it("finds existing sources by saved bibliography and submitted URLs", async () => {
@@ -2366,6 +2385,34 @@ describe("project Library API", () => {
       sourceIdentity,
       addedBy: ownerId,
     });
+    const duplicate = {
+      kind: "youtube",
+      sourceIdentity,
+      bibliography: {},
+      idempotencyKey: crypto.randomUUID(),
+    };
+    const reused = await colleague.request(
+      "POST",
+      `${base}/sources`,
+      duplicate,
+    );
+    expect(reused.statusCode, reused.body).toBe(200);
+    expect(reused.json().id).toBe(source.id);
+    const receiptReplay = await colleague.request(
+      "POST",
+      `${base}/sources`,
+      duplicate,
+    );
+    expect(receiptReplay.statusCode, receiptReplay.body).toBe(200);
+    expect(receiptReplay.json().id).toBe(source.id);
+    expect(
+      (
+        await colleague.request("POST", `${base}/sources`, {
+          ...duplicate,
+          bibliography: { title: confirmed("Different request") },
+        })
+      ).statusCode,
+    ).toBe(409);
     const sourceUrl = `${base}/sources/${source.id}`;
     expect(
       await read("PATCH", sourceUrl, {
