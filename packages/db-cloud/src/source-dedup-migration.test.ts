@@ -1,0 +1,305 @@
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+import { expect, it } from "vitest";
+import {
+  asCloudDatabase,
+  canonicalWebLink,
+  inventorySourceIdentityIssues,
+  runCloudMigrations,
+} from "./index.ts";
+
+const version = "0081_project_canonical_source_identity";
+
+async function beforeIdentity(db: PGlite) {
+  const migrations = fileURLToPath(new URL("../migrations/", import.meta.url));
+  const dir = await mkdtemp(join(tmpdir(), "vera275-migrations-"));
+  try {
+    for (const name of await readdir(migrations)) {
+      if (/^\d+_.+\.sql$/u.test(name) && name < "0081_")
+        await copyFile(join(migrations, name), join(dir, name));
+    }
+    await runCloudMigrations(db, dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  const userId = randomUUID();
+  await db.query(
+    "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle) VALUES($1,'fixture:275','Fixture','fixture275','fixture275')",
+    [userId],
+  );
+  const project = async () => {
+    const id = randomUUID();
+    await db.query(
+      "INSERT INTO projects(id,name,created_by) VALUES($1,'Synthetic project',$2)",
+      [id, userId],
+    );
+    return id;
+  };
+  return { userId, projectId: await project(), otherId: await project() };
+}
+
+const citation = (url: string | null) =>
+  JSON.stringify({
+    title: { value: "Original citation", state: "confirmed" },
+    ...(url === null ? {} : { url: { value: url, state: "confirmed" } }),
+  });
+async function legacyPage(db: PGlite, projectId: string, url: string | null) {
+  const id = randomUUID();
+  await db.query(
+    "INSERT INTO library_sources(project_id,id,kind,bibliography) VALUES($1,$2,'web_page',$3)",
+    [projectId, id, citation(url)],
+  );
+  return id;
+}
+async function boundPage(db: PGlite, projectId: string, url: string) {
+  const key = canonicalWebLink(url);
+  return db.query(
+    "INSERT INTO library_sources(project_id,id,kind,bibliography,web_url_raw,web_url_canonical,web_url_sha256) VALUES($1,$2,'web_page',$3,$4,$5,$6)",
+    [
+      projectId,
+      randomUUID(),
+      citation(url),
+      key.raw,
+      key.canonical,
+      key.digest,
+    ],
+  );
+}
+const mediaId = "M7lc1UVf-VE";
+const canonicalUrl = "https://www.youtube.com/watch?v=" + mediaId;
+const identity = JSON.stringify({
+  schemaVersion: 1,
+  provider: "youtube",
+  providerMediaId: mediaId,
+  canonicalUrl,
+});
+async function reserveVideo(db: PGlite) {
+  return (
+    await db.query<{ id: string }>(
+      "SELECT library_youtube_id($1,$2,$3) AS id",
+      [randomUUID(), mediaId, canonicalUrl],
+    )
+  ).rows[0]!.id;
+}
+async function linkVideo(db: PGlite, projectId: string, id: string) {
+  await db.query(
+    "INSERT INTO project_videos(project_id,video_id) VALUES($1,$2)",
+    [projectId, id],
+  );
+}
+async function explicitVideo(db: PGlite, projectId: string, id: string) {
+  return db.query(
+    "INSERT INTO library_sources(project_id,id,kind,source_identity) VALUES($1,$2,'youtube',$3)",
+    [projectId, id, identity],
+  );
+}
+
+it("backfills exact canonical keys without changing records and enforces project-scoped identity", async () => {
+  const db = new PGlite();
+  try {
+    const { projectId, otherId, userId } = await beforeIdentity(db);
+    const url = "https://example.org/A?k=1&k=2#x";
+    const raw = url.replace("#", "&utm_source=email#");
+    const id = await legacyPage(db, projectId, raw);
+    await db.query(
+      "UPDATE library_sources SET hidden_at=now(),hidden_by=$3 WHERE project_id=$1 AND id=$2",
+      [projectId, id, userId],
+    );
+    const other = await legacyPage(db, otherId, url);
+    const longUrl = "https://example.org/" + "x".repeat(4000);
+    const longId = await legacyPage(db, projectId, longUrl);
+    const noUrl = await legacyPage(db, projectId, null);
+    const videoId = await reserveVideo(db);
+    await linkVideo(db, projectId, videoId);
+    await explicitVideo(db, otherId, videoId);
+    const snapshot = async () =>
+      (
+        await db.query(
+          "SELECT id,project_id,kind,bibliography,details,source_identity,legacy_video_id,version,created_at,hidden_at,hidden_by,added_by FROM library_sources ORDER BY project_id,id",
+        )
+      ).rows;
+    const before = await snapshot();
+    expect(await inventorySourceIdentityIssues(asCloudDatabase(db))).toEqual(
+      [],
+    );
+    expect(await runCloudMigrations(db)).toEqual([version]);
+    expect(await snapshot()).toEqual(before);
+    expect(await runCloudMigrations(db)).toEqual([]);
+    for (const [rowId, original] of [
+      [id, raw],
+      [other, url],
+      [longId, longUrl],
+    ] as const) {
+      const key = canonicalWebLink(original);
+      expect(
+        (
+          await db.query(
+            "SELECT web_url_raw,web_url_canonical,web_url_sha256 FROM library_sources WHERE id=$1",
+            [rowId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          web_url_raw: original,
+          web_url_canonical: key.canonical,
+          web_url_sha256: key.digest,
+        },
+      ]);
+    }
+    expect(
+      (
+        await db.query(
+          "SELECT web_url_raw,web_url_canonical,web_url_sha256 FROM library_sources WHERE id=$1",
+          [noUrl],
+        )
+      ).rows,
+    ).toEqual([
+      { web_url_raw: null, web_url_canonical: null, web_url_sha256: null },
+    ]);
+    // Hidden rows count, and direct writes cannot bypass the identity check.
+    await expect(boundPage(db, projectId, url)).rejects.toMatchObject({
+      code: "23505",
+    });
+    await expect(boundPage(db, projectId, longUrl)).rejects.toMatchObject({
+      code: "23505",
+    });
+    await expect(
+      legacyPage(db, projectId, "https://example.org/missing-key"),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      db.query(
+        "UPDATE library_sources SET bibliography=$3 WHERE project_id=$1 AND id=$2",
+        [projectId, id, citation("https://example.org/changed")],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      db.query(
+        "UPDATE library_sources SET web_url_sha256=repeat('0',64) WHERE project_id=$1 AND id=$2",
+        [projectId, id],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    // A legacy linked row has no explicit identity, so the old expression
+    // index alone did not reject an explicit row for the same video/different UUID.
+    await expect(
+      explicitVideo(db, projectId, randomUUID()),
+    ).rejects.toMatchObject({ code: "23503" });
+    await expect(
+      db.query(
+        "INSERT INTO library_sources(project_id,id,kind,source_identity) VALUES($1,$2,'offline',$3)",
+        [projectId, randomUUID(), identity],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    // The valid direct row in the other project may acquire the real link.
+    await linkVideo(db, otherId, videoId);
+    expect(
+      (
+        await db.query(
+          "SELECT id,legacy_video_id FROM library_sources WHERE project_id=$1 AND kind='youtube'",
+          [otherId],
+        )
+      ).rows,
+    ).toEqual([{ id: videoId, legacy_video_id: videoId }]);
+    expect(await inventorySourceIdentityIssues(asCloudDatabase(db))).toEqual(
+      [],
+    );
+  } finally {
+    await db.close();
+  }
+}, 60_000);
+
+it("reports historical duplicates and invalid URLs read-only, and refuses the migration atomically", async () => {
+  const db = new PGlite();
+  try {
+    const { projectId, otherId } = await beforeIdentity(db);
+    const url = "https://example.org/private-path?edition=2";
+    const first = await legacyPage(db, projectId, url);
+    const second = await legacyPage(db, projectId, url + "&utm_campaign=x");
+    const malformed = await legacyPage(db, projectId, "not a url");
+    await legacyPage(db, otherId, url);
+    const registryId = await reserveVideo(db);
+    await linkVideo(db, projectId, registryId);
+    // Prove the mixed-representation hole on the actual historical schema.
+    const duplicateVideo = randomUUID();
+    await explicitVideo(db, projectId, duplicateVideo);
+    const wrongKind = randomUUID();
+    await db.query(
+      "INSERT INTO library_sources(project_id,id,kind,source_identity) VALUES($1,$2,'offline',$3)",
+      [otherId, wrongKind, identity],
+    );
+    const snapshot = async () =>
+      (
+        await db.query(
+          "SELECT to_jsonb(s)::text AS row FROM library_sources s ORDER BY project_id,id",
+        )
+      ).rows;
+    const before = await snapshot();
+    const database = asCloudDatabase(db);
+    const inventory = await database.transaction(
+      () => inventorySourceIdentityIssues(database),
+      { readOnly: true, repeatableRead: true },
+    );
+    expect(inventory).toEqual(
+      expect.arrayContaining([
+        {
+          projectId,
+          kind: "web_page",
+          sourceIds: [first, second].sort(),
+          reason: "duplicate",
+          digest: canonicalWebLink(url).digest,
+        },
+        {
+          projectId,
+          kind: "web_page",
+          sourceIds: [malformed],
+          reason: "invalid_web_url",
+        },
+        {
+          projectId,
+          kind: "youtube",
+          sourceIds: [duplicateVideo],
+          reason: "invalid_video_binding",
+        },
+        {
+          projectId: otherId,
+          kind: "youtube",
+          sourceIds: [wrongKind],
+          reason: "invalid_video_binding",
+        },
+        expect.objectContaining({
+          projectId,
+          kind: "youtube",
+          sourceIds: [registryId, duplicateVideo].sort(),
+          reason: "duplicate",
+        }),
+      ]),
+    );
+    expect(inventory).toHaveLength(5);
+    expect(JSON.stringify(inventory)).not.toContain(url);
+    expect(await snapshot()).toEqual(before);
+    await expect(runCloudMigrations(db)).rejects.toThrow(
+      "Source identity migration refused",
+    );
+    expect(await snapshot()).toEqual(before);
+    expect(
+      (
+        await db.query(
+          "SELECT version FROM schema_migrations WHERE version=$1",
+          [version],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await db.query(
+          "SELECT column_name FROM information_schema.columns WHERE table_name='library_sources' AND column_name='web_url_sha256'",
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await db.close();
+  }
+}, 60_000);

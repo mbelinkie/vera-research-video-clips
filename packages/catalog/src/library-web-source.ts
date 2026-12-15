@@ -1,34 +1,11 @@
-import type { SqlDatabase } from "@research-video/db-cloud";
+import {
+  canonicalLinkDigest,
+  type SqlDatabase,
+} from "@research-video/db-cloud";
+import { CatalogConflictError } from "./catalog-errors.ts";
+export { articleIdentity, canonicalWebLink } from "@research-video/db-cloud";
 
 type Session = Pick<SqlDatabase, "query">;
-
-const trackingKeys = new Set([
-  "dclid",
-  "fbclid",
-  "gclid",
-  "gbraid",
-  "mc_cid",
-  "mc_eid",
-  "msclkid",
-  "ttclid",
-  "wbraid",
-]);
-
-export function articleIdentity(value: string): string {
-  const url = new URL(value);
-  const query = url.search.slice(1).split("&");
-  const retained = query.filter((parameter) => {
-    const key = new URLSearchParams(parameter).keys().next().value;
-    const name = key?.toLowerCase();
-    return (
-      name === undefined ||
-      (!name.startsWith("utm_") && !trackingKeys.has(name))
-    );
-  });
-  // Preserve the spelling and order of non-tracking parameters, including repeated keys.
-  if (retained.length !== query.length) url.search = retained.join("&");
-  return url.href;
-}
 
 export async function lockSourceIdentity(tx: Session, projectId: string) {
   // Serialize URL edits and source creation before inspecting current addresses or retry keys.
@@ -44,15 +21,18 @@ export async function findArticle(
   identity: string,
   excludeId?: string,
 ) {
-  const { rows } = await tx.query<{ id: string; url: string }>(
-    `SELECT id, bibliography #>> '{url,value}' AS url FROM library_sources
+  const { rows } = await tx.query<{ id: string; canonical: string }>(
+    `SELECT id, web_url_canonical AS canonical FROM library_sources
      WHERE project_id = $1 AND kind = 'web_page'
-       AND bibliography #>> '{url,value}' IS NOT NULL
-       AND ($2::uuid IS NULL OR id <> $2)
-     ORDER BY id`,
-    [projectId, excludeId ?? null],
+       AND web_url_sha256 = $2
+       AND ($3::uuid IS NULL OR id <> $3)`,
+    [projectId, canonicalLinkDigest(identity), excludeId ?? null],
   );
-  // Include URLs saved before deduplication. If there are legacy duplicates,
-  // consistently reuse one without rewriting existing source or item IDs.
-  return rows.find(({ url }) => articleIdentity(url) === identity)?.id;
+  const match = rows[0];
+  // The bounded index is not a license to reuse a different exact URL.
+  if (match && match.canonical !== identity)
+    throw new CatalogConflictError(
+      "The article identity could not be resolved safely.",
+    );
+  return match?.id;
 }

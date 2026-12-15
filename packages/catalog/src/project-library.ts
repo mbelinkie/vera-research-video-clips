@@ -112,6 +112,7 @@ import {
 import { addTopics } from "./topics.ts";
 import {
   articleIdentity,
+  canonicalWebLink,
   findArticle,
   lockSourceIdentity,
 } from "./library-web-source.ts";
@@ -349,13 +350,16 @@ async function insertLibrarySource(
   input: CreateSourceRequest,
   retry?: ReturnType<typeof createRetry>,
 ) {
+  const rawUrl =
+    input.kind === "web_page" ? input.bibliography.url?.value : undefined;
+  const link = rawUrl === undefined ? undefined : canonicalWebLink(rawUrl);
   // The catalog clock, not the database's, dates a new source (as for items).
   const { rows } = await tx.query(
     `INSERT INTO library_sources(
       project_id,id,kind,source_identity,bibliography,details,
       create_actor_id,create_idempotency_key,create_fingerprint,
-      created_at,recent_sort_at,added_by
-    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+      created_at,recent_sort_at,added_by,web_url_raw,web_url_canonical,web_url_sha256
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING RETURNING id`,
     [
       projectId,
       id,
@@ -368,6 +372,9 @@ async function insertLibrarySource(
       retry?.fingerprint ?? null,
       now,
       actorId,
+      link?.raw ?? null,
+      link?.canonical ?? null,
+      link?.digest ?? null,
     ],
   );
   return rows.length > 0;
@@ -942,8 +949,11 @@ export class ProjectLibrary {
           id,
           "Reload the updated source before saving edits.",
         );
-      if (current.kind === "web_page" && newUrl) {
-        const identity = articleIdentity(newUrl.value);
+      const updateWebLink = current.kind === "web_page" && newUrl !== undefined;
+      const link =
+        updateWebLink && newUrl ? canonicalWebLink(newUrl.value) : undefined;
+      if (link) {
+        const identity = link.canonical;
         const oldUrl = current.bibliography.url?.value;
         if (
           (oldUrl === undefined || articleIdentity(oldUrl) !== identity) &&
@@ -997,6 +1007,9 @@ export class ProjectLibrary {
           WHEN $6 THEN COALESCE(hidden_at,$7::timestamptz) END,
         hidden_by=CASE WHEN $6::boolean IS NULL THEN hidden_by
           WHEN $6 THEN COALESCE(hidden_by,$8::uuid) END,
+        web_url_raw=CASE WHEN $9::boolean THEN $10::text ELSE web_url_raw END,
+        web_url_canonical=CASE WHEN $9::boolean THEN $11::text ELSE web_url_canonical END,
+        web_url_sha256=CASE WHEN $9::boolean THEN $12::text ELSE web_url_sha256 END,
         version=version+1, editorial_actor_id=$8, editorial_version=version+1
         WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
         [
@@ -1008,6 +1021,10 @@ export class ProjectLibrary {
           input.hidden ?? null,
           this.now().toISOString(),
           actor.userId,
+          updateWebLink,
+          link?.raw ?? null,
+          link?.canonical ?? null,
+          link?.digest ?? null,
         ],
       );
       if (!saved.rows.length)

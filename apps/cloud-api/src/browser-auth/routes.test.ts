@@ -51,7 +51,7 @@ function identityProvider(
     async revoke() {},
   };
 }
-async function setup(noticeHome?: string) {
+async function setup(noticeHome?: string, sourceLanguage?: string) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
     alice: "alice@example.com",
@@ -86,7 +86,11 @@ async function setup(noticeHome?: string) {
         }
       : {}),
     videoMetadataProvider: {
-      resolve: async (videoId) => ({ videoId, title: "Synthetic video" }),
+      resolve: async (videoId) => ({
+        videoId,
+        title: "Synthetic video",
+        ...(sourceLanguage ? { sourceLanguage } : {}),
+      }),
     },
   });
   apps.push(app);
@@ -870,6 +874,118 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
   expect((await post("/extension/v1/disconnect", client)).statusCode).toBe(200);
   expect((await post(projects, client)).statusCode).toBe(401);
 }, 60_000);
+
+// Phase 2: switch these submissions to the new independent contributor protocol, then remove this gate.
+// On main the two legacy general submissions share one job but the second gets a 409.
+it.skipIf(process.env.VERA275_RED_CONTRIBUTOR_REGRESSION !== "1")(
+  "concurrent first adds share one video and job while retaining both authored Why notes (#275)",
+  async () => {
+    const { db, login, inject } = await setup(undefined, "en");
+    const extOrigin = "chrome-extension://" + "a".repeat(32);
+    const post = (
+      url: string,
+      headers: Record<string, string>,
+      payload: object,
+    ) => inject({ method: "POST", url, headers, payload });
+    async function member(identity: TestIdentity) {
+      const session = await login(identity);
+      const web = {
+        origin,
+        cookie: session.cookie,
+        "x-vera-csrf": session.csrf,
+      };
+      const registered = await post("/api/session/register", web, {
+        displayName: identity,
+      });
+      expect(registered.statusCode, registered.body).toBe(200);
+      const key = randomBytes(32);
+      const pair = await post(
+        "/extension/v1/pair",
+        { origin: extOrigin },
+        {
+          digest: createHash("sha256").update(key).digest("hex"),
+        },
+      );
+      expect(pair.statusCode, pair.body).toBe(200);
+      const approved = await post(
+        "/api/extension-connections",
+        web,
+        pair.json(),
+      );
+      expect(approved.statusCode, approved.body).toBe(200);
+      return {
+        web,
+        cookie: session.cookie,
+        userId: registered.json<{ id: string }>().id,
+        client: {
+          origin: extOrigin,
+          "x-vera-capture-key": key.toString("hex"),
+        },
+      };
+    }
+    const alice = await member("alice");
+    const bob = await member("bob");
+    const created = await post("/api/projects", alice.web, {
+      name: "Concurrent additions",
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const projectId = created.json<{ id: string }>().id;
+    const base = "/api/projects/" + projectId;
+    const grant = await post(base + "/members/by-email", alice.web, {
+      email: "bob@example.com",
+      role: "editor",
+    });
+    expect(grant.statusCode, grant.body).toBe(204);
+    const path = "/extension/v1/projects/" + projectId + "/captures";
+    const add = (member: typeof alice, url: string, reason: string) =>
+      post(path, member.client, {
+        kind: "youtube",
+        requestId: randomUUID(),
+        url,
+        youtubeDetails: { kind: "general", reason, expectedReasonVersion: 0 },
+      });
+    const replies = await Promise.all([
+      add(alice, "https://www.youtube.com/watch?v=M7lc1UVf-VE", "Alice's Why"),
+      add(bob, "https://youtu.be/M7lc1UVf-VE?t=20", "Bob's Why"),
+    ]);
+    const sources = (
+      await db.query<{ id: string }>(
+        "SELECT id FROM library_sources WHERE project_id=$1 AND kind='youtube'",
+        [projectId],
+      )
+    ).rows;
+    expect(sources).toHaveLength(1);
+    expect(
+      (
+        await db.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+          [projectId],
+        )
+      ).rows,
+    ).toHaveLength(1);
+    for (const reply of replies) {
+      expect(reply.statusCode, reply.body).toBe(201);
+      expect(reply.json().sourceId).toBe(sources[0]!.id);
+    }
+    const response = await inject({
+      method: "GET",
+      url: base + "/sources/" + sources[0]!.id + "/youtube-details",
+      headers: { cookie: alice.cookie },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().contributorReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          text: "Alice's Why",
+          authorId: alice.userId,
+        }),
+        expect.objectContaining({ text: "Bob's Why", authorId: bob.userId }),
+      ]),
+    );
+    expect(response.json().contributorReasons).toHaveLength(2);
+  },
+  60_000,
+);
 
 it("keeps one project reason and independent YouTube moments across replays", async () => {
   const { db, login, inject } = await setup();

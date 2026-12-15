@@ -6,6 +6,16 @@ import { fileURLToPath } from "node:url";
 import { Pool, type PoolConfig } from "pg";
 
 import { ConnectionAffineDatabase } from "./pg-database.ts";
+import { backfillSourceIdentityKeys } from "./source-dedup-inventory.ts";
+export {
+  articleIdentity,
+  canonicalLinkDigest,
+  canonicalWebLink,
+} from "./canonical-web-link.ts";
+export {
+  inventorySourceIdentityIssues,
+  type SourceIdentityIssue,
+} from "./source-dedup-inventory.ts";
 export type { SqlDatabase } from "./database.ts";
 export {
   ConnectionAffineDatabase,
@@ -280,7 +290,18 @@ export async function runCloudMigrations(
 
       const sql = readFileSync(resolve(migrationDirectory, filename), "utf8");
       const apply = async () => {
-        await database.execute(sql);
+        if (version === "0081_project_canonical_source_identity") {
+          const parts = sql.split("-- VERA_0081_EXACT_WEB_BACKFILL");
+          if (parts.length !== 2)
+            throw new Error(
+              "Migration 0081 exact-backfill marker is missing or duplicated.",
+            );
+          await database.execute(parts[0]!);
+          await backfillSourceIdentityKeys(database);
+          await database.execute(parts[1]!);
+        } else {
+          await database.execute(sql);
+        }
         await database.query(
           "INSERT INTO schema_migrations (version) VALUES ($1)",
           [version],
