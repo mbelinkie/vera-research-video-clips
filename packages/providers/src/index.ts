@@ -76,7 +76,7 @@ export type AcquiredCaption = {
   videoId: string;
   track: CaptionTrackCandidate;
   path: string;
-  format: "vtt";
+  format: "vtt" | "srt";
   byteSize: number;
   provider: string;
 };
