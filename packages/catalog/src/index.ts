@@ -6468,13 +6468,15 @@ export class SharedProjectCatalog {
     let retried: DbRow | undefined;
 
     await this.transaction(async () => {
+      // Serialize project writers without blocking the range save's FK key-share
+      // locks while it holds a shared membership lock. Keep membership exclusive.
       const membership = await this.database.query<{ role: ProjectRole }>(
         `SELECT members.role
          FROM projects project
          JOIN project_members members
            ON members.project_id = project.id AND members.user_id = $1
          WHERE project.id = $2
-         FOR UPDATE OF project, members`,
+         FOR NO KEY UPDATE OF project FOR UPDATE OF members`,
         [actor.userId, projectId],
       );
       requirePermission(membership.rows[0]?.role, "write");
