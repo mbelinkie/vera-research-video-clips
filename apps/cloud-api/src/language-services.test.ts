@@ -398,7 +398,13 @@ describe("provider-neutral language-service API", () => {
       });
     const counts = async () =>
       (
-        await db.query(
+        await db.query<{
+          batches: number;
+          jobs: number;
+          operations: number;
+          attempts: number;
+          usage: number;
+        }>(
           `SELECT (SELECT count(*) FROM transcription_batches) AS batches,
               (SELECT count(*) FROM jobs) AS jobs,
               (SELECT count(*) FROM cloud_provider_operations) AS operations,
