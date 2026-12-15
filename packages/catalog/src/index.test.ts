@@ -15464,9 +15464,10 @@ describe("revision-aware export", () => {
         const event = (
           await database.query<{
             sequence: number;
+            server_version: number;
             payload: Record<string, unknown>;
           }>(
-            "SELECT sequence, payload FROM sync_events WHERE entity_id = $1 AND event_type = 'clip_candidate.export_queued' AND payload->>'exportRequestId' = $2",
+            "SELECT sequence, server_version, payload FROM sync_events WHERE entity_id = $1 AND event_type = 'clip_candidate.export_queued' AND payload->>'exportRequestId' = $2",
             [clip.id, a.id],
           )
         ).rows[0]!;
@@ -15485,6 +15486,20 @@ describe("revision-aware export", () => {
         await database.query(
           "UPDATE sync_events SET payload = $1 WHERE sequence = $2",
           [JSON.stringify(event.payload), event.sequence],
+        );
+        // A request cannot have been enqueued at the first version of its range.
+        await database.query(
+          "UPDATE sync_events SET server_version = 1 WHERE sequence = $1",
+          [event.sequence],
+        );
+        const invalidWindow = await retryState(database);
+        await expect(fresh("invalid-window")).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(await retryState(database)).toEqual(invalidWindow);
+        await database.query(
+          "UPDATE sync_events SET server_version = $1 WHERE sequence = $2",
+          [event.server_version, event.sequence],
         );
       }
       const expectedSelection = (await current()).selection;
@@ -15546,6 +15561,19 @@ describe("revision-aware export", () => {
       } else {
         await complete([b]);
         expect((await current()).exportStatus).toBe("complete");
+        const completedHistory = await snapshot();
+        for (const origin of [
+          "clip_library",
+          "selection_action",
+          "authoring_build",
+        ] as const) {
+          await expect(
+            fresh("duplicate-completed-b", origin),
+          ).rejects.toMatchObject({
+            statusCode: 409,
+          });
+        }
+        expect(await snapshot()).toEqual(completedHistory);
       }
       expect(
         await catalog.getArtifactVersion(
@@ -16350,12 +16378,9 @@ describe("revision-aware export", () => {
       },
     });
 
-    const replayed = await racing.createClipExport(
-      owner,
-      project.id,
-      clip.id,
-      command,
-    );
+    const replay = racing.createClipExport(owner, project.id, clip.id, command);
+    await expect(replay).resolves.toBeDefined();
+    const replayed = await replay;
     expect(persisted).toBeDefined();
     expect(replayed).toEqual(persisted);
     expect(replayed.selection).toEqual(revised.selection);
