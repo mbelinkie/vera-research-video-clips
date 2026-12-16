@@ -520,7 +520,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     for (const member of await json<Array<Record<string, unknown>>>(
       viewerRoster,
     )) {
-      expect(member.verifiedEmail).toBeNull();
+      expect(member).not.toHaveProperty("verifiedEmail");
       expect(member.displayName).toEqual(expect.any(String));
     }
     expect(
