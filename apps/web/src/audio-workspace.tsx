@@ -11,6 +11,7 @@ import {
   LibrarySourceSchema,
   MaxAudioBytes,
   type LibrarySource,
+  type LibraryItem,
 } from "@research-video/contracts";
 import {
   deriveTranscriptSelection,
@@ -45,6 +46,10 @@ import {
   verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import {
+  useMemberNames,
+  recordAuthorDescription,
+} from "./video-rail-records.ts";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
 import {
   LocalOriginalStatus,
@@ -268,6 +273,31 @@ const transcriptResponse = z.object({
   transcript: AudioSpeechTranscriptSchema.nullable(),
 });
 const itemPageSize = 30;
+/** Saved selections use the existing source-scoped, paged catalog read. */
+export async function readAudioSelections(
+  request: ResearchRequest,
+  projectId: string,
+  sourceId: string,
+  page: number,
+  signal: AbortSignal,
+): Promise<Extract<LibraryItem, { kind: "audio" }>[]> {
+  const rows = await listItems(
+    request,
+    projectId,
+    new URLSearchParams({
+      kind: "audio",
+      sourceId,
+      limit: String(itemPageSize),
+      offset: String(page * itemPageSize),
+    }),
+    signal,
+  );
+  return rows.filter(
+    (item): item is Extract<LibraryItem, { kind: "audio" }> =>
+      item.kind === "audio",
+  );
+}
+
 type Selection = AudioRange & {
   excerpt?: (AudioRange & { text: string }) | undefined;
 };
@@ -277,6 +307,8 @@ export function AudioWorkspace({
   source,
   canWrite,
   localSpeech,
+  userId,
+  refreshFromProject = 0,
   file,
   onRelinked,
   onSourceChange,
@@ -286,6 +318,8 @@ export function AudioWorkspace({
   source: LibrarySource;
   canWrite: boolean;
   localSpeech: boolean;
+  userId?: string | undefined;
+  refreshFromProject?: number;
   file: File | undefined;
   onRelinked(file: File): void;
   onSourceChange(source: LibrarySource): void;
@@ -367,20 +401,21 @@ export function AudioWorkspace({
   );
   const loadSelections = useCallback(
     (signal: AbortSignal) =>
-      listItems(
-        request,
-        projectId,
-        new URLSearchParams({
-          kind: "audio",
-          sourceId: id,
-          limit: String(itemPageSize),
-          offset: String(page * itemPageSize),
-        }),
-        signal,
-      ),
+      readAudioSelections(request, projectId, id, page, signal),
     [id, page, projectId, request],
   );
-  const selections = useResearchRead(loadSelections, true, refresh);
+  const selections = useResearchRead(
+    loadSelections,
+    true,
+    refresh + refreshFromProject,
+    true,
+  );
+  const { memberName } = useMemberNames(
+    request,
+    projectId,
+    true,
+    refreshFromProject,
+  );
   const loadTopics = useCallback(
     (signal: AbortSignal) =>
       readResearch(request, `${project}/clip-tags`, z.array(z.string()), {
@@ -993,6 +1028,11 @@ export function AudioWorkspace({
                   <li key={item.id}>
                     <button
                       type="button"
+                      aria-description={recordAuthorDescription(
+                        item.createdBy,
+                        userId,
+                        memberName,
+                      )}
                       onClick={() => {
                         editRange({
                           startMs: item.content.startMs,

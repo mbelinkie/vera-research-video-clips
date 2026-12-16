@@ -4093,3 +4093,379 @@ for (const viewport of [
     }
   });
 }
+
+test.describe("Research #276 live arrivals", () => {
+  test.describe.configure({ timeout: 120_000 });
+  test.skip(
+    process.env.VERA274_NATIVE !== "1",
+    "Explicit native PostgreSQL acceptance only",
+  );
+  test.beforeEach(() => {
+    expect(process.env.VERA48_TEST_PG_URL).toBeTruthy();
+  });
+
+  async function openSource(actor: Actor, projectId: string, title: string) {
+    await actor.page.getByLabel("Target project").selectOption(projectId);
+    await actor.page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    await actor.page.getByRole("button", { name: title, exact: true }).click();
+  }
+
+  async function draftClip(actor: Actor, topics: string) {
+    const text = actor.page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ });
+    await expect(text).toContainText("This fixture has accurate word timing");
+    await text.press("Shift+ArrowRight");
+    await text.press("Shift+ArrowRight");
+    const tools = actor.page.locator('[data-f="tools"]');
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "“This fixture”",
+    );
+    await actor.page.getByRole("textbox", { name: "Topics" }).fill(topics);
+    return tools;
+  }
+
+  async function logClip(actor: Actor, projectId: string, topics: string) {
+    const tools = await draftClip(actor, topics);
+    const response = actor.page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname ===
+          `/cloud-api/api/projects/${projectId}/items`,
+    );
+    await tools.getByRole("button", { name: /Log clip/ }).click();
+    const saved = await response;
+    expect(saved.status()).toBe(201);
+    await expect(tools).toHaveCount(0);
+    return (await saved.json()) as SharedItem;
+  }
+
+  test("open video receives another member's clips without disturbing draft; hidden observer sends no refreshes", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser, 3);
+    try {
+      const [a, b, c] = p.actors as [Actor, Actor, Actor];
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(a.context, `/__fixture/projects/${p.id}/transcript`, "POST"),
+      );
+      for (const actor of [a, b, c]) {
+        await actor.page.route("https://www.youtube.com/**", (route) =>
+          route.abort(),
+        );
+        await openSource(actor, p.id, "Synthetic browser transcript");
+      }
+      const heading = (n: number) =>
+        a.page.getByRole("heading", { name: `Logged clips (${n})` });
+      await expect(heading(0)).toBeVisible();
+      const tools = await draftClip(a, "Alice unsaved draft");
+      const input = a.page.getByRole("textbox", { name: "Topics" });
+      await input.evaluate((el: HTMLInputElement) =>
+        el.setSelectionRange(2, 7),
+      );
+      const draft = () =>
+        input.evaluate((el: HTMLInputElement) => ({
+          value: el.value,
+          start: el.selectionStart,
+          end: el.selectionEnd,
+          focused: document.activeElement === el,
+          scroll: window.scrollY,
+        }));
+      const original = await draft();
+      expect(original.focused).toBe(true);
+      const saved = await logClip(b, p.id, "Bob arrival");
+      expect(saved).toMatchObject({ sourceId, createdBy: b.id, kind: "clip" });
+      const savedAt = Date.now();
+      await expect(heading(1)).toBeVisible({ timeout: 10_000 });
+      await expect(a.page.getByLabel(/logged by bob,/i)).toBeVisible({
+        timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
+      });
+      const arrivalMs = Date.now() - savedAt;
+      expect(arrivalMs).toBeLessThanOrEqual(10_000);
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“This fixture”",
+      );
+      expect(await draft()).toEqual(original);
+
+      const requests: string[] = [];
+      a.page.on("request", (req) => {
+        const path = new URL(req.url()).pathname;
+        if (
+          req.method() === "GET" &&
+          path.startsWith(p.root + "/") &&
+          /\/(?:items|sources|item-count|source-counts|members|youtube-details|discussion)(?:\/|$)/.test(
+            path,
+          )
+        )
+          requests.push(path);
+      });
+      await a.page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      const before = requests.length;
+      const third = await logClip(c, p.id, "Carol arrival");
+      expect(third).toMatchObject({ sourceId, createdBy: c.id });
+      await a.page.waitForTimeout(9_000);
+      const hiddenRequests = requests.slice(before);
+      expect(hiddenRequests).toEqual([]);
+      await expect(heading(1)).toBeVisible();
+      await a.page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "visible",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await expect(heading(2)).toBeVisible({ timeout: 10_000 });
+      await expect(a.page.getByLabel(/logged by carol,/i)).toBeVisible();
+      expect(await draft()).toEqual(original);
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“This fixture”",
+      );
+      await test.info().attach("live-arrivals", {
+        body: JSON.stringify({
+          arrivalMs,
+          hiddenRequests,
+          visibility:
+            "synthetic visibilitychange override; not physical tab switching",
+          savedId: saved.id,
+          creatorId: saved.createdBy,
+          preservedDraft: true,
+        }),
+        contentType: "application/json",
+      });
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("Library arrivals Show targets the exact record and preserves docked detail across page churn", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const source = await createSource274(
+        a,
+        p.root,
+        "web_page",
+        "Library arrivals source",
+      );
+      const save = async (actor: Actor, marker: string) =>
+        accepted<SharedItem>(
+          await browserWrite(
+            actor,
+            p.root + "/items",
+            "POST",
+            itemIntent("quote", source.id, marker, randomUUID()),
+          ),
+          201,
+        );
+      const first = await save(a, "Oldest library arrival fixture");
+      for (let i = 1; i < 29; i++) await save(a, "Library baseline " + i);
+      await a.page.setViewportSize({ width: 1280, height: 800 });
+      const baseline = a.page.waitForResponse((r) => {
+        const url = new URL(r.url());
+        return (
+          r.request().method() === "GET" &&
+          r.ok() &&
+          url.pathname === p.root + "/items" &&
+          url.searchParams.get("limit") === "100" &&
+          !url.searchParams.has("hidden") &&
+          !url.searchParams.has("kind")
+        );
+      });
+      await a.page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="library"], button:text-is("Library")')
+        .click();
+      await baseline;
+      const library = a.page.getByRole("region", { name: "Research library" });
+      const strip = library.locator('[data-f="livenote"]');
+      const row = (id: string) => library.locator(`[data-row="${id}"]`);
+      await expect(row(first.id)).toBeVisible();
+      await expect(strip).toHaveCount(0);
+      const own = await save(a, "Alice own save must not announce");
+      await expect(row(own.id)).toBeVisible({ timeout: 10_000 });
+      await expect(strip).toHaveCount(0);
+      await row(first.id).click();
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      await expect(detail).toContainText("Oldest library arrival fixture");
+      // The selected row is now the oldest on page one. A collaborator's
+      // insertion displaces it, but must not close or replace its detail.
+      const anchor = row(own.id);
+      await anchor.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      const offset = await anchor.evaluate(
+        (el) => el.getBoundingClientRect().top,
+      );
+      const arrived = await save(b, "Bob exact Library arrival");
+      await expect(strip).toContainText(/1 new item above.*bob/i, {
+        timeout: 10_000,
+      });
+      await expect(row(arrived.id)).toBeVisible();
+      await expect(row(first.id)).toHaveCount(0);
+      await expect(detail).toContainText("Oldest library arrival fixture");
+      expect(
+        Math.abs(
+          (await anchor.evaluate((el) => el.getBoundingClientRect().top)) -
+            offset,
+        ),
+      ).toBeLessThanOrEqual(2);
+      await strip.getByRole("button", { name: "Show" }).click();
+      await expect(row(arrived.id)).toBeFocused();
+      await expect(strip).toHaveCount(0);
+      await expect(detail).toContainText("Oldest library arrival fixture");
+      await expect(row(arrived.id)).toContainText("New");
+
+      // Compact Show closes the existing detail and reveals the exact row.
+      await a.page.setViewportSize({ width: 1024, height: 768 });
+      await expect(detail).toBeVisible();
+      const compact = await save(b, "Bob compact exact arrival");
+      await expect(strip).toContainText(/1 new item above.*bob/i, {
+        timeout: 10_000,
+      });
+      await strip.getByRole("button", { name: "Show" }).click();
+      await expect(detail).toHaveCount(0);
+      await expect(row(compact.id)).toBeVisible();
+      await expect(row(compact.id)).toBeFocused();
+      await expect(strip).toHaveCount(0);
+      // Filtering out a known item and returning to All is not an arrival.
+      const search = library.getByRole("searchbox", { name: "Search Library" });
+      await search.fill("not a real matching fixture");
+      await expect(row(compact.id)).toHaveCount(0);
+      await search.fill("");
+      await expect(row(compact.id)).toBeVisible();
+      await expect(strip).toHaveCount(0);
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("open audio selection list refreshes while its name and bounds remain unsaved", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const audio = await createAudio274(a, p.root, "Live PCM");
+      await openSource(a, p.id, "Live PCM");
+      const workspace = a.page.getByRole("region", { name: "Audio workspace" });
+      const saved = workspace.getByRole("region", {
+        name: "Saved audio selections",
+      });
+      await expect(saved.getByText("No selections yet.")).toBeVisible();
+      const name = workspace.getByLabel("Selection name");
+      await name.fill("Unsaved audio");
+      const from = workspace.getByLabel("In (seconds)");
+      const to = workspace.getByLabel("Out (seconds)");
+      await from.fill("0.2");
+      await to.fill("0.8");
+      const item = accepted<SharedItem>(
+        await browserWrite(
+          b,
+          p.root + "/items",
+          "POST",
+          itemIntent("audio", audio.id, "New audio from Bob", randomUUID()),
+        ),
+        201,
+      );
+      expect(item).toMatchObject({ sourceId: audio.id, createdBy: b.id });
+      const savedAt = Date.now();
+      const arrived = saved.getByRole("button", { name: "New audio from Bob" });
+      await expect(arrived).toBeVisible({ timeout: 10_000 });
+      await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
+        timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
+      });
+      const arrivalMs = Date.now() - savedAt;
+      expect(arrivalMs).toBeLessThanOrEqual(10_000);
+      await expect(name).toHaveValue("Unsaved audio");
+      await expect(from).toHaveValue("0.2");
+      await expect(to).toHaveValue("0.8");
+      await expect(to).toBeFocused();
+      await test.info().attach("live-arrivals", {
+        body: JSON.stringify({
+          arrivalMs,
+          savedId: item.id,
+          creatorId: item.createdBy,
+          preservedDraft: true,
+        }),
+        contentType: "application/json",
+      });
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("open still source receives a collaborator crop without resetting selected still or draft", async ({
+    browser,
+  }) => {
+    const p = await sharedProject(browser);
+    try {
+      const [a, b] = p.actors as [Actor, Actor];
+      const parent = accepted<SharedItem>(
+        await publishStill274(a, p.root, "Live still", randomUUID()),
+        201,
+      );
+      await openSource(a, p.id, "Live still");
+      const workspace = a.page.getByRole("region", { name: "Stills" });
+      await expect(workspace).toBeVisible();
+      const open = workspace.getByRole("button", { name: "Open stills" });
+      if (await open.isVisible()) await open.click();
+      const list = workspace.getByLabel("Saved stills");
+      const original = list.getByRole("button", { name: /Live still/ });
+      await original.click();
+      await workspace.getByRole("button", { name: "Edit metadata" }).click();
+      const title = workspace.locator(".stills-edit-form").getByLabel("Title");
+      await title.fill("Unsaved still title");
+      const crop = accepted<SharedItem>(
+        await browserWrite(
+          b,
+          p.root + "/stills/" + parent.id + "/crop",
+          "POST",
+          {
+            title: "Bob retained crop",
+            idempotencyKey: randomUUID(),
+            crop: { x: 0, y: 0, width: 0.5, height: 0.5 },
+          },
+        ),
+        201,
+      );
+      expect(crop).toMatchObject({
+        sourceId: parent.sourceId,
+        createdBy: b.id,
+      });
+      const savedAt = Date.now();
+      const arrived = list.getByRole("button", { name: /Bob retained crop/ });
+      await expect(arrived).toBeVisible({ timeout: 10_000 });
+      await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
+        timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
+      });
+      const arrivalMs = Date.now() - savedAt;
+      expect(arrivalMs).toBeLessThanOrEqual(10_000);
+      await expect(original).toHaveAttribute("aria-pressed", "true");
+      await expect(title).toHaveValue("Unsaved still title");
+      await expect(title).toBeFocused();
+      await test.info().attach("live-arrivals", {
+        body: JSON.stringify({
+          arrivalMs,
+          savedId: crop.id,
+          creatorId: crop.createdBy,
+          preservedDraft: true,
+        }),
+        contentType: "application/json",
+      });
+    } finally {
+      await p.close();
+    }
+  });
+});

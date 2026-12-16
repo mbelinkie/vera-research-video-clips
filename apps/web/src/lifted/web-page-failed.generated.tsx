@@ -38,7 +38,7 @@ export type LiftedWebPageFailedProps = {
       edit: ComponentProps<"button">["onClick"];
       lib: ComponentProps<"button">["onClick"];
       editing: unknown;
-      id: string | number | boolean;
+      id: string | number;
       aria: ComponentProps<"div">["aria-label"];
       style: string;
     }[];
@@ -213,8 +213,8 @@ export function LiftedWebPageFailed({
             >
               {fill(other.loggedHead)}
             </h3>
-            {list(other.logged).map((l, index) => (
-              <Fragment key={index}>
+            {list(other.logged).map((l) => (
+              <Fragment key={l.id}>
                 <div
                   data-lq={l.id}
                   tabIndex={-1}

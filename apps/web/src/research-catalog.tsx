@@ -8,9 +8,13 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
   type SyntheticEvent,
 } from "react";
 import { z } from "zod";
+import { verifyMemberRoster } from "./video-rail-records.ts";
+import { researchError, useResearchRead } from "./research-refresh.ts";
+export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
   LocalOriginalStatus,
   LocalVideoPlayer,
@@ -50,6 +54,18 @@ import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
 import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import { LiftedLibraryArrivals } from "./lifted/library-arrivals.generated.tsx";
+import {
+  acknowledgeArrivals,
+  arrivalPage,
+  arrivalText,
+  observeArrivals,
+  scrollAnchorCandidates,
+  scrollAnchorDelta,
+  selectedCatalogItem,
+  type ScrollRow,
+  type ArrivalState,
+} from "./research-arrivals.ts";
 import { LiftedLibraryView } from "./lifted/library-view.generated.tsx";
 import {
   liftedLibraryViewValues,
@@ -69,7 +85,9 @@ import {
 import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
+  getResearchItem,
   listAllItems,
+  listAllSources,
   listItems,
   listCountedSources,
   readSourceCounts,
@@ -100,70 +118,6 @@ export function sourceTitle(source: LibrarySource) {
     source.sourceIdentity?.canonicalUrl ??
     sourceKinds[source.kind]
   );
-}
-
-export function researchError(caught: unknown, fallback: string) {
-  return caught instanceof Error && !(caught instanceof z.ZodError)
-    ? caught.message
-    : fallback;
-}
-
-type ReadState<T> = { data?: T; error?: string; loaded?: boolean };
-
-export function useResearchRead<T>(
-  load: (signal: AbortSignal) => Promise<T>,
-  enabled = true,
-  refresh = 0,
-  poll = false,
-): ReadState<T> {
-  const [result, setResult] = useState<{
-    load: typeof load;
-    state: ReadState<T>;
-  }>();
-  useEffect(() => {
-    if (!enabled) return;
-    let current: AbortController | undefined;
-    function run() {
-      if (current) return;
-      const controller = new AbortController();
-      current = controller;
-      void load(controller.signal)
-        .then((data) => {
-          if (!controller.signal.aborted)
-            setResult({ load, state: { data, loaded: true } });
-        })
-        .catch((error: unknown) => {
-          if (!controller.signal.aborted)
-            setResult({
-              load,
-              state: {
-                error: researchError(error, "Unable to load Research records."),
-              },
-            });
-        })
-        .finally(() => {
-          if (current === controller) current = undefined;
-        });
-    }
-    function refreshVisible() {
-      if (document.visibilityState === "visible") run();
-    }
-    run();
-    const interval = poll
-      ? window.setInterval(refreshVisible, 4_000)
-      : undefined;
-    if (poll) {
-      window.addEventListener("focus", refreshVisible);
-      document.addEventListener("visibilitychange", refreshVisible);
-    }
-    return () => {
-      current?.abort();
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshVisible);
-      document.removeEventListener("visibilitychange", refreshVisible);
-    };
-  }, [enabled, load, poll, refresh]);
-  return result?.load === load ? result.state : {};
 }
 
 export function useResearchMutation() {
@@ -227,12 +181,31 @@ export function ResearchCatalog({
   const [focusId, setFocusId] = useState("");
   const [peekId, setPeekId] = useState("");
   const selectedId = useRef("");
-  const seen = useRef<{
-    scope: string;
-    ids: Set<string>;
-    arrivals: Set<string>;
-  }>(undefined);
   const sources = tab === "sources";
+  const arrivalScope = useMemo(
+    () => ({}),
+    [request, projectId, userId, sources],
+  );
+  const [observed, setObserved] = useState<{
+    scope: object;
+    state: ArrivalState;
+  }>();
+  const [showArrival, setShowArrival] = useState<{
+    scope: object;
+    id: string;
+    ids: ReadonlySet<string>;
+  }>();
+  const selectionScope = useRef(arrivalScope);
+  useLayoutEffect(() => {
+    if (selectionScope.current === arrivalScope) return;
+    selectionScope.current = arrivalScope;
+    setSelectedItemId("");
+    selectedId.current = "";
+    setFocusId("");
+    setPeekId("");
+    setFocusRow("");
+    setShowArrival(undefined);
+  }, [arrivalScope]);
   const [showHidden, setShowHidden] = useState(false);
   // The design's note under the list (after Hide, Show in Sources or a
   // failure) and the source its Undo shows again.
@@ -329,7 +302,12 @@ export function ResearchCatalog({
         : listItems(request, projectId, new URLSearchParams(filterKey), signal),
     [filterKey, projectId, request, sources],
   );
-  const { data, error } = useResearchRead(load, active, refresh + retry, true);
+  const { data, error, refused } = useResearchRead(
+    load,
+    active,
+    refresh + retry,
+    true,
+  );
 
   const loadTopics = useCallback(
     (signal: AbortSignal) =>
@@ -342,17 +320,20 @@ export function ResearchCatalog({
     [projectId, request],
   );
   const loadMembers = useCallback(
-    (signal: AbortSignal) =>
-      readResearch(
-        request,
-        `${projectPath(projectId)}/members`,
-        ProjectMemberSummarySchema.array(),
-        { signal },
+    async (signal: AbortSignal) =>
+      verifyMemberRoster(
+        await readResearch(
+          request,
+          `${projectPath(projectId)}/members`,
+          ProjectMemberSummarySchema.array(),
+          { signal },
+        ),
+        projectId,
       ),
     [projectId, request],
   );
-  const topics = useResearchRead(loadTopics, active, refresh).data ?? [];
-  const memberList = useResearchRead(loadMembers, active, refresh).data;
+  const topics = useResearchRead(loadTopics, active, refresh, true).data ?? [];
+  const memberList = useResearchRead(loadMembers, active, refresh, true).data;
   const members = memberList ?? [];
   // The Library count line (r14 shownLabel): every item, and the items the
   // filters match. A first page shorter than a page is its own count.
@@ -373,18 +354,30 @@ export function ResearchCatalog({
     !sources && data && !filters.page && data.length < researchPageSize
       ? data.length
       : undefined;
-  const loadTotal = useCallback(
-    async (signal: AbortSignal) =>
-      (await listAllItems(request, projectId, signal, { hidden: "exclude" }))
-        .length,
+  // Reuse the complete Library identity read for both visible/hidden totals.
+  // Never compare a filtered/paginated display page with the preceding page.
+  const loadSnapshot = useCallback(
+    (signal: AbortSignal) => listAllItems(request, projectId, signal),
     [projectId, request],
   );
-  const loadHidden = useCallback(
-    async (signal: AbortSignal) =>
-      (await listAllItems(request, projectId, signal, { hidden: "only" }))
-        .length,
+  const snapshotRead = useResearchRead(
+    loadSnapshot,
+    active && !sources,
+    refresh + retry,
+    true,
+  );
+  const snapshot = snapshotRead.data;
+  const loadSourceSnapshot = useCallback(
+    (signal: AbortSignal) => listAllSources(request, projectId, signal),
     [projectId, request],
   );
+  const sourceSnapshotRead = useResearchRead(
+    loadSourceSnapshot,
+    active && sources && !!userId,
+    refresh + retry,
+    true,
+  );
+  const sourceSnapshot = sourceSnapshotRead.data;
   const loadMatched = useCallback(
     async (signal: AbortSignal) =>
       (
@@ -399,44 +392,69 @@ export function ResearchCatalog({
   );
   // In Show hidden, the list holds hidden items: its own count is "matched".
   const narrowed = filtered || libHidden;
-  const totalRead = useResearchRead(
-    loadTotal,
-    active && !sources && (narrowed || pageCount === undefined),
-    refresh + retry,
-    true,
-  ).data;
   const matchedRead = useResearchRead(
     loadMatched,
     active && !sources && narrowed && pageCount === undefined,
     refresh + retry,
     true,
   ).data;
-  const hiddenItems = useResearchRead(
-    loadHidden,
-    active && !sources,
-    refresh + retry,
-    true,
-  ).data;
-  const itemTotal = narrowed ? totalRead : (pageCount ?? totalRead);
+  const hiddenItems = snapshot?.filter((item) => item.hidden).length;
+  const itemTotal =
+    snapshot?.filter((item) => !item.hidden).length ??
+    (!narrowed ? pageCount : undefined);
   const itemMatched = narrowed ? (pageCount ?? matchedRead) : itemTotal;
 
-  const [arrivalIds, setArrivalIds] = useState(new Set<string>());
   useEffect(() => {
-    if (!sources || !data) return;
-    if (seen.current?.scope !== filterKey) {
-      seen.current = {
-        scope: filterKey,
-        ids: new Set(data.map((row) => row.id)),
-        arrivals: new Set(),
-      };
-    } else {
-      for (const row of data) {
-        if (!seen.current.ids.has(row.id)) seen.current.arrivals.add(row.id);
-        seen.current.ids.add(row.id);
-      }
+    if (!active) return;
+    if (refused) {
+      setObserved(undefined);
+      return;
     }
-    setArrivalIds(new Set(seen.current.arrivals));
-  }, [data, filterKey, sources]);
+    const records = sources
+      ? sourceSnapshot?.map((row) => ({
+          id: row.id,
+          actor: row.addedBy,
+          createdAt: row.addedAt,
+          hidden: row.hidden,
+        }))
+      : snapshot?.map((row) => ({
+          id: row.id,
+          actor: row.createdBy,
+          createdAt: row.createdAt,
+          hidden: row.hidden,
+        }));
+    if (!records) {
+      if (sources ? sourceSnapshotRead.refused : snapshotRead.refused)
+        setObserved(undefined);
+      return;
+    }
+    setObserved((previous) => ({
+      scope: arrivalScope,
+      state: observeArrivals(
+        previous?.scope === arrivalScope ? previous.state : undefined,
+        records,
+        userId,
+      ),
+    }));
+  }, [
+    active,
+    refused,
+    arrivalScope,
+    snapshot,
+    sourceSnapshot,
+    sourceSnapshotRead.refused,
+    snapshotRead.refused,
+    sources,
+    userId,
+  ]);
+  const currentArrivals =
+    observed?.scope === arrivalScope &&
+    !refused &&
+    !(sources ? sourceSnapshotRead.refused : snapshotRead.refused)
+      ? observed.state
+      : undefined;
+  const arrivalIds = currentArrivals?.fresh;
+  const arrivals = [...(currentArrivals?.pending.values() ?? [])];
 
   useEffect(() => {
     if (
@@ -455,6 +473,7 @@ export function ResearchCatalog({
   }, [compact, data, selectedItemId]);
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
+    setShowArrival(undefined);
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
     // A pending focus move (after Undo) never outlives a new view.
     setFocusTarget("");
@@ -462,6 +481,7 @@ export function ResearchCatalog({
   }
   // The Library toolbar's filters (r14 applyLib): a new view starts at page 1.
   function filterLibrary(patch: Partial<LibraryFilters>, focusSearch = false) {
+    setShowArrival(undefined);
     setFilters((current) => ({ ...current, ...patch, page: 0 }));
     setSelectedItemId("");
     selectedId.current = "";
@@ -616,6 +636,7 @@ export function ResearchCatalog({
     setRetry((value) => value + 1);
   }
   function showHiddenItems(on: boolean, fromChip = false) {
+    setShowArrival(undefined);
     setLibHidden(on);
     setFilters((current) => ({ ...current, page: 0 }));
     selectedId.current = "";
@@ -625,7 +646,128 @@ export function ResearchCatalog({
     setFocusTarget(fromChip ? '[data-f="search"]' : "");
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
-  const selectedItem = itemRows?.find((item) => item.id === selectedItemId);
+  const loadSelected = useCallback(
+    (signal: AbortSignal) =>
+      getResearchItem(request, projectId, selectedItemId, signal),
+    [request, projectId, selectedItemId],
+  );
+  const selectedRead = useResearchRead(
+    loadSelected,
+    active &&
+      !sources &&
+      !!selectedItemId &&
+      selectionScope.current === arrivalScope,
+    refresh + retry,
+    true,
+  );
+  const selectedItem =
+    selectionScope.current !== arrivalScope ||
+    snapshotRead.refused ||
+    refused ||
+    selectedRead.refused
+      ? undefined
+      : selectedCatalogItem(
+          itemRows,
+          snapshot,
+          selectedItemId,
+          selectedRead.data,
+        );
+
+  useEffect(() => {
+    if (selectedRead.refused || snapshotRead.refused || refused) {
+      selectedId.current = "";
+      setSelectedItemId("");
+      setShowArrival(undefined);
+    }
+  }, [selectedRead.refused, snapshotRead.refused, refused]);
+  // The visible list has its own scrolling context in the design, but the
+  // hosted page may also scroll. Keep a stable row at its previous viewport
+  // offset on passive updates, including when the arrivals strip wraps.
+  useCatalogScrollAnchor(
+    listRef,
+    filterKey,
+    active && visible,
+    compact && !!selectedItem,
+    !!showArrival,
+    arrivalScope,
+    data,
+    arrivals.length,
+    !!selectedItem,
+  );
+  function showNewItems() {
+    const target = arrivals[0];
+    if (
+      !target ||
+      !snapshot ||
+      !snapshot.some((row) => row.id === target.id && !row.hidden)
+    )
+      return;
+    if (compact) {
+      selectedId.current = "";
+      setSelectedItemId("");
+    }
+    setFocusId(target.id);
+    setShowArrival({
+      scope: arrivalScope,
+      id: target.id,
+      ids: new Set(arrivals.map((row) => row.id)),
+    });
+    setFocusTarget("");
+    if (!itemRows?.some((item) => item.id === target.id)) {
+      const page = arrivalPage(snapshot, target.id, researchPageSize);
+      if (page === undefined) return;
+      setQuery("");
+      setLibHidden(false);
+      setFilters({ ...emptyFilters, page });
+    }
+  }
+  useLayoutEffect(() => {
+    if (
+      !showArrival ||
+      showArrival.scope !== arrivalScope ||
+      !itemRows ||
+      refused ||
+      snapshotRead.refused
+    )
+      return;
+    const id = showArrival.id;
+    const row = [
+      ...(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []),
+    ].find((element) => element.dataset.row === id);
+    if (!row) {
+      if (!snapshot) return;
+      const page = arrivalPage(snapshot, id, researchPageSize);
+      if (page === undefined) {
+        setShowArrival(undefined);
+      } else if (filtered || libHidden || filters.page !== page) {
+        setQuery("");
+        setLibHidden(false);
+        setFilters({ ...emptyFilters, page });
+      }
+      return;
+    }
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "start", inline: "nearest" });
+    const shown = itemRows
+      .filter((item) => showArrival.ids.has(item.id))
+      .map((item) => item.id);
+    setObserved((previous) =>
+      previous?.scope === arrivalScope
+        ? { ...previous, state: acknowledgeArrivals(previous.state, shown) }
+        : previous,
+    );
+    setShowArrival(undefined);
+  }, [
+    showArrival,
+    arrivalScope,
+    itemRows,
+    snapshot,
+    filtered,
+    libHidden,
+    filters.page,
+    refused,
+    snapshotRead.refused,
+  ]);
   const rowTabStop = itemRows?.some((item) => item.id === focusId)
     ? focusId
     : itemRows?.[0]?.id;
@@ -768,7 +910,7 @@ export function ResearchCatalog({
             }
             sListRef={listRef}
             sourceRows={
-              error || (countsRead.error && !sourceRows) ? (
+              !sourceRows && (error || countsRead.error) ? (
                 <div role="listitem" className="research-sources-message">
                   <p role="alert">
                     {error ?? countsRead.error}{" "}
@@ -798,7 +940,7 @@ export function ResearchCatalog({
                   );
                   const options = {
                     wide,
-                    fresh: arrivalIds.has(source.id),
+                    fresh: arrivalIds?.has(source.id) ?? false,
                     hidden: source.hidden === true,
                     onOpen: () => onOpenSource(source.id),
                     onToggleHidden: () => void toggleHidden(source),
@@ -840,7 +982,10 @@ export function ResearchCatalog({
               onShowHidden: showHiddenItems,
               note: itemNote,
               onUndo: canWrite && undoItem ? () => void undoHide() : undefined,
-              onSearch: (text) => setQuery(text.slice(0, 500)),
+              onSearch: (text) => {
+                setShowArrival(undefined);
+                setQuery(text.slice(0, 500));
+              },
               onFilter: filterLibrary,
               onClearSearch: () => {
                 setQuery("");
@@ -855,6 +1000,13 @@ export function ResearchCatalog({
                 );
               },
             })}
+            arrivals={
+              <LiftedLibraryArrivals
+                hasLive={!!arrivals.length && !!memberList}
+                liveText={arrivalText(arrivals, memberName)}
+                liveShow={showNewItems}
+              />
+            }
             libraryBody={
               <div className="research-library-main">
                 {/* Topic and Logger have no control in r14: today's filters
@@ -904,22 +1056,24 @@ export function ResearchCatalog({
                     No {libHidden ? "hidden" : "logged"} items match this view.
                   </p>
                 )}
-                {itemRows && (
+                {(itemRows || selectedItem) && (
                   <div
                     className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
                   >
                     <div
                       role="listbox"
-                      aria-label={`Library items, ${itemRows.length} shown`}
+                      aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
                       className="research-library-list"
+                      ref={listRef}
                       onKeyDown={listKey}
                     >
-                      {itemRows.map((item, index) => (
+                      {itemRows?.map((item, index) => (
                         <LibraryRow
                           key={item.id}
                           request={request}
                           item={item}
                           loggedBy={memberName(item.createdBy)}
+                          fresh={arrivalIds?.has(item.id) ?? false}
                           open={item.id === selectedItemId}
                           focusable={item.id === rowTabStop}
                           peek={item.id === peekId}
@@ -939,8 +1093,12 @@ export function ResearchCatalog({
                         request={request}
                         item={selectedItem}
                         loggedBy={memberName(selectedItem.createdBy)}
-                        index={itemRows.indexOf(selectedItem)}
-                        count={itemRows.length}
+                        index={
+                          itemRows?.findIndex(
+                            (row) => row.id === selectedItem.id,
+                          ) ?? -1
+                        }
+                        count={itemRows?.length ?? 0}
                         docked={!compact}
                         canWrite={canWrite}
                         canHide={canWrite}
@@ -952,10 +1110,12 @@ export function ResearchCatalog({
                         }
                         onClose={closeDetail}
                         onStep={(direction) => {
-                          const next =
-                            itemRows[
-                              itemRows.indexOf(selectedItem) + direction
-                            ];
+                          const index =
+                            itemRows?.findIndex(
+                              (row) => row.id === selectedItem.id,
+                            ) ?? -1;
+                          if (index < 0) return;
+                          const next = itemRows?.[index + direction];
                           if (!next) return;
                           // Previous and Next keep focus where it is (r14).
                           selectedId.current = next.id;
@@ -1027,6 +1187,109 @@ export function ResearchCatalog({
       )}
     </section>
   );
+}
+
+/** Record the first visible row and its screen offset after every layout and
+ * scroll event. Restore that same identity after passive list/toolbar churn.
+ * No correction on an explicit navigation, scope change or hidden detail. */
+function useCatalogScrollAnchor(
+  ref: RefObject<HTMLDivElement | null>,
+  filter: string,
+  active: boolean,
+  hidden: boolean,
+  navigating: boolean,
+  scope: object,
+  data: unknown,
+  arrivalCount: number,
+  detailOpen: boolean,
+) {
+  const last = useRef<
+    | {
+        data: unknown;
+        arrivalCount: number;
+        detailOpen: boolean;
+      }
+    | undefined
+  >(undefined);
+  const anchor = useRef<
+    { scope: object; filter: string; rows: ScrollRow[] } | undefined
+  >(undefined);
+  const rows = () =>
+    [
+      ...(ref.current?.querySelectorAll<HTMLElement>(
+        "[data-row], [data-srow]",
+      ) ?? []),
+    ].flatMap((row) => {
+      const id = row.dataset.row ?? row.dataset.srow;
+      const { top, bottom } = row.getBoundingClientRect();
+      return id ? [{ id, top, bottom }] : [];
+    });
+  const capture = () => {
+    const list = ref.current;
+    if (!list || !active || hidden || navigating) return;
+    const rect = list.getBoundingClientRect();
+    let top = Math.max(0, rect.top);
+    let bottom = Math.min(window.innerHeight, rect.bottom);
+    for (
+      let port = list.parentElement;
+      port && port !== document.body;
+      port = port.parentElement
+    ) {
+      if (/auto|scroll|hidden|clip/.test(getComputedStyle(port).overflowY)) {
+        const bounds = port.getBoundingClientRect();
+        top = Math.max(top, bounds.top);
+        bottom = Math.min(bottom, bounds.bottom);
+      }
+    }
+    const candidates =
+      top < bottom ? scrollAnchorCandidates(rows(), top, bottom) : [];
+    anchor.current = candidates.length
+      ? { scope, filter, rows: candidates }
+      : undefined;
+  };
+  useLayoutEffect(() => {
+    const list = ref.current;
+    const prior = anchor.current;
+    if (!list || !active || hidden || navigating) {
+      anchor.current = undefined;
+      return;
+    }
+    const previous = last.current;
+    last.current = { data, arrivalCount, detailOpen };
+    if (
+      previous &&
+      previous.detailOpen === detailOpen &&
+      (previous.data !== data || previous.arrivalCount !== arrivalCount) &&
+      prior?.scope === scope &&
+      prior.filter === filter
+    ) {
+      let delta = scrollAnchorDelta(prior.rows, rows()) ?? 0;
+      if (Math.abs(delta) > 0.5) {
+        // Prefer the list's own scroll; use the enclosing scroll port when
+        // the hosted layout has no independently scrolling list.
+        let port: HTMLElement | null = list;
+        while (port && port !== document.body && Math.abs(delta) > 0.5) {
+          if (
+            port.scrollHeight > port.clientHeight &&
+            /auto|scroll/.test(getComputedStyle(port).overflowY)
+          ) {
+            const before = port.scrollTop;
+            port.scrollTop += delta;
+            delta -= port.scrollTop - before;
+          }
+          port = port.parentElement;
+        }
+        if (Math.abs(delta) > 0.5) window.scrollBy(0, delta);
+      }
+    }
+    capture();
+  });
+  useEffect(() => {
+    if (!active || hidden || navigating) return;
+    const listener = () => capture();
+    window.addEventListener("scroll", listener, true);
+    return () => window.removeEventListener("scroll", listener, true);
+  });
 }
 
 /** The design's sWide: the window is at least 900 CSS pixels wide. */
@@ -1378,6 +1641,7 @@ function LibraryRow({
   request: ResearchRequest;
   item: LibraryItem;
   loggedBy: string;
+  fresh: boolean;
   open: boolean;
   focusable: boolean;
   peek: boolean;

@@ -54,6 +54,12 @@ describe("Library row values", () => {
     expect(row.style).toContain("background:transparent");
   });
 
+  it("exposes the real row identity without inventing a displayed short code", () => {
+    const row = liftedLibraryRowValues(quote, { ...options, fresh: true });
+    expect(row).toMatchObject({ id: quote.id, displayId: "", isNew: true });
+    expect(liftedLibraryRowValues(quote, options).isNew).toBe(false);
+  });
+
   it("marks a hidden item with the design's Hidden tag", () => {
     expect(liftedLibraryRowValues(quote, options).isHid).toBe(false);
     expect(

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { LibraryItem } from "@research-video/contracts";
+import {
+  StillAssetManifestSchema,
+  type LibraryItem,
+} from "@research-video/contracts";
 import {
   acceptsStillWrite,
   canCropStill,
@@ -7,7 +10,12 @@ import {
   captureCropKey,
   captureCropPath,
   captureCropTarget,
+  chooseCaptureCropSession,
+  finishCaptureCropSession,
   verifyStillReceipt,
+  reconcileStillRecords,
+  refreshedStillSelection,
+  stillProvenanceLink,
 } from "./still-workspace-values.ts";
 
 const still: Extract<LibraryItem, { kind: "still" }> = {
@@ -58,6 +66,46 @@ describe("still receipts", () => {
     expect(acceptsStillWrite(started, started)).toBe(false);
   });
 });
+describe("saved still provenance", () => {
+  const citation = "https://example.org/current";
+  const captured = "https://example.org/captured";
+  const asset = {
+    versionId: "v1",
+    sha256: "a".repeat(64),
+    byteCount: 1,
+    mimeType: "image/png",
+    width: 1,
+    height: 1,
+  };
+  const manifest = (pageUrl?: string) =>
+    StillAssetManifestSchema.parse({
+      assets: { original: asset, display: asset, thumbnail: asset },
+      provenance: {
+        kind: "page_picture",
+        inputSha256: asset.sha256,
+        ...(pageUrl ? { pageUrl } : {}),
+      },
+    });
+
+  it("prefers the captured page and falls back only on a completed read without a page URL", () => {
+    expect(
+      stillProvenanceLink(
+        true,
+        { loaded: true, data: manifest(captured) },
+        citation,
+      ),
+    ).toBe(captured);
+    expect(
+      stillProvenanceLink(true, { loaded: true, data: manifest() }, citation),
+    ).toBe(citation);
+    expect(
+      stillProvenanceLink(true, { loaded: true, data: null }, citation),
+    ).toBe(citation);
+    expect(stillProvenanceLink(true, {}, citation)).toBeUndefined();
+    expect(stillProvenanceLink(false, {}, citation)).toBe(citation);
+  });
+});
+
 describe("retained crop eligibility", () => {
   it("requires writer access, exact asset identity and ready retained raster", () => {
     const asset = {
@@ -81,6 +129,29 @@ describe("retained crop eligibility", () => {
     expect(canCropStill(true, still.id, { ...asset, displayUrl: "" })).toBe(
       false,
     );
+  });
+});
+
+describe("passive still-list refresh", () => {
+  const newer = { ...still, id: "new", createdBy: "bob" };
+  it("retains the selected identity when another member inserts ahead", () => {
+    const rows = reconcileStillRecords([still], [newer, { ...still }]);
+    expect(rows[1]).toBe(still);
+    expect(refreshedStillSelection(still.id, rows, false)).toBe(still.id);
+    expect(refreshedStillSelection("", rows, true)).toBe(newer.id);
+    expect(refreshedStillSelection("", rows, false)).toBe("");
+    expect(refreshedStillSelection(still.id, [newer], false)).toBe("");
+  });
+  it("keeps acknowledged metadata against a stale read and accepts a newer version", () => {
+    const accepted = {
+      ...still,
+      version: 2,
+      content: { title: "Saved draft" },
+    };
+    expect(reconcileStillRecords([accepted], [still])[0]).toBe(accepted);
+    const remote = { ...still, version: 3 };
+    expect(reconcileStillRecords([accepted], [remote])[0]).toBe(remote);
+    expect(reconcileStillRecords([accepted], [])).toEqual([]);
   });
 });
 
@@ -153,6 +224,23 @@ describe("pinned capture crop", () => {
         "top",
       ),
     ).toBeUndefined();
+  });
+
+  it("retires a finished target but keeps the workspace sequence across picture navigation", () => {
+    const request = async () => new Response();
+    const active = chooseCaptureCropSession(undefined, request, target)!;
+    expect(active.target).toBe(target);
+    const finished = finishCaptureCropSession(active, active)!;
+    expect(finished).toEqual({ ...scope, request, sequence: 1 });
+    expect(chooseCaptureCropSession(finished, request)).toBe(finished);
+    const reopened = chooseCaptureCropSession(finished, request, target)!;
+    expect(reopened.sequence).toBe(2);
+    expect(reopened.target).toBe(target);
+    expect(finishCaptureCropSession(reopened, active)).toBe(reopened);
+    expect(chooseCaptureCropSession(reopened, request)).toBeUndefined();
+    expect(chooseCaptureCropSession(reopened, async () => new Response())).toBe(
+      reopened,
+    );
   });
 
   it("requires writer, matching scope and exact decoded image identity", () => {
