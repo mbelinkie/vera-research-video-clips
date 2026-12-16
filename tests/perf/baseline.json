@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "fixtureSeed": 450,
+  "fixtureVersion": 1,
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "nodeVersion": "v22.23.2",
+    "browserVersion": "151.0.7922.34",
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "locale": "en-US",
+    "timezone": "UTC"
+  },
+  "runner": "6.18.44-fc-v2641 / x64 / Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "tolerance": 0.25,
+  "metrics": {
+    "jsGzipBytes": 337616,
+    "cssGzipBytes": 13139,
+    "sourcesColdMs": 521.0240880000001,
+    "sourcesFilterMs": 381.2318670000004,
+    "transcriptOpenMs": 565.1512710000006,
+    "transcriptEndScrollMs": 50.92311300000074,
+    "transcriptNextMatchMs": 117.20859699999983
+  }
+}

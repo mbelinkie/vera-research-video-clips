@@ -53,3 +53,15 @@ checkout prove a real one-second Sources render slowdown exceeds the budget,
 then restore the exact code and confirm green without updating the baseline.
 Record measured findings on #450. These checks are separate from the ordinary
 `npm run check` and must not be inferred from unit tests or workflow syntax.
+
+## Baseline provenance
+
+The committed `baseline.json` was measured by `npm run test:perf -- --update-baseline`
+in a Claude Code cloud session on Linux 6.18.44-fc / x64 / Intel Xeon @ 2.10GHz,
+Node v22.23.2, Chromium 151.0.7922.34 (the `runner` field in the file). CI
+refuses baseline updates by design, so the GitHub-hosted runner is compared
+against that reference with the +25% tolerance. If the hosted runner is
+systematically slower, refresh the baseline from comparable hardware in a PR
+that says why; never loosen the check. At 1280x800 the transcript pane extends
+below the window fold, so the end-scroll metric checks the last word within the
+transcript scroller, not the window.

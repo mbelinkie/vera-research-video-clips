@@ -179,6 +179,10 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
       switch (resource) {
         case "/members":
           return reply(members);
+        case "/my-membership":
+          return reply({ membership: members[0] });
+        case "/clips":
+          return reply([]);
         case "/transcription-batches":
           return reply(
             TranscriptionBatchListResponseSchema.parse({ batches: [] }),

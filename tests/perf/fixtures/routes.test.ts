@@ -48,6 +48,12 @@ describe("offline production fixture route model", () => {
       ProjectMemberSummarySchema.array().parse(json(scope + "/members"))[0]
         ?.projectId,
     ).toBe(projectId);
+    expect(
+      ProjectMemberSummarySchema.parse(
+        (json(scope + "/my-membership") as { membership: unknown }).membership,
+      ),
+    ).toMatchObject({ projectId, userId: expect.any(String) });
+    expect(json(scope + "/clips")).toEqual([]);
     expect(SourceCountsSchema.parse(json(scope + "/source-counts"))).toEqual({
       visible: 2000,
       hidden: 0,

@@ -39,6 +39,8 @@ type WordEndpoint = {
   offset: number;
   visible: boolean;
   scroll?: "top" | "end";
+  /** Default true. False: visible within the transcript scroller only. */
+  clipToWindow?: boolean;
   matchLabel?: string;
   seeks?: number[];
   pageScroll?: number;
@@ -50,7 +52,7 @@ type Endpoint = SourceEndpoint | WordEndpoint;
  * an actionability assertion (which could scroll a target into view). Recheck
  * after two animation frames, giving the browser a paint opportunity.
  */
-async function paintedEndpoint(endpoint: Endpoint): Promise<boolean> {
+function paintedEndpoint(endpoint: Endpoint): boolean {
   function visible(element: Element | null): boolean {
     if (!element || !element.checkVisibility()) return false;
     const rect = element.getBoundingClientRect();
@@ -170,7 +172,10 @@ async function paintedEndpoint(endpoint: Endpoint): Promise<boolean> {
           rect.width > 0 &&
           rect.height > 0 &&
           rect.top >= Math.max(0, viewport.top) &&
-          rect.bottom <= Math.min(innerHeight, viewport.bottom) &&
+          rect.bottom <=
+            (endpoint.clipToWindow === false
+              ? viewport.bottom
+              : Math.min(innerHeight, viewport.bottom)) &&
           rect.left >= Math.max(0, viewport.left) &&
           rect.right <= Math.min(innerWidth, viewport.right);
         return inViewport === endpoint.visible;
@@ -180,19 +185,32 @@ async function paintedEndpoint(endpoint: Endpoint): Promise<boolean> {
     return false;
   }
 
-  if (!check()) return false;
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
   return check();
 }
 
 async function waitForPaint(page: Page, endpoint: Endpoint) {
-  const result = await page.waitForFunction(paintedEndpoint, endpoint, {
-    polling: "raf",
-    timeout: 30_000,
-  });
-  await result.dispose();
+  // Playwright does not re-poll an async predicate (the returned Promise is
+  // truthy), so poll the synchronous check, then require it to still hold
+  // after two animation frames, giving the browser a paint opportunity.
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    const result = await page.waitForFunction(paintedEndpoint, endpoint, {
+      polling: "raf",
+      timeout: Math.max(1, remaining),
+    });
+    await result.dispose();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const stable = await page.evaluate(paintedEndpoint, endpoint);
+    if (stable) return;
+    if (Date.now() >= deadline)
+      throw new Error("Endpoint did not stay painted");
+  }
 }
 
 async function measure(
@@ -242,6 +260,10 @@ test("five isolated production Research browser measurements", async ({
     offset: offsets[WORD_COUNT - 1]!,
     visible: true,
     scroll: "end",
+    // At 1280x800 the transcript pane extends below the window fold, so the
+    // end of the scroller is not inside the window; the metric is the
+    // transcript's own end-of-scroll render, not page scrolling.
+    clipToWindow: false,
   };
   const second: WordEndpoint = {
     kind: "word",
