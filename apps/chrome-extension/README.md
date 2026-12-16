@@ -9,6 +9,11 @@
 
 You can save to projects where your account has write access. The server must be reachable. The connection lasts 30 days. Choose **Disconnect this extension** in Options to revoke it sooner. If you lose access to the installed extension, sign in to your Research server and open `/?chrome-connections` to disconnect all extensions for your account.
 
+For the [Producer’s Mac pilot](../../docs/operations/mac-pilot-hosting.md#open-research-offline-on-the-producers-mac),
+open the private launcher in Chrome first. Use the local website address
+(for example, `http://127.0.0.1:43212`) in Options and approve the code
+in the same Chrome profile. The launcher file and its contents stay private.
+
 ## Capture
 
 | While browsing                          | Action                                                                                                                                   | What you can save                                                                                                                                                       |
