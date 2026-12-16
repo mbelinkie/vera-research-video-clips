@@ -868,6 +868,27 @@
       ]
     },
     {
+      "id": "vera-signin",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<main data-signin=\"1\"",
+      "component": "LiftedVeraSignin"
+    },
+    {
+      "id": "vera-onboarding",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<main data-onb=\"1\"",
+      "component": "LiftedVeraOnboarding"
+    },
+    {
+      "id": "vera-first-project",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<div data-home-empty=\"1\"",
+      "component": "LiftedVeraFirstProject"
+    },
+    {
       "id": "vera-no-access",
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",

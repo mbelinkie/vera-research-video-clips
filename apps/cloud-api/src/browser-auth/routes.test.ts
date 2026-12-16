@@ -893,6 +893,27 @@ describe("browser BFF and catalog authorization", () => {
   );
   it("rejects wrong callback binding and an expired state even after a login attempt exists", async () => {
     const { login, advance, inject } = await setup();
+    const refused = await inject({
+      method: "GET",
+      url: "/cloud-api/auth/callback?code=private-code&state=bad&returnTo=https://evil.example",
+      headers: { accept: "text/html,application/xhtml+xml" },
+    });
+    expect(refused.statusCode).toBe(303);
+    expect(refused.headers.location).toBe("/?signin=failed");
+    expect(
+      refused.cookies.some(
+        (cookie) => cookie.name === LOGIN_COOKIE && cookie.value === "",
+      ),
+    ).toBe(true);
+    expect(refused.body).not.toContain("private-code");
+    const jsonRefusal = await inject({
+      method: "GET",
+      url: "/cloud-api/auth/callback?code=private-code&state=bad",
+      headers: { accept: "application/json" },
+    });
+    expect(jsonRefusal.statusCode).toBe(400);
+    expect(jsonRefusal.headers.location).toBeUndefined();
+    expect(jsonRefusal.body).not.toContain("private-code");
     const hostileHost = await inject({
       method: "GET",
       url: "/cloud-api/auth/login",

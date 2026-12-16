@@ -1,3 +1,4 @@
+import type { AccountFailure, AccountSession } from "./account-state.ts";
 import type {
   PlannedDowntimeProjection,
   PlannedDowntimeRequest,
@@ -28,15 +29,8 @@ export async function managedResearchSession(): Promise<string> {
     throw new Error("Managed Research session is invalid.");
   return payload.csrfToken;
 }
-export type BrowserSession =
-  | { authenticated: false; registered: false }
-  | {
-      authenticated: true;
-      registered: boolean;
-      csrfToken: string;
-      plannedDowntime?: PlannedDowntimeProjection;
-      user: { id: string; displayName: string } | null;
-    };
+export type BrowserSession = AccountSession;
+export type UnavailableReason = AccountFailure;
 
 /**
  * The pilot runs on the host's laptop behind Cloudflare. While it sleeps or is
@@ -62,7 +56,7 @@ export async function cloudFetch(
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
-    onUnavailable?: (() => void) | undefined;
+    onUnavailable?: ((reason?: UnavailableReason) => void) | undefined;
   },
 ): Promise<Response> {
   try {
@@ -84,17 +78,19 @@ export async function cloudFetch(
     });
     if (
       (browserMode || managedResearch) &&
+      !init.signal?.aborted &&
       (response.status === 401 || hostUnreachable(response))
     )
-      auth.onUnavailable?.();
+      auth.onUnavailable?.(response.status === 401 ? "expired" : "unavailable");
     return response;
   } catch (error) {
     // An intentional project/video switch aborts the old request, not the session.
     if (
       (browserMode || managedResearch) &&
+      !init.signal?.aborted &&
       !(error instanceof Error && error.name === "AbortError")
     )
-      auth.onUnavailable?.();
+      auth.onUnavailable?.("unavailable");
     throw error;
   }
 }

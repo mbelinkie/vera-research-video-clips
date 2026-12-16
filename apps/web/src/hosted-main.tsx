@@ -1,3 +1,14 @@
+import {
+  AccountScope,
+  BrowserSessionSchema,
+  sessionIdentity,
+  signedOutScreen,
+  signInValues,
+  type AccountScreen,
+  type AccountFailure,
+} from "./account-state.ts";
+import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
+import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   PlannedDowntimeAccount,
@@ -186,6 +197,22 @@ function App() {
   const [previewingSelection, setPreviewingSelection] = useState(false);
   const [devAuthorization, setDevAuthorization] = useState("");
   const sessionRead = useRef(0);
+  const accountScope = useRef(new AccountScope()).current;
+  const generation = accountScope.capture();
+  const knownSession = useRef(false);
+  const previousSession = useRef<BrowserSession | undefined>(undefined);
+  const accountOperation = useRef(false);
+  const [accountScreen, setAccountScreen] = useState<AccountScreen>(() =>
+    new URLSearchParams(window.location.search).get("signin") === "failed"
+      ? "refused"
+      : "checking",
+  );
+  const [profileInvalid, setProfileInvalid] = useState(false);
+  const [projectLoad, setProjectLoad] = useState<{
+    generation: number;
+    status: "loaded" | "failed";
+  }>();
+  const projectRead = useRef(0);
   const [session, setSession] = useState<BrowserSession>();
   const [sessionIssue, setSessionIssue] = useState<string>();
   const [sessionBusy, setSessionBusy] = useState(false);
@@ -208,6 +235,7 @@ function App() {
       : undefined;
 
   function openSourceReceipt(nextProjectId: string, sourceId: string) {
+    if (!accountScope.current(generation)) return;
     const receipt = parseYouTubeSourceReceipt(
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
@@ -233,8 +261,10 @@ function App() {
   }
 
   function closeSourceReceipt() {
+    if (!accountScope.current(generation)) return;
     latestLinkedScope.current = undefined;
     setLinkedProjectId(undefined);
+    setLinkedBootstrapOwned(false);
     setSourceReceipt(undefined);
     const next = new URL(window.location.href);
     next.searchParams.delete("projectId");
@@ -267,15 +297,49 @@ function App() {
     setReloadNotice(undefined);
     setClipActionMessage(undefined);
     setProjectMessage(undefined);
+    setTabCounts(undefined);
+    setUrl("");
+    setQuery("");
+    setClipNotes("");
+    setClipTags("");
+    setNewProjectName("");
+    setNewProjectDescription("");
+    setCreatingProject(false);
+    setProjectBusy(false);
+    setClipActionBusy(false);
+    setError(undefined);
+    setSelectionError(undefined);
+    setConfirmedSourceRights(undefined);
+    setExportOnlyRequestId(undefined);
+    setDisplayName("");
+    setProfileInvalid(false);
+    setProjectLoad(undefined);
+    projectRead.current++;
+    latestActionScope.current = "";
+    latestTranscriptScope.current = "";
   }, []);
-  const loseSession = useCallback(() => {
-    sessionRead.current++;
-    clearPrivateState();
-    setSession(undefined);
-    setSessionIssue(
-      "Research is unavailable or your session ended. It runs on the host's laptop, which may be asleep or offline; your saved work is safe. Try again later, or sign in again.",
-    );
-  }, [clearPrivateState]);
+  const failAccount = useCallback(
+    (reason: AccountFailure) => {
+      accountScope.invalidate();
+      previousSession.current = undefined;
+      sessionRead.current++;
+      accountOperation.current = false;
+      clearPrivateState();
+      setSession(undefined);
+      setSessionBusy(false);
+      setSessionIssue(undefined);
+      setAccountScreen(reason);
+    },
+    [accountScope, clearPrivateState],
+  );
+  // Each rendered request receives a callback bound to its account generation.
+  // A late 401 from a prior cookie cannot sign out the replacement account.
+  const loseSession = useCallback(
+    (reason: AccountFailure = "unavailable") => {
+      if (accountScope.current(generation)) failAccount(reason);
+    },
+    [accountScope, generation, failAccount],
+  );
   const loseManagedConnection = useCallback(() => {
     clearPrivateState();
     setManagedCsrf(undefined);
@@ -293,50 +357,100 @@ function App() {
   useEffect(() => {
     if (managedResearch) void connectManaged();
   }, []);
-  async function loadSession() {
-    const read = ++sessionRead.current;
-    try {
-      const response = await fetch("/cloud-api/api/session", {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error();
-      const loaded = (await response.json()) as BrowserSession;
-      if (read !== sessionRead.current) return;
-      setSession((previous) => {
-        if (
-          previous?.authenticated &&
-          (!loaded.authenticated || previous.user?.id !== loaded.user?.id)
-        )
-          clearPrivateState();
-        return loaded;
-      });
-      setSessionIssue(undefined);
-    } catch {
-      if (read === sessionRead.current) loseSession();
-    }
-  }
+  const loadSession = useCallback(
+    async (force = false) => {
+      if (accountOperation.current && !force) return;
+      const read = ++sessionRead.current;
+      const active = () => read === sessionRead.current;
+      try {
+        const response = await fetch("/cloud-api/api/session", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!active()) return;
+        if (response.status === 401) {
+          failAccount("expired");
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const loaded = BrowserSessionSchema.parse(await response.json());
+        if (!active()) return;
+        const previouslyKnown = knownSession.current;
+        const previous = previousSession.current;
+        previousSession.current = loaded;
+        const changed = accountScope.replace(sessionIdentity(loaded));
+        if (changed) {
+          // Initial URL bootstrap is not private data from a previous account.
+          // Registration upgrades the same unregistered cookie; keep its
+          // original link intent, but never carry a prior account's data.
+          const sameRegistration =
+            previous?.authenticated &&
+            !previous.registered &&
+            loaded.authenticated &&
+            previous.csrfToken === loaded.csrfToken;
+          if (previous?.authenticated && !sameRegistration) clearPrivateState();
+          accountOperation.current = false;
+          setSessionBusy(false);
+          setDisplayName("");
+          setProfileInvalid(false);
+        }
+        if (loaded.authenticated) {
+          knownSession.current = true;
+          const next = new URL(window.location.href);
+          if (next.searchParams.has("signin")) {
+            next.searchParams.delete("signin");
+            window.history.replaceState(
+              {},
+              "",
+              next.pathname + next.search + next.hash,
+            );
+          }
+          setAccountScreen("welcome");
+        } else {
+          setAccountScreen((previous) =>
+            signedOutScreen(previouslyKnown, previous),
+          );
+        }
+        setSession(loaded);
+        setSessionIssue(undefined);
+      } catch {
+        if (active()) failAccount("unavailable");
+      }
+    },
+    [accountScope, clearPrivateState, failAccount],
+  );
   useEffect(() => {
     if (!browserMode) return;
     void loadSession();
     const check = () => void loadSession();
-    const poll = window.setInterval(check, 60_000);
+    const poll = window.setInterval(check, 30_000);
     window.addEventListener("focus", check);
     return () => {
+      sessionRead.current++;
       window.clearInterval(poll);
       window.removeEventListener("focus", check);
     };
-  }, []);
+  }, [loadSession]);
   async function registerProfile() {
-    if (!csrfToken || !displayName.trim()) return;
+    if (
+      !csrfToken ||
+      accountOperation.current ||
+      !accountScope.current(generation)
+    )
+      return;
     const command = RegisterUserRequestSchema.safeParse({
       displayName: displayName.trim(),
     });
     if (!command.success) {
-      setSessionIssue("Enter a valid display name.");
+      setProfileInvalid(true);
+      document.querySelector<HTMLElement>("[data-onb-name]")?.focus();
       return;
     }
+    const active = () => accountScope.current(generation);
+    accountOperation.current = true;
+    sessionRead.current++;
     setSessionBusy(true);
+    setSessionIssue(undefined);
     try {
       const response = await cloudFetch(
         "/cloud-api/api/session/register",
@@ -347,16 +461,28 @@ function App() {
         },
         { authorization, csrfToken, onUnavailable: loseSession },
       );
+      if (!active()) return;
       if (!response.ok) throw new Error();
-      await loadSession();
+      await loadSession(true);
     } catch {
-      setSessionIssue("Unable to create profile. Please retry.");
+      if (active()) setSessionIssue("Unable to create profile. Please retry.");
     } finally {
-      setSessionBusy(false);
+      if (active()) {
+        accountOperation.current = false;
+        setSessionBusy(false);
+      }
     }
   }
   async function signOut() {
-    if (!csrfToken) return;
+    if (
+      !csrfToken ||
+      accountOperation.current ||
+      !accountScope.current(generation)
+    )
+      return;
+    const active = () => accountScope.current(generation);
+    accountOperation.current = true;
+    sessionRead.current++;
     setSessionBusy(true);
     try {
       const response = await cloudFetch(
@@ -365,15 +491,25 @@ function App() {
         { authorization, csrfToken, onUnavailable: loseSession },
       );
       const result = (await response.json()) as { logoutUrl?: string };
+      if (!active()) return;
       if (!response.ok || !result.logoutUrl) throw new Error();
+      knownSession.current = false;
+      accountScope.invalidate();
+      previousSession.current = undefined;
       sessionRead.current++;
       clearPrivateState();
       setSession({ authenticated: false, registered: false });
+      setAccountScreen("welcome");
+      accountOperation.current = false;
+      setSessionBusy(false);
       window.location.assign(result.logoutUrl);
     } catch {
-      loseSession();
+      if (active()) failAccount("unavailable");
     } finally {
-      setSessionBusy(false);
+      if (active()) {
+        accountOperation.current = false;
+        setSessionBusy(false);
+      }
     }
   }
   const [projects, setProjects] = useState<Project[]>([]);
@@ -382,6 +518,62 @@ function App() {
   );
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
+  const accountRequest = useCallback(
+    async (path: string, init: RequestInit = {}) => {
+      if (!accountScope.current(generation))
+        throw new Error("Account changed.");
+      const response = await cloudFetch(
+        "/cloud-api" + path,
+        {
+          ...init,
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            ...init.headers,
+          },
+        },
+        { authorization, csrfToken, onUnavailable: loseSession },
+      );
+      if (!accountScope.current(generation))
+        throw new Error("Account changed.");
+      if (!response.ok) throw new Error("Unable to load account projects.");
+      const payload: unknown = await response.json();
+      if (!accountScope.current(generation))
+        throw new Error("Account changed.");
+      return payload;
+    },
+    [accountScope, generation, authorization, csrfToken, loseSession],
+  );
+  const refreshAccountProjects = useCallback(async () => {
+    if (!browserMode || !sessionUserId || !accountScope.current(generation))
+      return;
+    const read = ++projectRead.current;
+    const active = () =>
+      accountScope.current(generation) && projectRead.current === read;
+    try {
+      const loaded = ProjectSchema.and(
+        z.object({ currentUserRole: ProjectRoleSchema.optional() }),
+      )
+        .array()
+        .parse(await accountRequest("/api/projects"));
+      if (!active()) return;
+      setProjects(loaded);
+      setProjectId((current) =>
+        loaded.some((project) => project.id === current)
+          ? current
+          : (loaded[0]?.id ?? ""),
+      );
+      setProjectLoad({ generation, status: "loaded" });
+    } catch {
+      if (active()) setProjectLoad({ generation, status: "failed" });
+    }
+  }, [accountScope, generation, sessionUserId, accountRequest]);
+  useEffect(() => {
+    if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
+    return () => {
+      projectRead.current++;
+    };
+  }, [refreshAccountProjects, linkedBootstrapOwned]);
   const linkedScope = useMemo<ProjectAccessScope | undefined>(
     () =>
       linkedProjectId && sessionUserId && authorization
@@ -398,8 +590,8 @@ function App() {
   const membershipAccess = useProjectAccess(linkedScope, {
     authorization,
     csrfToken,
-    onUnavailable: () => {
-      if (latestLinkedScope.current === linkedScope) loseSession();
+    onUnavailable: (reason?: AccountFailure) => {
+      if (latestLinkedScope.current === linkedScope) loseSession(reason);
     },
   });
   useEffect(() => {
@@ -418,8 +610,8 @@ function App() {
           {
             authorization,
             csrfToken,
-            onUnavailable: () => {
-              if (active()) loseSession();
+            onUnavailable: (reason?: AccountFailure) => {
+              if (active()) loseSession(reason);
             },
           },
         );
@@ -504,6 +696,7 @@ function App() {
   const playerRef = useRef<YouTubePlayerHandle>(null);
   const hosted = browserMode && !explicitFixture;
   const videoScope = JSON.stringify([
+    generation,
     loadRequest?.videoId,
     projectId,
     authorization,
@@ -576,8 +769,8 @@ function App() {
       authorization,
       csrfToken,
       onUnavailable: browserMode
-        ? () => {
-            if (active()) loseSession();
+        ? (reason?: AccountFailure) => {
+            if (active()) loseSession(reason);
           }
         : managedResearch
           ? () => {
@@ -812,6 +1005,7 @@ function App() {
   }
 
   function loadVideoUrl(nextUrl: string) {
+    if (!accountScope.current(generation)) return;
     try {
       const normalized = normalizeYouTubeUrl(nextUrl);
       pendingTranscriptSeek.current = undefined;
@@ -913,7 +1107,12 @@ function App() {
   }
 
   async function createProjectFromSelection() {
-    if (!authorization || !newProjectName.trim()) return;
+    if (
+      !authorization ||
+      !newProjectName.trim() ||
+      !accountScope.current(generation)
+    )
+      return;
     const command = CreateProjectRequestSchema.safeParse({
       name: newProjectName,
       description: newProjectDescription,
@@ -947,6 +1146,7 @@ function App() {
             : "Unable to create project.",
         );
       }
+      if (!accountScope.current(generation)) return;
       const project = {
         ...ProjectSchema.parse(payload),
         currentUserRole: "owner" as const,
@@ -962,11 +1162,12 @@ function App() {
       setCreatingProject(false);
       setProjectMessage(`Created and selected “${project.name}”.`);
     } catch (caught) {
+      if (!accountScope.current(generation)) return;
       setProjectMessage(
         caught instanceof Error ? caught.message : "Unable to create project.",
       );
     } finally {
-      setProjectBusy(false);
+      if (accountScope.current(generation)) setProjectBusy(false);
     }
   }
 
@@ -1053,8 +1254,8 @@ function App() {
         {
           authorization,
           csrfToken,
-          onUnavailable: () => {
-            if (latestActionScope.current === actionScope) loseSession();
+          onUnavailable: (reason?: AccountFailure) => {
+            if (latestActionScope.current === actionScope) loseSession(reason);
           },
         },
       );
@@ -1150,8 +1351,8 @@ function App() {
         {
           authorization,
           csrfToken,
-          onUnavailable: () => {
-            if (latestActionScope.current === actionScope) loseSession();
+          onUnavailable: (reason?: AccountFailure) => {
+            if (latestActionScope.current === actionScope) loseSession(reason);
           },
         },
       );
@@ -1241,12 +1442,14 @@ function App() {
   }
 
   async function copySelectionText() {
-    if (!selection) return;
+    if (!selection || !accountScope.current(generation)) return;
     try {
       await navigator.clipboard.writeText(selection.text);
+      if (!accountScope.current(generation)) return;
       setClipActionMessage("Copied the selected transcript text.");
     } catch {
-      setClipActionMessage("The browser could not copy the selection.");
+      if (accountScope.current(generation))
+        setClipActionMessage("The browser could not copy the selection.");
     }
   }
 
@@ -1358,7 +1561,9 @@ function App() {
     description: string;
   }) {
     const scope = linkedScope;
-    const active = () => latestLinkedScope.current === scope;
+    const active = () =>
+      accountScope.current(generation) && latestLinkedScope.current === scope;
+    if (!active()) throw new Error("Account or project changed.");
     const parsed = CreateProjectRequestSchema.parse(command);
     const response = await cloudFetch(
       "/cloud-api/api/projects",
@@ -1373,8 +1578,8 @@ function App() {
       {
         authorization,
         csrfToken,
-        onUnavailable: () => {
-          if (active()) loseSession();
+        onUnavailable: (reason?: AccountFailure) => {
+          if (active()) loseSession(reason);
         },
       },
     );
@@ -1385,6 +1590,8 @@ function App() {
       currentUserRole: "owner" as const,
     };
     if (!active()) return;
+    projectRead.current++;
+    setProjectLoad({ generation, status: "loaded" });
     // The design opens the new project in Research.
     closeSourceReceipt();
     setResearchTab("sources");
@@ -1398,59 +1605,94 @@ function App() {
     setProjectId(project.id);
   }
 
-  if (browserMode && (!session?.authenticated || !session.registered)) {
+  if (browserMode && !session?.authenticated) {
     return (
-      <main className="shell">
-        <div
-          className="panel"
-          style={{ maxWidth: 650, margin: "5rem auto", padding: 32 }}
-        >
-          <p className="eyebrow">VERA Research · invited access</p>
-          <h1>Research workspace</h1>
-          {sessionIssue && <p role="alert">{sessionIssue}</p>}
-          {!session ? (
-            <button onClick={() => void loadSession()}>Retry connection</button>
-          ) : !session.authenticated ? (
-            <>
-              <p>
-                Sign in using your administrator-invited Cognito account. There
-                is no public signup.
-              </p>
-              <a
-                href={`/cloud-api/auth/login?returnTo=${encodeURIComponent(
+      <div className="research-frame-page">
+        <LiftedVeraSignin
+          {...signInValues(accountScreen, () => {
+            if (accountScreen === "unavailable") {
+              void loadSession();
+              return;
+            }
+            window.location.assign(
+              "/cloud-api/auth/login?returnTo=" +
+                encodeURIComponent(
                   sourceReceiptReturnTo(
                     window.location.pathname,
                     window.location.search,
                   ),
-                )}`}
-              >
-                Sign in
-              </a>
-            </>
-          ) : (
-            <>
-              <p>Welcome. Choose a display name to finish your profile.</p>
-              <label htmlFor="onboarding-name">Display name</label>
-              <input
-                id="onboarding-name"
-                maxLength={160}
-                value={displayName}
-                onChange={(event) => setDisplayName(event.target.value)}
-              />
-              <button
-                disabled={sessionBusy || !displayName.trim()}
-                onClick={() => void registerProfile()}
-              >
-                Create profile
-              </button>
-              <button disabled={sessionBusy} onClick={() => void signOut()}>
-                Sign out
-              </button>
-            </>
-          )}
-        </div>
-      </main>
+                ),
+            );
+          })}
+        />
+      </div>
     );
+  }
+  if (browserMode && session?.authenticated && !session.registered) {
+    return (
+      <ProfileSetup
+        name={displayName}
+        invalid={profileInvalid}
+        issue={sessionIssue}
+        busy={sessionBusy}
+        onName={(name) => {
+          setDisplayName(name);
+          setProfileInvalid(false);
+          setSessionIssue(undefined);
+        }}
+        onSubmit={() => void registerProfile()}
+        onSignOut={() => void signOut()}
+      />
+    );
+  }
+  if (
+    browserMode &&
+    session?.authenticated &&
+    session.registered &&
+    !linkedBootstrapOwned &&
+    !explicitFixture
+  ) {
+    if (
+      projectLoad?.generation !== generation ||
+      projectLoad.status !== "loaded"
+    ) {
+      return (
+        <div className="research-frame-page">
+          <LiftedVeraSignin
+            {...signInValues("checking", () => {})}
+            {...(projectLoad?.generation === generation &&
+            projectLoad.status === "failed"
+              ? {
+                  siTitle: "Your projects didn’t load",
+                  siBody: "VERA didn’t respond. Try again.",
+                  siBtnOn: true,
+                  siBtn: "Try again",
+                  siChecking: false,
+                  siFootOn: false,
+                  siGo: () => void refreshAccountProjects(),
+                }
+              : {
+                  siTitle: "Loading your projects",
+                  siBody: "Checking your project access…",
+                  siChecking: false,
+                  siFootOn: false,
+                })}
+          />
+        </div>
+      );
+    }
+    if (!projects.length)
+      return (
+        <FirstProjectPage
+          key={generation}
+          name={session.user.displayName}
+          busy={sessionBusy}
+          onSignOut={() => void signOut()}
+          onCreate={createProjectFromHeader}
+          request={accountRequest}
+          onRefresh={refreshAccountProjects}
+        />
+      );
   }
   if (unresolvedLinkedProject && projectAccess !== "denied") {
     return (
@@ -1494,8 +1736,8 @@ function App() {
         auth={{
           authorization,
           csrfToken,
-          onUnavailable: () => {
-            if (latestLinkedScope.current === linkedScope) loseSession();
+          onUnavailable: (reason?: AccountFailure) => {
+            if (latestLinkedScope.current === linkedScope) loseSession(reason);
           },
         }}
         ownProjectNames={projects
@@ -1510,6 +1752,7 @@ function App() {
             (project) => project.id !== linkedProjectId,
           );
           setProjects(own);
+          setProjectLoad({ generation, status: "loaded" });
           setProjectId(own[0]?.id ?? "");
         }}
         onSignOut={() => void signOut()}
@@ -1547,6 +1790,7 @@ function App() {
                     csrfToken,
                     onUnavailable: loseSession,
                   });
+                  if (!accountScope.current(generation)) return;
                   sessionRead.current++;
                   setSession((current) =>
                     current?.authenticated &&
@@ -1630,10 +1874,18 @@ function App() {
       )}
       {activeProject && (
         <ResearchProject
-          key={JSON.stringify([projectId, authorization, csrfToken])}
+          key={JSON.stringify([
+            generation,
+            projectId,
+            authorization,
+            csrfToken,
+          ])}
           project={activeProject}
           userId={session?.authenticated ? session.user?.id : undefined}
-          onCounts={(counts) => setTabCounts({ projectId, counts })}
+          onCounts={(counts) => {
+            if (accountScope.current(generation))
+              setTabCounts({ projectId, counts });
+          }}
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}
@@ -2339,13 +2591,14 @@ function App() {
         </aside>
       </section>
       <BatchWorkspace
+        key={generation}
         hidden={hideResearchTools}
         batchScope={handoff.scope}
         bulkAddRequest={bulkAddRequest}
         {...(handoff.request ? { externalInputsRequest: handoff.request } : {})}
         authorization={authorization}
         browserSession={browserMode || managedResearch}
-        autoConnect={!linkedBootstrapOwned}
+        autoConnect={!browserMode && !linkedBootstrapOwned}
         csrfToken={csrfToken}
         onAuthUnavailable={
           managedResearch ? loseManagedConnection : loseSession
@@ -2356,18 +2609,25 @@ function App() {
           setProjectId(sourceReceipt?.projectId ?? "");
           setProjectMessage(undefined);
         }}
-        onOpenSource={(sourceId) => openSourceReceipt(projectId, sourceId)}
+        onOpenSource={(sourceId) => {
+          if (accountScope.current(generation))
+            openSourceReceipt(projectId, sourceId);
+        }}
         onOpenVideo={(canonicalUrl) => {
+          if (!accountScope.current(generation)) return;
           if (sourceReceipt) closeSourceReceipt();
           loadVideoUrl(canonicalUrl);
           window.scrollTo({ top: 0, behavior: "smooth" });
         }}
         onProjectChange={(nextProjectId) => {
+          if (!accountScope.current(generation)) return;
           if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
             closeSourceReceipt();
           setProjectId(nextProjectId);
         }}
-        onProjectsChange={setProjects}
+        onProjectsChange={(next) => {
+          if (accountScope.current(generation)) setProjects(next);
+        }}
         projectId={projectId}
         projects={projects}
         hideProjectPicker={Boolean(projects.length)}
