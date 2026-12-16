@@ -1595,3 +1595,38 @@ test("the audio card is measured in the app's source-audio state", () => {
   assert.equal(region.app.selector, "#card-audio");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
 });
+
+test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and real app region registrations", async () => {
+  const { regions } = await loadFidelityInputs();
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const design = await readFile(
+    path.join(
+      REPOSITORY_ROOT,
+      "docs/design/claude-design/tl1104-r2/TL1104 VERA shell r2.dc.html",
+    ),
+    "utf8",
+  );
+  for (const screen of ["signin", "onboarding", "members"]) {
+    const presets = JSON.parse(
+      new RegExp("^  " + screen + ": (\\[\\[.*?\\]\\]),?$", "m").exec(
+        design,
+      )[1],
+    );
+    for (const [key] of presets) {
+      const state = book.states.find((s) => s.id === "tl1104." + key);
+      assert.ok(state, key);
+      assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+      assert.deepEqual(state.region, ["RS-DF-22"]);
+    }
+  }
+  for (const region of regions.regions.filter((r) =>
+    r.id.startsWith("research.account."),
+  )) {
+    assert.ok(region.app);
+  }
+});

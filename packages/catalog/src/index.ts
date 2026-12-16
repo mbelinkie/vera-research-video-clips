@@ -10390,7 +10390,7 @@ export class SharedProjectCatalog {
           !["owner", "administrator"].includes(role)
         ) {
           throw new AuthorizationError(
-            "Only the creator or a project administrator may change bookmark state.",
+            "Only the creator or a Producer may change bookmark state.",
           );
         }
         if (row.state === state)
@@ -20298,7 +20298,7 @@ export class SharedProjectCatalog {
       result.rows[0]?.role !== "administrator"
     ) {
       throw new AuthorizationError(
-        "Only project Owners and Administrators may moderate clip comments.",
+        "Only Producers may moderate clip comments.",
       );
     }
   }

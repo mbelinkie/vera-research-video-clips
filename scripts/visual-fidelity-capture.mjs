@@ -700,7 +700,7 @@ export async function openDesign(
   return { context, page, log };
 }
 
-async function newAppContext(browser, app) {
+async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
     ignoreHTTPSErrors: true,
@@ -712,6 +712,7 @@ async function newAppContext(browser, app) {
       ? route.continue()
       : route.abort("blockedbyclient"),
   );
+  if (code === null) return context;
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(
@@ -724,7 +725,7 @@ async function newAppContext(browser, app) {
   );
   const state = new URL(login.headers().location).searchParams.get("state");
   const callback = await context.request.get(
-    `${app.origin}/cloud-api/auth/callback?state=${encodeURIComponent(state)}&code=${encodeURIComponent(app.code)}`,
+    `${app.origin}/cloud-api/auth/callback?state=${encodeURIComponent(state)}&code=${encodeURIComponent(code)}`,
     { maxRedirects: 0 },
   );
   invariant(
@@ -833,7 +834,240 @@ export function installDesktopFileCaptureBridge(origin) {
  * host's sample project (tests/fidelity/sample-data.ts). Each opener ends when
  * the state's content has loaded. The keys must equal APP_STATES.
  */
+// RS-DF-22 captures use independent admissions; all ordinary frame captures
+// retain their original account and sample project.
+const SHELL_CODES = {
+  "members-20": "shell-long-owner",
+  "members-long": "shell-long-owner",
+  "members-owner-long": "shell-long-owner",
+  "members-producer-view": "shell-producer",
+  "members-editor-view": "shell-editor",
+  "members-researcher-view": "shell-researcher",
+  "members-viewer": "shell-viewer",
+  "members-owner-protected": "shell-producer",
+  "members-no-account-producer": "shell-producer",
+  "members-self-demote": "shell-producer",
+  "members-leave": "shell-producer",
+  "onb-new-account": "shell-new",
+  "onb-empty-name": "shell-new",
+  "onb-no-project": "shell-no-project",
+};
+function shellCode(state) {
+  if (state.startsWith("signin-"))
+    return state === "signin-session-expired" ? "shell-owner" : null;
+  return SHELL_CODES[state] ?? "shell-owner";
+}
+async function openShellMembers(page, app, state) {
+  await page.goto(app.origin);
+  const projectId =
+    state === "members-first-invite"
+      ? app.firstProject
+      : ["members-20", "members-long", "members-owner-long"].includes(state)
+        ? app.largeProject
+        : app.shellProject;
+  const picker = page.getByLabel("Target project");
+  await picker.waitFor(APP_WAIT);
+  await picker.selectOption(projectId);
+  await page.locator("[data-gear]").click();
+  const panel = page.locator('[data-pop="settings"]');
+  await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
+  const invite = async (address) => {
+    await panel.getByLabel("Email address to invite").fill(address);
+    await panel.getByLabel("Role for the invitation").selectOption("E");
+    await panel.getByRole("button", { name: "Invite", exact: true }).click();
+  };
+  switch (state) {
+    case "members-long":
+    case "members-pending":
+    case "members-invite-sent":
+      await invite("shell-invitee@example.test");
+      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      if (state === "members-pending" || state === "members-long") {
+        await panel.locator("[data-set-close]").click();
+        await page.locator("[data-gear]").click();
+        await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      }
+      break;
+    case "members-no-account-admin":
+    case "members-no-account-producer":
+      await invite("jordan.pike@example.test");
+      await panel.locator("#inv-err").waitFor(APP_WAIT);
+      break;
+    case "members-make-producer":
+      await panel.getByLabel("Role for Jonah Lee").selectOption("P");
+      await panel.locator("[data-mem-confirm]").waitFor(APP_WAIT);
+      break;
+    case "members-self-demote":
+      await panel.getByLabel("Role for Mira Chen").selectOption("E");
+      await panel.locator("[data-mem-confirm]").waitFor(APP_WAIT);
+      break;
+    case "members-remove":
+    case "members-leave":
+      await panel
+        .getByRole("button", {
+          name:
+            "More actions for " +
+            (state === "members-leave" ? "Mira Chen" : "Wren Ortiz"),
+        })
+        .click();
+      await panel
+        .getByRole("menuitem", {
+          name:
+            state === "members-leave" ? /Leave project/ : /Remove from project/,
+        })
+        .click();
+      await panel.locator("[data-mem-confirm]").waitFor(APP_WAIT);
+      break;
+    case "members-hand-ownership":
+      await panel.locator("[data-own-go]").click();
+      await panel.locator("[data-own-ok]").waitFor(APP_WAIT);
+      break;
+    case "members-open-to-join":
+      await panel.locator("[data-otj-box]").click();
+      await panel.locator("[data-otj-ok]").waitFor(APP_WAIT);
+      break;
+    case "members-conflict": {
+      // Capture a real 409 from a versioned write, not a fabricated response.
+      await panel.getByLabel("Role for Jonah Lee").selectOption("P");
+      const csrf = (
+        await (
+          await page
+            .context()
+            .request.get(app.origin + "/cloud-api/api/session")
+        ).json()
+      ).csrfToken;
+      const endpoint =
+        app.origin + "/cloud-api/api/projects/" + app.shellProject + "/members";
+      const roster = await (await page.context().request.get(endpoint)).json();
+      const target = roster.find((m) => m.displayName === "Jonah Lee");
+      const changed = await page
+        .context()
+        .request.patch(endpoint + "/" + target.userId, {
+          headers: { origin: app.origin, "x-vera-csrf": csrf },
+          data: { role: "viewer", expectedVersion: target.version },
+        });
+      invariant(changed.status() === 204, "conflict fixture write failed");
+      await panel.locator("[data-mem-confirm-ok]").click();
+      await panel.locator("[data-mem-conflict]").waitFor(APP_WAIT);
+      break;
+    }
+  }
+}
+async function openShellAccount(page, app, state) {
+  if (state === "signin-failed") {
+    const login = await page
+      .context()
+      .request.get(app.origin + "/cloud-api/auth/login", { maxRedirects: 0 });
+    const binding = new URL(login.headers().location).searchParams.get("state");
+    await page.goto(
+      app.origin +
+        "/cloud-api/auth/callback?state=" +
+        encodeURIComponent(binding) +
+        "&code=unknown",
+    );
+    await page
+      .getByRole("heading", { name: "Sign-in didn’t finish" })
+      .waitFor(APP_WAIT);
+    return;
+  }
+  if (state === "signin-unavailable") {
+    // Model an unreachable loopback gateway, never fake a successful API write.
+    await page.route("**/cloud-api/api/session", (route) =>
+      route.fulfill({
+        status: 502,
+        contentType: "text/plain",
+        body: "Unavailable",
+      }),
+    );
+  }
+  if (state === "signin-returning") {
+    await page.route("**/cloud-api/api/session", () => {});
+  }
+  await page.goto(app.origin);
+  if (state === "signin-session-expired") {
+    await page.locator("[data-gear]").waitFor(APP_WAIT);
+    await page.context().clearCookies();
+    await page.clock.fastForward(31_000);
+    await page
+      .getByRole("heading", { name: "Your session has ended" })
+      .waitFor(APP_WAIT);
+  } else if (state.startsWith("onb-")) {
+    if (state === "onb-no-project")
+      await page.locator("[data-home-empty]").waitFor(APP_WAIT);
+    else {
+      await page.locator("[data-onb-name]").waitFor(APP_WAIT);
+      if (state === "onb-empty-name") {
+        await page.locator("[data-onb-go]").click();
+        await page.locator("#onb-err").waitFor(APP_WAIT);
+      } else await page.locator("[data-onb-name]").fill("Wren Okafor");
+    }
+  } else if (state === "signin-returning") {
+    await page.getByText("Checking your invitation…").waitFor(APP_WAIT);
+  } else {
+    await page
+      .getByRole("button", {
+        name: state === "signin-unavailable" ? "Try now" : "Sign in",
+        exact: true,
+      })
+      .waitFor(APP_WAIT);
+  }
+}
+
 export const APP_STATE_OPENERS = {
+  "signin-welcome": (page, app) =>
+    openShellAccount(page, app, "signin-welcome"),
+  "signin-returning": (page, app) =>
+    openShellAccount(page, app, "signin-returning"),
+  "signin-failed": (page, app) => openShellAccount(page, app, "signin-failed"),
+  "signin-session-expired": (page, app) =>
+    openShellAccount(page, app, "signin-session-expired"),
+  "signin-unavailable": (page, app) =>
+    openShellAccount(page, app, "signin-unavailable"),
+  "onb-new-account": (page, app) =>
+    openShellAccount(page, app, "onb-new-account"),
+  "onb-empty-name": (page, app) =>
+    openShellAccount(page, app, "onb-empty-name"),
+  "onb-no-project": (page, app) =>
+    openShellAccount(page, app, "onb-no-project"),
+  "members-owner": (page, app) => openShellMembers(page, app, "members-owner"),
+  "members-producer-view": (page, app) =>
+    openShellMembers(page, app, "members-producer-view"),
+  "members-editor-view": (page, app) =>
+    openShellMembers(page, app, "members-editor-view"),
+  "members-researcher-view": (page, app) =>
+    openShellMembers(page, app, "members-researcher-view"),
+  "members-viewer": (page, app) =>
+    openShellMembers(page, app, "members-viewer"),
+  "members-20": (page, app) => openShellMembers(page, app, "members-20"),
+  "members-long": (page, app) => openShellMembers(page, app, "members-long"),
+  "members-owner-long": (page, app) =>
+    openShellMembers(page, app, "members-owner-long"),
+  "members-pending": (page, app) =>
+    openShellMembers(page, app, "members-pending"),
+  "members-invite-sent": (page, app) =>
+    openShellMembers(page, app, "members-invite-sent"),
+  "members-no-account-admin": (page, app) =>
+    openShellMembers(page, app, "members-no-account-admin"),
+  "members-no-account-producer": (page, app) =>
+    openShellMembers(page, app, "members-no-account-producer"),
+  "members-make-producer": (page, app) =>
+    openShellMembers(page, app, "members-make-producer"),
+  "members-remove": (page, app) =>
+    openShellMembers(page, app, "members-remove"),
+  "members-self-demote": (page, app) =>
+    openShellMembers(page, app, "members-self-demote"),
+  "members-leave": (page, app) => openShellMembers(page, app, "members-leave"),
+  "members-owner-protected": (page, app) =>
+    openShellMembers(page, app, "members-owner-protected"),
+  "members-hand-ownership": (page, app) =>
+    openShellMembers(page, app, "members-hand-ownership"),
+  "members-conflict": (page, app) =>
+    openShellMembers(page, app, "members-conflict"),
+  "members-first-invite": (page, app) =>
+    openShellMembers(page, app, "members-first-invite"),
+  "members-open-to-join": (page, app) =>
+    openShellMembers(page, app, "members-open-to-join"),
+
   sources: (page, app) => openSources(page, app),
   library: async (page, app) => {
     await openSources(page, app);
@@ -963,7 +1197,15 @@ export const APP_STATE_OPENERS = {
 
 async function openApp(appContext, app, region, viewportName) {
   const viewport = VIEWPORTS[viewportName];
-  const page = await appContext.newPage();
+  const shell = /^(members-|signin-|onb-)/.test(region.app.state);
+  const context = shell
+    ? await newAppContext(
+        appContext.browser(),
+        app,
+        shellCode(region.app.state),
+      )
+    : appContext;
+  const page = await context.newPage();
   const log = {
     errors: [],
     unmapped: new Set(),
@@ -993,9 +1235,10 @@ async function openApp(appContext, app, region, viewportName) {
       await runStep(page, step, "app", viewportName);
   } catch (error) {
     await page.close().catch(() => undefined);
+    if (shell) await context.close();
     throw error;
   }
-  return { page, log };
+  return { page, log, shellContext: shell ? context : undefined };
 }
 
 function blankPng(width, height, color) {
@@ -1532,6 +1775,10 @@ export async function runGate({
           );
         } finally {
           await opened?.page.close().catch(() => undefined);
+          if (opened?.shellContext) {
+            await opened.shellContext.close();
+            appChanged = true;
+          }
         }
         const comparison = compareCaptures(renders[0], appCapture, allowed);
         await writeFile(

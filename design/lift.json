@@ -907,7 +907,10 @@
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div id=\"tl-settings\" role=\"dialog\"",
-      "component": "LiftedVeraProjectSettings"
+      "component": "LiftedVeraProjectSettings",
+      "fills": {
+        "They get an email and show here as pending until they accept.": "{{ inviteHelp }}"
+      }
     },
     {
       "id": "page-workspace",

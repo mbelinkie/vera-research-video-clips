@@ -516,6 +516,8 @@ function App() {
   const [projectId, setProjectId] = useState(
     () => sourceReceipt?.projectId ?? "",
   );
+  const currentSettingsProject = useRef(projectId);
+  currentSettingsProject.current = projectId;
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
   const accountRequest = useCallback(
@@ -1539,6 +1541,11 @@ function App() {
           projectName: activeProject.name,
           selfUserId: session.user.id,
           openToJoin: activeProject.visibility === "open_to_join",
+          projectVersion: activeProject.version,
+          isCurrent: () =>
+            accountScope.current(generation) &&
+            currentSettingsProject.current === activeProject.id,
+          onChanged: () => void refreshAccountProjects(),
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         account={{
@@ -2631,6 +2638,7 @@ function App() {
         projectId={projectId}
         projects={projects}
         hideProjectPicker={Boolean(projects.length)}
+        membersInHeader={Boolean(frameHeader)}
       />
       <StillsWorkspace
         canWrite={Boolean(activeProject && frameRole !== "viewer")}

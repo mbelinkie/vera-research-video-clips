@@ -59,11 +59,11 @@ async function signIn(
   await page.goto(
     `/cloud-api/auth/callback?state=${encodeURIComponent(url.searchParams.get("state")!)}&code=${code}`,
   );
-  const profileName = page.getByLabel("Display name");
+  const profileName = page.getByLabel("Your name");
   if (!(await session(context)).registered) {
     await expect(profileName).toBeVisible();
     await profileName.fill(code);
-    await page.getByRole("button", { name: "Create profile" }).click();
+    await page.getByRole("button", { name: "Continue" }).click();
   }
   await expect(signedInAs(page, displayName)).toBeVisible();
   return page;
@@ -77,6 +77,33 @@ function signedInAs(page: Page, name: string) {
     .or(page.getByRole("button", { name: `Account: ${name}`, exact: true }));
 }
 
+async function createProjectInUi(page: Page, name: string) {
+  const first = page.locator("[data-home-empty]");
+  const legacy = page.getByLabel("Create a project");
+  await expect(first.or(legacy)).toBeVisible();
+  if (await first.isVisible()) {
+    await first.getByRole("button", { name: "New project" }).click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  } else {
+    await legacy.fill(name);
+    await page
+      .getByRole("button", { name: "Create project", exact: true })
+      .click();
+  }
+  await expect(
+    page.getByLabel("Target project").locator("option:checked"),
+  ).toHaveText(name);
+}
+
+async function openMembers(page: Page) {
+  await page.locator("[data-gear]").click();
+  const panel = page.locator('[data-pop="settings"]');
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
 async function signOut(page: Page) {
   const account = page.locator("[data-acct-btn]");
   if (await account.isVisible()) {
@@ -84,6 +111,87 @@ async function signOut(page: Page) {
     await page.getByRole("menuitem", { name: /^Sign out/ }).click();
   } else await page.getByRole("button", { name: "Sign out" }).click();
 }
+
+test("RS-DF-22 real refused callback and retry never expose account data", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(
+      page.getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    const start = await context.request.get("/cloud-api/auth/login", {
+      maxRedirects: 0,
+    });
+    expect(start.status()).toBe(303);
+    const state = new URL(start.headers().location!).searchParams.get("state")!;
+    await page.goto(
+      "/cloud-api/auth/callback?state=" +
+        encodeURIComponent(state) +
+        "&code=unknown",
+    );
+    await expect(
+      page.getByRole("heading", { name: "Sign-in didn’t finish" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Try again", exact: true }),
+    ).toBeVisible();
+    expect((await session(context)).authenticated).toBe(false);
+    await expect(page.getByLabel("Target project")).toHaveCount(0);
+    const admitted = await signIn(context, "alice");
+    await expect(signedInAs(admitted, "alice")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("RS-DF-22 expiry clears the real project and unavailable retry recovers", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const name = "Recovery " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    await page.reload();
+    await page.getByLabel("Target project").selectOption(project.id);
+    await expect(page.getByLabel("Target project")).toHaveValue(project.id);
+    await page.route("**/cloud-api/api/session", (route) =>
+      route.fulfill({
+        status: 502,
+        contentType: "text/plain",
+        body: "Offline",
+      }),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(
+      page.getByRole("heading", { name: "VERA is unavailable" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Target project")).toHaveCount(0);
+    await page.unroute("**/cloud-api/api/session");
+    await page.getByRole("button", { name: "Try now" }).click();
+    await expect(signedInAs(page, "alice")).toBeVisible();
+    await context.clearCookies();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(
+      page.getByRole("heading", { name: "Your session has ended" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Target project")).toHaveCount(0);
+    const replacement = await signIn(context, "bob");
+    await expect(signedInAs(replacement, "bob")).toBeVisible();
+    expect(
+      (
+        await api(context, "/cloud-api/api/projects/" + project.id + "/members")
+      ).status(),
+    ).toBe(403);
+  } finally {
+    await context.close();
+  }
+});
 
 test("HTTPS BFF supports two independent invited actors, CSRF and signout without browser tokens", async ({
   browser,
@@ -106,13 +214,7 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
     expect(sessionCookie?.domain).toBe("127.0.0.1");
     expect(await alice.evaluate(() => Object.keys(localStorage))).toEqual([]);
     expect(await bob.evaluate(() => Object.keys(sessionStorage))).toEqual([]);
-    await alice.getByLabel("Create a project").fill("Alice private project");
-    await alice
-      .getByRole("button", { name: "Create project", exact: true })
-      .click();
-    await expect(
-      alice.getByText("Created project “Alice private project”."),
-    ).toBeVisible();
+    await createProjectInUi(alice, "Alice private project");
     const aliceProjects = await alice.evaluate(async () =>
       (await fetch("/cloud-api/api/projects")).json(),
     );
@@ -138,7 +240,7 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
     });
     expect(csrfRefused.status()).toBe(403);
     await signOut(alice);
-    await expect(alice.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(alice.getByRole("button", { name: "Sign in" })).toBeVisible();
     await expect(signedInAs(bob, "bob")).toBeVisible();
   } finally {
     await a.close();
@@ -239,11 +341,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
   const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const owner = await signIn(ownerContext, "alice");
-    await owner.getByLabel("Create a project").fill("Members acceptance");
-    await owner
-      .getByRole("button", { name: "Create project", exact: true })
-      .click();
-    await expect(owner.getByText("Created project")).toBeVisible();
+    await createProjectInUi(owner, "Members acceptance");
     const projects = await json<Array<{ id: string; name: string }>>(
       await api(ownerContext, "/cloud-api/api/projects"),
     );
@@ -307,35 +405,37 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       ).status(),
     ).toBe(403);
 
-    await expect(
-      owner.getByRole("heading", { name: "Project members" }),
-    ).toBeVisible();
-    await expect(owner.locator(".member-row")).toHaveCount(1);
+    let membersPanel = await openMembers(owner);
+    await expect(membersPanel.locator("[data-mem-row]")).toHaveCount(1);
     await expect(owner.getByText("alice@example.test")).toBeVisible();
-    const memberEmail = owner.getByLabel("Registered user email");
+    const memberEmail = membersPanel.getByLabel("Email address to invite");
     await memberEmail.fill("missing@example.test");
     await owner.getByRole("button", { name: "Invite" }).click();
-    await expect(owner.getByRole("alert")).toContainText(
+    await expect(membersPanel.getByRole("alert")).toContainText(
       /No account is available to share/,
     );
 
     // Enter submits the bounded exact-email grant form through its keyboard
     // path, which also keeps the project destination visible in the panel.
     await memberEmail.fill("bob@example.test");
+    await membersPanel.getByLabel("Role for the invitation").selectOption("E");
     await memberEmail.press("Enter");
     await expect(
       owner.getByText(
-        "Invitation sent for Editor; access begins only after acceptance.",
+        "Invitation created. Access begins only after acceptance.",
       ),
     ).toBeVisible();
+    await expect(membersPanel.getByText("Invitation pending")).toHaveCount(1);
     await memberEmail.fill("carol@example.test");
-    await owner.getByLabel("New member role").selectOption("viewer");
+    await membersPanel.getByLabel("Role for the invitation").selectOption("V");
     await memberEmail.press("Enter");
     await expect(
       owner.getByText(
-        "Invitation sent for Viewer; access begins only after acceptance.",
+        "Invitation created. Access begins only after acceptance.",
       ),
     ).toBeVisible();
+
+    await expect(membersPanel.getByText("Invitation pending")).toHaveCount(2);
 
     for (const context of [editorContext, viewerContext]) {
       const inbox = await json<
@@ -368,7 +468,9 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
         ).status(),
       ).toBe(200);
     }
-    await owner.getByRole("button", { name: "Refresh", exact: true }).click();
+    await membersPanel.locator("[data-set-close]").click();
+    membersPanel = await openMembers(owner);
+    await expect(membersPanel.locator("[data-mem-row]")).toHaveCount(3);
     const members = await json<Member[]>(
       await api(ownerContext, `/cloud-api/api/projects/${projectId}/members`),
     );
@@ -388,7 +490,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       (member) => member.verifiedEmail === "carol@example.test",
     )!;
 
-    await editor.getByRole("button", { name: "Refresh projects" }).click();
+    await editor.reload();
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
     const editorMembership = await json<{ membership: Member }>(
       await api(
@@ -418,11 +520,11 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     );
     expect(stale.status()).toBe(409);
     const bobRow = owner
-      .locator(".member-row")
+      .locator("[data-mem-row]")
       .filter({ hasText: "bob@example.test" });
     await bobRow
       .getByRole("combobox", { name: "Role for bob" })
-      .selectOption("viewer");
+      .selectOption("V");
     await expect(
       owner.getByText(/membership changed in another session/i),
     ).toBeVisible();
@@ -431,8 +533,11 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     ).toBeVisible();
     await bobRow
       .getByRole("combobox", { name: "Role for bob" })
-      .selectOption("editor");
-    await expect(owner.getByText("Changed bob to Editor.")).toBeVisible();
+      .selectOption("E");
+    await expect(membersPanel.locator("[data-mem-status]")).toHaveText(
+      "Membership updated.",
+    );
+    await membersPanel.locator("[data-set-close]").click();
 
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
     await openPublishedTranscript(editor, videoId);
@@ -474,7 +579,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
 
     // Viewer can read own membership and project clips but cannot mutate
     // membership or append a project record.
-    await viewer.getByRole("button", { name: "Refresh projects" }).click();
+    await viewer.reload();
     await expect(viewer.getByLabel("Target project")).toHaveValue(projectId);
     await openPublishedTranscript(viewer, videoId);
     expect((await api(viewerContext, evidencePath)).status()).toBe(200);
@@ -517,7 +622,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     for (const member of await json<Array<Record<string, unknown>>>(
       viewerRoster,
     )) {
-      expect(member.verifiedEmail).toBeNull();
+      expect(member).not.toHaveProperty("verifiedEmail");
       expect(member.displayName).toEqual(expect.any(String));
     }
     expect(
@@ -537,19 +642,21 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
 
     // Revocation requires explicit confirmation and invalidates a still-open
     // browser session on its next protected request.
+    membersPanel = await openMembers(owner);
     const carolRow = owner
-      .locator(".member-row")
+      .locator("[data-mem-row]")
       .filter({ hasText: "carol@example.test" });
-    const revokeDialog = owner.waitForEvent("dialog").then(async (dialog) => {
-      const message = dialog.message();
-      await dialog.accept();
-      return message;
-    });
-    await carolRow.getByRole("button", { name: "Revoke" }).click();
-    expect(await revokeDialog).toContain("Members acceptance");
-    await expect(
-      owner.getByText("Removed carol from the project."),
-    ).toBeVisible();
+    await carolRow
+      .getByRole("button", { name: "More actions for carol" })
+      .click();
+    await carolRow
+      .getByRole("menuitem", { name: /Remove from project/ })
+      .click();
+    await expect(carolRow.locator("[data-mem-confirm]")).toContainText(
+      "Members acceptance",
+    );
+    await carolRow.locator("[data-mem-confirm-ok]").click();
+    await expect(carolRow).toHaveCount(0);
     for (const path of [transcriptPath, evidencePath, transcriptUrl, csvPath]) {
       expect((await api(viewerContext, path)).status()).toBe(403);
     }
@@ -566,24 +673,19 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     // confirmation. The former owner remains a Producer and retains management
     // access.
     const bobTransferRow = owner
-      .locator(".member-row")
+      .locator("[data-mem-row]")
       .filter({ hasText: "bob@example.test" });
     await bobTransferRow
       .getByRole("combobox", { name: "Role for bob" })
-      .selectOption("administrator");
-    await expect(owner.getByText("Changed bob to Producer.")).toBeVisible();
-    const transferDialog = owner.waitForEvent("dialog").then(async (dialog) => {
-      const message = dialog.message();
-      await dialog.accept();
-      return message;
-    });
-    await bobTransferRow
-      .getByRole("button", { name: "Transfer ownership" })
-      .click();
-    expect(await transferDialog).toContain("Members acceptance");
-    await expect(
-      owner.getByText("Ownership transferred to bob."),
-    ).toBeVisible();
+      .selectOption("P");
+    await bobTransferRow.locator("[data-mem-confirm-ok]").click();
+    await expect(bobTransferRow.getByLabel("Role for bob")).toHaveValue("P");
+    await membersPanel.locator("[data-own-go]").click();
+    await expect(membersPanel.locator("[data-own-ok]")).toBeVisible();
+    await membersPanel.locator("[data-own-ok]").click();
+    await expect(bobTransferRow.locator("[data-mem-right]")).toContainText(
+      "Owner",
+    );
     const transferred = await json<Member[]>(
       await api(editorContext, `/cloud-api/api/projects/${projectId}/members`),
     );
@@ -712,7 +814,7 @@ test("RS285 second Producer manages independent sessions with Owner signed out",
     });
     await signOut(pages[0]!);
     await expect(
-      pages[0]!.getByRole("link", { name: "Sign in" }),
+      pages[0]!.getByRole("button", { name: "Sign in" }),
     ).toBeVisible();
     expect((await owner.request.get(base + "/members")).status()).toBe(401);
 
@@ -947,7 +1049,7 @@ test("hosted translated publication logging uses native, English and preferred e
       if (path.startsWith(`${root}/clips/`) && path.endsWith("/exports"))
         exports.push(path);
     });
-    await page.getByRole("button", { name: "Refresh projects" }).click();
+    await page.reload();
     await page.getByLabel("Target project").selectOption(projectId);
     await setPreference("en");
     const first = await publish("translated");
@@ -1212,9 +1314,7 @@ async function sharedProject(
       );
     }
     for (const actor of actors) {
-      await actor.page
-        .getByRole("button", { name: "Refresh projects" })
-        .click();
+      await actor.page.reload();
       await actor.page.getByLabel("Target project").selectOption(project.id);
     }
     return {
@@ -2765,11 +2865,7 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
     contexts;
   try {
     const producer = await signIn(producerContext!, "producer280");
-    await producer.getByLabel("Create a project").fill("RS280 disposable");
-    await producer
-      .getByRole("button", { name: "Create project", exact: true })
-      .click();
-    await expect(producer.getByText("Created project")).toBeVisible();
+    await createProjectInUi(producer, "RS280 disposable");
     const projects = await json<Array<{ id: string; name: string }>>(
       await api(producerContext!, "/cloud-api/api/projects"),
     );
@@ -3367,7 +3463,7 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
       `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
     );
     await expect(
-      page.getByRole("button", { name: "Retry connection" }),
+      page.getByRole("button", { name: "Sign in again" }),
     ).toBeVisible();
     await expect(
       page.getByRole("heading", { name: noAccessHeading }),
@@ -3689,7 +3785,7 @@ for (const { width, height } of [
       ];
       await cycleDialogKeys(owner, membersControls);
       await inviteEmail.focus();
-      await expect(tip).toBeVisible();
+      await expect(tip).toHaveCount(0);
       for (const section of ["delivery", "pace"]) {
         await panel.locator(`[data-set-nav="${section}"]`).click();
         await expect(panel.getByText("Not part of this shell.")).toBeVisible();
