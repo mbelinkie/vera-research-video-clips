@@ -229,6 +229,7 @@ function App() {
   }>();
   const projectRead = useRef(0);
   const [session, setSession] = useState<BrowserSession>();
+  const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
@@ -393,6 +394,9 @@ function App() {
           cache: "no-store",
         });
         if (!active()) return;
+        // The owner launcher marks its session replies; a signed-out owner
+        // reopens VERA from the launcher instead of the invited sign-in page.
+        setOwnerEntry(response.headers.get("x-vera-session-entry") === "owner");
         if (response.status === 401) {
           failAccount("expired");
           return;
@@ -1780,6 +1784,16 @@ function App() {
             ? {
                 siBody:
                   "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here.",
+              }
+            : {})}
+          {...(ownerEntry &&
+          accountScreen !== "unavailable" &&
+          accountScreen !== "checking"
+            ? {
+                siBody:
+                  "Your session ended. Reopen VERA Research from the launcher.",
+                siBtnOn: false,
+                siFootOn: false,
               }
             : {})}
         />

@@ -32,6 +32,20 @@ export async function managedResearchSession(): Promise<string> {
 export type BrowserSession = AccountSession;
 export type UnavailableReason = AccountFailure;
 
+/** Read the server-owned entry marker only from a successful session response. */
+export async function readBrowserSession() {
+  const response = await fetch("/cloud-api/api/session", {
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Research session is unavailable.");
+  const session = (await response.json()) as BrowserSession;
+  return {
+    session,
+    ownerEntry: response.headers.get("x-vera-session-entry") === "owner",
+  };
+}
+
 /**
  * The pilot runs on the host's laptop behind Cloudflare. While it sleeps or is
  * offline, Cloudflare itself answers with a gateway error page (502/504 or a

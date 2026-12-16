@@ -3335,7 +3335,7 @@ h1 {
 }
 
 .research-project > :not(.research-catalog),
-.research-catalog > :not(.research-sources-view, .research-library-view) {
+.research-catalog > :not(.research-sources-frame, .research-library-view) {
   margin-inline: 20px;
 }
 
@@ -3350,9 +3350,27 @@ h1 {
   font-family: Inter, system-ui, sans-serif;
 }
 
-/* The lifted grid can end directly at a source row when no note exists.
-   Round only the footer state, preserving the locked row and list scroll.
-   Keep the reference frame's border outside the measured content box. */
+/* Without a note the final row meets the rounded frame. Keep the border
+   outside the lifted list and the white backing behind the corners.
+   r14 places the toolbar 1/16 px above the pixel grid at both sizes.
+   Preserve that phase or Chromium paints the native Kind text a row low. */
+.research-sources-frame:not(
+  :has(> .research-sources-view > :first-child > :last-child > [role="status"])
+) {
+  background: white;
+  margin: -1.0625px -2px -1px 0;
+}
+.research-sources-frame:not(
+    :has(
+      > .research-sources-view > :first-child > :last-child > [role="status"]
+    )
+  )
+  > .research-sources-view {
+  border: 1px solid #262b33;
+  border-radius: 0 0 10px 10px;
+  overflow: hidden;
+}
+
 /* r14 exposes its light backing outside the rounded Sources frame.
    Its frame starts at the page margin and has a full-width content box
    plus two 1px borders. Keep that content width, not an inset frame. */

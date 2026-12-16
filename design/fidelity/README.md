@@ -63,10 +63,21 @@ and carry nothing. An `overview` region shows a whole window for the contact
 sheet; it spans several parts of the screen, so it can never be locked.
 `validateRegionMap` enforces this and the tests prove it.
 
-One region is `locked`: `research.sources.row`, the Sources row (r14 `app`,
-the book source "Shade: A Civic History"; in the app, Sources filtered to that
-source). It is lifted from the design by `scripts/design-lift.mjs`; the
-method decision is RS-DF-03 (#251). The second is
+Two Sources checks use the r14 `app` entry. `research.sources.row` checks
+"Shade: A Civic History" in the unfiltered list on both sides (#251).
+`research.sources.list` locks the whole list after choosing Book (#325),
+including the toolbar, header, single row and frame corners.
+
+For the default list, `research.sources.list.desktop` and
+`research.sources.list.web` measure the list inside the state book's r14
+`review` frames at both sizes. Both open the real Sources catalog. The Web
+reference selects the limited mode in the review harness. The app fixture
+uses the same signed-in account for both. These comparisons remain pending
+for Producer review of the page gutters, scrolling height, fixture order,
+media and metadata. The corresponding state overviews show the entire frame.
+No exceptions have been applied to these measurements.
+
+Another locked region is
 `research.source.video.head` (RS-DF-13, #256): the video source view's head
 (Back, title, length, Why added) from Capture Frame r13, measured in the r14
 review page's own Desktop frames (`#F1280`, and the compact `#F1024`), with a

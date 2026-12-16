@@ -68,9 +68,12 @@ uses the existing catalog account without contacting either provider.
    the local listener. Keep the pilot folder private (0700), outside the web
    root and any shared or synced folder.
 3. Open `~/Library/Application Support/VERA Research Pilot/VERA Research.html`
-   in Chrome, or find it beside the configured pilot environment file. Drag
-   the file to the Dock or bookmark its **file URL**. The file contains a
-   private sign-in key that changes on API restart. Never share or copy it.
+   in Google Chrome, or find it beside the configured pilot environment file.
+   Bookmark its **file URL in Chrome**, or set Chrome as the default browser
+   before opening the file from Finder or the Dock. Safari may not retain
+   the Secure loopback session cookie; use Chrome for this launcher. The file
+   contains a private sign-in key that changes on API restart. Never share or
+   copy it.
    Opening it starts a fresh local session and replaces the previous one.
    Reopen it after signing out, session expiry or a restart.
 4. To pair Chrome, open the launcher in the same Chrome profile first. Enter
@@ -325,10 +328,16 @@ schemas or extensions. It recreates the application schema and restores its
 data in one PostgreSQL transaction. [PostgreSQL's `psql` transaction option](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-OPTION-SINGLE-TRANSACTION)
 
 If power loss or a rollback error interrupts the update, keep the same
-`pilot.env` and backup destination available. Confirm no updater is still
-running before removing an empty `$PILOT_HOME/state/update.lock` directory
-with `rmdir`. Then run `npm run pilot -- update --recover` from the checkout
-and verify `status`. Recovery uses the private `state/update.json` journal
+`pilot.env` and backup destination available. Run `npm run pilot -- status`.
+The lock also protects access changes. Confirm no update or access change
+is running before removing an empty `$PILOT_HOME/state/update.lock` directory
+with `rmdir`. Check `$PILOT_HOME/state/update.json` before continuing.
+
+- If the journal exists, run `npm run pilot -- update --recover` from the checkout.
+- If it is absent and you were updating, rerun `npm run pilot -- update`.
+  If you were changing access, check the saved intent before retrying that change.
+
+Verify `status` afterward. Recovery uses the private `state/update.json` journal
 to finish an already committed release or restore the previous one. Preserve
 that journal, both releases and the named backup until recovery finishes.
 

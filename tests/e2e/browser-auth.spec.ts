@@ -313,6 +313,76 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
   }
 });
 
+test("owner session ended shows launcher instructions instead of public login or Retry", async ({
+  page,
+}) => {
+  const message = page.getByText(
+    "Your session ended. Reopen VERA Research from the launcher.",
+    { exact: true },
+  );
+  let mode: "owner" | "public" | "unavailable" = "owner";
+  await page.route("**/cloud-api/api/session", async (route) => {
+    if (mode === "unavailable") {
+      await route.fulfill({ status: 503, body: "Unavailable" });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: mode === "owner" ? { "x-vera-session-entry": "owner" } : {},
+      json: { authenticated: false, registered: false },
+    });
+  });
+  await page.goto("/");
+  await expect(message).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Retry connection" }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+  await expect(page.getByLabel("Display name")).toHaveCount(0);
+  mode = "public";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect(message).toHaveCount(0);
+  mode = "unavailable";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(
+    page.getByRole("button", { name: "Retry connection" }),
+  ).toBeVisible();
+  await expect(message).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+});
+
+test("owner session ended removes the authenticated workspace on focus", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    await page.route("**/cloud-api/api/session", (route) =>
+      route.fulfill({
+        status: 200,
+        headers: { "x-vera-session-entry": "owner" },
+        json: { authenticated: false, registered: false },
+      }),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(
+      page.getByText(
+        "Your session ended. Reopen VERA Research from the launcher.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(signedInAs(page, "alice")).toHaveCount(0);
+    await expect(page.getByLabel("Create a project")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 type SessionSnapshot = {
   authenticated: true;
   registered: boolean;

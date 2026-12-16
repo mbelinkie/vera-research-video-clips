@@ -36,7 +36,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-failed",
       "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
     },
     {
@@ -406,7 +406,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-article",
       "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
@@ -566,7 +566,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-failed",
       "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
     },
     {
@@ -909,7 +909,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "sources",
       "region": ["RS-DF-10", "RS-DF-11", "RS-DF-20"]
     },
     {
@@ -1056,7 +1056,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-article",
       "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
