@@ -1,4 +1,10 @@
 import {
+  insertPdfAsset,
+  pdfDigest,
+  readPdfAsset,
+  readPdfDocumentRow,
+} from "./library-pdf-assets.ts";
+import {
   createLibraryPage,
   preparePageRefresh,
   refreshLibraryPage,
@@ -121,13 +127,20 @@ import {
 type Session = Pick<SqlDatabase, "query">;
 type Actor = AuthenticatedActor;
 
-function createRetry(request: CreateSourceRequest | CreateItemRequest) {
+function createRetry(
+  request: CreateSourceRequest | CreateItemRequest,
+  namespace?: string,
+) {
   return request.idempotencyKey === undefined
     ? undefined
     : {
         key: request.idempotencyKey,
         fingerprint: createHash("sha256")
-          .update(JSON.stringify(request))
+          .update(
+            namespace === undefined
+              ? JSON.stringify(request)
+              : JSON.stringify([namespace, request]),
+          )
           .digest("hex"),
       };
 }
@@ -938,6 +951,64 @@ export class ProjectLibrary {
       return result(id, "created");
     });
   }
+  async publishPdf(
+    actor: Actor,
+    projectId: string,
+    input: CreateSourceRequest,
+    pageCount: number,
+    bytes: Uint8Array,
+  ) {
+    if (
+      input.kind !== "pdf" ||
+      !("pageCount" in input.details) ||
+      input.details.pageCount !== pageCount ||
+      !input.idempotencyKey
+    )
+      throw new CatalogConflictError("Invalid PDF publication metadata.");
+    const retry = createRetry(
+      CreateSourceRequestSchema.parse(input),
+      `pdf:${pdfDigest(bytes)}`,
+    );
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      const existing = await readCreateReplay(
+        tx,
+        "library_sources",
+        projectId,
+        actor.userId,
+        retry,
+      );
+      if (existing) {
+        const ref = await readPdfDocumentRow(tx, projectId, existing);
+        await readPdfAsset(this.store, projectId, existing, ref);
+        return readLibrarySource(tx, projectId, existing);
+      }
+      const id = randomUUID();
+      if (
+        !(await insertLibrarySource(
+          tx,
+          projectId,
+          id,
+          actor.userId,
+          this.now().toISOString(),
+          input,
+          retry,
+        ))
+      )
+        throw new CatalogConflictError(
+          "Could not create this PDF source. Try again.",
+        );
+      await insertPdfAsset(tx, this.store, projectId, id, bytes, { pageCount });
+      return readLibrarySource(tx, projectId, id);
+    });
+  }
+
+  async getPdfDocument(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    const ref = await readPdfDocumentRow(this.db, projectId, sourceId);
+    return readPdfAsset(this.store, projectId, sourceId, ref);
+  }
+
   async updateSource(
     actor: Actor,
     projectId: string,
@@ -984,6 +1055,20 @@ export class ProjectLibrary {
       let details = input.details;
       if (details) {
         LibrarySourceSchema.parse({ ...current, details });
+        if (current.kind === "pdf") {
+          const retained = await tx.query<{ page_count: number }>(
+            "SELECT page_count FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2",
+            [projectId, id],
+          );
+          if (
+            retained.rows[0] &&
+            (!("pageCount" in details) ||
+              details.pageCount !== retained.rows[0].page_count)
+          )
+            throw new CatalogConflictError(
+              "A retained PDF's page count cannot be changed.",
+            );
+        }
         const localFile =
           "localFile" in current.details
             ? current.details.localFile
