@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
+import sharp from "sharp";
 import { deflateSync } from "node:zlib";
 
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
-import { runCloudMigrations } from "@research-video/db-cloud";
+import { canonicalWebLink, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
@@ -15,13 +17,19 @@ const PASSAGE = makePng(4, 2);
 const store = new MemoryTranscriptObjectStore();
 let database: PGlite;
 let cloud: ReturnType<typeof createCloudApi>;
+let catalog: SharedProjectCatalog;
+const publicStillReader = vi.fn(async () => {
+  throw new Error("Unexpected public image request");
+});
 
 beforeAll(async () => {
   database = new PGlite();
   await runCloudMigrations(database);
+  catalog = new SharedProjectCatalog(database, store);
   cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(database, store),
+    catalog,
     authenticate: authenticateDevBearer,
+    publicStillReader,
   });
 }, 30_000);
 
@@ -216,6 +224,373 @@ describe("browser extension project capture ingress", () => {
     expect(conflict.statusCode, conflict.body).toBe(409);
   });
 
+  it("crops pinned top and clean passage pixels without mutating the capture or quote", async () => {
+    const owner = await register("crop owner");
+    const viewer = await register("crop viewer");
+    const outsider = await register("crop outsider");
+    const projectId = await createProject(owner);
+    const otherProjectId = await createProject(owner);
+    const root = `/api/projects/${projectId}`;
+    const membership = await cloud.inject({
+      method: "POST",
+      url: root + "/members",
+      headers: auth(owner),
+      payload: { userId: viewer, role: "viewer" },
+    });
+    expect(membership.statusCode).toBe(204);
+    const create = async () => {
+      const body = captureBody(crypto.randomUUID());
+      const saved = await cloud.inject({
+        method: "POST",
+        url: root + "/extension-captures",
+        headers: auth(owner),
+        payload: body,
+      });
+      expect(saved.statusCode, saved.body).toBe(201);
+      return saved.json<{
+        captureId: string;
+        sourceId: string;
+        itemId: string;
+        pageUrl: string;
+        assets: {
+          role: "top" | "passage";
+          revisionId: string;
+          sha256: string;
+        }[];
+      }>();
+    };
+    const receipt = await create();
+    const second = await create();
+    expect(second.sourceId).toBe(receipt.sourceId);
+    expect(receipt.pageUrl).toBe(captureBody("").url);
+    const get = (url: string) =>
+      cloud.inject({ method: "GET", url, headers: auth(owner) });
+    const capturePath = root + "/extension-captures/" + receipt.captureId;
+    const quotePath = root + "/items/" + receipt.itemId;
+    const originalCapture = await get(capturePath);
+    const originalQuote = await get(quotePath);
+    const crop = { x: 0.25, y: 0.5, width: 0.5, height: 0.5 };
+    const post = (payload: object, user = owner, project = projectId) =>
+      cloud.inject({
+        method: "POST",
+        url: `/api/projects/${project}/stills/from-capture-picture`,
+        headers: auth(user),
+        payload,
+      });
+    // Change the current citation, not the immutable captured page URL.
+    const edited = canonicalWebLink("https://fixture.example/edited");
+    await database.query(
+      "UPDATE library_sources SET bibliography=jsonb_set(bibliography,'{url}', $3::jsonb), web_url_raw=$4, web_url_canonical=$5, web_url_sha256=$6 WHERE project_id=$1 AND id=$2",
+      [
+        projectId,
+        receipt.sourceId,
+        JSON.stringify({ value: edited.raw, state: "confirmed" }),
+        edited.raw,
+        edited.canonical,
+        edited.digest,
+      ],
+    );
+    const top = receipt.assets.find((a) => a.role === "top")!;
+    const passage = receipt.assets.find((a) => a.role === "passage")!;
+    const input = {
+      title: "Headline crop",
+      idempotencyKey: "capture-crop",
+      sourceId: receipt.sourceId,
+      captureId: receipt.captureId,
+      role: top.role,
+      revisionId: top.revisionId,
+      crop,
+    };
+    const otherSource = await cloud.inject({
+      method: "POST",
+      url: root + "/sources",
+      headers: auth(owner),
+      payload: {
+        kind: "web_page",
+        bibliography: {
+          url: { value: "https://fixture.example/other", state: "confirmed" },
+        },
+        details: { submittedUrl: "https://fixture.example/other" },
+      },
+    });
+    expect(otherSource.statusCode, otherSource.body).toBe(201);
+    const otherSourceId = otherSource.json<{ id: string }>().id;
+    expect(otherSourceId).not.toBe(receipt.sourceId);
+    const readSpy = vi.spyOn(store, "get");
+    try {
+      for (const [payload, user, project, expected] of [
+        [input, viewer, projectId, 403],
+        [input, outsider, projectId, 403],
+        [input, owner, otherProjectId, 404],
+        [{ ...input, sourceId: crypto.randomUUID() }, owner, projectId, 404],
+        [{ ...input, sourceId: otherSourceId }, owner, projectId, 404],
+        [{ ...input, revisionId: crypto.randomUUID() }, owner, projectId, 409],
+        [{ ...input, role: "passage" }, owner, projectId, 409],
+        [
+          { ...input, pageUrl: "https://fixture.example/spoof" },
+          owner,
+          projectId,
+          400,
+        ],
+      ] as const) {
+        const denied = await post(payload, user, project);
+        expect(denied.statusCode, denied.body).toBe(expected);
+      }
+      expect(readSpy).not.toHaveBeenCalled();
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    const readPinned = catalog.library.getExtensionCaptureAsset.bind(
+      catalog.library,
+    );
+    const pinSpy = vi.spyOn(catalog.library, "getExtensionCaptureAsset");
+    try {
+      // Independently prove the exact revision is passed to storage and that
+      // changes between receipt discovery and the verified read fail closed.
+      for (const change of [
+        { revisionId: crypto.randomUUID() },
+        { sha256: "0".repeat(64) },
+        { versionId: "different-version" },
+      ]) {
+        pinSpy.mockImplementationOnce(async (...args) => {
+          expect(args.slice(1)).toEqual([
+            projectId,
+            receipt.captureId,
+            top.role,
+            top.revisionId,
+          ]);
+          const kept = await readPinned(...args);
+          return { ...kept, receipt: { ...kept.receipt, ...change } };
+        });
+        const rejected = await post(input);
+        expect(rejected.statusCode, rejected.body).toBe(409);
+      }
+      expect(pinSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      pinSpy.mockRestore();
+    }
+
+    // A wrong source kind must be refused before reading picture bytes,
+    // independently of the final catalog source-kind check.
+    const getSource = catalog.library.getSource.bind(catalog.library);
+    const sourceSpy = vi.spyOn(catalog.library, "getSource");
+    const noRead = vi.spyOn(store, "get");
+    try {
+      sourceSpy.mockImplementationOnce(
+        async (...args) =>
+          ({
+            ...(await getSource(...args)),
+            kind: "image",
+          }) as Awaited<ReturnType<typeof getSource>>,
+      );
+      const rejected = await post(input);
+      expect(rejected.statusCode, rejected.body).toBe(400);
+      expect(noRead).not.toHaveBeenCalled();
+    } finally {
+      sourceSpy.mockRestore();
+      noRead.mockRestore();
+    }
+
+    // Exercise the independent publication boundary even if a caller inside
+    // the API supplied bad lineage. No output may be stored before rejection.
+    const publish = catalog.library.publishStill.bind(catalog.library);
+    const publicationSpy = vi.spyOn(catalog.library, "publishStill");
+    const noPut = vi.spyOn(store, "put");
+    try {
+      for (const override of [
+        { source: { id: otherSourceId } },
+        {
+          capturePicture: {
+            captureId: crypto.randomUUID(),
+            role: top.role,
+            revisionId: top.revisionId,
+          },
+        },
+        {
+          capturePicture: {
+            captureId: receipt.captureId,
+            role: "passage" as const,
+            revisionId: top.revisionId,
+          },
+        },
+        {
+          capturePicture: {
+            captureId: receipt.captureId,
+            role: top.role,
+            revisionId: crypto.randomUUID(),
+          },
+        },
+        { inputSha256: "0".repeat(64) },
+        { pageUrl: "https://fixture.example/spoof" },
+        { kind: "file" as const },
+      ]) {
+        publicationSpy.mockImplementationOnce(
+          async (actor, project, publication) => {
+            if ("source" in override)
+              return publish(actor, project, {
+                ...publication,
+                source: override.source!,
+              });
+            return publish(actor, project, {
+              ...publication,
+              provenance: { ...publication.provenance, ...override },
+            });
+          },
+        );
+        const rejected = await post(input);
+        expect(rejected.statusCode, rejected.body).toBe(409);
+      }
+      expect(noPut).not.toHaveBeenCalled();
+    } finally {
+      publicationSpy.mockRestore();
+      noPut.mockRestore();
+    }
+
+    const getObject = store.get.bind(store);
+    for (const missing of [true, false]) {
+      const bad = vi
+        .spyOn(store, "get")
+        .mockImplementation(async (key, version) => {
+          const object = await getObject(key, version);
+          if (object && key.includes("/top/")) {
+            if (missing) return undefined;
+            const bytes = Buffer.from(object.bytes);
+            bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+            return { ...object, bytes };
+          }
+          return object;
+        });
+      try {
+        const rejected = await post(input);
+        expect(rejected.statusCode, rejected.body).toBe(503);
+      } finally {
+        bad.mockRestore();
+      }
+    }
+    const stillCount = async () =>
+      (
+        await database.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM library_items WHERE project_id=$1 AND kind='still'",
+          [projectId],
+        )
+      ).rows[0]?.count;
+    expect(await stillCount()).toBe("0");
+
+    for (const [asset, bytes, key, blue] of [
+      [top, TOP, "capture-crop", 0x26],
+      [passage, PASSAGE, "passage-crop", 0x55],
+    ] as const) {
+      const payload = {
+        ...input,
+        role: asset.role,
+        revisionId: asset.revisionId,
+        idempotencyKey: key,
+      };
+      const saved = await post(payload);
+      expect(saved.statusCode, saved.body).toBe(201);
+      const item = saved.json<{ id: string; sourceId: string }>();
+      expect(item.sourceId).toBe(receipt.sourceId);
+      expect(item.id).not.toBe(receipt.itemId);
+      const assets = root + "/stills/" + item.id + "/assets";
+      const manifest = await get(assets);
+      expect(manifest.statusCode, manifest.body).toBe(200);
+      expect(manifest.json()).toMatchObject({
+        assets: {
+          original: { width: 2, height: 1 },
+          display: { width: 2, height: 1 },
+          thumbnail: { width: 2, height: 1 },
+        },
+        provenance: {
+          kind: "page_picture",
+          pageUrl: receipt.pageUrl,
+          crop,
+          capturePicture: {
+            captureId: receipt.captureId,
+            role: asset.role,
+            revisionId: asset.revisionId,
+          },
+          inputSha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      });
+      for (const role of ["original", "display", "thumbnail"]) {
+        const image = await get(assets + "/" + role);
+        expect(image.statusCode, image.body).toBe(200);
+        const { data, info } = await sharp(image.rawPayload)
+          .ensureAlpha()
+          .raw()
+          .toBuffer({ resolveWithObject: true });
+        expect(info).toMatchObject({ width: 2, height: 1, channels: 4 });
+        if (role !== "thumbnail")
+          expect(data).toEqual(
+            Buffer.from([0xec, 0x99, blue, 0xff, 0x22, 0x99, blue, 0xff]),
+          );
+      }
+      const replay = await post(payload);
+      expect(replay.statusCode, replay.body).toBe(201);
+      expect(replay.json<{ id: string }>().id).toBe(item.id);
+    }
+    const sameBytes = second.assets.find((a) => a.role === "top")!;
+    expect(sameBytes.sha256).toBe(top.sha256);
+    for (const changed of [
+      { ...input, crop: { x: 0, y: 0, width: 1, height: 1 } },
+      { ...input, role: passage.role, revisionId: passage.revisionId },
+      {
+        ...input,
+        captureId: second.captureId,
+        revisionId: sameBytes.revisionId,
+      },
+    ]) {
+      const conflict = await post(changed);
+      expect(conflict.statusCode, conflict.body).toBe(409);
+    }
+    expect(await stillCount()).toBe("2");
+    expect((await get(capturePath)).json()).toEqual(originalCapture.json());
+    expect((await get(quotePath)).json()).toEqual(originalQuote.json());
+    for (const [asset, bytes] of [
+      [top, TOP],
+      [passage, PASSAGE],
+    ] as const) {
+      const image = await get(
+        capturePath +
+          "/assets/" +
+          asset.role +
+          "?revisionId=" +
+          asset.revisionId,
+      );
+      expect(image.rawPayload).toEqual(bytes);
+    }
+    expect(publicStillReader).not.toHaveBeenCalled();
+
+    // A capture disappearing after output storage must not publish a child.
+    const put = store.put.bind(store);
+    let removed = false;
+    const write = vi.spyOn(store, "put").mockImplementation(async (object) => {
+      const saved = await put(object);
+      if (!removed) {
+        removed = true;
+        await database.query(
+          "DELETE FROM extension_capture_assets WHERE project_id=$1 AND capture_id=$2 AND role='top'",
+          [projectId, second.captureId],
+        );
+      }
+      return saved;
+    });
+    try {
+      const failed = await post({
+        ...input,
+        captureId: second.captureId,
+        revisionId: sameBytes.revisionId,
+        idempotencyKey: "race",
+      });
+      expect(failed.statusCode, failed.body).toBe(409);
+      expect(removed).toBe(true);
+      expect(await stillCount()).toBe("2");
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("repairs missing pictures on the original quote and preserves existing revisions on retry", async () => {
     const owner = await register("repair owner");
     const projectId = await createProject(owner);
@@ -361,6 +736,7 @@ describe("browser extension project capture ingress", () => {
     expect(page.statusCode, page.body).toBe(201);
     const pageReceipt = page.json<{ sourceId: string; itemId?: string }>();
     expect(pageReceipt.itemId).toBeUndefined();
+    expect(page.json().sourceDisposition).toBe("created");
 
     const repeated = captureBody(
       crypto.randomUUID(),
@@ -374,6 +750,14 @@ describe("browser extension project capture ingress", () => {
       payload: repeated,
     });
     expect(quote.statusCode, quote.body).toBe(201);
+    expect(quote.json().sourceDisposition).toBe("reused");
+    const replay = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/extension-captures`,
+      headers: auth(researcher),
+      payload: repeated,
+    });
+    expect(replay.json()).toEqual(quote.json());
     expect(quote.json<{ sourceId: string }>().sourceId).toBe(
       pageReceipt.sourceId,
     );

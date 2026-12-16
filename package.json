@@ -45,7 +45,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "fixture:media": "node --import tsx scripts/generate-media-fixture.ts",
-    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test scripts/issue-policy.test.mjs scripts/visual-fidelity.test.mjs scripts/design-lift.test.mjs scripts/test-timezones.test.mjs",
+    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test scripts/issue-policy.test.mjs scripts/visual-fidelity.test.mjs scripts/design-lift.test.mjs scripts/run-verifiers.test.mjs scripts/test-timezones.test.mjs",
     "test:timezones": "node scripts/test-timezones.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate",
@@ -57,6 +57,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "design:lift": "node scripts/design-lift.mjs",
+    "test:verifiers": "node scripts/run-verifiers.mjs",
     "test:project-export:postgres": "node scripts/test-project-export-postgres.mjs",
     "test:local-video-player:mutations": "node scripts/test-local-video-player-mutations.mjs",
     "test:local-video-dimensions:mutations": "node scripts/test-local-video-dimensions-mutations.mjs",
@@ -71,9 +72,12 @@
     "test:paid-service-policy:mutations": "node scripts/test-paid-service-policy-mutations.mjs",
     "test:keyword-settings:postgres": "node scripts/test-keyword-settings-postgres.mjs",
     "test:keyword-settings:mutations": "node scripts/test-keyword-settings-mutations.mjs",
+    "test:capture-crop:mutations": "node scripts/test-capture-crop-mutations.mjs",
     "test:batch-cancel:mutations": "node scripts/test-batch-cancel-mutations.mjs",
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
-    "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs"
+    "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
+    "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
+    "test:perf": "node --import tsx scripts/run-research-perf.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1101.0",

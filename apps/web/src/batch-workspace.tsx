@@ -1,3 +1,4 @@
+import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
   sameBatchSnapshot,
@@ -540,7 +541,12 @@ export function BatchWorkspace({
       setSelectedBatch(created);
       setSelectedBatchId(created.batch.id);
       setPreflight(undefined);
-      setMessage(`Created “${created.batch.name}”.`);
+      const reused = created.items.filter((item) =>
+        reusedBatchSource(projectId, created.batch, item),
+      ).length;
+      setMessage(
+        `Created “${created.batch.name}”.${reused ? ` ${reused} source${reused === 1 ? "" : "s"} already in this project.` : ""}`,
+      );
       await refreshProject(projectId, created.batch.id);
     } catch (error) {
       setMessage(errorMessage(error));
@@ -952,6 +958,7 @@ export function BatchWorkspace({
               {selectedBatch && selectedBatch.batch.projectId === projectId ? (
                 <BatchDetail
                   batch={selectedBatch}
+                  onOpenSource={onOpenSource}
                   loadComments={loadComments}
                   busy={busy}
                   onControl={controlBatch}
@@ -1075,6 +1082,7 @@ function PreflightTable({ preflight }: { preflight: BatchPreflightResponse }) {
 
 function BatchDetail({
   batch,
+  onOpenSource,
   loadComments,
   busy,
   onControl,
@@ -1085,6 +1093,7 @@ function BatchDetail({
   onConfirmLanguage,
 }: {
   batch: CreateTranscriptionBatchResponse;
+  onOpenSource?: ((sourceId: string) => void) | undefined;
   loadComments: (sourceId: string, offset: number) => Promise<VideoComment[]>;
   busy: boolean;
   onControl(action: TranscriptionBatchControlRequest["action"]): void;
@@ -1158,6 +1167,23 @@ function BatchDetail({
               <tr key={item.id}>
                 <td>
                   {item.title ?? item.input}
+                  {reusedBatchSource(projectId, batch.batch, item) ? (
+                    <div>
+                      <small>Already in this project</small>
+                      {onOpenSource ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenSource(
+                              reusedBatchSource(projectId, batch.batch, item)!,
+                            )
+                          }
+                        >
+                          Open source
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <VideoComments
                     key={item.id}
                     item={item}

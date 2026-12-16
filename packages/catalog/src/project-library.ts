@@ -50,6 +50,7 @@ import {
   type CreateClipCandidateRequest,
   type ClipCandidate,
   type StillAssetManifest,
+  StillProvenanceUrlSchema,
   type StillAssetRole,
   type StillContent,
   type StillUpload,
@@ -112,6 +113,7 @@ import {
 import { addTopics } from "./topics.ts";
 import {
   articleIdentity,
+  canonicalWebLink,
   findArticle,
   lockSourceIdentity,
 } from "./library-web-source.ts";
@@ -349,13 +351,16 @@ async function insertLibrarySource(
   input: CreateSourceRequest,
   retry?: ReturnType<typeof createRetry>,
 ) {
+  const rawUrl =
+    input.kind === "web_page" ? input.bibliography.url?.value : undefined;
+  const link = rawUrl === undefined ? undefined : canonicalWebLink(rawUrl);
   // The catalog clock, not the database's, dates a new source (as for items).
   const { rows } = await tx.query(
     `INSERT INTO library_sources(
       project_id,id,kind,source_identity,bibliography,details,
       create_actor_id,create_idempotency_key,create_fingerprint,
-      created_at,recent_sort_at,added_by
-    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11) ON CONFLICT DO NOTHING RETURNING id`,
+      created_at,recent_sort_at,added_by,web_url_raw,web_url_canonical,web_url_sha256
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING RETURNING id`,
     [
       projectId,
       id,
@@ -368,6 +373,9 @@ async function insertLibrarySource(
       retry?.fingerprint ?? null,
       now,
       actorId,
+      link?.raw ?? null,
+      link?.canonical ?? null,
+      link?.digest ?? null,
     ],
   );
   return rows.length > 0;
@@ -907,6 +915,22 @@ export class ProjectLibrary {
       ) {
         const winner = await replay();
         if (winner) return result(winner.id, winner.disposition);
+        if (
+          input.kind === "youtube" &&
+          (
+            await tx.query(
+              "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2 AND kind='youtube'",
+              [projectId, id],
+            )
+          ).rows.length
+        ) {
+          if (retry)
+            await tx.query(
+              "INSERT INTO library_source_reuse_receipts(project_id,actor_id,idempotency_key,create_fingerprint,source_id) VALUES($1,$2,$3,$4,$5)",
+              [projectId, actor.userId, retry.key, retry.fingerprint, id],
+            );
+          return result(id, "reused");
+        }
         throw new CatalogConflictError(
           "This source is already in the project.",
         );
@@ -942,8 +966,11 @@ export class ProjectLibrary {
           id,
           "Reload the updated source before saving edits.",
         );
-      if (current.kind === "web_page" && newUrl) {
-        const identity = articleIdentity(newUrl.value);
+      const updateWebLink = current.kind === "web_page" && newUrl !== undefined;
+      const link =
+        updateWebLink && newUrl ? canonicalWebLink(newUrl.value) : undefined;
+      if (link) {
+        const identity = link.canonical;
         const oldUrl = current.bibliography.url?.value;
         if (
           (oldUrl === undefined || articleIdentity(oldUrl) !== identity) &&
@@ -997,6 +1024,9 @@ export class ProjectLibrary {
           WHEN $6 THEN COALESCE(hidden_at,$7::timestamptz) END,
         hidden_by=CASE WHEN $6::boolean IS NULL THEN hidden_by
           WHEN $6 THEN COALESCE(hidden_by,$8::uuid) END,
+        web_url_raw=CASE WHEN $9::boolean THEN $10::text ELSE web_url_raw END,
+        web_url_canonical=CASE WHEN $9::boolean THEN $11::text ELSE web_url_canonical END,
+        web_url_sha256=CASE WHEN $9::boolean THEN $12::text ELSE web_url_sha256 END,
         version=version+1, editorial_actor_id=$8, editorial_version=version+1
         WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id`,
         [
@@ -1008,6 +1038,10 @@ export class ProjectLibrary {
           input.hidden ?? null,
           this.now().toISOString(),
           actor.userId,
+          updateWebLink,
+          link?.raw ?? null,
+          link?.canonical ?? null,
+          link?.digest ?? null,
         ],
       );
       if (!saved.rows.length)
@@ -1475,8 +1509,58 @@ export class ProjectLibrary {
     const { idempotencyKey, title, credit, licence, usageNote, topics } =
       input.metadata;
     const content: StillContent = { title, credit, licence, usageNote };
-    const { kind, crop, parentItemId, inputSha256, sourceUrl } =
-      input.provenance;
+    const {
+      kind,
+      crop,
+      parentItemId,
+      inputSha256,
+      sourceUrl,
+      capturePicture,
+      pageUrl,
+    } = input.provenance;
+    // Capture lineage is server-derived; independently bind it to the exact
+    // immutable receipt inside both replay and final publication transactions.
+    const validateCapture = async (tx: Session) => {
+      if (!capturePicture) return;
+      const conflict = () =>
+        new CatalogConflictError(
+          "Saved picture revision changed. Reopen the picture before cropping.",
+        );
+      if (
+        kind !== "page_picture" ||
+        !crop ||
+        parentItemId ||
+        sourceUrl ||
+        input.provenance.resolvedUrl ||
+        !("id" in input.source)
+      )
+        throw conflict();
+      const {
+        rows: [row],
+      } = await tx.query<{ page_url: string | null }>(
+        `SELECT c.page_url FROM extension_captures c
+         JOIN extension_capture_assets a
+           ON a.project_id=c.project_id AND a.capture_id=c.capture_id
+         WHERE c.project_id=$1 AND c.capture_id=$2 AND c.source_id=$3
+           AND a.source_id=$3 AND a.role=$4 AND a.revision_id=$5 AND a.sha256=$6
+         FOR KEY SHARE OF c,a`,
+        [
+          projectId,
+          capturePicture.captureId,
+          input.source.id,
+          capturePicture.role,
+          capturePicture.revisionId,
+          inputSha256,
+        ],
+      );
+      if (!row) throw conflict();
+      const source = await readLibrarySource(tx, projectId, input.source.id);
+      const expectedPageUrl =
+        StillProvenanceUrlSchema.safeParse(row.page_url).data ??
+        StillProvenanceUrlSchema.safeParse(source.bibliography.url?.value).data;
+      if (source.kind !== "web_page" || pageUrl !== expectedPageUrl)
+        throw conflict();
+    };
     const retry = {
       key: idempotencyKey,
       fingerprint: createHash("sha256")
@@ -1489,6 +1573,7 @@ export class ProjectLibrary {
             inputSha256,
             url: kind === "url" ? sourceUrl : undefined,
             sourceId: "id" in input.source ? input.source.id : undefined,
+            ...(capturePicture ? { capturePicture, pageUrl } : {}),
           }),
         )
         .digest("hex"),
@@ -1503,7 +1588,10 @@ export class ProjectLibrary {
       );
       if (id) return (await readLibraryItemRow(tx, projectId, id)).item;
     };
-    const existing = await this.write(actor, projectId, replay);
+    const existing = await this.write(actor, projectId, async (tx) => {
+      await validateCapture(tx);
+      return replay(tx);
+    });
     if (existing) return existing;
 
     const id = randomUUID();
@@ -1518,6 +1606,7 @@ export class ProjectLibrary {
     // transaction may leave unreferenced versions, never a partially saved still.
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
+      await validateCapture(tx);
       const winner = await replay(tx);
       if (winner) return winner;
 
@@ -1731,6 +1820,7 @@ export class ProjectLibrary {
           throw new CatalogConflictError("A page capture needs its URL.");
         sourceId = await findArticle(tx, projectId, articleIdentity(url));
       }
+      const sourceDisposition = sourceId ? "reused" : "created";
       if (!sourceId) {
         const retry = createRetry(sourceRequest);
         sourceId = randomUUID();
@@ -1803,8 +1893,8 @@ export class ProjectLibrary {
       await tx.query(
         `INSERT INTO extension_captures(
              project_id,capture_id,actor_id,kind,request_fingerprint,
-             source_id,item_id,page_url,created_at
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+             source_id,item_id,page_url,created_at,source_disposition
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [
           projectId,
           captureId,
@@ -1815,6 +1905,7 @@ export class ProjectLibrary {
           itemId ?? null,
           capturePageUrl(input),
           now,
+          sourceDisposition,
         ],
       );
       await insertExtensionCaptureAssets(

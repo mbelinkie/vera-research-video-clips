@@ -29,8 +29,8 @@ const cases = [
     file: library,
     changes: [
       [
-        "if (current.version !== input.expectedVersion)",
-        "if (current.version < input.expectedVersion)",
+        'if (current.version !== input.expectedVersion)\n        throw await editorialConflict(\n          tx,\n          "library_sources",',
+        'if (current.version < input.expectedVersion)\n        throw await editorialConflict(\n          tx,\n          "library_sources",',
       ],
       [
         "version=version+1, editorial_actor_id=$8, editorial_version=version+1\n        WHERE project_id=$1 AND id=$2 AND version=$3 RETURNING id",

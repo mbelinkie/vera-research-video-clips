@@ -175,6 +175,8 @@ export function registerExtensionCaptureRoutes(
         projectId,
         parsed,
       );
+      // A new capture may reuse its source; preserve the catalog receipt rather
+      // than deriving source disposition from the capture HTTP status.
       return reply.code(201).send(result);
     },
   );

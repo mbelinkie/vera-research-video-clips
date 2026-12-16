@@ -76,7 +76,7 @@ export type AcquiredCaption = {
   videoId: string;
   track: CaptionTrackCandidate;
   path: string;
-  format: "vtt";
+  format: "vtt" | "srt";
   byteSize: number;
   provider: string;
 };
@@ -490,6 +490,64 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
       ...(channel ? { channel } : {}),
     };
   }
+}
+
+/** Adds the video length from the official YouTube Data API (`videos.list`,
+ * one quota unit) to another metadata lookup, because oEmbed has none and a
+ * paid job cannot be estimated without it. Any failed or unusable answer leaves
+ * the length unknown, so the monthly limit still refuses the job. */
+export class YouTubeDataApiDurationMetadataProvider implements VideoMetadataProvider {
+  constructor(
+    private readonly metadata: VideoMetadataProvider,
+    private readonly apiKey: string,
+    private readonly fetcher: typeof fetch = fetch,
+    private readonly endpoint = "https://www.googleapis.com/youtube/v3/videos",
+  ) {}
+
+  async resolve(videoId: string): Promise<VideoMetadata> {
+    const metadata = await this.metadata.resolve(videoId);
+    const durationMs = await this.lookUpDurationMs(videoId);
+    return durationMs === undefined ? metadata : { ...metadata, durationMs };
+  }
+
+  private async lookUpDurationMs(videoId: string): Promise<number | undefined> {
+    const url = new URL(this.endpoint);
+    url.searchParams.set("part", "contentDetails");
+    url.searchParams.set("id", videoId);
+    try {
+      const response = await this.fetcher(url, {
+        headers: { accept: "application/json", "x-goog-api-key": this.apiKey },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return undefined;
+      const payload = (await response.json()) as {
+        items?: { id?: unknown; contentDetails?: { duration?: unknown } }[];
+      };
+      const item = payload.items?.find((entry) => entry.id === videoId);
+      return youtubeDurationMs(item?.contentDetails?.duration);
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/** ISO 8601 length such as `PT1H2M3S`. Live and upcoming videos report zero,
+ * which counts as unknown. */
+function youtubeDurationMs(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const match =
+    /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(
+      value,
+    );
+  if (!match) return undefined;
+  const [weeks = 0, days = 0, hours = 0, minutes = 0, seconds = 0] = match
+    .slice(1)
+    .map((part) => Number(part ?? 0));
+  const durationMs =
+    ((((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds) * 1_000;
+  return Number.isSafeInteger(durationMs) && durationMs > 0
+    ? durationMs
+    : undefined;
 }
 
 type YouTubeSearchPayload = {
