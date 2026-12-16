@@ -1307,9 +1307,8 @@ function App() {
     csrfToken,
     Boolean(
       activeProject &&
-      "currentUserRole" in activeProject &&
-      ProjectRoleSchema.safeParse(activeProject.currentUserRole).success &&
-      activeProject.currentUserRole !== "viewer",
+      (!("currentUserRole" in activeProject) ||
+        activeProject.currentUserRole !== "viewer"),
     ),
   );
   const [bulkAddRequest, setBulkAddRequest] = useState(0);
@@ -1325,7 +1324,7 @@ function App() {
     (activeProject &&
       "currentUserRole" in activeProject &&
       ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
-    "viewer";
+    "owner";
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader

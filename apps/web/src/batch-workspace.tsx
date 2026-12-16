@@ -192,9 +192,8 @@ export function BatchWorkspace({
     projects.some(
       (project) =>
         project.id === projectId &&
-        "currentUserRole" in project &&
-        ProjectRoleSchema.safeParse(project.currentUserRole).success &&
-        project.currentUserRole !== "viewer",
+        (!("currentUserRole" in project) ||
+          project.currentUserRole !== "viewer"),
     ),
   );
   useEffect(() => {
