@@ -947,7 +947,10 @@ function App() {
             : "Unable to create project.",
         );
       }
-      const project = ProjectSchema.parse(payload);
+      const project = {
+        ...ProjectSchema.parse(payload),
+        currentUserRole: "owner" as const,
+      };
       setProjects((current) => [
         ...current.filter((candidate) => candidate.id !== project.id),
         project,
@@ -1327,19 +1330,14 @@ function App() {
       <ResearchFrameHeader
         projectName={activeProject.name}
         role={frameRole}
-        // Project settings opens on Members, which the server lets only the
-        // Owner read; for everyone else the gear is not wired yet.
-        settings={
-          frameRole === "owner"
-            ? {
-                projectId: activeProject.id,
-                projectName: activeProject.name,
-                selfUserId: session.user.id,
-                openToJoin: activeProject.visibility === "open_to_join",
-                auth: { authorization, csrfToken, onUnavailable: loseSession },
-              }
-            : undefined
-        }
+        // All registered project members may read the scoped roster.
+        settings={{
+          projectId: activeProject.id,
+          projectName: activeProject.name,
+          selfUserId: session.user.id,
+          openToJoin: activeProject.visibility === "open_to_join",
+          auth: { authorization, csrfToken, onUnavailable: loseSession },
+        }}
         account={{
           name: session.user.displayName,
         }}
@@ -1382,7 +1380,10 @@ function App() {
     );
     const payload = await response.json().catch(() => undefined);
     if (!response.ok) throw new Error("Unable to create project.");
-    const project = ProjectSchema.parse(payload);
+    const project = {
+      ...ProjectSchema.parse(payload),
+      currentUserRole: "owner" as const,
+    };
     if (!active()) return;
     // The design opens the new project in Research.
     closeSourceReceipt();
@@ -1636,15 +1637,8 @@ function App() {
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}
-          canWrite={
-            !("currentUserRole" in activeProject) ||
-            activeProject.currentUserRole !== "viewer"
-          }
-          canHide={
-            !("currentUserRole" in activeProject) ||
-            activeProject.currentUserRole === "owner" ||
-            activeProject.currentUserRole === "administrator"
-          }
+          canWrite={frameRole !== "viewer"}
+          canHide={frameRole === "owner" || frameRole === "administrator"}
           tab={researchTab}
           sourceId={activeReceipt?.sourceId}
           onOpenSource={(id) => openSourceReceipt(projectId, id)}
@@ -2379,11 +2373,7 @@ function App() {
         hideProjectPicker={Boolean(projects.length)}
       />
       <StillsWorkspace
-        canWrite={Boolean(
-          activeProject &&
-          (!("currentUserRole" in activeProject) ||
-            activeProject.currentUserRole !== "viewer"),
-        )}
+        canWrite={Boolean(activeProject && frameRole !== "viewer")}
         hidden={hideResearchTools}
         key={JSON.stringify([
           "stills",

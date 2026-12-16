@@ -140,6 +140,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         settingsPanel={
           props.settings && ui.open === "settings" ? (
             <ResearchProjectSettings
+              key={JSON.stringify([
+                props.settings.projectId,
+                props.settings.selfUserId,
+                props.settings.auth.authorization,
+              ])}
               {...props.settings}
               onClose={closeSettings}
             />

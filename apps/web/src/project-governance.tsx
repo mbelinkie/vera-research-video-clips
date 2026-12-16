@@ -6,12 +6,20 @@ import {
   ProjectInvitationSchema,
   ProjectMemberSummarySchema,
   ProjectSummarySchema,
+  type AssignableProjectRole,
+  type ProjectRole,
   type OpenProjectDiscovery,
   type ProjectGovernanceEvent,
   type ProjectInvitation,
   type ProjectMemberSummary,
   type ProjectSummary,
 } from "@research-video/contracts";
+
+function roleLabel(role: ProjectRole) {
+  return role === "owner" || role === "administrator"
+    ? "Producer"
+    : role.slice(0, 1).toUpperCase() + role.slice(1);
+}
 
 type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 
@@ -82,8 +90,8 @@ export function CollaborationAccessPanel({
         .map((invitation) => (
           <div key={invitation.id} className="action-row">
             <span>
-              {invitation.projectName} · {invitation.role} · invited by @
-              {invitation.inviter.handle}
+              {invitation.projectName} · {roleLabel(invitation.role)} · invited
+              by @{invitation.inviter.handle}
             </span>
             <button
               type="button"
@@ -126,16 +134,17 @@ export function ProjectGovernanceControls({
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [events, setEvents] = useState<ProjectGovernanceEvent[]>([]);
   const [handle, setHandle] = useState("");
-  const [role, setRole] = useState<"administrator" | "researcher">(
-    "researcher",
-  );
+  const [role, setRole] = useState<AssignableProjectRole>("researcher");
   const [message, setMessage] = useState("");
 
   async function load() {
     if (!project) return;
     const [memberPayload, invitationPayload, eventPayload] = await Promise.all([
       request(`/api/projects/${project.id}/members`),
-      request(`/api/projects/${project.id}/invitations`),
+      project.currentUserRole === "owner" ||
+      project.currentUserRole === "administrator"
+        ? request(`/api/projects/${project.id}/invitations`)
+        : Promise.resolve([]),
       request(`/api/projects/${project.id}/governance-events`),
     ]);
     setMembers(ProjectMemberSummarySchema.array().parse(memberPayload));
@@ -149,7 +158,7 @@ export function ProjectGovernanceControls({
         error instanceof Error ? error.message : "Unable to load governance.",
       ),
     );
-  }, [project?.id, request]);
+  }, [project?.id, project?.currentUserRole, request]);
 
   async function updateProject(action: unknown) {
     if (!project) return;
@@ -206,7 +215,7 @@ export function ProjectGovernanceControls({
         {project.kind} · {project.visibility} · version {project.version}
       </p>
       {message ? <p role="status">{message}</p> : null}
-      {owner && project.kind === "personal" ? (
+      {(owner || administrator) && project.kind === "personal" ? (
         <button
           type="button"
           onClick={() =>
@@ -219,24 +228,39 @@ export function ProjectGovernanceControls({
           Convert once to shared
         </button>
       ) : null}
-      {owner && project.kind === "shared" ? (
+      {(owner || administrator) && project.kind === "shared" ? (
         <label>
           Visibility
           <select
             value={project.visibility}
-            onChange={(event) =>
-              void updateProject({
-                type: "set_visibility",
-                visibility: event.target.value,
-              })
-            }
+            onChange={(event) => {
+              const visibility = event.target.value;
+              if (visibility === "open_to_join") {
+                if (
+                  !owner ||
+                  !window.confirm(
+                    "Anyone registered who joins can read this project's script. Enable open to join?",
+                  )
+                )
+                  return;
+                void updateProject({
+                  type: "set_visibility",
+                  visibility,
+                  confirmOpenToJoin: true,
+                });
+              } else {
+                void updateProject({ type: "set_visibility", visibility });
+              }
+            }}
           >
             <option value="invitation_only">Invitation only</option>
-            <option value="open_to_join">Open to join</option>
+            <option value="open_to_join" disabled={!owner}>
+              Open to join
+            </option>
           </select>
         </label>
       ) : null}
-      {project.kind === "shared" && (owner || administrator) ? (
+      {owner || administrator ? (
         <div className="clip-filter-grid">
           <label>
             Invite @handle
@@ -251,10 +275,10 @@ export function ProjectGovernanceControls({
               value={role}
               onChange={(event) => setRole(event.target.value as typeof role)}
             >
-              {owner ? (
-                <option value="administrator">Administrator</option>
-              ) : null}
+              <option value="administrator">Producer</option>
+              <option value="editor">Editor</option>
               <option value="researcher">Researcher</option>
+              <option value="viewer">Viewer</option>
             </select>
           </label>
           <button type="button" onClick={() => void invite()}>
@@ -265,8 +289,10 @@ export function ProjectGovernanceControls({
       <ul>
         {members.map((member) => (
           <li key={member.userId}>
-            @{member.user.handle} · {member.user.displayName} · {member.role}
-            {owner && member.role !== "owner" ? (
+            @{member.user.handle} · {member.user.displayName} ·{" "}
+            {roleLabel(member.role)}
+            {member.role === "owner" ? " · Owner" : ""}
+            {(owner || administrator) && member.role !== "owner" ? (
               <select
                 aria-label={`Role for @${member.user.handle}`}
                 value={member.role}
@@ -279,25 +305,31 @@ export function ProjectGovernanceControls({
                   })
                 }
               >
-                <option value="administrator">Administrator</option>
+                <option value="administrator">Producer</option>
+                <option value="editor">Editor</option>
                 <option value="researcher">Researcher</option>
+                <option value="viewer">Viewer</option>
               </select>
             ) : null}
-            {owner && member.role !== "owner" ? (
+            {owner && member.role === "administrator" ? (
               <button
                 type="button"
-                onClick={() =>
-                  void updateProject({
-                    type: "transfer_ownership",
-                    userId: member.userId,
-                  })
-                }
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Transfer ownership to this Producer? You will remain a Producer.",
+                    )
+                  )
+                    void updateProject({
+                      type: "transfer_ownership",
+                      userId: member.userId,
+                    });
+                }}
               >
                 Transfer ownership
               </button>
             ) : null}
-            {(owner || (administrator && member.role === "researcher")) &&
-            member.role !== "owner" ? (
+            {(owner || administrator) && member.role !== "owner" ? (
               <button
                 type="button"
                 onClick={() =>
@@ -314,12 +346,13 @@ export function ProjectGovernanceControls({
           </li>
         ))}
       </ul>
-      {invitations
+      {(owner || administrator ? invitations : [])
         .filter((invitation) => invitation.state === "pending")
         .map((invitation) => (
           <div key={invitation.id} className="action-row">
             <span>
-              Pending @{invitation.invitee.handle} · {invitation.role}
+              Pending @{invitation.invitee.handle} ·{" "}
+              {roleLabel(invitation.role)}
             </span>
             <button type="button" onClick={() => void revoke(invitation)}>
               Revoke

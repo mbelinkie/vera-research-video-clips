@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -59,7 +60,13 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     const project = await catalog.createProject(owner, {
       name: "Pilot fixture",
     });
-    await catalog.addMember(owner, project.id, other.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      other.userId,
+      "researcher",
+    );
     const submit = (actor: typeof owner, id: string) =>
       catalog.addVideo(
         actor,
@@ -223,7 +230,13 @@ it("rotates ten real fixture publications across worker restart and refuses unsa
     const project = await catalog.createProject(owner, {
       name: "Fair fixture",
     });
-    await catalog.addMember(owner, project.id, guest.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      guest.userId,
+      "researcher",
+    );
     for (const [actor, prefix] of [
       [owner, "Owner"],
       [guest, "Guest"],

@@ -5530,10 +5530,10 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(library.locator('[data-f="search"]')).toBeFocused();
 });
 
-test("a researcher can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
+test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
   page,
 }) => {
-  const { items } = await research(page, { role: "researcher" });
+  const { items } = await research(page, { role: "viewer" });
   const [hidden] = items;
   if (!hidden) throw new Error("Missing fixture item");
   hidden.hidden = true;

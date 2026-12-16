@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 /**
  * Fixed sample data for the design-fidelity app host (RS-DF-01, #249). It
  * follows the r14 design's own fixture project, "Urban Heat Research", so the
@@ -478,7 +479,13 @@ export async function seedSampleProject(
       observedAt: new Date(SAMPLE_REASONS[0].updatedAt),
     },
   );
-  await catalog.addMember(actor, project.id, member.id, "researcher");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    actor,
+    project.id,
+    member.id,
+    "researcher",
+  );
   const momentAuthor = await catalog.registerVerifiedSubject(
     SAMPLE_MOMENT_AUTHOR.subject,
     SAMPLE_MOMENT_AUTHOR.name,
@@ -487,7 +494,13 @@ export async function seedSampleProject(
       observedAt: new Date(SAMPLE_MOMENTS[1].createdAt),
     },
   );
-  await catalog.addMember(actor, project.id, momentAuthor.id, "researcher");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    actor,
+    project.id,
+    momentAuthor.id,
+    "researcher",
+  );
   const creators: Record<(typeof SAMPLE_SOURCES)[number]["creator"], Actor> = {
     self: actor,
     jun: { userId: member.id, externalSubject: SAMPLE_MEMBER.subject },

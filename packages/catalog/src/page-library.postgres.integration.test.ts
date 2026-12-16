@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { expect, it } from "vitest";
@@ -61,7 +62,13 @@ it.skipIf(!url || process.env.VERA245_TEST_PG_ALLOW_SCHEMA_CREATE !== "1")(
         name: "PG Page race",
         kind: "shared",
       });
-      await left.addMember(owner, project.id, second.userId, "researcher");
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        project.id,
+        second.userId,
+        "researcher",
+      );
       const source = await left.library.createSource(
         owner,
         project.id,

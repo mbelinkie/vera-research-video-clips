@@ -21,12 +21,17 @@ import {
   type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
-import { peopleFixture } from "./people-fixture.ts";
+import { peopleFixture, role285Codes } from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
 
-type FakeCode = "alice" | "bob" | "carol" | keyof typeof peopleFixture.subjects;
+type FakeCode =
+  | "alice"
+  | "bob"
+  | "carol"
+  | keyof typeof peopleFixture.subjects
+  | (typeof role285Codes)[number];
 
 async function signIn(
   context: BrowserContext,
@@ -188,7 +193,7 @@ async function json<T>(response: Awaited<ReturnType<typeof api>>): Promise<T> {
 type Member = {
   projectId: string;
   userId: string;
-  role: "owner" | "editor" | "researcher" | "viewer";
+  role: "owner" | "administrator" | "editor" | "researcher" | "viewer";
   version: number;
   displayName: string;
   verifiedEmail: string | null;
@@ -309,7 +314,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await expect(owner.getByText("alice@example.test")).toBeVisible();
     const memberEmail = owner.getByLabel("Registered user email");
     await memberEmail.fill("missing@example.test");
-    await owner.getByRole("button", { name: "Grant access" }).click();
+    await owner.getByRole("button", { name: "Invite" }).click();
     await expect(owner.getByRole("alert")).toContainText(
       /No account is available to share/,
     );
@@ -319,15 +324,51 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await memberEmail.fill("bob@example.test");
     await memberEmail.press("Enter");
     await expect(
-      owner.getByText("Granted editor access to the existing account."),
+      owner.getByText(
+        "Invitation sent for Editor; access begins only after acceptance.",
+      ),
     ).toBeVisible();
     await memberEmail.fill("carol@example.test");
     await owner.getByLabel("New member role").selectOption("viewer");
     await memberEmail.press("Enter");
     await expect(
-      owner.getByText("Granted viewer access to the existing account."),
+      owner.getByText(
+        "Invitation sent for Viewer; access begins only after acceptance.",
+      ),
     ).toBeVisible();
 
+    for (const context of [editorContext, viewerContext]) {
+      const inbox = await json<
+        Array<{ id: string; projectId: string; version: number; state: string }>
+      >(await api(context, "/cloud-api/api/project-invitations"));
+      const invite = inbox.find(
+        (entry) => entry.projectId === projectId && entry.state === "pending",
+      )!;
+      expect(invite).toBeDefined();
+      expect(
+        (
+          await api(
+            context,
+            `/cloud-api/api/projects/${projectId}/my-membership`,
+          )
+        ).status(),
+      ).toBe(403);
+      expect(
+        (
+          await api(
+            context,
+            "/cloud-api/api/project-invitations/" + invite.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invite.version,
+              idempotencyKey: crypto.randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+    }
+    await owner.getByRole("button", { name: "Refresh", exact: true }).click();
     const members = await json<Member[]>(
       await api(ownerContext, `/cloud-api/api/projects/${projectId}/members`),
     );
@@ -336,7 +377,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     ).toEqual(
       expect.arrayContaining([
         ["alice@example.test", "owner"],
-        ["bob@example.test", "researcher"],
+        ["bob@example.test", "editor"],
         ["carol@example.test", "viewer"],
       ]),
     );
@@ -356,7 +397,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       ),
     );
     expect(editorMembership.membership).toMatchObject({
-      role: "researcher",
+      role: "editor",
       userId: bobMember.userId,
     });
 
@@ -379,15 +420,19 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     const bobRow = owner
       .locator(".member-row")
       .filter({ hasText: "bob@example.test" });
-    await bobRow.getByRole("button", { name: "Make Viewer" }).click();
+    await bobRow
+      .getByRole("combobox", { name: "Role for bob" })
+      .selectOption("viewer");
     await expect(
       owner.getByText(/membership changed in another session/i),
     ).toBeVisible();
     await expect(
-      bobRow.getByRole("button", { name: "Make Editor" }),
+      bobRow.getByRole("combobox", { name: "Role for bob" }),
     ).toBeVisible();
-    await bobRow.getByRole("button", { name: "Make Editor" }).click();
-    await expect(owner.getByText("Changed bob to editor.")).toBeVisible();
+    await bobRow
+      .getByRole("combobox", { name: "Role for bob" })
+      .selectOption("editor");
+    await expect(owner.getByText("Changed bob to Editor.")).toBeVisible();
 
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
     await openPublishedTranscript(editor, videoId);
@@ -472,8 +517,8 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     for (const member of await json<Array<Record<string, unknown>>>(
       viewerRoster,
     )) {
-      expect(member).not.toHaveProperty("verifiedEmail");
-      expect(member).not.toHaveProperty("displayName");
+      expect(member.verifiedEmail).toBeNull();
+      expect(member.displayName).toEqual(expect.any(String));
     }
     expect(
       (
@@ -484,6 +529,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
           {
             email: "alice@example.test",
             role: "viewer",
+            idempotencyKey: crypto.randomUUID(),
           },
         )
       ).status(),
@@ -516,12 +562,16 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       ).status(),
     ).toBe(403);
 
-    // Transfer ownership to the already-granted Editor with an explicit
-    // confirmation. The old owner remains an Editor and loses management
+    // Promote the Editor to Producer before transferring ownership with explicit
+    // confirmation. The former owner remains a Producer and retains management
     // access.
     const bobTransferRow = owner
       .locator(".member-row")
       .filter({ hasText: "bob@example.test" });
+    await bobTransferRow
+      .getByRole("combobox", { name: "Role for bob" })
+      .selectOption("administrator");
+    await expect(owner.getByText("Changed bob to Producer.")).toBeVisible();
     const transferDialog = owner.waitForEvent("dialog").then(async (dialog) => {
       const message = dialog.message();
       await dialog.accept();
@@ -540,7 +590,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     expect(
       transferred.find((member) => member.userId === bobMember.userId)?.role,
     ).toBe("owner");
-    // The former owner is now an Editor: flat roster only, no owner details.
+    // The former owner is now a non-owning Producer: roster contact details remain available.
     const formerOwnerRoster = await api(
       ownerContext,
       `/cloud-api/api/projects/${projectId}/members`,
@@ -549,12 +599,301 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     for (const member of await json<Array<Record<string, unknown>>>(
       formerOwnerRoster,
     )) {
-      expect(member).not.toHaveProperty("verifiedEmail");
+      expect(member.verifiedEmail).toEqual(expect.any(String));
     }
   } finally {
     await ownerContext.close();
     await editorContext.close();
     await viewerContext.close();
+  }
+});
+
+test("RS285 second Producer manages independent sessions with Owner signed out", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(
+    role285Codes.map(() => browser.newContext({ ignoreHTTPSErrors: true })),
+  );
+  const [owner, producer, editor, researcher, viewer, outsider] = contexts as [
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+    BrowserContext,
+  ];
+  try {
+    const pages = [];
+    for (const [index, code] of role285Codes.entries()) {
+      pages.push(await signIn(contexts[index]!, code));
+    }
+    const project = await json<{
+      id: string;
+      kind: string;
+      visibility: string;
+    }>(
+      await api(owner, "/cloud-api/api/projects", "POST", {
+        name: "RS285 separate sessions " + crypto.randomUUID(),
+        kind: "personal",
+      }),
+    );
+    expect(project).toMatchObject({ kind: "personal", visibility: "private" });
+    const base = "/cloud-api/api/projects/" + project.id;
+    const roster = (context: BrowserContext) =>
+      api(context, base + "/members").then(json<Member[]>);
+    const summary = async (context: BrowserContext) => {
+      const projects = await json<
+        Array<{ id: string; kind: string; visibility: string; version: number }>
+      >(await api(context, "/cloud-api/api/projects"));
+      const found = projects.find((row) => row.id === project.id);
+      expect(found).toBeDefined();
+      return found!;
+    };
+    const invite = async (
+      actor: BrowserContext,
+      target: BrowserContext,
+      role: Exclude<Member["role"], "owner">,
+      address: { email: string } | { handle: string },
+    ) => {
+      const pending = await json<{
+        id: string;
+        version: number;
+        state: string;
+        role: string;
+      }>(
+        await api(
+          actor,
+          base + ("email" in address ? "/members/by-email" : "/invitations"),
+          "POST",
+          {
+            ...address,
+            role,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        ),
+      );
+      expect(pending).toMatchObject({ state: "pending", role });
+      expect((await api(target, base + "/items")).status()).toBe(403);
+      const inbox = await json<Array<{ id: string; state: string }>>(
+        await api(target, "/cloud-api/api/project-invitations"),
+      );
+      expect(inbox).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: pending.id, state: "pending" }),
+        ]),
+      );
+      expect(
+        (
+          await api(
+            target,
+            "/cloud-api/api/project-invitations/" + pending.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: pending.version,
+              idempotencyKey: crypto.randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      expect(
+        await json<{ membership: Member }>(
+          await api(target, base + "/my-membership"),
+        ),
+      ).toMatchObject({ membership: { role } });
+    };
+    await invite(owner, producer, "administrator", {
+      email: "role285producer@example.test",
+    });
+    expect(await summary(owner)).toMatchObject({
+      kind: "shared",
+      visibility: "invitation_only",
+    });
+    await signOut(pages[0]!);
+    await expect(
+      pages[0]!.getByRole("link", { name: "Sign in" }),
+    ).toBeVisible();
+    expect((await owner.request.get(base + "/members")).status()).toBe(401);
+
+    await invite(producer, editor, "editor", {
+      email: "role285editor@example.test",
+    });
+    const profile = await json<{ handle: string }>(
+      await api(researcher, "/cloud-api/api/session/profile"),
+    );
+    await invite(producer, researcher, "researcher", {
+      handle: profile.handle,
+    });
+    await invite(producer, viewer, "viewer", {
+      email: "role285viewer@example.test",
+    });
+
+    const settings = base + "/settings/source-captions";
+    const initialSetting = await json<{ preferred: boolean; version: number }>(
+      await api(producer, settings),
+    );
+    const setting = {
+      preferred: !initialSetting.preferred,
+      expectedVersion: initialSetting.version,
+      idempotencyKey: crypto.randomUUID(),
+    };
+    for (const member of [editor, researcher, viewer]) {
+      expect(await json(await api(member, settings))).toEqual(initialSetting);
+      expect((await api(member, settings, "PATCH", setting)).status()).toBe(
+        403,
+      );
+      expect(
+        (await roster(member)).every((row) => row.verifiedEmail === null),
+      ).toBe(true);
+    }
+    expect(await json(await api(producer, settings))).toEqual(initialSetting);
+    expect((await api(producer, settings, "PATCH", setting)).status()).toBe(
+      200,
+    );
+    expect(await json(await api(viewer, settings))).toMatchObject({
+      preferred: setting.preferred,
+      version: initialSetting.version + 1,
+    });
+
+    const source = await json<{ id: string }>(
+      await api(producer, base + "/sources", "POST", { kind: "offline" }),
+    );
+    for (const writer of [editor, researcher]) {
+      const item = await json<{ id: string; version: number }>(
+        await api(writer, base + "/items", "POST", {
+          sourceId: source.id,
+          kind: "quote",
+          content: { text: "Synthetic quote" },
+        }),
+      );
+      const path = base + "/items/" + item.id;
+      const patch = {
+        expectedVersion: item.version,
+        notes: "Updated by writer",
+      };
+      expect((await api(viewer, path, "PATCH", patch)).status()).toBe(403);
+      expect((await api(writer, path, "PATCH", patch)).status()).toBe(200);
+      expect(
+        (await api(viewer, path + "/hidden", "PUT", { hidden: true })).status(),
+      ).toBe(403);
+      expect(
+        (await api(writer, path + "/hidden", "PUT", { hidden: true })).status(),
+      ).toBe(200);
+      expect(await json(await api(viewer, path))).toMatchObject({
+        notes: patch.notes,
+        hidden: true,
+      });
+    }
+    expect(
+      (
+        await api(viewer, base + "/items", "POST", {
+          sourceId: source.id,
+          kind: "quote",
+          content: { text: "Forbidden" },
+        })
+      ).status(),
+    ).toBe(403);
+
+    const members = await roster(producer);
+    const byRole = (role: Member["role"]) =>
+      members.find((row) => row.role === role)!;
+    const editorMember = byRole("editor");
+    const ownerMember = byRole("owner");
+    expect(
+      (
+        await api(producer, base + "/members/" + ownerMember.userId, "DELETE", {
+          expectedVersion: ownerMember.version,
+        })
+      ).status(),
+    ).toBe(403);
+    expect(
+      (
+        await api(producer, base + "/members/" + ownerMember.userId, "PATCH", {
+          expectedVersion: ownerMember.version,
+          role: "viewer",
+        })
+      ).status(),
+    ).toBe(403);
+    expect(
+      (
+        await api(
+          producer,
+          base + "/members/" + editorMember.userId,
+          "DELETE",
+          { expectedVersion: editorMember.version },
+        )
+      ).status(),
+    ).toBe(204);
+    expect((await api(editor, base + "/items")).status()).toBe(403);
+
+    const changeVisibility = async (
+      actor: BrowserContext,
+      visibility: "open_to_join" | "invitation_only",
+      confirmed = false,
+    ) =>
+      api(actor, base + "/governance", "PATCH", {
+        idempotencyKey: crypto.randomUUID(),
+        expectedVersion: (await summary(actor)).version,
+        action: {
+          type: "set_visibility",
+          visibility,
+          ...(confirmed ? { confirmOpenToJoin: true } : {}),
+        },
+      });
+    expect(
+      (await changeVisibility(producer, "open_to_join", true)).status(),
+    ).toBe(403);
+    await signIn(owner, role285Codes[0]);
+    expect((await changeVisibility(owner, "open_to_join")).status()).toBe(400);
+    expect((await changeVisibility(owner, "open_to_join", true)).status()).toBe(
+      200,
+    );
+    expect(
+      (
+        await api(outsider, base + "/join", "POST", {
+          idempotencyKey: crypto.randomUUID(),
+        })
+      ).status(),
+    ).toBe(200);
+    expect(
+      await json(await api(outsider, base + "/my-membership")),
+    ).toMatchObject({ membership: { role: "researcher" } });
+    expect((await changeVisibility(producer, "invitation_only")).status()).toBe(
+      200,
+    );
+
+    const current = await roster(owner);
+    const transfer = (target: Member) =>
+      api(owner, base + "/members/transfer", "POST", {
+        targetUserId: target.userId,
+        expectedOwnerVersion: current.find((row) => row.role === "owner")!
+          .version,
+        expectedTargetVersion: target.version,
+      });
+    expect(
+      (await transfer(current.find((row) => row.role === "viewer")!)).status(),
+    ).toBe(403);
+    expect(
+      (
+        await transfer(current.find((row) => row.role === "administrator")!)
+      ).status(),
+    ).toBe(204);
+    const after = await roster(owner);
+    expect(after.filter((row) => row.role === "owner")).toHaveLength(1);
+    expect(after.find((row) => row.userId === ownerMember.userId)?.role).toBe(
+      "administrator",
+    );
+    const newOwner = after.find((row) => row.role === "owner")!;
+    expect(
+      (
+        await api(owner, base + "/members/" + newOwner.userId, "DELETE", {
+          expectedVersion: newOwner.version,
+        })
+      ).status(),
+    ).toBe(403);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
   }
 });
 
@@ -850,12 +1189,26 @@ async function sharedProject(
     );
     const root = "/cloud-api/api/projects/" + project.id;
     for (const actor of actors.slice(1)) {
-      accepted(
+      const invitation = accepted<{ id: string; version: number }>(
         await browserWrite(actors[0]!, root + "/members/by-email", "POST", {
           email: actor.name + "@example.test",
           role: "editor",
+          idempotencyKey: randomUUID(),
         }),
-        204,
+        201,
+      );
+      accepted(
+        await browserWrite(
+          actor,
+          "/cloud-api/api/project-invitations/" + invitation.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: randomUUID(),
+          },
+        ),
+        200,
       );
     }
     for (const actor of actors) {
@@ -3198,16 +3551,32 @@ for (const { width, height } of [
           name: `Settings on Members ${width}`,
         }),
       );
+      const invitation = await json<{ id: string; version: number }>(
+        await api(
+          ownerContext,
+          `/cloud-api/api/projects/${project.id}/members/by-email`,
+          "POST",
+          {
+            email: "bob@example.test",
+            role: "editor",
+            idempotencyKey: crypto.randomUUID(),
+          },
+        ),
+      );
       expect(
         (
           await api(
-            ownerContext,
-            `/cloud-api/api/projects/${project.id}/members/by-email`,
-            "POST",
-            { email: "bob@example.test", role: "editor" },
+            memberContext,
+            "/cloud-api/api/project-invitations/" + invitation.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: crypto.randomUUID(),
+            },
           )
-        ).ok(),
-      ).toBeTruthy();
+        ).status(),
+      ).toBe(200);
 
       const membersPath = `${accessListPath}/${project.id}/members`;
       // The Sources catalog reads this same URL on project selection. Only
@@ -3288,7 +3657,7 @@ for (const { width, height } of [
         "true",
       );
       await expect(panel.locator("[data-mem-summary]")).toHaveText(
-        "2 members · 1 can write the script",
+        "2 members · 2 can write the script",
       );
       await expect(panel.locator("[data-mem-name]")).toHaveText([
         "alice (you)",
@@ -3296,7 +3665,7 @@ for (const { width, height } of [
       ]);
       await expect(panel.getByText("alice@example.test")).toBeVisible();
       await expect(panel.getByText("You: Producer · Owner")).toBeVisible();
-      await expect(panel.getByLabel("Role for bob")).toHaveValue("R");
+      await expect(panel.getByLabel("Role for bob")).toHaveValue("E");
       // Opening focused Close, the panel's first control.
       await expect(panel.locator("[data-set-close]")).toBeFocused();
       const close = panel.locator("[data-set-close]");
@@ -3346,16 +3715,18 @@ for (const { width, height } of [
         originalMembers,
       );
 
-      // A Researcher's gear is not wired yet: no panel, the note on focus.
+      // An Editor may read the roster, not change member roles.
       await member.reload();
       await member.getByLabel("Target project").selectOption(project.id);
       const memberGear = member.locator("[data-gear]");
       await memberGear.click();
-      await expect(member.getByRole("dialog")).toHaveCount(0);
-      await memberGear.focus();
-      await expect(
-        member.getByRole("tooltip", { name: "Not available yet" }),
-      ).toBeVisible();
+      const memberPanel = member.getByRole("dialog", {
+        name: `Project settings · Settings on Members ${width}`,
+      });
+      await expect(memberPanel).toBeVisible();
+      await expect(memberPanel.getByText("You: Editor")).toBeVisible();
+      await expect(memberPanel.locator("[data-invite-email]")).toHaveCount(0);
+      await expect(memberPanel.getByText("alice@example.test")).toHaveCount(0);
     } finally {
       await ownerContext.close();
       await memberContext.close();

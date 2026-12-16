@@ -1,3 +1,8 @@
+import {
+  inviteAndAcceptFixtureMember,
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1127,7 +1132,8 @@ describe("cloud API", () => {
       [editor, "editor"],
       [viewer, "viewer"],
     ] as const) {
-      await catalog.addMember(
+      await inviteAndAcceptFixtureMember(
+        catalog,
         owner.actor,
         project.id,
         member.actor.userId,
@@ -3060,46 +3066,28 @@ describe("cloud API", () => {
           },
         })
       ).statusCode,
-    ).toBe(409);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: `/api/projects/${sharedProjectId}/members`,
-          headers: { authorization: owner.authorization },
-          payload: {
-            userId: identities.administrator!.id,
-            role: "administrator",
-          },
-        })
-      ).statusCode,
-    ).toBe(204);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: `/api/projects/${sharedProjectId}/members`,
-          headers: { authorization: identities.administrator!.authorization },
-          payload: {
-            userId: identities.researcher!.id,
-            role: "researcher",
-          },
-        })
-      ).statusCode,
-    ).toBe(204);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: `/api/projects/${sharedProjectId}/members`,
-          headers: { authorization: identities.administrator!.authorization },
-          payload: {
-            userId: identities["second-administrator"]!.id,
-            role: "administrator",
-          },
-        })
-      ).statusCode,
-    ).toBe(403);
+    ).toBe(410);
+    const request = (identity: { authorization: string }) =>
+      fixtureHttpRequest(app, { authorization: identity.authorization });
+    const projectPath = `/api/projects/${sharedProjectId}`;
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(identities.administrator!),
+      projectPath,
+      "administrator",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(identities.administrator!),
+      request(identities.researcher!),
+      projectPath,
+      "researcher",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(identities.administrator!),
+      request(identities["second-administrator"]!),
+      projectPath,
+      "administrator",
+    );
 
     const ownerProjects = await app.inject({
       method: "GET",
@@ -3114,7 +3102,7 @@ describe("cloud API", () => {
           kind: "shared",
           visibility: "invitation_only",
           currentUserRole: "owner",
-          memberCount: 3,
+          memberCount: 4,
         }),
       ]),
     );
@@ -3130,7 +3118,7 @@ describe("cloud API", () => {
       expect.objectContaining({
         id: sharedProjectId,
         currentUserRole: "researcher",
-        memberCount: 3,
+        memberCount: 4,
       }),
     ]);
   });
@@ -3320,6 +3308,422 @@ describe("cloud API", () => {
     ).toBe(403);
   });
 
+  it("applies the independent five-role Research route matrix to roster, reads and shared settings", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const roles = [
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+      "outsider",
+    ] as const;
+    const identities = await Promise.all(
+      roles.map(async (role) => {
+        const userId = randomUUID();
+        const externalSubject = "fixture:route-matrix-" + role;
+        const headers = {
+          authorization: `Bearer ${userId}|${externalSubject}`,
+        };
+        const registered = await app.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers,
+          payload: { displayName: role },
+        });
+        expect(registered.statusCode, registered.body).toBe(200);
+        await catalog.associateVerifiedMemberEmail(externalSubject, {
+          email: `${role}@example.test`,
+          observedAt: new Date(),
+        });
+        return { role, headers, userId };
+      }),
+    );
+    const owner = identities[0]!;
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: owner.headers,
+      payload: { name: "Role matrix fixture" },
+    });
+    expect(project.statusCode).toBe(201);
+    const base = "/api/projects/" + project.json<{ id: string }>().id;
+    for (const member of identities.slice(1, 5)) {
+      if (member.role === "owner" || member.role === "outsider")
+        throw Error("Invalid fixture role");
+      await inviteAndAcceptHttpFixtureMember(
+        fixtureHttpRequest(app, owner.headers),
+        fixtureHttpRequest(app, member.headers),
+        base,
+        member.role,
+      );
+    }
+    const readPaths = [
+      "/members",
+      "/my-membership",
+      "/governance-events",
+      "/videos",
+      "/worklist",
+      "/local-processing",
+      "/settings/source-captions",
+      "/keywords",
+      "/paid-services",
+      "/export-presets",
+      "/export-presets/default",
+      "/sources",
+      "/source-counts",
+      "/item-count",
+      "/items",
+      "/clips",
+      "/clip-library",
+      "/clips.csv",
+      "/clip-comments.csv",
+      "/clip-tags",
+      "/export-batches",
+      "/transcription-batches",
+      "/review-inbox",
+      "/bookmarks?scope=project&state=all&limit=25",
+      "/activity",
+    ];
+    const seed = await app.inject({
+      method: "POST",
+      url: base + "/export-presets",
+      headers: owner.headers,
+      payload: {
+        idempotencyKey: "seed",
+        name: "Seed preset",
+        description: "",
+        settings: presetSettings,
+      },
+    });
+    expect(seed.statusCode, seed.body).toBe(201);
+    const seedId = seed.json<{ id: string }>().id;
+    for (const { role, headers } of identities) {
+      const member = role !== "outsider";
+      const producer = role === "owner" || role === "administrator";
+      const writer = producer || role === "editor" || role === "researcher";
+      for (const path of readPaths) {
+        const response = await app.inject({
+          method: "GET",
+          url: base + path,
+          headers,
+        });
+        expect(
+          response.statusCode,
+          role + " GET " + path + ": " + response.body,
+        ).toBe(member ? 200 : 403);
+      }
+      if (member) {
+        const response = await app.inject({
+          method: "GET",
+          url: base + "/members",
+          headers,
+        });
+        expect(response.json()).toHaveLength(5);
+        for (const row of response.json<
+          Array<{
+            role: string;
+            displayName: string;
+            verifiedEmail: string | null;
+          }>
+        >()) {
+          expect(row.displayName).toBe(row.role);
+          expect(row.verifiedEmail).toBe(
+            producer ? row.role + "@example.test" : undefined,
+          );
+        }
+      }
+      const invitations = await app.inject({
+        method: "GET",
+        url: base + "/invitations",
+        headers,
+      });
+      expect(invitations.statusCode).toBe(producer ? 200 : 403);
+      const created = await app.inject({
+        method: "POST",
+        url: base + "/sources",
+        headers,
+        payload: { kind: "offline" },
+      });
+      expect(created.statusCode, role + " create source: " + created.body).toBe(
+        writer ? 201 : 403,
+      );
+      // Each role gets a fresh, real fixture with known current versions,
+      // so forbidden requests cannot accidentally pass on missing data.
+      const request = (
+        method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+        path: string,
+        payload?: object,
+        actorHeaders = headers,
+      ) =>
+        app.inject({
+          method,
+          url: base + path,
+          headers: actorHeaders,
+          ...(payload === undefined ? {} : { payload }),
+        });
+      const seededSource = await request(
+        "POST",
+        "/sources",
+        {
+          kind: "offline",
+        },
+        owner.headers,
+      );
+      expect(seededSource.statusCode, seededSource.body).toBe(201);
+      const source = seededSource.json<{ id: string; version: number }>();
+      const sourcePath = "/sources/" + source.id;
+      const sourceBefore = (
+        await request("GET", sourcePath, undefined, owner.headers)
+      ).json();
+      expect((await request("GET", sourcePath)).statusCode).toBe(
+        member ? 200 : 403,
+      );
+      const sourceEdit = await request("PATCH", sourcePath, {
+        expectedVersion: source.version,
+        bibliography: {
+          title: { value: "Fixture " + role, state: "confirmed" },
+        },
+      });
+      expect(
+        sourceEdit.statusCode,
+        role + " source edit: " + sourceEdit.body,
+      ).toBe(writer ? 200 : 403);
+      const sourceAfter = (
+        await request("GET", sourcePath, undefined, owner.headers)
+      ).json();
+      if (writer) {
+        expect(sourceAfter).toMatchObject({
+          version: source.version + 1,
+          bibliography: { title: { value: "Fixture " + role } },
+        });
+      } else {
+        expect(sourceAfter).toEqual(sourceBefore);
+      }
+      const sourceHide = await request("PATCH", sourcePath, {
+        expectedVersion: sourceAfter.version,
+        hidden: true,
+      });
+      expect(
+        sourceHide.statusCode,
+        role + " source hide: " + sourceHide.body,
+      ).toBe(producer ? 200 : 403);
+      const sourceHidden = (
+        await request("GET", sourcePath, undefined, owner.headers)
+      ).json();
+      if (producer) expect(sourceHidden.hidden).toBe(true);
+      else expect(sourceHidden).toEqual(sourceAfter);
+      if (producer) {
+        const restore = await request(
+          "PATCH",
+          sourcePath,
+          { expectedVersion: sourceHidden.version, hidden: false },
+          owner.headers,
+        );
+        expect(restore.statusCode, restore.body).toBe(200);
+      }
+
+      const discussionSource = await request(
+        "POST",
+        "/sources",
+        {
+          kind: "web_page",
+          bibliography: {
+            url: {
+              value: "https://example.org/matrix/" + role,
+              state: "confirmed",
+            },
+          },
+          idempotencyKey: "matrix-discussion-" + role,
+        },
+        owner.headers,
+      );
+      expect(discussionSource.statusCode, discussionSource.body).toBe(201);
+      const discussionSourceId = discussionSource.json<{ id: string }>().id;
+      const discussionPath = "/sources/" + discussionSourceId + "/discussion";
+      const discussion = await request("GET", discussionPath);
+      expect(discussion.statusCode).toBe(member ? 200 : 403);
+      const priorReply = { id: randomUUID(), body: "Seed reply " + role };
+      const seededReply = await request(
+        "POST",
+        discussionPath,
+        priorReply,
+        owner.headers,
+      );
+      expect(seededReply.statusCode, seededReply.body).toBe(201);
+      const reply = { id: randomUUID(), body: "Reply " + role };
+      const addedReply = await request("POST", discussionPath, reply);
+      expect(addedReply.statusCode, role + " reply: " + addedReply.body).toBe(
+        writer ? 201 : 403,
+      );
+      const comments = (
+        await request("GET", discussionPath, undefined, owner.headers)
+      ).json().comments;
+      expect(
+        comments.some((comment: { id: string }) => comment.id === reply.id),
+      ).toBe(writer);
+      expect(
+        (
+          await request(
+            "GET",
+            "/source-discussion-counts?ids=" + discussionSourceId,
+          )
+        ).statusCode,
+      ).toBe(member ? 200 : 403);
+      const marker = await request("POST", discussionPath + "/read", [
+        priorReply.id,
+      ]);
+      expect(marker.statusCode, role + " mark read: " + marker.body).toBe(
+        member ? 200 : 403,
+      );
+
+      const itemPayload = {
+        sourceId: source.id,
+        kind: "quote",
+        content: { text: "Fixture quote " + role },
+      };
+      const createdItem = await request("POST", "/items", itemPayload);
+      expect(
+        createdItem.statusCode,
+        role + " create item: " + createdItem.body,
+      ).toBe(writer ? 201 : 403);
+      const seededItem = await request(
+        "POST",
+        "/items",
+        itemPayload,
+        owner.headers,
+      );
+      expect(seededItem.statusCode, seededItem.body).toBe(201);
+      const item = seededItem.json<{ id: string; version: number }>();
+      const itemPath = "/items/" + item.id;
+      const beforeItem = (
+        await request("GET", itemPath, undefined, owner.headers)
+      ).json();
+      expect((await request("GET", itemPath)).statusCode).toBe(
+        member ? 200 : 403,
+      );
+      const edit = await request("PATCH", itemPath, {
+        expectedVersion: item.version,
+        notes: "Role edit " + role,
+      });
+      expect(edit.statusCode, role + " item edit: " + edit.body).toBe(
+        writer ? 200 : 403,
+      );
+      const afterItem = (
+        await request("GET", itemPath, undefined, owner.headers)
+      ).json();
+      if (writer)
+        expect(afterItem).toMatchObject({
+          notes: "Role edit " + role,
+          version: item.version + 1,
+        });
+      else expect(afterItem).toEqual(beforeItem);
+      const hidden = await request("PUT", itemPath + "/hidden", {
+        hidden: true,
+      });
+      expect(hidden.statusCode, role + " item hide: " + hidden.body).toBe(
+        writer ? 200 : 403,
+      );
+      const hiddenItem = (
+        await request("GET", itemPath, undefined, owner.headers)
+      ).json();
+      if (writer) expect(hiddenItem.hidden).toBe(true);
+      else expect(hiddenItem).toEqual(afterItem);
+      const deleted = await request("DELETE", itemPath, {
+        expectedVersion: hiddenItem.version,
+      });
+      expect(deleted.statusCode, role + " delete quote: " + deleted.body).toBe(
+        writer ? 204 : 403,
+      );
+      const afterDelete = await request(
+        "GET",
+        itemPath,
+        undefined,
+        owner.headers,
+      );
+      expect(afterDelete.statusCode).toBe(writer ? 404 : 200);
+      if (!writer) expect(afterDelete.json()).toEqual(hiddenItem);
+
+      const newPreset = await app.inject({
+        method: "POST",
+        url: base + "/export-presets",
+        headers,
+        payload: {
+          idempotencyKey: "create-" + role,
+          name: "Preset " + role,
+          description: "",
+          settings: presetSettings,
+        },
+      });
+      expect(
+        newPreset.statusCode,
+        role + " create preset: " + newPreset.body,
+      ).toBe(producer ? 201 : 403);
+      const revised = await app.inject({
+        method: "PATCH",
+        url: base + "/export-presets",
+        headers,
+        payload: {
+          idempotencyKey: "revise-" + role,
+          presetId: seedId,
+          expectedEntityVersion:
+            role === "owner" ? 1 : role === "administrator" ? 2 : 3,
+          name: "Seed preset",
+          description: "Revision " + role,
+          settings: presetSettings,
+        },
+      });
+      expect(revised.statusCode, role + " revise preset: " + revised.body).toBe(
+        producer ? 200 : 403,
+      );
+      const defaultResponse = await app.inject({
+        method: "PUT",
+        url: base + "/export-presets/default",
+        headers,
+        payload: {
+          idempotencyKey: "default-" + role,
+          presetId: seedId,
+          presetVersion: 1,
+          expectedEntityVersion:
+            role === "owner" ? 0 : role === "administrator" ? 1 : 2,
+        },
+      });
+      expect(
+        defaultResponse.statusCode,
+        role + " preset default: " + defaultResponse.body,
+      ).toBe(producer ? 200 : 403);
+    }
+    const roster = await app.inject({
+      method: "GET",
+      url: base + "/members",
+      headers: {
+        authorization: `Bearer ${owner.userId}|fixture:wrong-subject`,
+      },
+    });
+    expect(roster.statusCode).toBe(403);
+    const presets = await app.inject({
+      method: "GET",
+      url: base + "/export-presets",
+      headers: owner.headers,
+    });
+    expect(presets.json()).toMatchObject({
+      projectPresets: expect.arrayContaining([
+        expect.objectContaining({ id: seedId, currentVersion: 3 }),
+      ]),
+      projectDefault: { entityVersion: 2 },
+    });
+    expect(presets.json().projectPresets).toHaveLength(3);
+  }, 120_000);
+
   it("atomically logs an idempotent tagged clip without creating an export job", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -3354,7 +3758,8 @@ describe("cloud API", () => {
       payload: { name: "Clip research" },
     });
     const projectId = projectResponse.json<{ id: string }>().id;
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       { userId, externalSubject: "fixture:clip-owner" },
       projectId,
       collaboratorId,
@@ -4582,7 +4987,13 @@ describe("cloud API", () => {
     expect(
       (await app.inject({ method: "GET", url: evidenceUrl })).statusCode,
     ).toBe(401);
-    await catalog.addMember(actor, projectId, viewerId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      projectId,
+      viewerId,
+      "viewer",
+    );
     const viewer = await viewerRead();
     expect(viewer.statusCode).toBe(200);
     expect(viewer.json()).toEqual({
@@ -4840,7 +5251,13 @@ describe("cloud API", () => {
         })
       ).statusCode,
     ).toBe(409);
-    await catalog.addMember(actor, projectId, viewerId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      projectId,
+      viewerId,
+      "viewer",
+    );
     expect((await postHosted(hosted, viewerAuthorization)).statusCode).toBe(
       403,
     );
@@ -5541,7 +5958,8 @@ describe("cloud API", () => {
       [researcher, "researcher"],
       [viewer, "viewer"],
     ] as const) {
-      await catalog.addMember(
+      await inviteAndAcceptFixtureMember(
+        catalog,
         owner.actor,
         project.id,
         member.actor.userId,
@@ -7140,7 +7558,7 @@ describe("logged export delivery API", () => {
     ).toBe(400);
   });
 
-  it("enforces owner-only membership APIs and denies previously authenticated revoked members", async () => {
+  it("enforces unified Producer membership APIs and denies previously authenticated revoked members", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
@@ -7164,6 +7582,7 @@ describe("logged export delivery API", () => {
       return { id, authorization };
     };
     const owner = await user("owner");
+    const producer = await user("producer");
     const editor = await user("editor");
     const viewer = await user("viewer");
     const outsider = await user("outsider");
@@ -7176,18 +7595,51 @@ describe("logged export delivery API", () => {
     expect(projectResponse.statusCode).toBe(201);
     const projectId = projectResponse.json<{ id: string }>().id;
     const base = "/api/projects/" + projectId + "/members";
-    for (const [target, role] of [
-      [editor, "editor"],
-      [viewer, "viewer"],
-    ] as const) {
-      const granted = await app.inject({
-        method: "POST",
-        url: base,
-        headers: { authorization: owner.authorization },
-        payload: { userId: target.id, role },
-      });
-      expect(granted.statusCode).toBe(204);
-    }
+    const request = (identity: { authorization: string }) =>
+      fixtureHttpRequest(app, { authorization: identity.authorization });
+    const projectPath = `/api/projects/${projectId}`;
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(producer),
+      projectPath,
+      "administrator",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(producer),
+      request(editor),
+      projectPath,
+      "editor",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(producer),
+      request(viewer),
+      projectPath,
+      "viewer",
+    );
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/__operator/people",
+          headers: { authorization: producer.authorization },
+          payload: { action: "list", projectId },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: base + "/transfer",
+          headers: { authorization: producer.authorization },
+          payload: {
+            targetUserId: viewer.id,
+            expectedOwnerVersion: 1,
+            expectedTargetVersion: 1,
+          },
+        })
+      ).statusCode,
+    ).toBe(403);
     // An account that predates the display-name migration still has access
     // and must not prevent the Owner from viewing the roster.
     await database.query("UPDATE users SET display_name = '' WHERE id = $1", [
@@ -7199,7 +7651,7 @@ describe("logged export delivery API", () => {
       headers: { authorization: owner.authorization },
     });
     expect(listed.statusCode).toBe(200);
-    expect(listed.json()).toHaveLength(3);
+    expect(listed.json()).toHaveLength(4);
     expect(listed.json<Record<string, unknown>[]>()[0]).not.toHaveProperty(
       "externalSubject",
     );
@@ -7240,8 +7692,8 @@ describe("logged export delivery API", () => {
         await app.inject({
           method: "PATCH",
           url: base + "/" + viewer.id,
-          headers: { authorization: owner.authorization },
-          payload: { role: "editor", expectedVersion: 1 },
+          headers: { authorization: producer.authorization },
+          payload: { role: "administrator", expectedVersion: 1 },
         })
       ).statusCode,
     ).toBe(204);
@@ -7250,7 +7702,7 @@ describe("logged export delivery API", () => {
         await app.inject({
           method: "PATCH",
           url: base + "/" + viewer.id,
-          headers: { authorization: owner.authorization },
+          headers: { authorization: producer.authorization },
           payload: { role: "viewer", expectedVersion: 1 },
         })
       ).statusCode,
@@ -7260,17 +7712,17 @@ describe("logged export delivery API", () => {
         await app.inject({
           method: "DELETE",
           url: base + "/" + owner.id,
-          headers: { authorization: owner.authorization },
+          headers: { authorization: producer.authorization },
           payload: { expectedVersion: 1 },
         })
       ).statusCode,
-    ).toBe(409);
+    ).toBe(403);
     expect(
       (
         await app.inject({
           method: "DELETE",
           url: base + "/" + editor.id,
-          headers: { authorization: owner.authorization },
+          headers: { authorization: producer.authorization },
           payload: { expectedVersion: 1 },
         })
       ).statusCode,
@@ -7400,7 +7852,13 @@ describe("logged export delivery API", () => {
           payload: { userId: viewer.id, role: "viewer" },
         })
       ).statusCode,
-    ).toBe(204);
+    ).toBe(410);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(app, { authorization: owner.authorization }),
+      fixtureHttpRequest(app, { authorization: viewer.authorization }),
+      `/api/projects/${projectId}`,
+      "viewer",
+    );
     expect(
       (
         await app.inject({
@@ -7448,7 +7906,7 @@ describe("logged export delivery API", () => {
           },
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(400);
     expect(
       (
         await app.inject({
@@ -7458,7 +7916,7 @@ describe("logged export delivery API", () => {
           payload: { userId: outsider.id, role: "editor" },
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(410);
     expect(
       (
         await app.inject({
@@ -7468,7 +7926,7 @@ describe("logged export delivery API", () => {
           payload: { userId: randomUUID(), role: "viewer" },
         })
       ).statusCode,
-    ).toBe(404);
+    ).toBe(410);
     const members = await app.inject({
       method: "GET",
       url: base,

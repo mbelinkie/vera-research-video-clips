@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 
 import { Pool } from "pg";
@@ -71,7 +72,13 @@ describe.skipIf(!permitted)("real PostgreSQL source captions races", () => {
       const project = await left.createProject(owner, {
         name: "PG captions race",
       });
-      await left.addMember(owner, project.id, admin.userId, "administrator");
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        project.id,
+        admin.userId,
+        "administrator",
+      );
       const commands = [
         { preferred: false, expectedVersion: 1, idempotencyKey: "owner-v1" },
         { preferred: true, expectedVersion: 1, idempotencyKey: "admin-v1" },

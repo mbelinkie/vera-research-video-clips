@@ -72,21 +72,174 @@ export function requirePermission(
   role: ProjectRole | undefined,
   permission: ProjectPermission,
 ): asserts role is ProjectRole {
-  if (!role || !permissions[role].has(permission)) {
+  if (
+    !role ||
+    !Object.hasOwn(permissions, role) ||
+    !permissions[role].has(permission)
+  ) {
     throw new AuthorizationError("You do not have access to this project.");
   }
 }
 
 export function requireProjectRoleAssignment(
   actorRole: ProjectRole | undefined,
-  targetRole: "administrator" | "researcher",
+  targetRole: ProjectRole,
 ): void {
+  // Do not widen this legacy check before all membership writes use the
+  // new decision under the project lock. In particular no new role can
+  // enter the old immediate-grant or governance paths.
+  if (targetRole !== "administrator" && targetRole !== "researcher") {
+    throw new AuthorizationError("Use the unified membership decision.");
+  }
   requirePermission(
     actorRole,
     targetRole === "administrator"
       ? "manage_administrators"
       : "manage_researchers",
   );
+}
+
+type CurrentRole = ProjectRole | undefined;
+
+type ActingRole = { actorRole: CurrentRole };
+type TargetRole = { targetRole: CurrentRole };
+type ProposedRole = { proposedRole: CurrentRole };
+
+/** Inputs are trusted catalog facts, not HTTP body fields. The caller must
+ * establish project/identity binding, pending freshness, version and lock
+ * ownership before using the decision to authorize any mutation. */
+export type ProjectDecision =
+  | (ActingRole & {
+      operation: "read" | "write" | "manage_project" | "delete_project";
+    })
+  | (ActingRole & {
+      operation: "set_visibility";
+      visibility: "invitation_only" | "open_to_join";
+      confirmed?: boolean;
+    })
+  | (ActingRole &
+      TargetRole &
+      ProposedRole & { operation: "invite"; selfTarget: boolean })
+  | (ActingRole &
+      TargetRole &
+      ProposedRole & { operation: "withdraw"; pending: boolean })
+  | (ActingRole & TargetRole & ProposedRole & { operation: "change_role" })
+  | (ActingRole & TargetRole & { operation: "remove" })
+  | (ActingRole & TargetRole & { operation: "transfer"; selfTarget: boolean })
+  | (ActingRole &
+      TargetRole &
+      ProposedRole & {
+        operation: "accept";
+        inviterRole: CurrentRole;
+        boundInvitee: boolean;
+        eligible: boolean;
+        pending: boolean;
+      })
+  | { operation: "reject"; boundInvitee: boolean; pending: boolean }
+  | (ActingRole &
+      ProposedRole & {
+        operation: "join";
+        eligible: boolean;
+        openSharedProject: boolean;
+      });
+
+function isProducer(role: CurrentRole): boolean {
+  return role === "owner" || role === "administrator";
+}
+
+function isAssignable(role: CurrentRole): boolean {
+  return (
+    role === "administrator" ||
+    role === "editor" ||
+    role === "researcher" ||
+    role === "viewer"
+  );
+}
+
+/** Closed, fail-closed decision for the unified catalog authority. Existing
+ * permission helpers are intentionally not widened until all callers have
+ * moved behind the transaction boundary (phases 3–4). */
+export function requireProjectDecision(decision: ProjectDecision): void {
+  let allowed = false;
+  switch (decision.operation) {
+    case "read":
+      allowed =
+        decision.actorRole === "owner" || isAssignable(decision.actorRole);
+      break;
+    case "write":
+      allowed =
+        isProducer(decision.actorRole) ||
+        decision.actorRole === "editor" ||
+        decision.actorRole === "researcher";
+      break;
+    case "manage_project":
+      allowed = isProducer(decision.actorRole);
+      break;
+    case "delete_project":
+      allowed = decision.actorRole === "owner";
+      break;
+    case "set_visibility":
+      allowed =
+        decision.visibility === "invitation_only"
+          ? isProducer(decision.actorRole)
+          : decision.visibility === "open_to_join" &&
+            decision.actorRole === "owner" &&
+            decision.confirmed === true;
+      break;
+    case "invite":
+      allowed =
+        isProducer(decision.actorRole) &&
+        decision.targetRole === undefined &&
+        isAssignable(decision.proposedRole) &&
+        decision.selfTarget === false;
+      break;
+    case "withdraw":
+      allowed =
+        isProducer(decision.actorRole) &&
+        (decision.targetRole === undefined ||
+          isAssignable(decision.targetRole)) &&
+        isAssignable(decision.proposedRole) &&
+        decision.pending === true;
+      break;
+    case "change_role":
+      allowed =
+        isProducer(decision.actorRole) &&
+        isAssignable(decision.targetRole) &&
+        isAssignable(decision.proposedRole);
+      break;
+    case "remove":
+      allowed =
+        isProducer(decision.actorRole) && isAssignable(decision.targetRole);
+      break;
+    case "transfer":
+      allowed =
+        decision.actorRole === "owner" &&
+        decision.targetRole === "administrator" &&
+        decision.selfTarget === false;
+      break;
+    case "accept":
+      allowed =
+        decision.actorRole === undefined &&
+        decision.targetRole === undefined &&
+        isProducer(decision.inviterRole) &&
+        isAssignable(decision.proposedRole) &&
+        decision.boundInvitee === true &&
+        decision.eligible === true &&
+        decision.pending === true;
+      break;
+    case "reject":
+      allowed = decision.boundInvitee === true && decision.pending === true;
+      break;
+    case "join":
+      allowed =
+        decision.actorRole === undefined &&
+        decision.proposedRole === "researcher" &&
+        decision.eligible === true &&
+        decision.openSharedProject === true;
+      break;
+  }
+  if (!allowed)
+    throw new AuthorizationError("You do not have access to this project.");
 }
 
 /** The claims this package needs from a verified Cognito access token. */

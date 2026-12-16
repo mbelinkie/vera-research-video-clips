@@ -36,7 +36,7 @@ import {
   UpdatePaidServiceLimitSchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
-  UpdateProjectMemberRequestSchema,
+  ChangeProjectMemberRoleRequestSchema,
   CreateSourceRequestSchema,
   UpdateSourceRequestSchema,
   CreateSourceDiscussionCommentSchema,
@@ -49,10 +49,10 @@ import {
   UpdateItemRequestSchema,
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
-  GrantProjectMemberByEmailSchema,
+  CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
   PublishedClipEvidenceTracksSchema,
-  AddProjectMemberRequestSchema,
+  AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   DecideProjectInvitationRequestSchema,
   RevokeProjectInvitationRequestSchema,
@@ -1511,23 +1511,16 @@ export function createCloudApi(
     async (request, reply) => {
       const actor = await authenticate(request);
       const { projectId } = IdParamsSchema.parse(request.params);
-      const body = GrantProjectMemberByEmailSchema.safeParse(request.body);
-      if (!body.success)
-        throw Object.assign(
-          new Error("Enter a full email address and select Editor or Viewer."),
-          {
-            statusCode: 400,
-            code: "invalid_request",
-          },
-        );
-      await catalog.addMemberByVerifiedEmail(
+      const body = CreateProjectInvitationByEmailRequestSchema.parse(
+        request.body,
+      );
+      const invitation = await catalog.createProjectInvitationByEmail(
         actor,
         projectId,
-        body.data.email,
-        body.data.role,
+        body,
         () => takeMemberGrantAttempt(actor.userId),
       );
-      return reply.status(204).send();
+      return reply.status(201).send(invitation);
     },
   );
 
@@ -1541,19 +1534,16 @@ export function createCloudApi(
   });
 
   app.post("/api/projects/:projectId/members", async (request, reply) => {
-    const { projectId } = IdParamsSchema.parse(request.params);
-    // Owners may also assign the hosted Editor/Viewer roles; the catalog
-    // enforces that only Owners can.
-    const body = AddProjectMemberRequestSchema.or(
-      z.object({ userId: z.uuid(), role: z.enum(["editor", "viewer"]) }),
-    ).parse(request.body);
-    await catalog.addMember(
-      await authenticate(request),
-      projectId,
-      body.userId,
-      body.role,
-    );
-    return reply.status(204).send();
+    IdParamsSchema.parse(request.params);
+    await authenticate(request);
+    z.strictObject({
+      userId: z.uuid(),
+      role: AssignableProjectRoleSchema,
+    }).parse(request.body);
+    return reply.status(410).send({
+      code: "direct_grant_retired",
+      message: "Create a pending project invitation instead.",
+    });
   });
 
   app.patch(
@@ -1562,7 +1552,7 @@ export function createCloudApi(
       const { projectId, userId } = ProjectMemberParamsSchema.parse(
         request.params,
       );
-      const body = UpdateProjectMemberRequestSchema.parse(request.body);
+      const body = ChangeProjectMemberRoleRequestSchema.parse(request.body);
       await catalog.changeMemberRole(
         await authenticate(request),
         projectId,

@@ -1,3 +1,7 @@
+import {
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   copyFile,
@@ -264,10 +268,12 @@ describe("files registered by reference", () => {
       if (name === "Local file project") project = path;
       else secondProject = path;
     }
-    expect(
-      (await cloudWrite("/members", { userId: viewer, role: "viewer" }))
-        .statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(viewer)),
+      project,
+      "viewer",
+    );
   }, 30_000);
 
   afterAll(async () => {

@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { Pool } from "pg";
@@ -84,7 +85,13 @@ describe.skipIf(!permitted)(
         externalSubject: "vera50-synthetic-keyword-admin",
       };
       await secondCatalog.registerUser(admin, "Keyword Admin");
-      await catalog.addMember(actor, project.id, admin.userId, "administrator");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        actor,
+        project.id,
+        admin.userId,
+        "administrator",
+      );
       const alpha = await catalog.createProjectKeyword(actor, project.id, {
         label: "Alpha",
         idempotencyKey: "alpha",

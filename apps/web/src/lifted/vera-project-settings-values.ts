@@ -7,8 +7,7 @@
  * Wired: Close, Escape, the three sections, Find a member, Show all. Not
  * wired yet, so they look as designed and do nothing (the header shows "Not
  * available yet" on hover and focus): Invite, the role selects, the row
- * menus, handing ownership on and Open to join. The server lets only the
- * Owner read the member list, so only the Owner opens this panel for now.
+ * menus, handing ownership on and Open to join. All members may read the scoped roster; only Producers see verified email.
  */
 import type { ProjectRole } from "@research-video/contracts";
 
@@ -38,9 +37,9 @@ const PL: Record<Key, string> = {
   V: "Viewers",
 };
 const CAN: Record<Key, string> = {
-  P: "Everything in both modes, including settings, managing members, approving and releasing.",
-  E: "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
-  R: "Everything in Research. In Authoring, read and comment only.",
+  P: "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
+  E: "Write the script and Research items. Can’t change shared settings or manage members.",
+  R: "Read and write Research items. Can’t change shared settings or manage members.",
   V: "Read both modes. Comment in Authoring.",
 };
 const NAV = [
@@ -55,7 +54,7 @@ export type SettingsMember = {
   userId: string;
   role: ProjectRole;
   displayName: string;
-  verifiedEmail: string | null;
+  verifiedEmail?: string | null | undefined;
 };
 
 export type ProjectSettingsUi = {
@@ -141,7 +140,7 @@ export function projectSettingsValues(
       k: x.userId,
       i: initials(n),
       n: n + (self ? " (you)" : ""),
-      e: x.verifiedEmail ?? NO_EMAIL,
+      e: canManage ? (x.verifiedEmail ?? NO_EMAIL) : "",
       pending: false,
       joined: false,
       joinedText: "",
@@ -278,13 +277,13 @@ export function projectSettingsValues(
     ownOk: noop,
     ownCancel: noop,
     otjOn: input.openToJoin,
-    otjRO: !isOwner,
+    otjRO: !isOwner && !(canManage && input.openToJoin),
     otjToggle: noop,
     otjText: isOwner
       ? input.openToJoin
         ? "On. Anyone with a VERA account can join as a Researcher."
         : "Off. When it’s on, anyone with a VERA account can join as a Researcher."
-      : (input.openToJoin ? "On" : "Off") + ". Only the owner can change this.",
+      : (input.openToJoin ? "On" : "Off") + ". Only the owner can enable this.",
     otjConfirmOn: false,
     otjConfirmText: "",
     otjOk: noop,

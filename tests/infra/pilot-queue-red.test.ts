@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -51,7 +52,13 @@ async function fixture(limits = defaultLimits, enabled = true) {
   await catalog.registerUser(owner, "Producer");
   await catalog.registerUser(guest, "Researcher");
   const project = await catalog.createProject(owner, { name: "Queue fixture" });
-  await catalog.addMember(owner, project.id, guest.userId, "researcher");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    project.id,
+    guest.userId,
+    "researcher",
+  );
   let serial = 0;
   const video = () => {
     const id = "Fixture" + String(++serial).padStart(4, "0");
@@ -712,7 +719,13 @@ it("pilot quota remains owner-scoped and does not grant viewer or disabled-membe
     });
     const viewer = { userId: randomUUID(), externalSubject: "fixture:viewer" };
     await f.catalog.registerUser(viewer, "Viewer");
-    await f.catalog.addMember(f.owner, f.project.id, viewer.userId, "viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      viewer.userId,
+      "viewer",
+    );
     await expect(f.submit(viewer)).rejects.toMatchObject({ statusCode: 403 });
     await f.database.query(
       "UPDATE users SET admission_disabled=true WHERE id=$1",
@@ -818,7 +831,13 @@ it("private queue excludes other owners, labels revoked work, and cancels a shar
     const other = await f.catalog.createProject(f.guest, {
       name: "Other owner",
     });
-    await f.catalog.addMember(f.guest, other.id, f.owner.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.guest,
+      other.id,
+      f.owner.userId,
+      "researcher",
+    );
     await f.submit(f.guest, other.id);
     const batch = await f.catalog.createTranscriptionBatch(f.owner, {
       projectId: f.project.id,
@@ -1012,6 +1031,42 @@ it("running cancellation uses the lease, rejects a stale attempt, and does not c
         ])
       ).rows,
     ).toEqual([{ state: "complete" }]);
+  } finally {
+    await f.database.close();
+  }
+});
+
+it("admits and claims a pilot transcription submitted by a stored Editor", async () => {
+  const f = await fixture();
+  try {
+    const editor = { userId: randomUUID(), externalSubject: "fixture:editor" };
+    await f.catalog.registerUser(editor, "Editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
+    const member = await f.database.query(
+      "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [f.project.id, editor.userId],
+    );
+    expect(member.rows).toEqual([{ role: "editor" }]);
+    const video = await f.submit(editor);
+    const claimed = await f.claim();
+    expect(claimed?.job.payload).toMatchObject({ catalogVideoId: video.id });
+    // A Viewer is still refused, so the Editor result is the role, not a hole.
+    const viewer = { userId: randomUUID(), externalSubject: "fixture:viewer" };
+    await f.catalog.registerUser(viewer, "Viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      viewer.userId,
+      "viewer",
+    );
+    await expect(f.submit(viewer)).rejects.toMatchObject({ statusCode: 403 });
   } finally {
     await f.database.close();
   }

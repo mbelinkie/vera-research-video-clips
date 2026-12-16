@@ -11,3 +11,13 @@ export const peopleFixture = {
     other280: "28000000-0000-4000-8000-000000000003",
   },
 } as const;
+
+// Independent fixture identities for #285; never reuse operator-admission accounts.
+export const role285Codes = [
+  "role285owner",
+  "role285producer",
+  "role285editor",
+  "role285researcher",
+  "role285viewer",
+  "role285outsider",
+] as const;
