@@ -757,7 +757,10 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   await workspace
     .getByRole("button", { name: /Edit quote:.*Exact extension/ })
     .click();
-  await workspace.getByLabel("Quote text").fill("My unsaved correction");
+  // The textarea is already editable while the fresh item is loading.
+  const quoteText = workspace.getByLabel("Quote text");
+  await expect(quoteText).toHaveValue("  Exact extension capture.  ");
+  await quoteText.fill("My unsaved correction");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   // The notice carries the server's conflict message, then tells the person
   // their draft was not overwritten and that reloading is deliberate.
@@ -766,9 +769,7 @@ test("a version conflict retains the unsaved correction until explicit reload, t
       /Conflict: Version has changed.*Reload its latest version before editing again; your draft has not been overwritten\./,
     ),
   ).toBeVisible();
-  await expect(workspace.getByLabel("Quote text")).toHaveValue(
-    "My unsaved correction",
-  );
+  await expect(quoteText).toHaveValue("My unsaved correction");
   await expect(
     workspace.getByRole("button", { name: "Save changes" }),
   ).toBeDisabled();
@@ -777,16 +778,14 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   await expect(
     workspace.getByText("Saved quote (your draft is unchanged)"),
   ).toBeVisible();
-  await expect(workspace.getByLabel("Quote text")).toHaveValue(
-    "My unsaved correction",
-  );
+  await expect(quoteText).toHaveValue("My unsaved correction");
   await expect(
     workspace.getByRole("button", { name: "Save changes" }),
   ).toBeDisabled();
   await workspace
     .getByRole("button", { name: "Keep my draft and edit reviewed version" })
     .click();
-  await workspace.getByLabel("Quote text").fill("Correction after reload");
+  await quoteText.fill("Correction after reload");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(workspace.getByText("Quote changes saved.")).toBeVisible();
   expect(patches.map((patch) => patch.expectedVersion)).toEqual([1, 2]);

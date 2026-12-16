@@ -1,59 +1,114 @@
-# Sources list structure attribution (#500)
+# Sources list structure differences (#500)
 
-## Evidence plan
+**The ten sources are in the same order.** Most differences disappear when
+we compare the same element in each row. The first missing “Why added” note
+shifts subsequent comparisons by four elements. Later notes, moments
+and thumbnail replacements change that offset again.
 
-The phase 1 baseline is main
-`10c92be2ef27558db8a03af7c68b575e9e7894f5`. Fresh browser measurements
-are deferred to the final pipeline phase. The historical ~4,200 differences
-from PR #496 are not current measurements and cannot establish causes.
+Measured on Linux at main `77360500adcf976ef85f38b567e38166cd26d84d`
+with the built app, bundled Inter and system Chromium 156.0.8078.79. The
+pinned browser download was unavailable. All three design renders agreed
+at each size. The locked Book control (`research.sources.list`) matched
+exactly at both sizes, with zero pixel and structure differences.
 
-Measure these exact regions at both 1280×800 and 1024×768:
+| Default list, per mode | Design bounds | App bounds | Structure differences | Disappear after matching elements |
+| ---------------------- | ------------- | ---------- | --------------------: | --------------------------------: |
+| 1280×800               | 1280×715      | 1264×964   |                 4,220 |                             3,249 |
+| 1024×768               | 1024×685      | 1008×964   |                 4,229 |                             3,213 |
 
-- `research.sources.list`: locked, Book-filtered control.
-- `research.sources.list.desktop`: pending, default list in r14 Desktop.
-- `research.sources.list.web`: pending, default list in r14 Web.
+The pending `research.sources.list.desktop` and `research.sources.list.web`
+captures had identical structure arrays for each side at each size. The
+counts below apply to **each** mode. The Web reference uses limited mode
+but the app uses the same signed-in fixture for both. This comparison does
+not establish Web permissions. Unequal bounds prevent a like-for-like
+pixel count. The structure comparison still includes offscreen rows.
 
-The corresponding r14 state overviews are useful context, not substitutes
-for list-region totals. All three list regions currently have no exceptions.
-The selector on both sides is
-`div:has(> [role="list"][aria-label="Sources"])`; the pending design regions
-select it inside the corresponding review frame.
+## Where the counts come from
 
-## Counting discipline
+The gate compares elements in document order. At zero-based index 47,
+it compares the FAQ date with the next row's container. The date is still
+present at app index 43. Such comparisons can report changes to tags,
+fonts and colors even where the corresponding elements agree.
 
-The existing comparator counts property differences, not pixels or mismatched
-elements. It compares elements in preorder by array index, using coordinates
-relative to the selected region. A different element count contributes one
-difference; insertion, reordering, and missing descendants may then shift
-many comparisons to unrelated nodes. The normal report retains only the
-first 40 details even when its total is much larger. Do not extrapolate
-from that prefix.
+In the tables, `L` means `[role="list"][aria-label="Sources"]`, and `R3`
+means `L > [role="listitem"]:nth-child(3)`, counting from one. Selectors
+refer to the design. Each row below counts only properties that agree
+once paired by path. The offset is the design index minus the app index
+of the matching element.
 
-For the diagnostic run, obtain the complete ordered difference list using
-the existing comparator's `limit: Infinity` option and save both captured
-structure arrays. Keep the normal comparator, reference, lock and exception
-files unchanged. Require the full list length to equal the reported total,
-and compare the count with the normal gate result at the same SHA and size.
+| Cause of the current offset                                 | Example selector              |  1280×800 |  1024×768 |
+| ----------------------------------------------------------- | ----------------------------- | --------: | --------: |
+| FAQ note omitted, offset 4                                  | `R1 > span:nth-child(4)`      |       509 |       486 |
+| Hearing poster replaced by four fallback elements, offset 1 | `R3 > div:first-child > span` |       148 |       141 |
+| Hearing note and moment omitted, offset 8                   | `R3 > span:nth-child(3)`      |       717 |       712 |
+| Shade article note omitted, offset 12                       | `R5 > span:nth-child(3)`      |       130 |       130 |
+| Thermal map replaced by four fallback elements, offset 9    | `R6 > div:first-child > span` |     1,745 |     1,744 |
+| **Subtotal from comparing different elements**              |                               | **3,249** | **3,213** |
 
-Assign each difference index/property pair to exactly one cause. Use the
-actual design and app paths and values, and align source rows by title or
-stable identity before assigning a difference to row-order or subtree drift.
-Distinguish root width/height from propagated row geometry. Inspect matched
-elements for font metrics, media, metadata, role and actual CSS differences.
-Keep unexplained entries explicit; never assign them to data or geometry
-merely to balance a table.
+These remaining differences count the original reported properties that
+also differ on the matching element, plus missing elements and the single
+element-count check. A property can have several influences. For example,
+the hearing title gains space when its duration disappears even though the
+page loses 16 px. That change is counted under the missing duration.
 
-## Candidate causes to verify, not measured findings
+| Cause                                                                                        | Example selector                                   |  1280×800 |  1024×768 |
+| -------------------------------------------------------------------------------------------- | -------------------------------------------------- | --------: | --------: |
+| Element count, 283 design vs 267 app                                                         | `div:has(> L)`                                     |         1 |         1 |
+| Document scrolling changes root and list heights                                             | `L`                                                |         2 |         2 |
+| 8 px side gutters narrow the frame, toolbar and header                                       | `div:has(> L) > div:first-child`                   |        11 |        11 |
+| Same 16 px change to row widths, column positions and Hide margins                           | `R1 button[aria-label^="Hide"]`                    |       116 |       116 |
+| Final title wraps differently inside the narrower button                                     | `R10 button:first-child > span`                    |         0 |         1 |
+| Missing “Why added” elements                                                                 | `R1 > div:nth-child(2) > span:nth-child(3)`        |       187 |       188 |
+| Missing moment elements                                                                      | `R3 > div:nth-child(2) > span:nth-child(4)`        |        58 |        58 |
+| Shorter title stacks and rows without notes or moments                                       | `R3 > div:nth-child(2)`                            |         7 |         8 |
+| Later rows and their descendants move up                                                     | `R4`                                               |       152 |       193 |
+| Empty status cells replace nine badges, including their text and styling                     | `R1 > span:nth-child(3)`                           |       346 |       346 |
+| Hearing and thermal map images replaced, including map border and fill                       | `R6 img`                                           |        60 |        60 |
+| Missing hearing duration (2:41:07) and resulting title space                                 | `R3 button:first-child + span`                     |        10 |        11 |
+| Ortiz audio duration (42:10 vs 30:00)                                                        | `R8 button:first-child + span > span`              |         1 |         1 |
+| Missing subscriber label, image dimensions and Spanish captions label, including text widths | `R2 > div:nth-child(2) > span:nth-child(2) > span` |         6 |         6 |
+| Library counts and empty wording, including text widths                                      | `R1 > span:last-child > span`                      |        14 |        14 |
+| Unexplained                                                                                  |                                                    |         0 |         0 |
+| **Subtotal**                                                                                 |                                                    |   **971** | **1,016** |
+| **Total including offset differences**                                                       |                                                    | **4,220** | **4,229** |
 
-| Candidate | Where to investigate |
-| --- | --- |
-| Frame gutters and scrolling | Region root and `.research-sources-view` in `apps/web/src/styles.css` |
-| Seed order or different row shape | `tests/fidelity/sample-data.ts`, `sourceRows.map` in `apps/web/src/research-catalog.tsx` |
-| Thumbnail or publication metadata | Paired source-row descendants, after identity alignment |
-| Audio duration | Ortiz interview fixture: 30-minute product limit vs design's 42:10 |
-| Web limited mode | r14 Web review harness versus the same signed-in app opener |
-| Actual app layout defect | Matched row/component and computed styles; fix only if clearly local |
+## Follow-ups before locking the default list
 
-Phase 2 must replace this evidence plan with measured per-cause tables,
-example selectors, exact sums at each viewport and named remaining layout
-defects. No speculative layout fix is made before measurement.
+- **Page gutters and scroll ownership.** The r14 review frame scrolls
+  within a 633.06 or 603.06 px list. The app list expands to 881.88 px
+  at both sizes. Resolve the frame width and height with the surrounding
+  page layout. A local row change would also affect the matching Book view.
+- **Notes, moments and thumbnails.** In
+  `apps/web/src/lifted/sources-row-values.ts`, both flags are false and
+  the thumbnail helper receives no pictures. Four notes and two moment
+  groups remove 22 elements. Two icon fallbacks add six net elements.
+  The final note and moments start beyond the 267 compared elements, so
+  they affect the count and row height without getting separate entries.
+- **Status and metadata.** `apps/web/src/source-row-data.ts` always returns
+  an empty status and omits details such as the thermal map dimensions,
+  even though the seed includes them. Review the catalog mapping and
+  Library totals separately from the fixture durations in
+  `tests/fidelity/sample-data.ts`. The Ortiz seed respects the 30-minute
+  audio limit.
+
+No isolated row CSS defect or independent font mismatch remained after
+matching the rows. No exception was applied.
+
+## Reproduction
+
+After building the web app, run the gate with Inter installed.
+
+```sh
+npm run fidelity:gate -- --region research.sources.list,research.sources.list.desktop,research.sources.list.web
+```
+
+The normal report retains only 40 examples. For the breakdown, save the
+arrays returned by `collectStructure` for each side and call
+`compareStructure(design, app, { limit: Infinity })`. Verify that the full
+difference array length equals the gate's `differenceCount`. Check the ten
+title strings in order, then look up each design path in the app array.
+For every original index and property, count a missing path by its subtree,
+a matching value by its index offset, and a remaining mismatch by the field
+or layout change above. Count the element-count difference once. This
+preserves the gate total without adding differences revealed only by
+matching paths.
