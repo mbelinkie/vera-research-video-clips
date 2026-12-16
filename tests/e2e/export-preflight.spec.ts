@@ -1,3 +1,4 @@
+import { webOrigin } from "./web-origin.ts";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -183,7 +184,7 @@ async function mount(
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (
-      url.origin !== "http://127.0.0.1:43112" ||
+      url.origin !== webOrigin ||
       /^\/(cloud-api|local-agent)(\/|$)/.test(url.pathname)
     )
       return route.abort();
