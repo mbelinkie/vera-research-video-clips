@@ -83,7 +83,7 @@ describe("refresh cost receipt", () => {
     for (const change of [
       { requests: [] },
       { completedSnapshotPath: "/different" },
-      { view: "sources" },
+      { view: "sources" as const },
       { paintedMs: 4009 },
       { paintedMs: NaN },
       { blocked: ["unexpected"] },
