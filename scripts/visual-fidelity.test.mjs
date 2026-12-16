@@ -1672,7 +1672,7 @@ test("RS-DF-23 newer-head evidence makes an authenticated exact-head edit after 
       });
       assert.deepEqual(options.data.expected, app.pageFixture.head);
       assert.equal(options.data.edit.groupId, "g");
-      return { ok: () => true };
+      return { ok: () => true, status: () => 200 };
     },
   };
   await openPageWorkspace(page, app, "newer");
