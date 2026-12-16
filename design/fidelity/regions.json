@@ -3615,6 +3615,12 @@
               "target": {
                 "selector": "[data-hstate]"
               }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-onb-go]"
+              }
             }
           ],
           "1024x768": [
@@ -3639,6 +3645,12 @@
               "value": "onb-no-project",
               "target": {
                 "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-onb-go]"
               }
             }
           ]

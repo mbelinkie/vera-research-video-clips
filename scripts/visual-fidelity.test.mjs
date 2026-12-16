@@ -1630,3 +1630,16 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
     assert.ok(region.app);
   }
 });
+
+test("RS-DF-22 first-project region advances past onboarding before capturing home", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.onb-no-project",
+  );
+  assert.equal(region.design.selector, "[data-home-empty]");
+  for (const viewport of region.viewports) {
+    assert.deepEqual(region.design.setup[viewport].at(-1), {
+      action: "click",
+      target: { selector: "[data-onb-go]" },
+    });
+  }
+});

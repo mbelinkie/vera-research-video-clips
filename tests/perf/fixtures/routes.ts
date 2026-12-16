@@ -24,7 +24,7 @@ const user = { id: userId, displayName: "Perf Fixture Owner" };
 const session = {
   authenticated: true,
   registered: true,
-  csrfToken: "fixture-csrf",
+  csrfToken: "A".repeat(43),
   user,
 } satisfies BrowserSession;
 const projects = [

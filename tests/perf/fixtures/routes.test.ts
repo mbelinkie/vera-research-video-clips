@@ -21,6 +21,7 @@ import {
   videoId,
 } from "./large-project.ts";
 import { createRouteModel } from "./routes.ts";
+import { BrowserSessionSchema } from "../../../apps/web/src/account-state.ts";
 
 const origin = "http://127.0.0.1:43118";
 const base = "/cloud-api/api/projects";
@@ -37,7 +38,9 @@ function json(path: string): unknown {
 }
 describe("offline production fixture route model", () => {
   it("serves the production signed-in project, roster and whole-project totals", () => {
-    expect(json("/cloud-api/api/session")).toMatchObject({
+    expect(
+      BrowserSessionSchema.parse(json("/cloud-api/api/session")),
+    ).toMatchObject({
       authenticated: true,
       registered: true,
     });
