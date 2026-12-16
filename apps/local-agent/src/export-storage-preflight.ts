@@ -27,6 +27,8 @@ import {
 } from "@research-video/contracts";
 import { sha256Fingerprint } from "@research-video/export-settings";
 
+import type { LocalClipOriginalResult } from "./local-files.ts";
+
 const OutputEstimatePolicyVersion = 1;
 const PackageOverheadBytes = 8 * 1024 * 1024;
 
@@ -84,7 +86,7 @@ export class ClipLibraryExportOperationService {
         projectId: string;
         clipId: string;
         authorization: string;
-      }): Promise<"not_local" | "available" | "relink_required">;
+      }): Promise<LocalClipOriginalResult>;
       previewSettings(input: {
         projectId: string;
         authorization: string;
@@ -291,13 +293,22 @@ export class ClipLibraryExportOperationService {
           ) {
             const result =
               await this.dependencies.checkLocalClipOriginal(lookup);
-            if (result === "relink_required") {
+            if (result.kind === "relink_required") {
               throw new ClipLibraryExportOperationError(
                 LocalOriginalRelinkMessage,
                 "local_original_relink_required",
                 409,
               );
             }
+            // A verified by-reference cut can be costed for Authoring. It
+            // cannot become a YouTube acquisition or artifact re-export.
+            if (
+              result.kind === "available" &&
+              input.requestOrigin === "authoring_build" &&
+              requireEligible &&
+              !request.reexportArtifactVersionId
+            )
+              return result;
           }
           throw error;
         }
@@ -314,7 +325,10 @@ export class ClipLibraryExportOperationService {
     if (
       requireEligible &&
       !request.reexportArtifactVersionId &&
-      clips.some((clip) => clip.exportStatus !== "not_requested")
+      clips.some(
+        (clip) =>
+          "exportStatus" in clip && clip.exportStatus !== "not_requested",
+      )
     ) {
       throw new ClipLibraryExportOperationError(
         "Clip Library export requires every selected clip to be not requested.",
@@ -323,8 +337,41 @@ export class ClipLibraryExportOperationService {
       );
     }
 
+    const previewFor = async (
+      sourceLanguageClass: ExportSourceLanguageClass,
+    ) => {
+      const preview = ExportSettingsPreviewSchema.parse(
+        await this.dependencies.previewSettings({
+          projectId: input.projectId,
+          authorization: input.authorization,
+          sourceLanguageClass,
+          selection: request.settingsSelection,
+        }),
+      );
+      if (preview.issues.length || !preview.snapshot.resolutionFingerprint) {
+        throw new ClipLibraryExportOperationError(
+          "The current worker cannot render one selected clip's resolved settings.",
+          "clip_library_export_settings_unsupported",
+          422,
+        );
+      }
+      return preview;
+    };
     const items = await Promise.all(
-      clips.map(async (clip): Promise<PreparedItem> => {
+      clips.map(async (clip) => {
+        if ("kind" in clip) {
+          // Library ranges have no immutable candidate language evidence.
+          const preview = await previewFor("unknown");
+          return {
+            clip,
+            sourceLanguageClass: "unknown" as const,
+            preview,
+            outputEstimatedBytes: estimateOutputPackageBytes(
+              clip.endMs - clip.startMs,
+              preview.snapshot.settings,
+            ),
+          };
+        }
         const evidence = ClipLanguageEvidenceV2Schema.safeParse(
           clip.languageEvidence,
         );
@@ -348,21 +395,7 @@ export class ClipLibraryExportOperationService {
                 : languagesEquivalent(evidence.data.native.language, "en")
                   ? "mixed"
                   : "foreign";
-        const preview = ExportSettingsPreviewSchema.parse(
-          await this.dependencies.previewSettings({
-            projectId: input.projectId,
-            authorization: input.authorization,
-            sourceLanguageClass,
-            selection: request.settingsSelection,
-          }),
-        );
-        if (preview.issues.length || !preview.snapshot.resolutionFingerprint) {
-          throw new ClipLibraryExportOperationError(
-            "The current worker cannot render one selected clip's resolved settings.",
-            "clip_library_export_settings_unsupported",
-            422,
-          );
-        }
+        const preview = await previewFor(sourceLanguageClass);
         return {
           clip,
           sourceLanguageClass,
@@ -393,12 +426,22 @@ export class ClipLibraryExportOperationService {
             clip.selection.exportEndMs - clip.selection.exportStartMs,
             preview.snapshot.settings,
           ),
-        };
+        } satisfies PreparedItem;
       }),
     );
 
+    const localSources = new Set<string>();
     const uniqueSources = new Map<string, ClipCandidate>();
     for (const item of items) {
+      if ("kind" in item.clip) {
+        localSources.add(
+          sha256Fingerprint({
+            sourceId: item.clip.sourceId,
+            sha256: item.clip.sha256,
+          }),
+        );
+        continue;
+      }
       uniqueSources.set(
         sha256Fingerprint({
           schemaVersion: 1,
@@ -439,24 +482,25 @@ export class ClipLibraryExportOperationService {
       items: items.map((item) => ({
         clipId: item.clip.id,
         sourceLanguageClass: item.sourceLanguageClass,
-        subtitleTracks: item.command.subtitleTracks ?? null,
+        subtitleTracks: item.command?.subtitleTracks ?? null,
+        ...("kind" in item.clip && { localRange: item.clip }),
         resolutionFingerprint:
           item.preview.snapshot.resolutionFingerprint ?? null,
         outputEstimatedBytes: item.outputEstimatedBytes,
       })),
-      sourceGroups: [...uniqueSources.keys()].toSorted(),
+      sourceGroups: [...uniqueSources.keys(), ...localSources].toSorted(),
       settingsSelection: request.settingsSelection,
       reexportArtifactVersionId: request.reexportArtifactVersionId ?? null,
     });
     return {
-      items,
+      items: items.filter((item) => item.command !== undefined),
       preflight: ExportStoragePreflightSchema.parse({
         schemaVersion: 1,
         projectId: input.projectId,
         preflightFingerprint,
         checkedAt: (this.dependencies.now?.() ?? new Date()).toISOString(),
         availableBytes,
-        uniqueSourceCount: uniqueSources.size,
+        uniqueSourceCount: uniqueSources.size + localSources.size,
         sourceSharingAssurance: "same_worker_profile_only",
         knownSourceBytes,
         unknownSourceCount,
