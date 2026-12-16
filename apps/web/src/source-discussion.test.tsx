@@ -233,7 +233,7 @@ describe("SourceDiscussion", () => {
     const draft = ui.find<HTMLTextAreaElement>("textarea");
     await act(async () => ui.type(draft, "Keep until acknowledged"));
     await submit(ui);
-    expect(ui.find('[role="alert"]').textContent).toBe(
+    expect(ui.host.querySelector('[role="alert"]')?.textContent).toBe(
       "Comment response did not match the submitted reply.",
     );
     expect(draft.value).toBe("Keep until acknowledged");
