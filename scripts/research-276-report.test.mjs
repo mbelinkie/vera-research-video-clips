@@ -40,7 +40,7 @@ function report() {
                                 body: Buffer.from(
                                   JSON.stringify({
                                     arrivalMs: 4000,
-                                    hiddenRequests: 0,
+                                    ...(i === 0 ? { hiddenRequests: [] } : {}),
                                     savedId: "saved",
                                     creatorId: "actor",
                                     preservedDraft: true,
@@ -157,6 +157,16 @@ for (const [name, mutate] of [
     assert.throws(() => verifyResearch276Report(r, 0));
   });
 }
+test("rejects a nonempty, missing or numeric hidden-request receipt", () => {
+  for (const hiddenRequests of [["/items"], undefined, 0]) {
+    const r = report();
+    const attachment = specs(r)[0].tests[0].results[0].attachments[0];
+    const receipt = JSON.parse(Buffer.from(attachment.body, "base64"));
+    receipt.hiddenRequests = hiddenRequests;
+    attachment.body = Buffer.from(JSON.stringify(receipt)).toString("base64");
+    assert.throws(() => verifyResearch276Report(r, 0));
+  }
+});
 test("rejects nonzero and missing child status and malformed report", () => {
   assert.throws(() => verifyResearch276Report(report(), 1));
   assert.throws(() => verifyResearch276Report(report(), null));

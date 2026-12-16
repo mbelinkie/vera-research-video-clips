@@ -77,7 +77,7 @@ export function verifyResearch276Report(report, childStatus) {
         );
         assert.equal(receipt.preservedDraft, true);
         if (spec.title === expectedCases[0][0])
-          assert.equal(receipt.hiddenRequests, 0);
+          assert.deepEqual(receipt.hiddenRequests, []);
         receipts.push({ title: spec.title, receipt });
       }
       remaining.delete(spec.title);
