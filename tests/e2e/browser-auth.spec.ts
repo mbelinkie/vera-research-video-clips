@@ -216,6 +216,58 @@ test("owner session ended removes the authenticated workspace on focus", async (
   }
 });
 
+test("owner protected 401 immediately shows launcher instructions", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const signedIn = await signIn(context, "alice");
+    const snapshot = await session(context);
+    await signedIn.close();
+    const page = await context.newPage();
+    let sessionReads = 0;
+    let protectedRequests = 0;
+    let readsAtUnauthorized = 0;
+    await page.route("**/cloud-api/api/session", (route) => {
+      sessionReads++;
+      return route.fulfill({
+        status: 200,
+        headers: { "x-vera-session-entry": "owner" },
+        json: protectedRequests
+          ? { authenticated: false, registered: false }
+          : snapshot,
+      });
+    });
+    await page.route("**/cloud-api/api/projects", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      protectedRequests++;
+      if (protectedRequests === 1) readsAtUnauthorized = sessionReads;
+      await route.fulfill({
+        status: 401,
+        json: { error: { code: "unauthorized", message: "Session ended" } },
+      });
+    });
+    await page.goto("/");
+    await expect.poll(() => protectedRequests).toBeGreaterThan(0);
+    expect(readsAtUnauthorized).toBeGreaterThan(0);
+    // No focus, Retry, or interval tick should be necessary after the 401.
+    await expect(
+      page.getByText(
+        "Your session ended. Reopen VERA Research from the launcher.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(signedInAs(page, "alice")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toHaveCount(0);
+    expect(sessionReads).toBe(readsAtUnauthorized + 1);
+  } finally {
+    await context.close();
+  }
+});
+
 type SessionSnapshot = {
   authenticated: true;
   registered: boolean;
