@@ -145,6 +145,11 @@ describe("Add source controller", () => {
       "audio-url",
       "https://example.org/a/interview.m4a?download=1",
     ],
+    [
+      "example.org/report.PDF?download=1",
+      "pdf",
+      "https://example.org/report.PDF?download=1",
+    ],
     ["http://example.org/news", "web", "http://example.org/news"],
     [
       "https://Example.org/map.png?x=%2F#A",
@@ -237,6 +242,7 @@ describe("Add source controller", () => {
       "audio-url",
       "file",
       "quote",
+      "pdf",
     ];
     const launch = vi.fn();
     for (const action of actions) {

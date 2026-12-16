@@ -8,6 +8,7 @@ import {
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 
 export * from "./library.js";
+export * from "./pdf.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
 export * from "./pilot-queue.js";

@@ -7,11 +7,16 @@ const VersionSchema = z.number().int().positive();
 const TextSchema = z
   .string()
   .refine((text) => !text.includes("\0"), "Text cannot contain NUL.");
-const WebUrlSchema = z.url({ protocol: /^https?$/ }).pipe(TextSchema.max(4096));
+export const WebUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .pipe(TextSchema.max(4096));
 const ProviderMediaIdSchema = z.string().trim().min(1).max(256);
-const TitleSchema = TextSchema.trim().min(1).max(500);
-const NotesSchema = TextSchema.max(20_000);
-const IdempotencyKeySchema = TextSchema.trim().min(1).max(512).optional();
+export const TitleSchema = TextSchema.trim().min(1).max(500);
+export const NotesSchema = TextSchema.max(20_000);
+export const IdempotencyKeySchema = TextSchema.trim()
+  .min(1)
+  .max(512)
+  .optional();
 const ExcerptSchema = TextSchema.min(1)
   .max(100_000)
   .refine((text) => text.trim().length > 0, "Text cannot be blank.");
@@ -25,7 +30,7 @@ export const ClipTagNameSchema = z
     message: "Clip tags cannot contain control characters.",
   });
 
-const TopicsSchema = z.array(ClipTagNameSchema).max(50);
+export const TopicsSchema = z.array(ClipTagNameSchema).max(50);
 
 export const SourceIdentityV1Schema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -384,7 +389,7 @@ const AudioContentSchema = z
     path: ["endMs"],
     message: "End time must be after start time.",
   });
-const QuoteContentSchema = z.strictObject({
+export const QuoteContentSchema = z.strictObject({
   text: ExcerptSchema,
   speaker: TextSchema.trim().min(1).max(300).optional(),
   title: TitleSchema.optional(),

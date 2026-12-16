@@ -36,6 +36,8 @@ const tablesInFkOrder = [
   "clip_tags",
   "clip_candidate_tags",
   "export_requests",
+  "library_pdf_documents",
+  "library_pdf_pages",
   "library_items",
   "library_item_topics",
   "library_still_assets",
@@ -64,6 +66,8 @@ const keyColumns: Record<string, string[]> = {
   clip_tags: ["id"],
   clip_candidate_tags: ["clip_id", "tag_id"],
   export_requests: ["id"],
+  library_pdf_documents: ["project_id", "source_id"],
+  library_pdf_pages: ["project_id", "source_id", "page_number"],
   library_items: ["id"],
   library_item_topics: ["item_id", "tag_id"],
   chrome_video_submissions: ["id"],
@@ -198,7 +202,9 @@ export async function importSyntheticPglite(
       `SELECT object_key, object_version_id, sha256, byte_size FROM transcript_artifacts
        UNION ALL
        SELECT object_key, object_version_id, sha256, byte_size FROM library_still_assets
-       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM extension_capture_assets`,
+       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM extension_capture_assets
+       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM library_pdf_documents
+       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM library_pdf_pages`,
     );
     const imported = new Set<string>();
     for (const ref of refs.rows) {
