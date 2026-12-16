@@ -935,12 +935,15 @@ describe("status report", () => {
         "2026-11-10T00:00:00Z",
       ],
     });
+    await mkdir(join(root, "state", "update.lock"));
     const status = await collectStatus(settings, now, async (job) => ({
       loaded: job === "tunnel",
       running: job === "tunnel",
     }));
     expect(status.reachableByFriends).toBe(false);
     expect(status.restartsLast24h).toBe(2);
+    expect(formatStatus(status)).toContain("state/update.lock exists");
+    expect(status.problems.join("\n")).not.toContain("needs recovery");
     expect(status.transcription).toEqual({
       enabled: false,
       queued: null,

@@ -351,8 +351,11 @@ const localFileCatalog =
       }
     : undefined;
 const clipLibraryExports = new ClipLibraryExportOperationService({
-  ...(localFileCatalog && {
-    checkLocalClipOriginal: createLocalClipOriginalChecker(localFileCatalog),
+  // Export calls use the same authorization as getClip. On desktop this is
+  // a launch secret for the credential proxy, never a public catalog bearer.
+  checkLocalClipOriginal: createLocalClipOriginalChecker({
+    cloudOrigin: cloudApiUrl,
+    locations: localFileCatalog?.locations ?? new LocalFileLocations(database),
   }),
   getClip: ({ projectId, clipId, authorization }) =>
     callCloudClipCandidate(projectId, clipId, authorization),

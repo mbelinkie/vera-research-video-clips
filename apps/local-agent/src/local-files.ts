@@ -336,7 +336,17 @@ function registeredSourceContext(
 }
 
 export type LocalClipOriginalResult =
-  { kind: "not_local" } | { kind: "available" } | { kind: "relink_required" };
+  | { kind: "not_local" }
+  | {
+      kind: "available";
+      id: string;
+      projectId: string;
+      sourceId: string;
+      sha256: string;
+      startMs: number;
+      endMs: number;
+    }
+  | { kind: "relink_required" };
 
 export type LocalClipOriginalDependencies = Pick<
   LocalFileDependencies,
@@ -422,7 +432,15 @@ export async function checkLocalClipOriginal(
     throw error;
   }
   await original.file.close();
-  return { kind: "available" };
+  return {
+    kind: "available",
+    id: clipId,
+    projectId,
+    sourceId: item.sourceId,
+    sha256: context.identity.sha256,
+    startMs: item.content.startMs,
+    endMs: item.content.endMs,
+  };
 }
 
 /**
@@ -436,7 +454,7 @@ export function createLocalClipOriginalChecker(
     projectId: string;
     clipId: string;
     authorization: string;
-  }): Promise<LocalClipOriginalResult["kind"]> => {
+  }): Promise<LocalClipOriginalResult> => {
     const { projectId, clipId, authorization } = input;
     const signal = new AbortController().signal;
     const requestCloud = dependencies.fetch ?? globalThis.fetch;
@@ -448,11 +466,10 @@ export function createLocalClipOriginalChecker(
       z.object({ id: z.uuid() }),
       signal,
     );
-    const result = await checkLocalClipOriginal(
+    return checkLocalClipOriginal(
       { projectId, clipId, userId: profile.id, signal },
       { ...dependencies, fetch: requestCloud, authorization },
     );
-    return result.kind;
   };
 }
 

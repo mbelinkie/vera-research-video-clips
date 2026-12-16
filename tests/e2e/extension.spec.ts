@@ -404,15 +404,28 @@ async function ensureProject(
 ) {
   const page = await context.newPage();
   await page.goto(origin, { waitUntil: "domcontentloaded" });
+  // The form renders once the app has connected and loaded its project list.
+  // Wait for it instead of sampling at DOMContentLoaded, which skipped project
+  // creation and left the extension's destination list empty.
   const create = page.getByLabel("Create a project");
-  if ((await create.count()) > 0) {
-    await create.fill(name);
-    await page
-      .getByRole("button", { name: "Create project", exact: true })
-      .click();
-    await expect(page.getByText(`Created project “${name}”.`)).toBeVisible();
-  }
+  await expect(create).toBeVisible({ timeout: 30_000 });
+  await create.fill(name);
+  await page
+    .getByRole("button", { name: "Create project", exact: true })
+    .click();
+  await expect(page.getByText(`Created project “${name}”.`)).toBeVisible();
   await page.close();
+}
+
+// Cancel closes the confirmation window itself, so the click can lose its page
+// mid-action. Only that outcome is tolerated; callers still assert the close.
+async function cancelConfirmation(page: Page) {
+  await page
+    .getByRole("button", { name: /cancel/i })
+    .click({ noWaitAfter: true })
+    .catch((error: unknown) => {
+      if (!/has been closed/.test(String(error))) throw error;
+    });
 }
 
 async function chooseProject(page: Page, name: string) {
@@ -587,7 +600,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       await expect(
         cancelled.getByText(FIXTURE_QUOTE, { exact: true }),
       ).toBeVisible();
-      await cancelled.getByRole("button", { name: /cancel/i }).click();
+      await cancelConfirmation(cancelled);
       await cancelled
         .waitForEvent("close", { timeout: 5_000 })
         .catch(() => undefined);
@@ -810,7 +823,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       await expect(videoConfirmation.locator("#time-text")).toHaveText(
         "Include 0:03",
       );
-      await videoConfirmation.getByRole("button", { name: "Cancel" }).click();
+      await cancelConfirmation(videoConfirmation);
       await expect.poll(() => videoConfirmation.isClosed()).toBe(true);
 
       await watch.locator(".html5-video-player").evaluate((element) => {
@@ -993,7 +1006,8 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       );
       await firstMoment.locator("#submit").click();
       const lostRequest = await lostRequestPromise;
-      expect(lostReceipt).toBe(true);
+      // The route handler sets this after the request event fires.
+      await expect.poll(() => lostReceipt).toBe(true);
       expect((await lostRequest.response())?.status()).toBe(201);
       await expect(firstMoment.locator("#submit")).toBeEnabled({
         timeout: 10_000,
@@ -1094,7 +1108,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       await expect(adConfirmation.locator("#time-text")).toContainText(
         /unavailable|ad|playing|read/iu,
       );
-      await adConfirmation.getByRole("button", { name: /cancel/i }).click();
+      await cancelConfirmation(adConfirmation);
       await expect.poll(() => adConfirmation.isClosed()).toBe(true);
 
       const finalPrimary = await youtubeDetails(
@@ -1189,6 +1203,12 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       ).toEqual([]);
 
       const sourceView = await context.newPage();
+      // The page's CSP (script-src 'self') refuses the hosted YouTube API
+      // script, so the stand-in below loads only with CSP bypassed. The app's
+      // CSP is unchanged; research-catalog.spec.ts does the same for its stub.
+      await (
+        await context.newCDPSession(sourceView)
+      ).send("Page.setBypassCSP", { enabled: true });
       await context.route("https://www.youtube.com/iframe_api", (route) =>
         route.fulfill({
           contentType: "application/javascript",
@@ -1201,7 +1221,12 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
               loadVideoById(options){this.time=options.startSeconds;}
               destroy(){ }
               getCurrentTime(){return this.time}
+              getDuration(){return 60}
+              playVideo(){this.options.events.onStateChange({data:1})}
               pauseVideo(){this.options.events.onStateChange({data:2})}
+              setVolume(){ }
+              mute(){ }
+              unMute(){ }
               seekTo(seconds){this.time=seconds;window.__veraSeekCalls.push(seconds)}
             }};window.onYouTubeIframeAPIReady?.();`,
         }),
@@ -1223,7 +1248,8 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       await expect(
         sourceView.getByTestId("youtube-contributor-reason"),
       ).toContainText("Updated source reason");
-      const sourceMoments = sourceView.getByTestId("youtube-source-moment");
+      // The rebuilt Player rail lists each saved moment as a cue button.
+      const sourceMoments = sourceView.locator('[data-f="momcue"]');
       await expect(sourceMoments).toHaveCount(2);
       await sourceMoments.first().click();
       await expectSourceSeek(sourceView, Number(finalMoments[0]?.timecodeMs));
@@ -1437,7 +1463,7 @@ test.describe("Research #95 taller top image in real Chrome", () => {
           ? await scroller.evaluate((element) => element.scrollTop)
           : await article.evaluate(() => window.scrollY);
       expect(ending).toBe(original);
-      await confirmation.getByRole("button", { name: "Cancel" }).click();
+      await cancelConfirmation(confirmation);
     } finally {
       await chrome.close();
     }

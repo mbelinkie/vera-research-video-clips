@@ -21,6 +21,9 @@ const closed = (): AccessIntent => ({ version: 1, api: false, tunnel: false });
 export const accessIntentPath = (home: string) =>
   join(home, "state", "access-intent.json");
 
+export const pilotUpdateLockPath = (home: string) =>
+  join(home, "state", "update.lock");
+
 export const pilotUpdateJournalPath = (home: string) =>
   join(home, "state", "update.json");
 
@@ -99,7 +102,7 @@ export async function writeAccessIntent(home: string, intent: AccessIntent) {
  * lock is deliberately not stolen: follow the existing recovery runbook. */
 export async function withAccessLock<T>(home: string, work: () => Promise<T>) {
   await ensurePrivateDir(join(home, "state"));
-  const lock = join(home, "state", "update.lock");
+  const lock = pilotUpdateLockPath(home);
   await mkdir(lock, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "EEXIST")
       throw new Error(

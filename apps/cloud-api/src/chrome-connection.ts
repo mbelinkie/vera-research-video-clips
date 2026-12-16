@@ -126,7 +126,12 @@ export function registerChromeConnection(
           String(request.headers.origin),
           digest,
         );
-        if (!actor)
+        if (
+          !actor ||
+          (deps.ownerSubject !== undefined &&
+            (actor.externalSubject !== deps.ownerSubject ||
+              (await catalog.subjectAdmission(deps.ownerSubject)).disabled))
+        )
           fail(401, "This connection has expired or was disconnected.");
         return { actor, digest };
       }

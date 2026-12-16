@@ -204,7 +204,7 @@ for (const viewport of [
       await expect(
         page.getByRole("button", { name: "Comments · 1", exact: true }),
       ).toBeFocused();
-      await page.getByRole("button", { name: "Back to Sources" }).click();
+      await page.getByRole("button", { name: "← Sources" }).click();
       await catalog.getByRole("button", { name: /^Cooling cities/ }).click();
       await page.getByRole("button", { name: "Comments", exact: true }).click();
       await expect(dialog.getByText("No comments yet.")).toBeVisible();

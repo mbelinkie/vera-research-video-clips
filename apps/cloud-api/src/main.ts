@@ -9,6 +9,7 @@ import {
 import { lstat, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import fastifyStatic from "@fastify/static";
+import { createOwnerEntry } from "./browser-auth/owner.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import { createCognitoProvider } from "./browser-auth/provider.ts";
 
@@ -60,7 +61,11 @@ import {
 } from "@research-video/storage";
 
 import { createLibraryAudioTranscriber } from "@research-video/providers/library-audio-speech";
-import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import {
+  authenticateDevBearer,
+  createCloudApi,
+  type CloudApiDependencies,
+} from "./app.ts";
 import {
   cloudflareAccessVerifier,
   createCloudflareAccessGuard,
@@ -319,7 +324,7 @@ const jobQueue = sqs
       client: sqs,
     })
   : undefined;
-const app = createCloudApi({
+const apiDependencies: CloudApiDependencies = {
   ...(browserAuth ? { browserAuth } : {}),
   ...(pilot && browserAuth && process.env.PILOT_HOME
     ? {
@@ -456,7 +461,8 @@ const app = createCloudApi({
     });
     return translationProvider ? { translationProvider } : {};
   })(),
-});
+};
+const app = createCloudApi(apiDependencies);
 
 const awaitingPilotUpdate = guardPilotRelease(
   app,
@@ -573,17 +579,81 @@ const people =
       }
     : undefined;
 
+// Opt in only on the Mac pilot. Never select local authentication by
+// request Host, path or headers on the listener that cloudflared targets.
+const ownerPort = process.env.PILOT_OWNER_PORT;
+const pilotHome = process.env.PILOT_HOME;
+function createOwnerListener(port: number) {
+  if (
+    !pilot ||
+    !browserAuth ||
+    !pilotHome ||
+    !peopleProducerSubject ||
+    !config.cognitoIssuer ||
+    !config.cloudflareAccessAud ||
+    !apiDependencies.localArtifacts
+  )
+    throw new Error(
+      "PILOT_OWNER_PORT requires the browser Mac pilot, private home and configured Producer.",
+    );
+  const origin = `http://127.0.0.1:${port}`;
+  const issuer = new LocalStagedUploadUrlIssuer(
+    origin + "/",
+    config.localSigningSecret!,
+  );
+  // Same database and objects, but issue download links for this listener.
+  const ownerCatalog = new SharedProjectCatalog(
+    database,
+    objectStore,
+    () => new Date(),
+    issuer,
+    pilotAdmission,
+  );
+  const entry = createOwnerEntry({
+    catalog: ownerCatalog,
+    issuer: config.cognitoIssuer,
+    subject: peopleProducerSubject,
+    port,
+    publicPort: config.cloudApiPort,
+    operatorPort: config.operatorPort,
+    sessionIdleMs: config.browserSessionIdleMs,
+    sessionAbsoluteMs: config.browserSessionAbsoluteMs,
+  });
+  const listener = createCloudApi({
+    ...apiDependencies,
+    ...entry.auth,
+    catalog: ownerCatalog,
+    publicApiOrigin: origin,
+    localArtifacts: { ...apiDependencies.localArtifacts, issuer },
+  });
+  guardPilotRelease(listener, process.env.PILOT_RELEASE_PENDING_FILE);
+  return {
+    listener,
+    port,
+    writeLauncher: () => entry.writeLauncher(pilotHome),
+  };
+}
+const owner =
+  ownerPort === undefined ? undefined : createOwnerListener(Number(ownerPort));
 try {
   if (browserAuth) {
-    // In browser mode, serve the built frontend from the SAME BFF origin. Never
-    // mount /local-agent; the local export service remains loopback-only.
+    // Neither browser listener mounts the local agent.
     await app.register(fastifyStatic, {
       root: resolve("dist/web"),
       prefix: "/",
     });
   }
   await app.listen({ host: config.cloudApiHost, port: config.cloudApiPort });
+  if (owner) {
+    await owner.listener.register(fastifyStatic, {
+      root: resolve("dist/web"),
+      prefix: "/",
+    });
+    await owner.listener.listen({ host: "127.0.0.1", port: owner.port });
+    await owner.writeLauncher();
+  }
 } catch (error) {
+  await owner?.listener.close();
   await app.close();
   throw error;
 }
@@ -610,6 +680,7 @@ if (operator) {
   try {
     await operator.listen({ host: "127.0.0.1", port: config.operatorPort });
   } catch (error) {
+    await owner?.listener.close();
     await app.close();
     throw error;
   }
@@ -620,6 +691,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       // Stop admitting requests, let in-flight ones finish, then close the
       // database pool so PostgreSQL sees a clean disconnect.
       await operator?.close();
+      await owner?.listener.close();
       await app.close();
       process.exitCode = 0;
     })();
