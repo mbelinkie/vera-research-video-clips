@@ -268,6 +268,266 @@ test("owner protected 401 immediately shows launcher instructions", async ({
   }
 });
 
+// Synthetic browser session, using the real test IdP/cookie setup for any
+// unrelated requests. Each test counts only the authoritative page reads.
+async function protectedSessionPage(browser: Browser) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const signedIn = await signIn(context, "alice");
+  const snapshot = await session(context);
+  await signedIn.close();
+  const page = await context.newPage();
+  return { context, page, snapshot };
+}
+
+const launcherText =
+  "Your session ended. Reopen VERA Research from the launcher.";
+const endedSession = { authenticated: false, registered: false };
+const unauthorized = {
+  status: 401,
+  json: { error: { code: "unauthorized", message: "Session ended" } },
+};
+
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+async function expectGenericSessionFailure(page: Page) {
+  await expect(
+    page.getByText(/^Research is unavailable or your session ended/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Retry connection" }),
+  ).toBeVisible();
+  await expect(page.getByText(launcherText, { exact: true })).toHaveCount(0);
+  await expect(signedInAs(page, "alice")).toHaveCount(0);
+}
+
+for (const failure of [
+  "network",
+  "gateway",
+  "failed session read",
+  "same credential",
+  "public",
+] as const) {
+  test(`protected 401 recovery: ${failure}`, async ({ browser }) => {
+    const { context, page, snapshot } = await protectedSessionPage(browser);
+    try {
+      let reads = 0;
+      let projects = 0;
+      let readsAtFailure = 0;
+      await page.route("**/cloud-api/api/session", async (route) => {
+        reads++;
+        if (projects && failure === "failed session read") {
+          await route.fulfill({
+            status: 401,
+            headers: { "x-vera-session-entry": "owner" },
+            body: "Unavailable",
+          });
+          return;
+        }
+        await route.fulfill({
+          headers:
+            failure === "public" && projects
+              ? {}
+              : { "x-vera-session-entry": "owner" },
+          json: projects && failure === "public" ? endedSession : snapshot,
+        });
+      });
+      await page.route("**/cloud-api/api/projects", async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        projects++;
+        if (projects === 1) readsAtFailure = reads;
+        if (failure === "network") await route.abort("failed");
+        else if (failure === "gateway")
+          await route.fulfill({
+            status: 502,
+            contentType: "text/html",
+            body: "Bad gateway",
+          });
+        else await route.fulfill(unauthorized);
+      });
+      await page.goto("/");
+      if (failure === "public") {
+        await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+        await expect(page.getByText(launcherText, { exact: true })).toHaveCount(
+          0,
+        );
+        await expect(
+          page.getByRole("button", { name: "Retry connection" }),
+        ).toHaveCount(0);
+      } else {
+        await expectGenericSessionFailure(page);
+      }
+      expect(readsAtFailure).toBeGreaterThan(0);
+      expect(projects).toBe(failure === "same credential" ? 2 : 1);
+      expect(reads).toBe(
+        readsAtFailure +
+          (failure === "network" || failure === "gateway" ? 0 : 1),
+      );
+      console.log(
+        `514 ${failure}: initial=${readsAtFailure}, final=${reads}, protected=${projects}`,
+      );
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test("protected 401 recovery: concurrent failures while checking keep private workspace hidden", async ({
+  browser,
+}) => {
+  const { context, page, snapshot } = await protectedSessionPage(browser);
+  const project = deferred();
+  const status = deferred();
+  try {
+    let reads = 0;
+    let projects = 0;
+    let logout = 0;
+    let readsAtFailure = 0;
+    await page.route("**/cloud-api/api/session", async (route) => {
+      reads++;
+      if (logout) await status.promise;
+      await route.fulfill({
+        headers: { "x-vera-session-entry": "owner" },
+        json: logout ? endedSession : snapshot,
+      });
+    });
+    await page.route("**/cloud-api/api/projects", async (route) => {
+      projects++;
+      await project.promise;
+      await route.fulfill(unauthorized);
+    });
+    await page.route("**/cloud-api/auth/logout", async (route) => {
+      logout++;
+      readsAtFailure = reads;
+      await route.fulfill(unauthorized);
+    });
+    await page.goto("/");
+    await expect(signedInAs(page, "alice")).toBeVisible();
+    await expect.poll(() => projects).toBe(1);
+    await signOut(page);
+    await expect(page.getByText("Checking your session…")).toBeVisible();
+    await expect(signedInAs(page, "alice")).toHaveCount(0);
+    await expect(page.getByLabel("Create a project")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toHaveCount(0);
+    await expect.poll(() => reads).toBe(readsAtFailure + 1);
+    const response = page.waitForResponse(
+      (r) => r.url().endsWith("/cloud-api/api/projects") && r.status() === 401,
+    );
+    project.release();
+    await response;
+    // Allow the fetch continuation to handle the late protected failure.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await expect(page.getByText("Checking your session…")).toBeVisible();
+    expect(reads).toBe(readsAtFailure + 1);
+    status.release();
+    await expect(page.getByText(launcherText, { exact: true })).toBeVisible();
+    expect(reads).toBe(readsAtFailure + 1);
+    expect(logout).toBe(1);
+    console.log(
+      `514 concurrent: initial=${readsAtFailure}, final=${reads}, protected=${projects + logout}`,
+    );
+  } finally {
+    project.release();
+    status.release();
+    await context.close();
+  }
+});
+
+test("protected 401 recovery: newer focus wins over stale status and old protected failure", async ({
+  browser,
+}) => {
+  const { context, page, snapshot } = await protectedSessionPage(browser);
+  const oldStatus = deferred();
+  const oldProject = deferred();
+  try {
+    let reads = 0;
+    let projects = 0;
+    let logout = 0;
+    let readsAtFailure = 0;
+    let focus = false;
+    const replacement = {
+      ...snapshot,
+      csrfToken: "b".repeat(64),
+      user: { ...snapshot.user!, displayName: "Replacement" },
+    };
+    await page.route("**/cloud-api/api/session", async (route) => {
+      reads++;
+      const isOld = logout > 0 && !focus;
+      const payload = isOld ? endedSession : focus ? replacement : snapshot;
+      if (isOld) await oldStatus.promise;
+      await route.fulfill({
+        headers: {
+          "x-vera-session-entry": "owner",
+          "x-test-status": isOld ? "old" : "current",
+        },
+        json: payload,
+      });
+    });
+    await page.route("**/cloud-api/api/projects", async (route) => {
+      projects++;
+      if (projects === 1) {
+        await oldProject.promise;
+        await route.fulfill(unauthorized);
+      } else await route.fulfill({ json: [] });
+    });
+    await page.route("**/cloud-api/auth/logout", async (route) => {
+      logout++;
+      readsAtFailure = reads;
+      await route.fulfill(unauthorized);
+    });
+    await page.goto("/");
+    await expect(signedInAs(page, "alice")).toBeVisible();
+    await expect.poll(() => projects).toBe(1);
+    await signOut(page);
+    await expect(page.getByText("Checking your session…")).toBeVisible();
+    await expect.poll(() => reads).toBe(readsAtFailure + 1);
+    focus = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(signedInAs(page, "Replacement")).toBeVisible();
+    await expect.poll(() => projects).toBe(2);
+    const oldResponse = page.waitForResponse(
+      (r) => r.headers()["x-test-status"] === "old",
+    );
+    const oldFailure = page.waitForResponse(
+      (r) => r.url().endsWith("/cloud-api/api/projects") && r.status() === 401,
+    );
+    oldStatus.release();
+    oldProject.release();
+    await Promise.all([oldResponse, oldFailure]);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await expect(signedInAs(page, "Replacement")).toBeVisible();
+    await expect(page.getByText(launcherText, { exact: true })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toHaveCount(0);
+    expect(reads).toBe(readsAtFailure + 2);
+    console.log(
+      `514 stale: initial=${readsAtFailure}, final=${reads}, protected=${projects + logout}`,
+    );
+  } finally {
+    oldStatus.release();
+    oldProject.release();
+    await context.close();
+  }
+});
+
 type SessionSnapshot = {
   authenticated: true;
   registered: boolean;

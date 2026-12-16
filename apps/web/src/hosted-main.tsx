@@ -189,6 +189,18 @@ function App() {
   const [previewingSelection, setPreviewingSelection] = useState(false);
   const [devAuthorization, setDevAuthorization] = useState("");
   const sessionRead = useRef(0);
+  // A credential lifetime is distinct from the credential value: an old
+  // request must not affect a newly mounted workspace, even if a status
+  // refresh returned the same credentials.
+  const activeCredential = useRef<
+    { key: string; generation: number } | undefined
+  >(undefined);
+  const attemptedCredential = useRef<string | undefined>(undefined);
+  const [credential, setCredential] = useState<{
+    key: string;
+    generation: number;
+  }>();
+  const [checkingSession, setCheckingSession] = useState(false);
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
@@ -252,6 +264,8 @@ function App() {
 
   const clearPrivateState = useCallback(() => {
     latestLinkedScope.current = undefined;
+    latestTranscriptScope.current = "";
+    latestActionScope.current = "";
     setResearchTab("sources");
     setProjects([]);
     setLinkedProjectId(undefined);
@@ -272,18 +286,18 @@ function App() {
     setClipActionMessage(undefined);
     setProjectMessage(undefined);
   }, []);
-  const loseSession = useCallback(
-    (_reason?: UnavailableReason) => {
-      sessionRead.current++;
-      clearPrivateState();
-      setSession(undefined);
-      setOwnerEntry(false);
-      setSessionIssue(
-        "Research is unavailable or your session ended. It runs on the host's laptop, which may be asleep or offline; your saved work is safe. Try again later, or sign in again.",
-      );
-    },
-    [clearPrivateState],
-  );
+  const loseSession = useCallback(() => {
+    sessionRead.current++;
+    activeCredential.current = undefined;
+    setCredential(undefined);
+    setCheckingSession(false);
+    clearPrivateState();
+    setSession(undefined);
+    setOwnerEntry(false);
+    setSessionIssue(
+      "Research is unavailable or your session ended. It runs on the host's laptop, which may be asleep or offline; your saved work is safe. Try again later, or sign in again.",
+    );
+  }, [clearPrivateState]);
   const loseManagedConnection = useCallback(() => {
     clearPrivateState();
     setManagedCsrf(undefined);
@@ -301,26 +315,61 @@ function App() {
   useEffect(() => {
     if (managedResearch) void connectManaged();
   }, []);
-  async function loadSession() {
+  const loadSession = useCallback(async () => {
     const read = ++sessionRead.current;
     try {
       const { session: loaded, ownerEntry: localEntry } =
         await readBrowserSession();
       if (read !== sessionRead.current) return;
+      const key = loaded.authenticated
+        ? JSON.stringify([loaded.user?.id, loaded.csrfToken])
+        : undefined;
+      if (activeCredential.current?.key !== key) {
+        if (activeCredential.current) clearPrivateState();
+        const next = key === undefined ? undefined : { key, generation: read };
+        activeCredential.current = next;
+        setCredential(next);
+      }
+      if (attemptedCredential.current !== key)
+        attemptedCredential.current = undefined;
       setOwnerEntry(localEntry);
-      setSession((previous) => {
-        if (
-          previous?.authenticated &&
-          (!loaded.authenticated || previous.user?.id !== loaded.user?.id)
-        )
-          clearPrivateState();
-        return loaded;
-      });
+      setSession(loaded);
       setSessionIssue(undefined);
+      setCheckingSession(false);
     } catch {
       if (read === sessionRead.current) loseSession();
     }
-  }
+  }, [clearPrivateState, loseSession]);
+
+  const onProtectedUnavailable = useCallback(
+    (reason: UnavailableReason) => {
+      if (!browserMode) {
+        loseSession();
+        return;
+      }
+      // Retire the issuing lifetime synchronously, before the asynchronous
+      // status read. Parallel failures and callbacks from unmounted children
+      // cannot invalidate the new read or a replacement session.
+      if (!credential || activeCredential.current !== credential) return;
+      if (
+        reason !== "unauthorized" ||
+        attemptedCredential.current === credential.key
+      ) {
+        loseSession();
+        return;
+      }
+      attemptedCredential.current = credential.key;
+      activeCredential.current = undefined;
+      setCredential(undefined);
+      clearPrivateState();
+      setSession(undefined);
+      setOwnerEntry(false);
+      setSessionIssue(undefined);
+      setCheckingSession(true);
+      void loadSession();
+    },
+    [credential, clearPrivateState, loadSession, loseSession],
+  );
   useEffect(() => {
     if (!browserMode) return;
     void loadSession();
@@ -328,10 +377,11 @@ function App() {
     const poll = window.setInterval(check, 60_000);
     window.addEventListener("focus", check);
     return () => {
+      sessionRead.current++;
       window.clearInterval(poll);
       window.removeEventListener("focus", check);
     };
-  }, []);
+  }, [loadSession]);
   async function registerProfile() {
     if (!csrfToken || !displayName.trim()) return;
     const command = RegisterUserRequestSchema.safeParse({
@@ -350,12 +400,13 @@ function App() {
           headers: { "content-type": "application/json" },
           body: JSON.stringify(command.data),
         },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        { authorization, csrfToken, onUnavailable: onProtectedUnavailable },
       );
       if (!response.ok) throw new Error();
-      await loadSession();
+      if (activeCredential.current === credential) await loadSession();
     } catch {
-      setSessionIssue("Unable to create profile. Please retry.");
+      if (activeCredential.current === credential)
+        setSessionIssue("Unable to create profile. Please retry.");
     } finally {
       setSessionBusy(false);
     }
@@ -367,16 +418,21 @@ function App() {
       const response = await cloudFetch(
         "/cloud-api/auth/logout",
         { method: "POST" },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        { authorization, csrfToken, onUnavailable: onProtectedUnavailable },
       );
       const result = (await response.json()) as { logoutUrl?: string };
       if (!response.ok || !result.logoutUrl) throw new Error();
+      if (activeCredential.current !== credential) return;
       sessionRead.current++;
+      activeCredential.current = undefined;
+      attemptedCredential.current = undefined;
+      setCredential(undefined);
+      setCheckingSession(false);
       clearPrivateState();
       setSession({ authenticated: false, registered: false });
       window.location.assign(result.logoutUrl);
     } catch {
-      loseSession();
+      if (activeCredential.current === credential) loseSession();
     } finally {
       setSessionBusy(false);
     }
@@ -404,7 +460,8 @@ function App() {
     authorization,
     csrfToken,
     onUnavailable: (reason) => {
-      if (latestLinkedScope.current === linkedScope) loseSession(reason);
+      if (latestLinkedScope.current === linkedScope)
+        onProtectedUnavailable(reason);
     },
   });
   useEffect(() => {
@@ -424,7 +481,7 @@ function App() {
             authorization,
             csrfToken,
             onUnavailable: (reason) => {
-              if (active()) loseSession(reason);
+              if (active()) onProtectedUnavailable(reason);
             },
           },
         );
@@ -442,7 +499,7 @@ function App() {
       }
     })();
     return () => controller.abort();
-  }, [linkedScope, authorization, csrfToken, loseSession]);
+  }, [linkedScope, authorization, csrfToken, onProtectedUnavailable]);
   const projectAccess = linkedScope
     ? linkedProjectAccess(
         membershipAccess,
@@ -582,7 +639,7 @@ function App() {
       csrfToken,
       onUnavailable: browserMode
         ? (reason: UnavailableReason) => {
-            if (active()) loseSession(reason);
+            if (active()) onProtectedUnavailable(reason);
           }
         : managedResearch
           ? () => {
@@ -744,6 +801,7 @@ function App() {
     csrfToken,
     transcriptScope,
     unresolvedLinkedProject,
+    onProtectedUnavailable,
   ]);
   const hasDerivedCaptionEnds =
     transcript?.track.source === "youtube-auto" &&
@@ -941,7 +999,7 @@ function App() {
           },
           body: JSON.stringify(command.data),
         },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        { authorization, csrfToken, onUnavailable: onProtectedUnavailable },
       );
       const payload = await response.json().catch(() => undefined);
       if (!response.ok) {
@@ -952,6 +1010,7 @@ function App() {
             : "Unable to create project.",
         );
       }
+      if (browserMode && activeCredential.current !== credential) return;
       const project = {
         ...ProjectSchema.parse(payload),
         currentUserRole: "owner" as const,
@@ -1059,7 +1118,8 @@ function App() {
           authorization,
           csrfToken,
           onUnavailable: (reason) => {
-            if (latestActionScope.current === actionScope) loseSession(reason);
+            if (latestActionScope.current === actionScope)
+              onProtectedUnavailable(reason);
           },
         },
       );
@@ -1156,7 +1216,8 @@ function App() {
           authorization,
           csrfToken,
           onUnavailable: (reason) => {
-            if (latestActionScope.current === actionScope) loseSession(reason);
+            if (latestActionScope.current === actionScope)
+              onProtectedUnavailable(reason);
           },
         },
       );
@@ -1319,7 +1380,9 @@ function App() {
   const [bulkAddRequest, setBulkAddRequest] = useState(0);
   const activeReceipt =
     sourceReceipt?.projectId === projectId ? sourceReceipt : undefined;
-  const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
+  const onUnavailable = managedResearch
+    ? loseManagedConnection
+    : onProtectedUnavailable;
   const hideResearchTools =
     researchTab !== "sources" || Boolean(activeProject && activeReceipt);
 
@@ -1341,7 +1404,11 @@ function App() {
           projectName: activeProject.name,
           selfUserId: session.user.id,
           openToJoin: activeProject.visibility === "open_to_join",
-          auth: { authorization, csrfToken, onUnavailable: loseSession },
+          auth: {
+            authorization,
+            csrfToken,
+            onUnavailable: onProtectedUnavailable,
+          },
         }}
         account={{
           name: session.user.displayName,
@@ -1363,7 +1430,9 @@ function App() {
     description: string;
   }) {
     const scope = linkedScope;
-    const active = () => latestLinkedScope.current === scope;
+    const active = () =>
+      latestLinkedScope.current === scope &&
+      (!browserMode || activeCredential.current === credential);
     const parsed = CreateProjectRequestSchema.parse(command);
     const response = await cloudFetch(
       "/cloud-api/api/projects",
@@ -1379,7 +1448,7 @@ function App() {
         authorization,
         csrfToken,
         onUnavailable: (reason) => {
-          if (active()) loseSession(reason);
+          if (active()) onProtectedUnavailable(reason);
         },
       },
     );
@@ -1415,7 +1484,9 @@ function App() {
           </p>
           <h1>Research workspace</h1>
           {sessionIssue && <p role="alert">{sessionIssue}</p>}
-          {!session ? (
+          {checkingSession ? (
+            <p role="status">Checking your session…</p>
+          ) : !session ? (
             <button onClick={() => void loadSession()}>Retry connection</button>
           ) : !session.authenticated ? (
             <SignedOutPanel
@@ -1493,7 +1564,8 @@ function App() {
           authorization,
           csrfToken,
           onUnavailable: (reason) => {
-            if (latestLinkedScope.current === linkedScope) loseSession(reason);
+            if (latestLinkedScope.current === linkedScope)
+              onProtectedUnavailable(reason);
           },
         }}
         ownProjectNames={projects
@@ -1543,8 +1615,9 @@ function App() {
                   const updated = await savePlannedDowntime(command, {
                     authorization,
                     csrfToken,
-                    onUnavailable: loseSession,
+                    onUnavailable: onProtectedUnavailable,
                   });
+                  if (activeCredential.current !== credential) return;
                   sessionRead.current++;
                   setSession((current) =>
                     current?.authenticated &&
@@ -2337,6 +2410,7 @@ function App() {
         </aside>
       </section>
       <BatchWorkspace
+        key={credential?.generation}
         hidden={hideResearchTools}
         batchScope={handoff.scope}
         bulkAddRequest={bulkAddRequest}
@@ -2346,7 +2420,7 @@ function App() {
         autoConnect={!linkedBootstrapOwned}
         csrfToken={csrfToken}
         onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
+          managedResearch ? loseManagedConnection : onProtectedUnavailable
         }
         onAuthorizationChange={(value) => {
           setDevAuthorization(value);
@@ -2361,11 +2435,15 @@ function App() {
           window.scrollTo({ top: 0, behavior: "smooth" });
         }}
         onProjectChange={(nextProjectId) => {
+          if (browserMode && activeCredential.current !== credential) return;
           if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
             closeSourceReceipt();
           setProjectId(nextProjectId);
         }}
-        onProjectsChange={setProjects}
+        onProjectsChange={(nextProjects) => {
+          if (!browserMode || activeCredential.current === credential)
+            setProjects(nextProjects);
+        }}
         projectId={projectId}
         projects={projects}
         hideProjectPicker={Boolean(projects.length)}
@@ -2383,7 +2461,7 @@ function App() {
         browserSession={browserMode || managedResearch}
         csrfToken={csrfToken}
         onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
+          managedResearch ? loseManagedConnection : onProtectedUnavailable
         }
         projectId={projectId}
         projects={projects}
@@ -2400,7 +2478,7 @@ function App() {
         browserSession={browserMode || managedResearch}
         csrfToken={csrfToken}
         onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
+          managedResearch ? loseManagedConnection : onProtectedUnavailable
         }
         projectId={projectId}
         projects={projects}
