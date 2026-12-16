@@ -613,7 +613,7 @@ export async function seedSampleProject(
     });
   }
   pinClock(null);
-  return project;
+  return { project, pageSourceId: ids.get("shade-came-back")! };
 }
 
 /**

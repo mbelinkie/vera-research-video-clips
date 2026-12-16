@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1800" viewBox="0 0 1200 1800">
+  <defs>
+    <pattern id="photo" width="28" height="28" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="14" height="28" fill="#d7dbe0"/><rect x="14" width="14" height="28" fill="#e3e6ea"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="1800" fill="#fff"/>
+  <g font-family="Liberation Serif, serif" fill="#111">
+    <text x="50" y="43" font-size="26" font-weight="bold">Heat Island Weekly</text>
+    <text x="50" y="142" font-size="40" font-weight="bold">The block where the shade came back</text>
+    <text x="50" y="185" font-family="Liberation Sans, sans-serif" font-size="15" fill="#666">By Priya Natarajan · 12 Aug 2026 · 6 min read</text>
+    <rect x="50" y="215" width="760" height="400" rx="4" fill="url(#photo)"/>
+    <text x="430" y="420" text-anchor="middle" font-family="Liberation Sans, sans-serif" font-size="14" fill="#6b7280">Photo</text>
+    <text x="50" y="640" font-size="15" fill="#555">Fairmount Street after the planting.</text>
+    <g font-size="19" fill="#1f1f1f">
+      <text x="50" y="680">On Fairmount Street, the afternoon used to start at noon. By one o'clock the</text>
+      <text x="50" y="710">pavement was too hot to cross barefoot, and by three the bus shelter was empty.</text>
+      <text x="50" y="750">In 2021 the block association planted forty-two street trees in a single weekend.</text>
+      <text x="50" y="780">Surface temperatures under the new canopy now run eleven degrees cooler.</text>
+    </g>
+    <rect x="50" y="800" width="760" height="340" fill="#f4f1ea"/>
+    <rect x="50" y="800" width="760" height="4" fill="#111"/>
+    <text x="65" y="826" font-family="Liberation Sans, sans-serif" font-size="13" font-weight="bold">BY THE NUMBERS</text>
+    <g font-size="18">
+      <text x="65" y="858">Afternoon sales rose after the new canopy brought cooler streets.</text>
+      <text x="65" y="888">Three local stores reported higher July revenue.</text>
+    </g>
+    <g font-family="Liberation Sans, sans-serif" font-size="15">
+      <text x="75" y="940" font-weight="bold">Store, afternoon sales</text><text x="420" y="940" font-weight="bold">July 2023</text><text x="555" y="940" font-weight="bold">July 2026</text><text x="690" y="940" font-weight="bold">Change</text>
+      <path d="M75 952H770 M75 998H770 M75 1044H770" stroke="#bbb" fill="none"/>
+      <text x="75" y="980">Vega Market</text><text x="420" y="980">$41,200</text><text x="555" y="980">$49,900</text><text x="690" y="980">+21%</text>
+      <text x="75" y="1026">Fairmount Deli</text><text x="420" y="1026">$28,700</text><text x="555" y="1026">$33,400</text><text x="690" y="1026">+16%</text>
+      <text x="75" y="1072">Corner Pharmacy</text><text x="420" y="1072">$36,100</text><text x="555" y="1072">$42,800</text><text x="690" y="1072">+19%</text>
+    </g>
+    <g font-size="19">
+      <text x="50" y="1190">Vega is blunt about what comes next. “Shade is infrastructure,” she said.</text>
+      <text x="50" y="1220">The association has asked the council for a maintenance budget.</text>
+      <text x="50" y="1270">Other blocks have tried to copy the model with less success.</text>
+      <text x="50" y="1300">The second and third summers decide whether you get shade.</text>
+      <text x="50" y="1410" font-family="Liberation Sans, sans-serif" font-weight="bold" font-size="22">Comments (14)</text>
+      <text x="50" y="1500" font-family="Liberation Sans, sans-serif" font-size="14" font-weight="bold">R. Okafor · Top comment · 41 likes</text>
+      <text x="50" y="1538">The maintenance budget matters just as much as the initial planting.</text>
+      <text x="50" y="1615" font-family="Liberation Sans, sans-serif" font-size="14" font-weight="bold">Sam Lee · 12 likes</text>
+      <text x="50" y="1650">I hope the council follows through on the next block.</text>
+    </g>
+    <g font-family="Liberation Sans, sans-serif" font-size="14">
+      <text x="330" y="43">Cities　 Climate　 Housing　 Newsletters</text>
+      <rect x="1040" y="20" width="110" height="32" rx="4" fill="#111"/><text x="1095" y="41" fill="#fff" text-anchor="middle" font-weight="bold">Subscribe</text>
+      <path d="M0 68H1200 M50 1370H810 M870 152H1150" stroke="#ddd"/>
+      <text x="870" y="140" font-weight="bold">MOST READ</text>
+      <text x="870" y="183">1 · Cooling centers stay open late</text>
+      <text x="870" y="223">2 · What a reflective roof costs</text>
+      <text x="870" y="263">3 · The bus shelters that got shade</text>
+      <text x="870" y="303">4 · Council delays the budget again</text>
+    </g>
+  </g>
+</svg>
