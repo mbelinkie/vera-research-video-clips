@@ -70,28 +70,13 @@
       },
       "app": {
         "state": "sources",
-        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
-        "setup": [
-          {
-            "action": "press",
-            "key": "b",
-            "app": {
-              "selector": "[data-f=\"skind\"]"
-            }
-          },
-          {
-            "action": "focus",
-            "app": {
-              "selector": "[data-restab=\"sources\"]"
-            }
-          }
-        ]
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
       }
     },
     {
       "id": "research.sources.list",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",

@@ -225,6 +225,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       .map((region) => region.id),
     [
       "research.sources.row",
+      "research.sources.list",
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
