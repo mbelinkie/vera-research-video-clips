@@ -20,6 +20,7 @@ import {
 import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import {
   REFRESH_VIEWS,
+  completeRefreshPage,
   refreshReceipt,
   refreshComparison,
   refreshRequest,
@@ -52,44 +53,6 @@ async function twoFrames(page: Page) {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       ),
   );
-}
-
-// A complete paginated identity read, not merely a first-page request or
-// unchanged DOM. At 300 rows the empty terminal page is mandatory.
-function completePage(
-  rows: readonly RefreshRequest[],
-  resource: string,
-  query: string | null,
-  count: number,
-) {
-  const pages = rows.filter((row) => {
-    const url = new URL(row.url, PERF_ORIGIN);
-    return (
-      url.pathname === scope + resource &&
-      url.searchParams.get("limit") === "100" &&
-      url.searchParams.get("q") === query &&
-      (query !== null || url.searchParams.size === 2)
-    );
-  });
-  const offsets = Array.from(
-    { length: Math.floor(count / 100) + 1 },
-    (_, i) => i * 100,
-  );
-  const ordered = offsets.map((offset) =>
-    pages.find(
-      (row) =>
-        new URL(row.url, PERF_ORIGIN).searchParams.get("offset") ===
-        String(offset),
-    ),
-  );
-  if (
-    pages.length !== offsets.length ||
-    ordered.some(
-      (row, i) => !row || row.fullRows !== Math.min(100, count - offsets[i]!),
-    )
-  )
-    return undefined;
-  return ordered.at(-1)?.url;
 }
 
 async function expectView(
@@ -239,7 +202,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             .poll(
               () =>
                 pending === 0 &&
-                !!completePage(requests, "/sources", null, 300),
+                !!completeRefreshPage(requests, "/sources", null, 300),
               { timeout: 20_000 },
             )
             .toBe(true);
@@ -259,7 +222,8 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
           await expect
             .poll(
               () =>
-                pending === 0 && !!completePage(requests, resource, null, 300),
+                pending === 0 &&
+                !!completeRefreshPage(requests, resource, null, 300),
               {
                 timeout: 20_000,
               },
@@ -275,37 +239,62 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             const count = changed ? 301 : 300;
             const filtered = view === "filtered-library";
             const snapshot = () =>
-              completePage(requests.slice(cursor), resource, null, count);
-            await expect
-              .poll(
-                () => {
-                  const rows = requests.slice(cursor);
-                  return (
-                    pending === 0 &&
-                    !!snapshot() &&
-                    (!filtered ||
-                      !!completePage(
-                        rows,
-                        resource,
-                        REFRESH_FILTER,
-                        changed ? 151 : 150,
-                      )) &&
-                    rows.some((row) => {
-                      const url = new URL(row.url, PERF_ORIGIN);
-                      return (
-                        url.pathname === scope + resource &&
-                        url.searchParams.get("limit") === "30" &&
-                        url.searchParams.get("q") ===
-                          (filtered ? REFRESH_FILTER : null)
-                      );
-                    }) &&
-                    (view !== "sources" ||
-                      rows.some((row) => row.url === scope + "/source-counts"))
-                  );
-                },
-                { timeout: 20_000, intervals: [10, 20, 50] },
-              )
-              .toBe(true);
+              completeRefreshPage(
+                requests.slice(cursor),
+                resource,
+                null,
+                count,
+              );
+            try {
+              await expect
+                .poll(
+                  () => {
+                    const rows = requests.slice(cursor);
+                    return (
+                      pending === 0 &&
+                      !!snapshot() &&
+                      (!filtered ||
+                        !!completeRefreshPage(
+                          rows,
+                          resource,
+                          REFRESH_FILTER,
+                          changed ? 151 : 150,
+                        )) &&
+                      rows.some((row) => {
+                        const url = new URL(row.url, PERF_ORIGIN);
+                        return (
+                          url.pathname === scope + resource &&
+                          url.searchParams.get("limit") === "30" &&
+                          url.searchParams.get("q") ===
+                            (filtered ? REFRESH_FILTER : null)
+                        );
+                      }) &&
+                      (view !== "sources" ||
+                        rows.some(
+                          (row) => row.url === scope + "/source-counts",
+                        ))
+                    );
+                  },
+                  { timeout: 20_000, intervals: [10, 20, 50] },
+                )
+                .toBe(true);
+            } catch (error) {
+              // Retain the precise incomplete/duplicate walk and the route
+              // diagnostics in the managed focused log, even on timeout.
+              console.log(
+                "REFRESH INCOMPLETE",
+                JSON.stringify({
+                  view,
+                  stage,
+                  index,
+                  pending,
+                  requests: requests.slice(cursor),
+                  blocked,
+                  pageErrors,
+                }),
+              );
+              throw error;
+            }
             await expectView(page, view, changed, fixture);
             await twoFrames(page);
             let paintedMs = performance.now();

@@ -3,6 +3,7 @@ import { projectId } from "./fixtures/large-project.ts";
 import { PERF_ORIGIN } from "./measurement.ts";
 import {
   refreshRequest,
+  completeRefreshPage,
   refreshSample,
   refreshReceipt,
   refreshComparison,
@@ -30,6 +31,55 @@ const sampleInput = {
   blocked: [],
   pageErrors: [],
 };
+describe("complete refresh pagination", () => {
+  const pages = (count: number) =>
+    Array.from({ length: Math.floor(count / 100) + 1 }, (_, i) =>
+      refreshRequest({
+        ...input,
+        url: PERF_ORIGIN + path.replace("offset=300", `offset=${i * 100}`),
+        body: JSON.stringify(
+          Array.from({ length: Math.min(100, count - i * 100) }, () => ({})),
+        ),
+      }),
+    );
+
+  it("requires the exact terminal page and counts all repeated complete walks", () => {
+    const idle = pages(300);
+    const changed = pages(301);
+    expect(completeRefreshPage(idle, "/items", null, 300)).toBe(path);
+    expect(completeRefreshPage(changed, "/items", null, 301)).toBe(path);
+    expect(
+      completeRefreshPage([...changed, ...changed], "/items", null, 301),
+    ).toBe(path);
+    expect(
+      completeRefreshPage(
+        [...changed, ...changed.slice(0, 2)],
+        "/items",
+        null,
+        301,
+      ),
+    ).toBeUndefined();
+    expect(
+      completeRefreshPage([...idle, ...changed], "/items", null, 301),
+    ).toBeUndefined();
+    expect(
+      completeRefreshPage(
+        [changed[0]!, changed[2]!, changed[1]!, changed[3]!],
+        "/items",
+        null,
+        301,
+      ),
+    ).toBeUndefined();
+    expect(
+      completeRefreshPage(idle.slice(0, 3), "/items", null, 300),
+    ).toBeUndefined();
+    expect(
+      refreshSample({ ...sampleInput, requests: [...changed, ...changed] })
+        .fullRows,
+    ).toBe(602);
+  });
+});
+
 describe("refresh cost receipt", () => {
   it("counts exact UTF-8 payloads, full and compact rows and grouped requests", () => {
     const compact = refreshRequest({

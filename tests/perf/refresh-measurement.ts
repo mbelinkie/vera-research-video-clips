@@ -77,6 +77,44 @@ export function refreshRequest(input: {
   };
 }
 
+/**
+ * Each independently scheduled reader may start another full walk before
+ * another reader's refresh finishes. Validate every observed walk, including
+ * its terminal page. A second complete walk must not permanently poison the
+ * predicate; its requests still count in the sample. Do not accept a partial,
+ * mixed-generation or out-of-order walk.
+ */
+export function completeRefreshPage(
+  rows: readonly RefreshRequest[],
+  resource: "/sources" | "/items",
+  query: string | null,
+  count: number,
+) {
+  const scope = `/cloud-api/api/projects/${projectId}`;
+  const pages = rows.filter((row) => {
+    const url = new URL(row.url, PERF_ORIGIN);
+    return (
+      url.pathname === scope + resource &&
+      url.searchParams.get("limit") === "100" &&
+      url.searchParams.get("q") === query &&
+      (query !== null || url.searchParams.size === 2)
+    );
+  });
+  const length = Math.floor(count / 100) + 1;
+  if (pages.length === 0 || pages.length % length !== 0) return undefined;
+  for (let index = 0; index < pages.length; index++) {
+    const page = pages[index]!;
+    const offset = (index % length) * 100;
+    if (
+      new URL(page.url, PERF_ORIGIN).searchParams.get("offset") !==
+        String(offset) ||
+      page.fullRows !== Math.min(100, count - offset)
+    )
+      return undefined;
+  }
+  return pages.at(-1)?.url;
+}
+
 function totals(requests: readonly RefreshRequest[]) {
   return requests.reduce(
     (sum, request) => ({
