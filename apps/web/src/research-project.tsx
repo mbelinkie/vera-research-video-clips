@@ -5,6 +5,8 @@ import {
   type ReuseDrafts,
 } from "./reuse-drafts.js";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -48,7 +50,6 @@ import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
 import { PdfIntake } from "./pdf-intake.tsx";
-import { PdfWorkspace } from "./pdf-workspace.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import { stagedFilePicker } from "./local-file-add-controller.ts";
@@ -71,6 +72,13 @@ import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
 import { useVideoTranscript } from "./video-transcript-records.ts";
+
+// PDF.js and its fonts are large; load them only when a PDF source opens.
+const PdfWorkspace = lazy(() =>
+  import("./pdf-workspace.tsx").then(({ PdfWorkspace }) => ({
+    default: PdfWorkspace,
+  })),
+);
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
@@ -864,21 +872,25 @@ export function ResearchProject({
               />
             )}
           {source?.kind === "pdf" && (
-            <PdfWorkspace
-              key={JSON.stringify([projectId, source.id, userId, canWrite])}
-              request={request}
-              source={source}
-              canWrite={canWrite}
-              refresh={refresh}
-              recentQuote={
-                recentQuote?.projectId === projectId &&
-                recentQuote.sourceId === source.id
-                  ? recentQuote
-                  : undefined
-              }
-              onLogged={bump}
-              onEdit={(quote) => setManualQuote({ sourceId: source.id, quote })}
-            />
+            <Suspense fallback={<p role="status">Loading PDF…</p>}>
+              <PdfWorkspace
+                key={JSON.stringify([projectId, source.id, userId, canWrite])}
+                request={request}
+                source={source}
+                canWrite={canWrite}
+                refresh={refresh}
+                recentQuote={
+                  recentQuote?.projectId === projectId &&
+                  recentQuote.sourceId === source.id
+                    ? recentQuote
+                    : undefined
+                }
+                onLogged={bump}
+                onEdit={(quote) =>
+                  setManualQuote({ sourceId: source.id, quote })
+                }
+              />
+            </Suspense>
           )}
           {source?.kind === "offline" && (
             <OfflineSourceWorkspace
