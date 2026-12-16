@@ -76,7 +76,7 @@ it("clips partially selected text to the page without including off-page boxes",
       page: 1,
       rectangles: [
         { x: 0, y: 0, width: 0.05, height: 0.05 },
-        { x: 0.875, y: 0.975, width: 0.125, height: 1 - 0.975 },
+        { x: 0.875, y: 0.975, width: 0.125, height: 0.025 },
       ],
     },
   });
