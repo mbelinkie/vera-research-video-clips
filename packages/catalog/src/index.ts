@@ -12727,6 +12727,7 @@ export class SharedProjectCatalog {
           (value) => {
             sourceDisposition = value;
           },
+          Boolean(input.chromeRequestId),
         );
         if (input.chromeRequestId && catalogVideoId)
           await recordSubmission(
@@ -18874,6 +18875,7 @@ export class SharedProjectCatalog {
     translationGrantId?: string,
     submitterId: string | null = actor.userId,
     onSourceDisposition?: (value: "created" | "reused") => void,
+    isChromeIntake = false,
   ): Promise<string | undefined> {
     let sourceDisposition: "created" | "reused" | undefined;
     let catalogVideoId = item.catalogVideoId;
@@ -19000,6 +19002,20 @@ export class SharedProjectCatalog {
           ...(creatorReportedLanguage ? { creatorReportedLanguage } : {}),
           ...(languageDecision ? { languageDecision } : {}),
         });
+        // A named prefer-existing intake may share active generation; a
+        // Chrome capture is also intake, not an explicit regeneration command.
+        // Keep automatic, hosted, granted and translated work out of this
+        // mixed-policy exception, and preserve the original job's payload/key.
+        const allowMixedIntakePolicy =
+          upsertVideo &&
+          payload.executionLocation === "local" &&
+          payload.transcriptionExecutionPolicy?.execution === "local" &&
+          !transcriptionGrantId &&
+          !translationGrantId &&
+          !payload.translationConsent &&
+          (payload.sourceIdentity?.provider ?? "youtube") === "youtube" &&
+          (payload.sourcePolicy === "prefer-existing" ||
+            (isChromeIntake && payload.sourcePolicy === "force-generate"));
         state = "queued";
         const equivalent = await this.database.query<DbRow>(
           `SELECT id, idempotency_key
@@ -19015,6 +19031,13 @@ export class SharedProjectCatalog {
                OR (
                  payload->>'sourcePolicy' <> 'force-generate'
                  AND $6 <> 'force-generate'
+               )
+               OR (
+                 $11::boolean
+                 AND payload->>'sourcePolicy' IN ('force-generate', 'prefer-existing')
+                 AND $6 IN ('force-generate', 'prefer-existing')
+                 AND payload->>'transcriptionGrantId' IS NULL
+                 AND payload->>'translationGrantId' IS NULL
                )
              )
              AND coalesce(payload->'translationConsent', 'null'::jsonb)
@@ -19038,6 +19061,7 @@ export class SharedProjectCatalog {
             JSON.stringify(payload.transcriptionExecutionPolicy),
             payload.creatorReportedLanguage ?? "",
             JSON.stringify(payload.languageDecision ?? null),
+            allowMixedIntakePolicy,
           ],
         );
         if (equivalent.rows[0]) {

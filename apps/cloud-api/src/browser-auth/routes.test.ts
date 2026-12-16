@@ -951,6 +951,257 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
   expect((await post(projects, client)).statusCode).toBe(401);
 }, 60_000);
 
+it("mixed policy Chrome and named web intake share active transcription work (#479)", async () => {
+  const { db, login, inject } = await setup(undefined, false, "en");
+  const post = (
+    url: string,
+    headers: Record<string, string>,
+    payload: object,
+  ) => inject({ method: "POST", url, headers, payload });
+  async function register(identity: TestIdentity) {
+    const session = await login(identity);
+    const web = {
+      origin,
+      cookie: session.cookie,
+      "x-vera-csrf": session.csrf,
+    };
+    const registered = await post("/api/session/register", web, {
+      displayName: identity,
+    });
+    expect(registered.statusCode, registered.body).toBe(200);
+    return web;
+  }
+  const alice = await register("alice");
+  const bob = await register("bob");
+  const extOrigin = "chrome-extension://" + "a".repeat(32);
+  const key = randomBytes(32);
+  const client = {
+    origin: extOrigin,
+    "x-vera-capture-key": key.toString("hex"),
+  };
+  const pair = await post(
+    "/extension/v1/pair",
+    { origin: extOrigin },
+    {
+      digest: createHash("sha256").update(key).digest("hex"),
+    },
+  );
+  expect(pair.statusCode, pair.body).toBe(200);
+  const approved = await post("/api/extension-connections", alice, pair.json());
+  expect(approved.statusCode, approved.body).toBe(200);
+  const project = await post("/api/projects", alice, { name: "Mixed intake" });
+  expect(project.statusCode, project.body).toBe(201);
+  const projectId = project.json<{ id: string }>().id;
+  const base = "/api/projects/" + projectId;
+  const capturePath = "/extension/v1/projects/" + projectId + "/captures";
+  const setting = await inject({
+    method: "PATCH",
+    url: base + "/settings/source-captions",
+    headers: alice,
+    payload: {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: randomUUID(),
+    },
+  });
+  expect(setting.statusCode, setting.body).toBe(200);
+  expect(setting.json()).toMatchObject({ preferred: false });
+  const named = (video: string, options: object = {}) =>
+    post(base + "/transcription-batches", bob, {
+      name: "Named web batch",
+      inputs: ["https://youtu.be/" + video + "?t=20"],
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      ...options,
+    });
+  expect((await named("M7lc1UVf-VE")).statusCode).toBe(403);
+  const grant = await post(base + "/members/by-email", alice, {
+    email: "bob@example.com",
+    role: "editor",
+    idempotencyKey: randomUUID(),
+  });
+  expect(grant.statusCode, grant.body).toBe(201);
+  const pending = grant.json<{ id: string; version: number }>();
+  const accepted = await inject({
+    method: "PATCH",
+    url: "/api/project-invitations/" + pending.id,
+    headers: bob,
+    payload: {
+      decision: "accept",
+      expectedVersion: pending.version,
+      idempotencyKey: randomUUID(),
+    },
+  });
+  expect(accepted.statusCode, accepted.body).toBe(200);
+  const capturePayload = (video: string) => ({
+    kind: "youtube",
+    requestId: randomUUID(),
+    url: "https://www.youtube.com/watch?v=" + video,
+    youtubeDetails: {
+      kind: "author-reason",
+      reason: "Chrome contributor note",
+      expectedReasonVersion: 0,
+    },
+  });
+  const jobs = async () =>
+    (
+      await db.query<{
+        id: string;
+        idempotency_key: string;
+        payload: Record<string, unknown>;
+      }>(
+        "SELECT id, idempotency_key, payload FROM jobs WHERE project_id=$1 AND kind='transcription' ORDER BY id",
+        [projectId],
+      )
+    ).rows;
+  for (const [order, video] of [
+    ["chrome-first", "M7lc1UVf-VE"],
+    ["web-first", "dQw4w9WgXcQ"],
+    ["concurrent", "abcdefghijk"],
+  ] as const) {
+    const before = await jobs();
+    const payload = capturePayload(video);
+    const capture = () => post(capturePath, client, payload);
+    let replies;
+    if (order === "chrome-first")
+      replies = [await capture(), await named(video)];
+    else if (order === "web-first") {
+      const web = await named(video);
+      replies = [await capture(), web];
+    } else replies = await Promise.all([capture(), named(video)]);
+    const [chrome, web] = replies;
+    expect(chrome!.statusCode, chrome!.body).toBe(201);
+    expect(web!.statusCode, web!.body).toBe(201);
+    const detail = await inject({
+      method: "GET",
+      url: base + "/transcription-batches/" + chrome!.json().batchId,
+      headers: { cookie: alice.cookie },
+    });
+    expect(detail.statusCode, detail.body).toBe(200);
+    const a = detail.json();
+    const b = web!.json();
+    expect(a.batch.sourcePolicy).toBe("force-generate");
+    expect(b.batch.sourcePolicy).toBe("prefer-existing");
+    expect(a.batch.id).not.toBe(b.batch.id);
+    expect(a.items[0].jobId).toBeTruthy();
+    const after = await jobs();
+    expect(after, order).toHaveLength(before.length + 1);
+    expect(b.items[0]).toMatchObject({
+      catalogVideoId: a.items[0].catalogVideoId,
+      jobId: a.items[0].jobId,
+      idempotencyKey: a.items[0].idempotencyKey,
+    });
+    const job = after.find((row) => row.id === a.items[0].jobId)!;
+    expect(job.idempotency_key).toBe(a.items[0].idempotencyKey);
+    if (order === "concurrent") {
+      expect([a.batch.id, b.batch.id]).toContain(job.payload.batchId);
+    } else {
+      expect(job.payload.batchId).toBe(
+        order === "chrome-first" ? a.batch.id : b.batch.id,
+      );
+    }
+    expect(job.payload.sourcePolicy).toBe(
+      job.payload.batchId === a.batch.id ? "force-generate" : "prefer-existing",
+    );
+    expect(
+      [a.items[0].sourceDisposition, b.items[0].sourceDisposition].sort(),
+    ).toEqual(["created", "reused"]);
+    const sourceId = chrome!.json().sourceId;
+    expect(sourceId).toBe(a.items[0].catalogVideoId);
+    expect(
+      (
+        await db.query(
+          "SELECT id FROM library_sources WHERE project_id=$1 AND kind='youtube'",
+          [projectId],
+        )
+      ).rows,
+    ).toHaveLength(before.length + 1);
+    expect(
+      (
+        await db.query(
+          "SELECT job_id FROM pilot_transcription_admission_events WHERE project_id=$1 AND job_id=$2",
+          [projectId, job.id],
+        )
+      ).rows,
+    ).toHaveLength(1);
+    expect((await capture()).json()).toEqual(chrome!.json());
+    expect(await jobs()).toEqual(after);
+    expect(
+      (
+        await db.query(
+          "SELECT id FROM chrome_video_submissions WHERE project_id=$1 AND source_id=$2",
+          [projectId, sourceId],
+        )
+      ).rows,
+    ).toHaveLength(1);
+  }
+  // An intentional web regeneration must not silently attach to a
+  // caption-preferring job, even for the same source.
+  const explicitVideo = "ZYXwvutsrqp";
+  const preferred = await named(explicitVideo);
+  expect(preferred.statusCode, preferred.body).toBe(201);
+  const forced = await named(explicitVideo, { sourcePolicy: "force-generate" });
+  expect(forced.statusCode, forced.body).toBe(201);
+  expect(forced.json().items[0].catalogVideoId).toBe(
+    preferred.json().items[0].catalogVideoId,
+  );
+  expect(forced.json().items[0].jobId).not.toBe(
+    preferred.json().items[0].jobId,
+  );
+  const mismatch = await named(explicitVideo, {
+    transcriptionProfile: "balanced",
+  });
+  expect(mismatch.statusCode, mismatch.body).toBe(201);
+  expect(mismatch.json().items[0].jobId).not.toBe(forced.json().items[0].jobId);
+  expect(mismatch.json().items[0].jobId).not.toBe(
+    preferred.json().items[0].jobId,
+  );
+  expect(await jobs()).toHaveLength(6);
+
+  // A canceled caption-preferring job is not compatible active work.
+  const terminalVideo = "jihgfedcbaZ";
+  const terminal = await named(terminalVideo);
+  expect(terminal.statusCode, terminal.body).toBe(201);
+  const item = terminal.json().items[0];
+  expect(item.state).toBe("queued");
+  const canceled = await post(
+    base +
+      "/transcription-batches/" +
+      terminal.json().batch.id +
+      "/items/" +
+      item.id +
+      "/cancel",
+    bob,
+    { idempotencyKey: randomUUID(), expectedVersion: item.version },
+  );
+  expect(canceled.statusCode, canceled.body).toBe(200);
+  expect(canceled.json().item.state).toBe("canceled");
+  const fresh = await post(capturePath, client, capturePayload(terminalVideo));
+  expect(fresh.statusCode, fresh.body).toBe(201);
+  expect(fresh.json().sourceId).toBe(item.catalogVideoId);
+  expect(fresh.json().status).toBe("queued");
+  expect(await jobs()).toHaveLength(8);
+
+  // Even matching canonical video and settings in another project must
+  // not attach to any job belonging to the first project.
+  const other = await post("/api/projects", bob, { name: "Other project" });
+  expect(other.statusCode, other.body).toBe(201);
+  const otherBatch = await post(
+    "/api/projects/" + other.json().id + "/transcription-batches",
+    bob,
+    {
+      name: "Other project batch",
+      inputs: ["https://youtu.be/M7lc1UVf-VE"],
+      sourcePolicy: "prefer-existing",
+    },
+  );
+  expect(otherBatch.statusCode, otherBatch.body).toBe(201);
+  expect(otherBatch.json().items[0].jobId).toBeTruthy();
+  expect((await jobs()).map((job) => job.id)).not.toContain(
+    otherBatch.json().items[0].jobId,
+  );
+}, 60_000);
+
 // Phase 2: switch these submissions to the new independent contributor protocol, then remove this gate.
 // On main the two legacy general submissions share one job but the second gets a 409.
 it("concurrent first adds share one video and job while retaining both authored Why notes (#275)", async () => {
