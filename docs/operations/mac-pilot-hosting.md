@@ -27,6 +27,7 @@ friend's browser ──HTTPS──► Cloudflare Access (invite list: emails)
                         │   3. project membership on every request (#49/#52)
                         ├──► PostgreSQL on 127.0.0.1 only (#50), never tunnelled
                         └──► private transcript folder (#50)
+       127.0.0.1:43212  optional Producer website + Chrome capture, never tunnelled
        127.0.0.1:43114  operator port: health, maintenance, diagnostics.
                         Never tunnelled; refuses any proxy/Cloudflare header.
 ```
@@ -49,6 +50,40 @@ Every request through the tunnel arrives from `127.0.0.1`, so "loopback" no
 longer proves a request is local. That is why maintenance and diagnostics
 moved to the separate operator port, why the public port no longer serves
 `/__maintenance/*`, and why the tunnel config also 404s those paths.
+
+## Open Research offline on the Producer’s Mac
+
+The pilot API, local PostgreSQL and transcript folder must be running.
+Keep the existing production Cognito and Cloudflare configuration. The API
+still protects the public website when the tunnel reconnects. Local sign-in
+uses the existing catalog account without contacting either provider.
+
+1. After registering the Producer once through hosted sign-in, set
+   `PILOT_PEOPLE_PRODUCER_SUBJECT` in the private `pilot.env` to that account’s
+   exact `cognito:<configured issuer>#<immutable sub>`. No People operator
+   token or management permissions are needed for local sign-in.
+2. Set `PILOT_OWNER_PORT=43212` in the same file and restart the pilot API.
+   Use a dedicated unused port distinct from the public and operator ports.
+   **Never add this port to the tunnel.** Leave this setting absent to disable
+   the local listener. Keep the pilot folder private (0700), outside the web
+   root and any shared or synced folder.
+3. Open `~/Library/Application Support/VERA Research Pilot/VERA Research.html`
+   in Chrome, or find it beside the configured pilot environment file. Drag
+   the file to the Dock or bookmark its **file URL**. The file contains a
+   private sign-in key that changes on API restart. Never share or copy it.
+   Opening it starts a fresh local session and replaces the previous one.
+   Reopen it after signing out, session expiry or a restart.
+4. To pair Chrome, open the launcher in the same Chrome profile first. Enter
+   `http://127.0.0.1:43212` (or the configured port) in Research Capture
+   Options, then [approve the pairing code](../../apps/chrome-extension/README.md).
+   The extension uses its own revocable key. Disconnect it separately.
+
+For acceptance, use `npm run pilot -- disconnect` to close outside access
+while keeping the API running. Turn off Wi-Fi, open the file from the Dock,
+choose a project and log a passage from an already published transcript.
+Reload the Library and confirm the clip persisted. After reconnecting, verify
+the same project and clip attribution through hosted sign-in. Streaming a
+YouTube video or fetching a new online source still needs internet access.
 
 ## Producer Controls (no Terminal)
 
