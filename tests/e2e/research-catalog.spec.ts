@@ -2721,6 +2721,53 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
     true,
   );
+  // The "today" dating of an arrival needs a signed-in member identity, so it
+  // is asserted in the browser-session test below (attribution config).
+});
+
+test("notices a newly arrived source and dates it today for a signed-in member", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "chromium-attribution",
+    "Arrival tracking needs a signed-in member; runs under playwright.attribution.config.ts",
+  );
+  const { sources } = await research(page, {
+    attribution: {
+      browserSession: true,
+      roster: async (scope) => [
+        {
+          projectId: scope,
+          userId,
+          role: "owner",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          user: {
+            id: userId,
+            handle: "fixture",
+            displayName: "Fixture Owner",
+          },
+        },
+      ],
+    },
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await expect(
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
+  ).toBeVisible();
+  sources.unshift({
+    ...sources.find((source) => source.id === articleId)!,
+    id: id(900),
+    // A passive arrival is another member's save newer than the baseline.
+    addedAt: "2026-11-26T12:00:00.000Z",
+    addedBy: secondMemberId,
+    bibliography: { title: confirmed("Extension arrival") },
+  });
+  await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
+    "Extension arrival",
+    { timeout: 8_000 },
+  );
   const arrival = catalog
     .getByRole("listitem")
     .filter({ hasText: "Extension arrival" });
