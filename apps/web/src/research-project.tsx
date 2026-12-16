@@ -47,6 +47,8 @@ import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
+import { PdfIntake } from "./pdf-intake.tsx";
+import { PdfWorkspace } from "./pdf-workspace.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import { stagedFilePicker } from "./local-file-add-controller.ts";
@@ -122,6 +124,7 @@ export function ResearchProject({
   const [refresh, setRefresh] = useState(0);
   const [textSize, setTextSize] = useState("standard");
   const [intake, setIntake] = useState<
+    | "pdf"
     | "web"
     | "image"
     | "file"
@@ -489,6 +492,18 @@ export function ResearchProject({
           />
         )}
       />
+      {canWrite && tab === "sources" && !sourceId && intake === "pdf" && (
+        <PdfIntake
+          request={request}
+          projectId={projectId}
+          initialUrl={intakeUrl}
+          onCancel={closeIntake}
+          onCreated={(id) => {
+            closeIntake();
+            onOpenSource(id);
+          }}
+        />
+      )}
       {canWrite && tab === "sources" && !sourceId && intake === "web" && (
         <WebPageIntake
           request={request}
@@ -848,6 +863,23 @@ export function ResearchProject({
                 onLogged={bump}
               />
             )}
+          {source?.kind === "pdf" && (
+            <PdfWorkspace
+              key={JSON.stringify([projectId, source.id, userId, canWrite])}
+              request={request}
+              source={source}
+              canWrite={canWrite}
+              refresh={refresh}
+              recentQuote={
+                recentQuote?.projectId === projectId &&
+                recentQuote.sourceId === source.id
+                  ? recentQuote
+                  : undefined
+              }
+              onLogged={bump}
+              onEdit={(quote) => setManualQuote({ sourceId: source.id, quote })}
+            />
+          )}
           {source?.kind === "offline" && (
             <OfflineSourceWorkspace
               key={JSON.stringify([

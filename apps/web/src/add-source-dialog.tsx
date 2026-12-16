@@ -51,7 +51,7 @@ import {
 } from "./research-library-data.ts";
 
 export type AddAction =
-  "web" | "youtube" | "image" | "audio-url" | "file" | "quote";
+  "web" | "youtube" | "image" | "audio-url" | "file" | "quote" | "pdf";
 export function dispatchAddAction(
   canWrite: boolean,
   busy: boolean,
@@ -91,13 +91,19 @@ export function linkAction(text: string): LinkAction {
   }
   if (!link.hostname.includes(".")) return "search";
   if (IMAGE.test(link.pathname)) return "image";
+  if (/\.pdf$/i.test(link.pathname)) return "pdf";
   if (AUDIO.test(link.pathname)) return "audio-url";
   return "web";
 }
 
 export function linkHandoffUrl(action: AddAction, text: string): string {
   const value = text.trim();
-  if (action !== "web" && action !== "image" && action !== "audio-url")
+  if (
+    action !== "web" &&
+    action !== "image" &&
+    action !== "audio-url" &&
+    action !== "pdf"
+  )
     return value;
   // Preserve explicit spelling and let existing intake validation handle
   // unusual or unsupported inputs. Only supply the inferred HTTPS scheme.
@@ -441,6 +447,10 @@ export function AddSourceDialog({
       if (canChooseFile) await file.commit((id) => onSaved(id));
       return;
     }
+    if (kind === "pdf") {
+      dispatchAddAction(canWrite, busy, "pdf", onLaunch);
+      return;
+    }
     if (kind !== "typed") return;
     const controller = new AbortController();
     operation.current = controller;
@@ -614,6 +624,10 @@ export function AddSourceDialog({
     >
       <LiftedAddSource
         {...values}
+        // Keep the frozen r14 template intact; replace its obsolete PDF
+        // placeholder using the existing content slot.
+        addIsPdf={false}
+        addShowWhy={values.addIsPdf || values.addShowWhy}
         linkPanel={
           <>
             <LiftedAddSourceLink {...values} />
@@ -679,28 +693,35 @@ export function AddSourceDialog({
           />
         }
         whyPanel={
-          <>
-            <LiftedAddSourceWhy
-              {...values}
-              whyHelp={<LiftedAddSourceWhyHelp />}
-            />
-            {(error || (kind === "file" && fileState.error)) && (
-              <p role="alert">{error || fileState.error}</p>
-            )}
-            {kind === "file" && fileState.pending && (
-              <p role="status">
-                {fileState.pending === "pick"
-                  ? "Choose a file in the Mac picker."
-                  : "Adding by reference and preparing the shared preview…"}
-              </p>
-            )}
-            {busy && <p role="status">Saving…</p>}
-            {existingSourceId && kind === "typed" && (
-              <p role="status">
-                Source saved. Further quotes use the same source.
-              </p>
-            )}
-          </>
+          kind === "pdf" ? (
+            <div className="research-add-actions">
+              <strong>Add a PDF</strong>
+              <p>Continue to choose a PDF file or enter a public PDF URL.</p>
+            </div>
+          ) : (
+            <>
+              <LiftedAddSourceWhy
+                {...values}
+                whyHelp={<LiftedAddSourceWhyHelp />}
+              />
+              {(error || (kind === "file" && fileState.error)) && (
+                <p role="alert">{error || fileState.error}</p>
+              )}
+              {kind === "file" && fileState.pending && (
+                <p role="status">
+                  {fileState.pending === "pick"
+                    ? "Choose a file in the Mac picker."
+                    : "Adding by reference and preparing the shared preview…"}
+                </p>
+              )}
+              {busy && <p role="status">Saving…</p>}
+              {existingSourceId && kind === "typed" && (
+                <p role="status">
+                  Source saved. Further quotes use the same source.
+                </p>
+              )}
+            </>
+          )
         }
       />
       {tip && (

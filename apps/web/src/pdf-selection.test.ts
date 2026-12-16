@@ -61,3 +61,23 @@ it("normalizes a non-square rotation-applied viewport independently on each axis
     },
   });
 });
+
+it("clips partially selected text to the page without including off-page boxes", () => {
+  const text = "partial";
+  expect(
+    pdfQuoteFromSelection(1, page, text, [
+      { left: 90, top: 190, right: 120, bottom: 220 },
+      { left: 510, top: 200, right: 530, bottom: 220 },
+      { left: 450, top: 590, right: 520, bottom: 610 },
+    ]),
+  ).toEqual({
+    text,
+    highlight: {
+      page: 1,
+      rectangles: [
+        { x: 0, y: 0, width: 0.05, height: 0.05 },
+        { x: 0.875, y: 0.975, width: 0.125, height: 1 - 0.975 },
+      ],
+    },
+  });
+});

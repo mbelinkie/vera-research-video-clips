@@ -147,8 +147,15 @@ describe("Add source template values", () => {
     });
     const pdf = liftedAddSourceValues(state({ kind: "pdf" }));
     expect(pdf.addIsPdf).toBe(true);
-    expect(pdf.addOff).toBe(true);
+    expect(pdf.addOff).toBe(false);
     expect(pdf.addShowWhy).toBe(false);
+    expect(pdf.addGoLabel).toBe("Continue");
+    expect(
+      liftedAddSourceValues(state({ kind: "pdf", canWrite: false })).addOff,
+    ).toBe(true);
+    expect(
+      liftedAddSourceValues(state({ kind: "pdf", busy: true })).addOff,
+    ).toBe(true);
   });
 
   it("uses existing offline and quote drafts, independent author and speaker fields, and the typed size", () => {
