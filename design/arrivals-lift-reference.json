@@ -1,0 +1,16 @@
+{
+  "designs": [
+    {
+      "id": "tl1258-r3-arrivals",
+      "source": {
+        "root": "docs/design/claude-design/tl1258-r3-lift",
+        "files": {
+          "TL1258 Import from other projects r3.dc.html": {
+            "size": 202671,
+            "sha256": "9826d4587bbfe3b75a57da6f7e2c0dbfe45e5925452a8f4413c4c837fc0220b6"
+          }
+        }
+      }
+    }
+  ]
+}

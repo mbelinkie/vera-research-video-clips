@@ -25,10 +25,19 @@ import {
   ResearchRequestError,
   projectPath,
   listAllItems,
+  listSources,
   verifySource,
 } from "./research-library-data.ts";
+import {
+  startResearchRead,
+  researchReadFailure,
+  useResearchRead,
+} from "./research-refresh.ts";
+import {
+  useMemberNames,
+  recordAuthorDescription,
+} from "./video-rail-records.ts";
 import { registeredFile } from "./local-file-player.tsx";
-import { useResearchRead } from "./research-catalog.tsx";
 import {
   acceptsStillWrite,
   canCropStill,
@@ -38,6 +47,8 @@ import {
   type CaptureCropTarget,
   type CaptureCropPreview,
   verifyStillReceipt,
+  reconcileStillRecords,
+  refreshedStillSelection,
   safeExternalUrl,
   stillProvenanceLink,
 } from "./still-workspace-values.ts";
@@ -197,19 +208,6 @@ function cropError(crop: Crop) {
   return undefined;
 }
 
-function readList<T>(
-  payload: unknown,
-  schema: { array: () => { parse: (value: unknown) => T[] } },
-) {
-  const list =
-    Array.isArray(payload) || payload === undefined || payload === null
-      ? payload
-      : typeof payload === "object" && "items" in payload
-        ? payload.items
-        : payload;
-  return schema.array().parse(list ?? []);
-}
-
 async function responseError(response: Response, fallback: string) {
   const payload = await response.json().catch(() => undefined);
   const parsed = ApiErrorSchema.safeParse(payload);
@@ -349,6 +347,7 @@ function StillWorkspaceSession({
   onClose,
   canWrite: writeAllowed,
   source: scopedSource,
+  memberId,
   onSaved,
 }: StillsWorkspaceProps) {
   const [open, setOpen] = useState(
@@ -423,8 +422,29 @@ function StillWorkspaceSession({
     key: string;
   } | null>(null);
   useLayoutEffect(() => () => pendingWrite.current?.abort(), []);
-  const currentContext = useRef({ projectId, authorization });
-  currentContext.current = { projectId, authorization };
+  const scopedSourceId = scopedSource?.id;
+  const scopedSourceRef = useRef(scopedSource);
+  scopedSourceRef.current = scopedSource;
+  const listReader = useRef<
+    | ReturnType<
+        typeof startResearchRead<{
+          items: LibraryItem[];
+          sources: LibrarySource[];
+        }>
+      >
+    | undefined
+  >(undefined);
+  const request = useMemo(
+    () =>
+      researchRequest({
+        authorization,
+        csrfToken,
+        onUnavailable: browserSession ? onAuthUnavailable : undefined,
+      }),
+    [authorization, csrfToken, browserSession, onAuthUnavailable],
+  );
+  const activeList = Boolean(open && !hidden && projectId && authorization);
+  const { memberName } = useMemberNames(request, projectId, activeList, 0);
 
   const selectedItem = items.find((item) => item.id === selectedItemId);
   const selectedProject = projects.find((project) => project.id === projectId);
@@ -550,6 +570,8 @@ function StillWorkspaceSession({
     onAuthUnavailable,
   ]);
 
+  // Opening/closing the workspace is an explicit lifecycle boundary. Polls
+  // never run this reset or touch the user's crop, form or edit baseline.
   useEffect(() => {
     setItems([]);
     setPageSources([]);
@@ -561,90 +583,74 @@ function StillWorkspaceSession({
     setFormMessage(undefined);
     setFormError(undefined);
     setLoading(false);
-    if (!open || !projectId || !authorization) return;
     setLoadError(undefined);
-    const controller = new AbortController();
-    const expected = { projectId, authorization };
+  }, [open]);
+
+  useEffect(() => {
+    if (!activeList) return;
+    let first = true;
     setLoading(true);
-    void (async () => {
-      try {
-        const auth = {
-          authorization,
-          csrfToken,
-          onUnavailable: browserSession ? onAuthUnavailable : undefined,
-        };
-        const request = researchRequest(auth);
-        const nextItems = await listAllItems(
-          request,
-          projectId,
-          controller.signal,
-          {
-            kind: "still",
-            ...(scopedSource ? { sourceId: scopedSource.id } : {}),
-          },
+    const reader = startResearchRead(
+      async (signal) => {
+        const next = await listAllItems(request, projectId, signal, {
+          kind: "still",
+          ...(scopedSourceId ? { sourceId: scopedSourceId } : {}),
+        });
+        const verifiedItems = next.map((item) =>
+          verifyStillReceipt(item, { projectId, sourceId: scopedSourceId }),
         );
-        const verifiedItems = nextItems.map((item) =>
-          verifyStillReceipt(item, { projectId, sourceId: scopedSource?.id }),
-        );
-        let nextSources: LibrarySource[] = [];
-        if (scopedSource) {
-          const source = verifySource(scopedSource, projectId, scopedSource.id);
-          if (source.kind === "web_page") nextSources = [source];
-        } else {
-          const response = await cloudFetch(
-            `/cloud-api/api/projects/${projectId}/sources?kind=web_page&limit=100&offset=0`,
-            { signal: controller.signal },
-            auth,
-          );
-          if (!response.ok)
-            throw new Error(
-              await responseError(response, "Unable to load page sources."),
+        // Keep the existing page-source chooser authorized alongside the list.
+        // Scoped sources come from the parent; only unscoped intake needs a
+        // project page-source read.
+        const scoped = scopedSourceRef.current;
+        const sources = scoped
+          ? [verifySource(scoped, projectId, scopedSourceId)]
+          : await listSources(
+              request,
+              projectId,
+              new URLSearchParams({
+                kind: "web_page",
+                limit: "100",
+                offset: "0",
+              }),
+              signal,
             );
-          nextSources = readList(
-            await response.json(),
-            LibrarySourceSchema,
-          ).map((source) => verifySource(source, projectId));
-        }
-        if (
-          controller.signal.aborted ||
-          currentContext.current.projectId !== expected.projectId ||
-          currentContext.current.authorization !== expected.authorization
-        )
-          return;
-        setItems(verifiedItems);
-        if (scopedSource) setSelectedItemId(verifiedItems[0]?.id ?? "");
-        setPageSources(
-          nextSources.filter((source) => source.kind === "web_page"),
+        return {
+          items: verifiedItems,
+          sources: sources.filter((source) => source.kind === "web_page"),
+        };
+      },
+      true,
+      ({ items: next, sources }) => {
+        const initialScopedLoad = first && Boolean(scopedSourceId);
+        first = false;
+        setItems((current) => reconcileStillRecords(current, next));
+        setPageSources(sources);
+        setSelectedItemId((current) =>
+          refreshedStillSelection(current, next, initialScopedLoad),
         );
+        setLoading(false);
         setLoadError(undefined);
-      } catch (error) {
-        if (
-          !controller.signal.aborted &&
-          currentContext.current.projectId === expected.projectId
-        )
-          setLoadError(
-            error instanceof Error
-              ? error.message
-              : "Unable to load saved stills.",
-          );
-      } finally {
-        if (
-          !controller.signal.aborted &&
-          currentContext.current.projectId === expected.projectId
-        )
-          setLoading(false);
-      }
-    })();
-    return () => controller.abort();
-  }, [
-    authorization,
-    browserSession,
-    csrfToken,
-    onAuthUnavailable,
-    open,
-    projectId,
-    scopedSource,
-  ]);
+      },
+      (error) => {
+        const failure = researchReadFailure({ data: true }, error);
+        if (!failure.data) {
+          setItems([]);
+          setSelectedItemId("");
+          setPageSources([]);
+          setLoadedSources([]);
+        }
+        setLoading(false);
+        setLoadError(failure.error);
+      },
+      { document, window, now: () => performance.now() },
+    );
+    listReader.current = reader;
+    return () => {
+      reader.stop();
+      if (listReader.current === reader) listReader.current = undefined;
+    };
+  }, [activeList, projectId, request, scopedSourceId]);
 
   useEffect(() => {
     if (!file) {
@@ -664,22 +670,28 @@ function StillWorkspaceSession({
     setEditVersion(undefined);
   }, [selectedItemId, projectId, authorization]);
 
+  const rasterItemId =
+    selectedItem?.kind === "still" ? selectedItem.id : undefined;
+  const rasterSourceId =
+    selectedItem?.kind === "still" ? selectedItem.sourceId : undefined;
+  const knownSourceRef = useRef<LibrarySource | undefined>(undefined);
+  knownSourceRef.current =
+    (scopedSource?.id === rasterSourceId ? scopedSource : undefined) ??
+    loadedSources.find((source) => source.id === rasterSourceId) ??
+    pageSources.find((source) => source.id === rasterSourceId);
   useEffect(() => {
-    if (!selectedItem || selectedItem.kind !== "still") {
+    if (!rasterItemId || !rasterSourceId) {
       setSelectedSource(undefined);
       setAssetState({ loading: false, unavailable: false });
       return;
     }
-    const knownSource =
-      (scopedSource?.id === selectedItem.sourceId ? scopedSource : undefined) ??
-      loadedSources.find((source) => source.id === selectedItem.sourceId) ??
-      pageSources.find((source) => source.id === selectedItem.sourceId);
+    const knownSource = knownSourceRef.current;
     setSelectedSource(knownSource);
     const controller = new AbortController();
     let active = true;
     let objectUrl: string | undefined;
     setAssetState({
-      itemId: selectedItem.id,
+      itemId: rasterItemId,
       loading: true,
       unavailable: false,
     });
@@ -691,7 +703,7 @@ function StillWorkspaceSession({
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
         };
         let response = await cloudFetch(
-          `/cloud-api/api/projects/${projectId}/stills/${selectedItem.id}/assets/display`,
+          `/cloud-api/api/projects/${projectId}/stills/${rasterItemId}/assets/display`,
           { signal: controller.signal },
           auth,
         );
@@ -700,7 +712,7 @@ function StillWorkspaceSession({
           const sourceResponse = knownSource
             ? undefined
             : await cloudFetch(
-                `/cloud-api/api/projects/${projectId}/sources/${selectedItem.sourceId}`,
+                `/cloud-api/api/projects/${projectId}/sources/${rasterSourceId}`,
                 { signal: controller.signal },
                 auth,
               );
@@ -710,13 +722,13 @@ function StillWorkspaceSession({
               ? verifySource(
                   LibrarySourceSchema.parse(await sourceResponse.json()),
                   projectId,
-                  selectedItem.sourceId,
+                  rasterSourceId,
                 )
               : undefined);
           if (source?.kind !== "image" || !registeredFile(source))
             throw new Error("Saved preview unavailable.");
           response = await cloudFetch(
-            referenceThumbnailPath(projectId, selectedItem.sourceId),
+            referenceThumbnailPath(projectId, rasterSourceId),
             { signal: controller.signal },
             auth,
           );
@@ -730,7 +742,7 @@ function StillWorkspaceSession({
         await raster.decode();
         if (active)
           setAssetState({
-            itemId: selectedItem.id,
+            itemId: rasterItemId,
             displayUrl: objectUrl,
             byReference,
             loading: false,
@@ -740,7 +752,7 @@ function StillWorkspaceSession({
       } catch (error) {
         if (active && !(error instanceof Error && error.name === "AbortError"))
           setAssetState({
-            itemId: selectedItem.id,
+            itemId: rasterItemId,
             loading: false,
             unavailable: true,
           });
@@ -748,7 +760,7 @@ function StillWorkspaceSession({
       if (!knownSource && active) {
         try {
           const response = await cloudFetch(
-            `/cloud-api/api/projects/${projectId}/sources/${selectedItem.sourceId}`,
+            `/cloud-api/api/projects/${projectId}/sources/${rasterSourceId}`,
             { signal: controller.signal },
             {
               authorization,
@@ -760,7 +772,7 @@ function StillWorkspaceSession({
             const source = verifySource(
               LibrarySourceSchema.parse(await response.json()),
               projectId,
-              selectedItem.sourceId,
+              rasterSourceId,
             );
             if (!active) return;
             setSelectedSource(source);
@@ -783,12 +795,10 @@ function StillWorkspaceSession({
     authorization,
     browserSession,
     csrfToken,
-    loadedSources,
     onAuthUnavailable,
-    pageSources,
     projectId,
-    selectedItem,
-    scopedSource,
+    rasterItemId,
+    rasterSourceId,
   ]);
 
   const formPreviewAlt =
@@ -1339,6 +1349,7 @@ function StillWorkspaceSession({
       if (cropTarget && created.id === cropTarget.id)
         throw new Error("Crop must create a new still.");
       if (!acceptsStillWrite(pendingWrite.current, controller)) return;
+      listReader.current?.refresh();
       setItems((current) => [
         created,
         ...current.filter((item) => item.id !== created.id),
@@ -1436,8 +1447,13 @@ function StillWorkspaceSession({
       if (updated.version <= editVersion)
         throw new Error("The still response did not advance its version.");
       if (!acceptsStillWrite(pendingWrite.current, controller)) return;
+      listReader.current?.refresh();
       setItems((current) =>
-        current.map((item) => (item.id === updated.id ? updated : item)),
+        current.map((item) =>
+          item.id === updated.id && item.version <= updated.version
+            ? updated
+            : item,
+        ),
       );
       setEditing(false);
       setEditMessage("Still metadata updated.");
@@ -1590,6 +1606,11 @@ function StillWorkspaceSession({
                         setSelectedItemId(item.id);
                       }}
                       aria-pressed={item.id === selectedItemId}
+                      aria-description={recordAuthorDescription(
+                        item.createdBy,
+                        memberId,
+                        memberName,
+                      )}
                     >
                       <StillThumbnail
                         authorization={authorization}
@@ -1796,9 +1817,11 @@ function StillWorkspaceSession({
                                 disabled={editBusy}
                                 onClick={() => {
                                   setEditVersion(reviewStill.version);
+                                  listReader.current?.refresh();
                                   setItems((current) =>
                                     current.map((item) =>
-                                      item.id === reviewStill.id
+                                      item.id === reviewStill.id &&
+                                      item.version <= reviewStill.version
                                         ? reviewStill
                                         : item,
                                     ),

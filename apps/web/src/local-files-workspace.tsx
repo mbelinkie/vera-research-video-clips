@@ -28,13 +28,17 @@ import {
 } from "./research-catalog.tsx";
 import {
   jsonWrite,
-  listItems,
+  listAllItems,
   projectPath,
   readResearch,
   verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { seekLocalSource } from "./local-file-player-values.ts";
+import {
+  useMemberNames,
+  recordAuthorDescription,
+} from "./video-rail-records.ts";
 import { VirtualTranscript } from "./virtual-transcript.tsx";
 
 const TranscriptResponse = z.object({
@@ -45,11 +49,15 @@ export function LocalFilesWorkspace({
   source,
   request,
   canWrite,
+  userId,
+  refreshFromProject = 0,
   onLogged,
 }: {
   source: LibrarySource;
   request: ResearchRequest;
   canWrite: boolean;
+  userId?: string | undefined;
+  refreshFromProject?: number;
   onLogged(): void;
 }) {
   const { id, projectId, kind, details } = source;
@@ -84,6 +92,8 @@ export function LocalFilesWorkspace({
           onOriginalError={original.refresh}
           originalChecks={original.checks}
           canWrite={canWrite}
+          userId={userId}
+          refreshFromProject={refreshFromProject}
           onLogged={onLogged}
         />
       )}
@@ -100,6 +110,8 @@ function LocalVideoWorkspace({
   onOriginalError,
   originalChecks,
   canWrite,
+  userId,
+  refreshFromProject = 0,
   onLogged,
 }: {
   onOriginalError: () => void;
@@ -110,6 +122,8 @@ function LocalVideoWorkspace({
   durationMs: number;
   originalUrl: string | undefined;
   canWrite: boolean;
+  userId?: string | undefined;
+  refreshFromProject?: number;
   onLogged(): void;
 }) {
   const player = useRef<HTMLVideoElement>(null);
@@ -159,15 +173,24 @@ function LocalVideoWorkspace({
   const transcript = stored.data;
   const loadClips = useCallback(
     (signal: AbortSignal) =>
-      listItems(
-        request,
-        source.projectId,
-        new URLSearchParams({ kind: "clip", sourceId: source.id }),
-        signal,
-      ),
+      listAllItems(request, source.projectId, signal, {
+        kind: "clip",
+        sourceId: source.id,
+      }),
     [request, source.id, source.projectId],
   );
-  const clips = useResearchRead(loadClips, true, clipRefresh);
+  const clips = useResearchRead(
+    loadClips,
+    true,
+    clipRefresh + refreshFromProject,
+    true,
+  );
+  const { memberName } = useMemberNames(
+    request,
+    source.projectId,
+    true,
+    refreshFromProject,
+  );
 
   async function mutate(
     kind: "save" | "speech",
@@ -429,6 +452,11 @@ function LocalVideoWorkspace({
                   <li key={clip.id}>
                     <button
                       type="button"
+                      aria-description={recordAuthorDescription(
+                        clip.createdBy,
+                        userId,
+                        memberName,
+                      )}
                       onClick={() => {
                         setRange({
                           sourcePath: path,

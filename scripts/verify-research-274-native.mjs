@@ -7,6 +7,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const arrivals = process.argv[2] === "--276";
+assert.ok(process.argv.length === (arrivals ? 3 : 2), "Unexpected arguments");
+const issue = arrivals ? 276 : 274;
 assert.equal(process.platform, "linux");
 assert.notEqual(
   process.getuid(),
@@ -30,7 +33,7 @@ function command(bin, args, env = process.env, capture = false) {
 }
 
 const pg = command("pg_config", ["--bindir"], process.env, true);
-const temp = mkdtempSync(join(tmpdir(), "vera-274-native-"));
+const temp = mkdtempSync(join(tmpdir(), `vera-${issue}-native-`));
 const data = join(temp, "data");
 const report = join(temp, "report.json");
 const server = createServer();
@@ -64,7 +67,7 @@ try {
     "start",
   ]);
   started = true;
-  const db = "vera48_test_274_native";
+  const db = `vera48_test_${issue}_native`;
   command(join(pg, "createdb"), [
     "-h",
     "127.0.0.1",
@@ -89,7 +92,9 @@ try {
       "--config",
       "playwright.auth.config.ts",
       "--grep",
-      "Research #274 native PostgreSQL",
+      arrivals
+        ? "Research #276 live arrivals"
+        : "Research #274 native PostgreSQL",
       "--workers=1",
       "--reporter=line,json",
     ],
@@ -107,7 +112,11 @@ try {
         for (const run of test.results ?? []) {
           for (const attachment of run.attachments ?? []) {
             if (
-              ["reconciliation", "concurrency-ledger"].includes(attachment.name)
+              [
+                "reconciliation",
+                "concurrency-ledger",
+                "live-arrivals",
+              ].includes(attachment.name)
             ) {
               const bytes = attachment.body
                 ? Buffer.from(attachment.body, "base64")
@@ -128,7 +137,7 @@ try {
     ),
   );
   assert.equal(result.status, 0, "Native PostgreSQL browser acceptance failed");
-  assert.equal(tests.length, 12);
+  assert.equal(tests.length, arrivals ? 4 : 12);
   assert.ok(
     tests.every(
       ({ test }) =>
@@ -136,12 +145,25 @@ try {
         test.results.some((run) => run.status === "passed"),
     ),
   );
-  const soak = tests.find(({ title }) => title.includes("600-second"));
-  assert.ok(
-    soak?.test.results.some((run) =>
-      run.attachments?.some((a) => a.name === "reconciliation"),
-    ),
-  );
+  if (arrivals) {
+    const receipts = tests.filter(({ test }) =>
+      test.results.some((run) =>
+        run.attachments?.some((a) => a.name === "live-arrivals"),
+      ),
+    );
+    assert.equal(
+      receipts.length,
+      3,
+      "Video, audio and still timing receipts required",
+    );
+  } else {
+    const soak = tests.find(({ title }) => title.includes("600-second"));
+    assert.ok(
+      soak?.test.results.some((run) =>
+        run.attachments?.some((a) => a.name === "reconciliation"),
+      ),
+    );
+  }
 } finally {
   if (started)
     command(join(pg, "pg_ctl"), ["-D", data, "-w", "-m", "fast", "stop"]);

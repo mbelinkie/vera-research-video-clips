@@ -29,6 +29,7 @@ type Handler = NonNullable<ComponentProps<"div">["onClick"]>;
 
 export type LiftedLibraryRowValues = {
   id: string;
+  displayId: string;
   tab: number;
   open: "true" | "false";
   aria: string;
@@ -84,6 +85,7 @@ export function liftedLibraryRowValues(
     loggedBy: string;
     /** The still's picture or the clip's poster, once loaded. */
     picture?: string | undefined;
+    fresh?: boolean;
     open: boolean;
     focusable: boolean;
     peek: boolean;
@@ -99,7 +101,8 @@ export function liftedLibraryRowValues(
   const peekable = item.kind === "still" && !!options.picture;
   return {
     // The catalog has no short item codes (the design's "Q-0011") yet.
-    id: "",
+    id: item.id,
+    displayId: "",
     tab: options.focusable ? 0 : -1,
     open: options.open ? "true" : "false",
     aria: `${kindName}. ${text}. From ${options.sourceTitle}.`,
@@ -122,9 +125,9 @@ export function liftedLibraryRowValues(
       ? quote.speaker + (quote.speakerTitle ? `, ${quote.speakerTitle}` : "")
       : "",
     srcTitle: options.sourceTitle,
-    // Unread state, Authoring uses and item comments are not in the
-    // catalog yet.
-    isNew: false,
+    // New is a scoped live arrival, not a durable unread state.
+    // Authoring uses and item comments are not in the catalog yet.
+    isNew: !!options.fresh,
     isHid: item.hidden === true,
     used: false,
     usedLabel: "",

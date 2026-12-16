@@ -63,7 +63,7 @@ export type LiftedWebPageBodyProps = {
     hasRange: unknown;
     range: ReactNode;
     playGlyph: ReactNode;
-    id: string | number | boolean;
+    id: string | number;
     open: ComponentProps<"div">["onClick"];
     key: ComponentProps<"div">["onKeyDown"];
     aria: ComponentProps<"div">["aria-label"];
@@ -410,8 +410,8 @@ export function LiftedWebPageBody({
               {fill(orderNote)}
             </span>
           </div>
-          {list(logged).map((l, index) => (
-            <Fragment key={index}>
+          {list(logged).map((l) => (
+            <Fragment key={l.id}>
               <div data-item={l.id} style={css(l.cardStyle)}>
                 <div
                   role="button"

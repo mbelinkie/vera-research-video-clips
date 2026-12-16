@@ -537,6 +537,10 @@ async function research(
     const offlineItem = /^\/items\/([^/]+)$/u.exec(path);
     if (offlineItem) {
       const item = items.find((record) => record.id === offlineItem[1]);
+      // The real API serves any authorized item by id (the selected Library
+      // record is read this way); only offline quotes are editable here.
+      if (method === "GET" && item && scope === projectId)
+        return route.fulfill({ json: item });
       if (
         item?.kind === "quote" &&
         sources.some(
@@ -2705,6 +2709,9 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   sources.unshift({
     ...sources.find((source) => source.id === articleId)!,
     id: id(900),
+    // A passive arrival is another member's save newer than the baseline.
+    addedAt: "2026-11-26T12:00:00.000Z",
+    addedBy: secondMemberId,
     bibliography: { title: confirmed("Extension arrival") },
   });
   await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
@@ -2713,6 +2720,53 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   );
   expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
     true,
+  );
+  // The "today" dating of an arrival needs a signed-in member identity, so it
+  // is asserted in the browser-session test below (attribution config).
+});
+
+test("notices a newly arrived source and dates it today for a signed-in member", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "chromium-attribution",
+    "Arrival tracking needs a signed-in member; runs under playwright.attribution.config.ts",
+  );
+  const { sources } = await research(page, {
+    attribution: {
+      browserSession: true,
+      roster: async (scope) => [
+        {
+          projectId: scope,
+          userId,
+          role: "owner",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          user: {
+            id: userId,
+            handle: "fixture",
+            displayName: "Fixture Owner",
+          },
+        },
+      ],
+    },
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await expect(
+    catalog.getByRole("button", { name: "A fixture article", exact: true }),
+  ).toBeVisible();
+  sources.unshift({
+    ...sources.find((source) => source.id === articleId)!,
+    id: id(900),
+    // A passive arrival is another member's save newer than the baseline.
+    addedAt: "2026-11-26T12:00:00.000Z",
+    addedBy: secondMemberId,
+    bibliography: { title: confirmed("Extension arrival") },
+  });
+  await expect(catalog.locator('[data-f="stitle"]').first()).toHaveText(
+    "Extension arrival",
+    { timeout: 8_000 },
   );
   const arrival = catalog
     .getByRole("listitem")
@@ -3319,8 +3373,9 @@ for (const viewport of [
     await type.focus();
     const readsBefore = offlineReadCount.value;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    // Passive reads are throttled to one per refresh interval (4 s).
     await expect
-      .poll(() => offlineReadCount.value)
+      .poll(() => offlineReadCount.value, { timeout: 12_000 })
       .toBeGreaterThan(readsBefore);
     await expect(type).toBeFocused();
     await workspace.getByRole("button", { name: "Back to Sources" }).click();

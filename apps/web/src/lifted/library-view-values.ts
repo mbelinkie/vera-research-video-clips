@@ -95,7 +95,7 @@ export function notAvailableControls(state: Pick<LibraryViewState, "userId">) {
 
 export function liftedLibraryViewValues(
   state: LibraryViewState,
-): Omit<LiftedLibraryViewProps, "libraryBody"> {
+): Omit<LiftedLibraryViewProps, "libraryBody" | "arrivals"> {
   const { filters, userId } = state;
   const mine = !!userId && filters.logger === userId;
   const filtered = !!(

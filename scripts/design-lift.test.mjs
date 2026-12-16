@@ -81,6 +81,15 @@ test("sc-if, sc-for and $index lift to typed props", () => {
   });
 });
 
+test("configured record lists preserve identity across insertion", () => {
+  const { jsx, props } = lift(
+    '<x-dc><sc-for list="{{ rows }}" as="r"><i>{{ r.t }}</i></sc-for></x-dc>',
+    { listKeys: { rows: "id" } },
+  );
+  assert.match(jsx, /list\(rows\)\.map\(\(r\) => \(<Fragment key=\{r.id\}>/);
+  assert.match(Object.fromEntries(props).rows, /id: string \| number/);
+});
+
 test("style-hover and style-focus become generated !important rules", () => {
   const { jsx, rules } = lift(
     '<x-dc><a style-hover="color:red;top:1px" style-focus="outline:0">x</a></x-dc>',

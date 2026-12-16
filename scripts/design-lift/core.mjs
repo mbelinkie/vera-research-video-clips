@@ -249,9 +249,16 @@ function emit(node, context) {
     const scope = { name: as, item: owner.item, index: false };
     context.scopes.push(scope);
     const children = emitChildren(node, context);
+    const field = context.listKeys[list];
+    const key = field
+      ? use(context, `${as}.${field}`, "string | number")
+      : undefined;
+    // A React record key cannot be boolean, even if the same value is also
+    // emitted as a data attribute (which permits booleans).
+    if (key) shapeAt(context, key).leaves.delete("string | number | boolean");
     context.scopes.pop();
     const index = scope.index ? "$index" : "index";
-    return `{list(${list}).map((${as}, ${index}) => (<Fragment key={${index}}>${children}</Fragment>))}`;
+    return `{list(${list}).map((${as}${!key || scope.index ? `, ${index}` : ""}) => (<Fragment key={${key ?? index}}>${children}</Fragment>))}`;
   }
   if (node.tag === "dc-import") return emitImport(node, context);
   if (node.tag.startsWith("sc-") || node.tag.includes("-"))
@@ -434,6 +441,7 @@ export function liftRegion(design, region) {
     scopes: [],
     used: new Map(),
     imports: region.imports ?? {},
+    listKeys: region.listKeys ?? {},
     slots: new Map(
       Object.entries(region.slots ?? {}).map(([name, start]) => [
         uniqueIndex(html, start, "slot start"),
@@ -525,7 +533,7 @@ export async function liftFiles(root, config) {
   for (const region of config.regions) {
     const { html, relative, sha256 } = await lockedDesign(
       root,
-      config.references,
+      region.references ?? config.references,
       region.design,
       region.file,
     );

@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { LibrarySource } from "@research-video/contracts";
 import { listAllItems, type ResearchRequest } from "./research-library-data.ts";
+import { useMemberNames } from "./video-rail-records.ts";
 import { useResearchRead } from "./research-catalog.tsx";
 import { CitationEditor } from "./web-page-workspace.tsx";
 import type { QuoteItem } from "./typed-quote-model.ts";
@@ -89,13 +90,13 @@ export function OfflineSourceWorkspace({
     if (canWrite) onManualQuote();
   });
   const rows = read.data ?? [];
+  const { memberName } = useMemberNames(request, projectId, true, refresh);
   const values = offlineSourceQuoteValues(source, rows, {
     canWrite,
     ...(currentUserId ? { currentUserId } : {}),
     ...(receipt ? { receipt } : {}),
-    // The design names the signed-in member "You"; other members' names need
-    // the project roster, which this view does not load.
-    authorName: (userId) => (userId === currentUserId ? "You" : undefined),
+    authorName: (userId) =>
+      userId === currentUserId ? "You" : memberName(userId),
     onEdit: (item) => {
       if (canWrite) onManualQuote(item);
     },
@@ -124,8 +125,8 @@ export function OfflineSourceWorkspace({
         root.current?.querySelectorAll<HTMLElement>("[data-lq]") ?? [],
       ).find((element) => element.dataset.lq === targetId);
       const previous = focused.current;
-      // The lift uses positional keys. If a delayed page inserts a row ahead
-      // of the focused receipt, preserve its identity only while focus is
+      // If a delayed page replaces the focused receipt node, preserve its
+      // identity only while focus is
       // still on that same DOM node. Never steal focus back from the user.
       const shifted =
         previous?.receipt === receipt &&

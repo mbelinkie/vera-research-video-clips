@@ -19,6 +19,8 @@ export async function renderRecordHook<P, T>(
   initial: P,
 ) {
   const { window, document } = parseHTML("<html><body></body></html>");
+  // Research reads only start while the page is visible; linkedom has no state.
+  Object.defineProperty(document, "visibilityState", { value: "visible" });
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

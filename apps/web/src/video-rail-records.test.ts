@@ -3,13 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LibraryItemSchema,
   ProjectMemberSummarySchema,
+  type LibraryItem,
+  type ProjectMemberSummary,
 } from "@research-video/contracts";
 import type { ResearchRequest } from "./research-library-data.ts";
 import {
   deferred,
   renderRecordHook,
 } from "./test-support/render-record-hook.ts";
-import { useMemberNames, useVideoRailRecords } from "./video-rail-records.ts";
+import {
+  railClipRecord,
+  resolveMemberName,
+  verifyMemberRoster,
+  recordAuthorDescription,
+  useMemberNames,
+  useVideoRailRecords,
+} from "./video-rail-records.ts";
 
 const id = (n: number) =>
   "11111111-1111-4111-8111-" + n.toString(16).padStart(12, "0");
@@ -347,5 +356,69 @@ describe("useMemberNames", () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(hook.current.members).toBeUndefined();
     expect(hook.current.memberName(author)).toBe("");
+  });
+});
+
+const savedClip: Extract<LibraryItem, { kind: "clip" }> = {
+  id: "clip",
+  projectId: "project",
+  sourceId: "video",
+  kind: "clip",
+  content: { startMs: 10, endMs: 100, text: "new clip" },
+  createdBy: "bob",
+  version: 1,
+  notes: "note",
+  topics: [],
+  createdAt: "2026-12-15T00:00:00.000Z",
+  updatedAt: "2026-12-15T00:00:00.000Z",
+};
+const bob: ProjectMemberSummary = {
+  projectId: "project",
+  userId: "bob",
+  role: "researcher",
+  version: 1,
+  user: { id: "bob", handle: "bob", displayName: "Bob" },
+  createdAt: savedClip.createdAt,
+  updatedAt: savedClip.updatedAt,
+};
+describe("source rail refresh records", () => {
+  it("keeps persisted clip identity, timing and actor, excluding other kinds", () => {
+    expect(railClipRecord(savedClip)).toEqual([
+      {
+        id: "clip",
+        startMs: 10,
+        endMs: 100,
+        text: "new clip",
+        notes: "note",
+        createdBy: "bob",
+        createdAt: savedClip.createdAt,
+      },
+    ]);
+    expect(
+      railClipRecord({ ...savedClip, kind: "still", content: {} }),
+    ).toEqual([]);
+  });
+  it("resolves a newly loaded member without inventing names before roster arrives", () => {
+    expect(resolveMemberName(undefined, savedClip.createdBy)).toBe("");
+    expect(resolveMemberName([bob], savedClip.createdBy)).toBe("Bob");
+    expect(resolveMemberName([bob], "departed")).toBe("Former member");
+    expect(
+      recordAuthorDescription(savedClip.createdBy, "alice", (id) =>
+        resolveMemberName([bob], id),
+      ),
+    ).toBe("Saved by Bob");
+    expect(recordAuthorDescription(savedClip.createdBy, "bob", () => "")).toBe(
+      "Saved by You",
+    );
+    expect(
+      recordAuthorDescription(savedClip.createdBy, "alice", () => ""),
+    ).toBeUndefined();
+  });
+  it("rejects out-of-scope roster records and mismatched member identity", () => {
+    expect(verifyMemberRoster([bob], "project")).toEqual([bob]);
+    expect(() => verifyMemberRoster([bob], "different")).toThrow();
+    expect(() =>
+      verifyMemberRoster([{ ...bob, userId: "alice" }], "project"),
+    ).toThrow();
   });
 });
