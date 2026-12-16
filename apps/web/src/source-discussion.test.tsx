@@ -2,7 +2,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDiscussionCounts, SourceDiscussion } from "./source-discussion.tsx";
 import type { ResearchRequest } from "./research-library-data.ts";
-import { renderPanel } from "./test-support/render-panel.ts";
+import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const sourceId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
@@ -221,5 +221,54 @@ describe("SourceDiscussion", () => {
     expect(onChanged).toHaveBeenCalledOnce();
     expect(draft.value).toBe("");
     expect(ui.host.querySelector('[role="alert"]')).toBeNull();
+  });
+  it("rejects a mismatched receipt and preserves the draft and reply ID", async () => {
+    const post = vi
+      .fn<(body: { id: string; body: string }) => Response>()
+      .mockReturnValueOnce(Response.json({ id: otherId }))
+      .mockImplementationOnce((body) => Response.json({ id: body.id }));
+    const { mount, onChanged, request } = fixture({ post });
+    const ui = await mount();
+    await openThread(ui);
+    const draft = ui.find<HTMLTextAreaElement>("textarea");
+    await act(async () => ui.type(draft, "Keep until acknowledged"));
+    await submit(ui);
+    expect(ui.find('[role="alert"]').textContent).toBe(
+      "Comment response did not match the submitted reply.",
+    );
+    expect(draft.value).toBe("Keep until acknowledged");
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(
+      request.mock.calls.filter(([path]) => path === `${base}?offset=0`),
+    ).toHaveLength(1);
+    await submit(ui);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(draft.value).toBe("");
+  });
+
+  it("admits only one reply while the first receipt is pending", async () => {
+    const pending = deferredResponse();
+    const { mount, posts, onChanged } = fixture({
+      post: () => pending.promise,
+    });
+    const ui = await mount();
+    await openThread(ui);
+    const draft = ui.find<HTMLTextAreaElement>("textarea");
+    await act(async () => ui.type(draft, "Only one reply"));
+    await act(async () => {
+      const form = ui.find("form");
+      for (let index = 0; index < 2; index++)
+        form.dispatchEvent(
+          new window.Event("submit", { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(posts()).toHaveLength(1);
+    expect(ui.button("Post reply").disabled).toBe(true);
+    const { id } = JSON.parse(String(posts()[0]?.[1]?.body));
+    await act(async () => pending.resolve(Response.json({ id })));
+    expect(posts()).toHaveLength(1);
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(draft.value).toBe("");
   });
 });
