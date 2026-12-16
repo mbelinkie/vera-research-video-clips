@@ -1,0 +1,91 @@
+import { act, type ReactNode } from "react";
+import { parseHTML } from "linkedom";
+import { vi } from "vitest";
+
+export function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** Real React root, with only the DOM features linkedom does not implement. */
+export async function renderPanel(element: ReactNode) {
+  const { window, document } = parseHTML("<html><body></body></html>");
+  // React detects native input events at module initialization.
+  Object.defineProperty(document, "oninput", { value: null });
+  vi.stubGlobal("window", window);
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const prototype = Object.getPrototypeOf(document.createElement("dialog"));
+  Object.defineProperties(prototype, {
+    showModal: {
+      configurable: true,
+      value(this: HTMLElement) {
+        this.setAttribute("open", "");
+      },
+    },
+    close: {
+      configurable: true,
+      value(this: HTMLElement) {
+        this.removeAttribute("open");
+      },
+    },
+  });
+  const { createRoot } = await import("react-dom/client");
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+
+  async function unmount() {
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      host.remove();
+      delete prototype.showModal;
+      delete prototype.close;
+      vi.unstubAllGlobals();
+    }
+  }
+
+  function find<T extends HTMLElement>(selector: string): T {
+    const node = host.querySelector<T>(selector);
+    if (!node) throw new Error(`Missing panel element: ${selector}`);
+    return node;
+  }
+
+  function button(label: string) {
+    const node = Array.from(host.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+    if (!node) throw new Error(`Missing button: ${label}`);
+    return node;
+  }
+
+  function click(node: HTMLElement) {
+    node.dispatchEvent(new window.Event("click", { bubbles: true }));
+  }
+
+  function type(node: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    // Linkedom reports null rather than the HTML default input type "text".
+    if (node.tagName === "INPUT" && !node.getAttribute("type"))
+      node.setAttribute("type", "text");
+    // Bypass React's value tracker as a native user edit would.
+    const setter = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(node),
+      "value",
+    )?.set;
+    if (!setter) throw new Error("Missing native value setter");
+    setter.call(node, value);
+    node.dispatchEvent(new window.Event("input", { bubbles: true }));
+  }
+
+  try {
+    await act(async () => root.render(element));
+  } catch (error) {
+    await unmount();
+    throw error;
+  }
+  return { host, find, button, click, type, unmount };
+}

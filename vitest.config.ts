@@ -8,6 +8,7 @@ export default defineConfig({
     maxWorkers: 2,
     include: [
       "apps/**/*.test.ts",
+      "apps/web/**/*.test.tsx",
       "packages/**/*.test.ts",
       "scripts/**/*.test.ts",
       "tests/infra/**/*.test.ts",
