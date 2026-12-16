@@ -1,9 +1,37 @@
 import type { z } from "zod";
-import type { LibraryItem } from "@research-video/contracts";
+import type {
+  LibraryItem,
+  StillAssetManifest,
+} from "@research-video/contracts";
 import {
   type CaptureReceiptSchema,
+  type ResearchRequest,
   verifyItem,
 } from "./research-library-data.ts";
+
+export function safeExternalUrl(value: string | undefined) {
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value);
+    return ["http:", "https:"].includes(parsed.protocol) &&
+      !parsed.username &&
+      !parsed.password
+      ? parsed.toString()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function stillProvenanceLink(
+  pageStill: boolean,
+  manifest: { loaded?: boolean; data?: StillAssetManifest | null },
+  citation: string | undefined,
+) {
+  if (!pageStill) return citation;
+  if (!manifest.loaded) return undefined;
+  return safeExternalUrl(manifest.data?.provenance.pageUrl) ?? citation;
+}
 
 export type StillScope = {
   projectId: string;
@@ -56,6 +84,43 @@ export type CaptureCropTarget = {
   width: number;
   height: number;
 };
+
+// Keep the session identity after finishing a crop so a view change does not
+// remount an open Stills workspace or discard a subsequent ordinary draft.
+export type CaptureCropSession = {
+  request: ResearchRequest;
+  projectId: string;
+  sourceId: string;
+  sequence: number;
+  target?: CaptureCropTarget;
+};
+
+export function chooseCaptureCropSession(
+  previous: CaptureCropSession | undefined,
+  request: ResearchRequest,
+  target?: CaptureCropTarget,
+): CaptureCropSession | undefined {
+  if (!target)
+    return previous?.request === request && previous.target
+      ? undefined
+      : previous;
+  return {
+    request,
+    projectId: target.projectId,
+    sourceId: target.sourceId,
+    sequence: (previous?.sequence ?? 0) + 1,
+    target,
+  };
+}
+
+export function finishCaptureCropSession(
+  current: CaptureCropSession | undefined,
+  expected: CaptureCropSession,
+): CaptureCropSession | undefined {
+  if (current !== expected || !current.target) return current;
+  const { target: _target, ...finished } = current;
+  return finished;
+}
 
 export function captureCropTarget(
   projectId: string,
