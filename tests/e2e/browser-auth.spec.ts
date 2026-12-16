@@ -528,6 +528,65 @@ test("protected 401 recovery: newer focus wins over stale status and old protect
   }
 });
 
+test("protected 401 recovery: replacement cannot see the retired private project", async ({
+  browser,
+}) => {
+  const { context, page, snapshot } = await protectedSessionPage(browser);
+  const nextProjects = deferred();
+  try {
+    const name = "Retired private " + randomUUID();
+    const created = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const listed = await json<Array<{ id: string; name: string }>>(
+      await api(context, "/cloud-api/api/projects"),
+    );
+    const oldProject = listed.find((project) => project.id === created.id)!;
+    expect(oldProject.name).toBe(name);
+    let logout = 0;
+    let reads = 0;
+    let replacementProjects = 0;
+    const replacement = {
+      ...snapshot,
+      csrfToken: "c".repeat(64),
+      user: { ...snapshot.user!, displayName: "Replacement" },
+    };
+    await page.route("**/cloud-api/api/session", (route) => {
+      reads++;
+      return route.fulfill({
+        headers: { "x-vera-session-entry": "owner" },
+        json: logout ? replacement : snapshot,
+      });
+    });
+    await page.route("**/cloud-api/api/projects", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      if (!logout) return route.fulfill({ json: [oldProject] });
+      replacementProjects++;
+      await nextProjects.promise;
+      await route.fulfill({ json: [] });
+    });
+    await page.route("**/cloud-api/auth/logout", (route) => {
+      logout++;
+      return route.fulfill(unauthorized);
+    });
+    await page.goto("/");
+    await expect(page.locator("#batch-project")).toHaveValue(created.id);
+    await expect(signedInAs(page, "alice")).toBeVisible();
+    const before = reads;
+    await signOut(page);
+    await expect(signedInAs(page, "Replacement")).toBeVisible();
+    await expect.poll(() => replacementProjects).toBe(1);
+    // The replacement session has not returned its own projects yet: merely
+    // hiding the old workspace during the status GET is not sufficient.
+    await expect(page.locator("#batch-project")).toHaveCount(0);
+    expect(reads).toBe(before + 1);
+    expect(logout).toBe(1);
+  } finally {
+    nextProjects.release();
+    await context.close();
+  }
+});
+
 test("protected 401 recovery: linked membership forwards the unauthorized cause", async ({
   browser,
 }) => {
