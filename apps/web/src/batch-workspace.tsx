@@ -393,13 +393,14 @@ export function BatchWorkspace({
       const selectedId =
         parsedList.batches.find((entry) => entry.batch.id === preferredBatchId)
           ?.batch.id ?? parsedList.batches[0]?.batch.id;
+      // List and review progress remain useful even when detail fails to load.
+      setBatchList(parsedList);
+      setReviewItems(parsedInbox.items);
+      setReviewProjectId(targetProjectId);
       const detail = selectedId
         ? await fetchBatch(targetProjectId, selectedId)
         : undefined;
       if (!current()) return;
-      setBatchList(parsedList);
-      setReviewItems(parsedInbox.items);
-      setReviewProjectId(targetProjectId);
       setSelectedBatch(detail);
       setSelectedBatchId(selectedId ?? "");
     } catch (error) {

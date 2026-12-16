@@ -699,14 +699,19 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page);
-  await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await link.fill(`https://www.youtube.com/watch?v=${liveVideo}`);
+  expect(submits).toBe(0);
   const load = page.getByRole("button", { name: "Load video" });
   const failure = page
     .locator(".loader")
     .getByText(
       "Transcript processing failed; check the local worker and retry.",
     );
-  await load.click();
+  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(dialog).toBeHidden();
   await expect(failure).toBeVisible();
   await load.click();
   await expect.poll(() => submits).toBe(2);
@@ -2876,6 +2881,17 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
   }
   // A pre-creation poll that returns late must not replace the newly
   // selected batch with an empty list. Wait for its response before Cancel.
+  // Observe the list until the end of the journey so even a temporary
+  // regression to an empty list is detected (not just the eventual state).
+  await queue.evaluate((element) => {
+    const list = element.querySelector(".batch-list");
+    if (!list) throw new Error("Expected the created batch list");
+    const observer = new MutationObserver(() => {
+      if (!element.contains(list))
+        element.setAttribute("data-lost-batch", "true");
+    });
+    observer.observe(element, { childList: true, subtree: true });
+  });
   releaseOldList();
   await expect.poll(() => oldListDelivered).toBe(true);
   await expect(
@@ -2939,6 +2955,7 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
   await expect(review.filter({ hasText: titles[1]! })).toHaveCount(0);
   expect(cancelBodies).toHaveLength(1);
   expect(controlCalls).toBe(0);
+  await expect(queue).not.toHaveAttribute("data-lost-batch", "true");
 });
 
 test("RS-411 hosted batch: stale Cancel refreshes completed work and failed rows offer no Cancel", async ({
