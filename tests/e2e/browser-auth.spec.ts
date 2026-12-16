@@ -147,9 +147,10 @@ test("RS-DF-22 real refused callback and retry never expose account data", async
   }
 });
 
-test("RS-DF-22 expiry clears the real project and unavailable retry recovers", async ({
+test("RS-DF-22 expiry hides private data, restores same-account edits and unavailable retry recovers", async ({
   browser,
 }) => {
+  test.setTimeout(120_000);
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const page = await signIn(context, "alice");
@@ -175,14 +176,74 @@ test("RS-DF-22 expiry clears the real project and unavailable retry recovers", a
     await page.unroute("**/cloud-api/api/session");
     await page.getByRole("button", { name: "Try now" }).click();
     await expect(signedInAs(page, "alice")).toBeVisible();
+    await page.getByLabel("Target project").selectOption(project.id);
+    const { videoId } = await json<{ videoId: string }>(
+      await api(
+        context,
+        `/__fixture/projects/${project.id}/transcript`,
+        "POST",
+      ),
+    );
+    await openPublishedTranscript(page, videoId);
+    await selectTranscriptRange(page);
+    const notes = page.getByLabel("Notes / intended use");
+    const tags = page.getByLabel("Clip tags");
+    await notes.fill("Unsaved recovery note");
+    await tags.fill("recovery, retained");
+    const bounds = page
+      .getByLabel("Clip selection")
+      .locator(".immutable-bounds");
+    const selectedBounds = await bounds.textContent();
     await context.clearCookies();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(
       page.getByRole("heading", { name: "Your session has ended" }),
     ).toBeVisible();
     await expect(page.getByLabel("Target project")).toHaveCount(0);
+    await expect(notes).toHaveCount(0);
+    // Follow the real new-tab sign-in action, replacing only the external
+    // synthetic IdP redirect with the existing fixture callback.
+    await context.route("**/cloud-api/auth/login?returnTo=*", async (route) => {
+      const initial = await context.request.get(route.request().url(), {
+        maxRedirects: 0,
+      });
+      expect(initial.status()).toBe(303);
+      const state = new URL(initial.headers().location!).searchParams.get(
+        "state",
+      )!;
+      await route.fulfill({
+        status: 303,
+        headers: {
+          location:
+            "/cloud-api/auth/callback?state=" +
+            encodeURIComponent(state) +
+            "&code=alice",
+        },
+      });
+    });
+    const [readmitted] = await Promise.all([
+      context.waitForEvent("page"),
+      page.getByRole("button", { name: "Sign in again" }).click(),
+    ]);
+    await expect(signedInAs(readmitted, "alice")).toBeVisible();
+    await readmitted.close();
+    await context.unroute("**/cloud-api/auth/login?returnTo=*");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByLabel("Target project")).toHaveValue(project.id);
+    await expect(page.getByLabel("Clip selection")).toBeVisible();
+    await expect(notes).toHaveValue("Unsaved recovery note");
+    await expect(tags).toHaveValue("recovery, retained");
+    await expect(bounds).toHaveText(selectedBounds!);
+    await context.clearCookies();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(
+      page.getByRole("heading", { name: "Your session has ended" }),
+    ).toBeVisible();
     const replacement = await signIn(context, "bob");
-    await expect(signedInAs(replacement, "bob")).toBeVisible();
+    await replacement.close();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(signedInAs(page, "bob")).toBeVisible();
+    await expect(notes).toHaveCount(0);
     expect(
       (
         await api(context, "/cloud-api/api/projects/" + project.id + "/members")

@@ -3240,7 +3240,77 @@
         "state": "signin-welcome",
         "selector": "[data-signin]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+    },
+    {
+      "id": "research.account.signin-session-expired",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-signin]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-session-expired",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-session-expired",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "signin-session-expired",
+        "selector": "[data-signin]"
+      },
+      "routes": [],
+      "note": "New regional crop not measured in CI run 49762846993. Prior whole-state comparison: 1280x800 678798 px changed, 278 structure differences; 1024x768 545341 px changed, 278 structure differences. Pending regional evidence; expiry behaviour also changes in this repair."
     },
     {
       "id": "research.account.signin-returning",
@@ -3308,7 +3378,8 @@
         "state": "signin-returning",
         "selector": "[data-signin]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
     },
     {
       "id": "research.account.signin-failed",
@@ -3376,7 +3447,8 @@
         "state": "signin-failed",
         "selector": "[data-signin]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
     },
     {
       "id": "research.account.signin-unavailable",
@@ -3444,7 +3516,8 @@
         "state": "signin-unavailable",
         "selector": "[data-signin]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
     },
     {
       "id": "research.account.onb-new-account",
@@ -3512,7 +3585,8 @@
         "state": "onb-new-account",
         "selector": "[data-onb]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
     },
     {
       "id": "research.account.onb-empty-name",
@@ -3580,7 +3654,8 @@
         "state": "onb-empty-name",
         "selector": "[data-onb]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
     },
     {
       "id": "research.account.onb-no-project",
@@ -3660,7 +3735,8 @@
         "state": "onb-no-project",
         "selector": "[data-home-empty]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 8827 px changed (11.941288%), 5 structure differences; 1024x768: 8827 px changed (11.941288%), 5 structure differences."
     },
     {
       "id": "research.account.members-owner",
@@ -3728,7 +3804,8 @@
         "state": "members-owner",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1783 structure differences; 1024x768: 10111 px changed (3.009226%), 1783 structure differences."
     },
     {
       "id": "research.account.members-producer-view",
@@ -3796,7 +3873,8 @@
         "state": "members-producer-view",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
     },
     {
       "id": "research.account.members-editor-view",
@@ -3864,7 +3942,8 @@
         "state": "members-editor-view",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 23647 px changed (7.037798%), 751 structure differences; 1024x768: 23642 px changed (7.03631%), 751 structure differences."
     },
     {
       "id": "research.account.members-researcher-view",
@@ -3932,7 +4011,8 @@
         "state": "members-researcher-view",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 37627 px changed (11.198512%), 536 structure differences; 1024x768: 22702 px changed (6.756548%), 536 structure differences."
     },
     {
       "id": "research.account.members-viewer",
@@ -4000,7 +4080,8 @@
         "state": "members-viewer",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 22776 px changed (6.778571%), 325 structure differences; 1024x768: 22702 px changed (6.756548%), 325 structure differences."
     },
     {
       "id": "research.account.members-20",
@@ -4068,7 +4149,8 @@
         "state": "members-20",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39049 px changed (11.621726%), 4702 structure differences; 1024x768: 27362 px changed (8.143452%), 4702 structure differences."
     },
     {
       "id": "research.account.members-long",
@@ -4136,7 +4218,8 @@
         "state": "members-long",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 20273 px changed (6.033631%), 4955 structure differences; 1024x768: 20283 px changed (6.036607%), 4955 structure differences."
     },
     {
       "id": "research.account.members-owner-long",
@@ -4204,7 +4287,8 @@
         "state": "members-owner-long",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 19720 px changed (5.869048%), 4694 structure differences; 1024x768: 19730 px changed (5.872024%), 4694 structure differences."
     },
     {
       "id": "research.account.members-pending",
@@ -4272,7 +4356,8 @@
         "state": "members-pending",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 11425 px changed (3.400298%), 2115 structure differences; 1024x768: 11505 px changed (3.424107%), 2115 structure differences."
     },
     {
       "id": "research.account.members-invite-sent",
@@ -4340,7 +4425,8 @@
         "state": "members-invite-sent",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 43368 px changed (12.907143%), 2264 structure differences; 1024x768: 43383 px changed (12.911607%), 2264 structure differences."
     },
     {
       "id": "research.account.members-no-account-admin",
@@ -4408,7 +4494,8 @@
         "state": "members-no-account-admin",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 38975 px changed (11.599702%), 1896 structure differences; 1024x768: 39026 px changed (11.614881%), 1896 structure differences."
     },
     {
       "id": "research.account.members-no-account-producer",
@@ -4476,7 +4563,8 @@
         "state": "members-no-account-producer",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39369 px changed (11.716964%), 1777 structure differences; 1024x768: 39371 px changed (11.71756%), 1777 structure differences."
     },
     {
       "id": "research.account.members-make-producer",
@@ -4544,7 +4632,8 @@
         "state": "members-make-producer",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1953 structure differences; 1024x768: 10111 px changed (3.009226%), 1953 structure differences."
     },
     {
       "id": "research.account.members-remove",
@@ -4612,7 +4701,8 @@
         "state": "members-remove",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 74924 px changed (22.29881%), 2068 structure differences; 1024x768: 75006 px changed (22.323214%), 2068 structure differences."
     },
     {
       "id": "research.account.members-self-demote",
@@ -4680,7 +4770,8 @@
         "state": "members-self-demote",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 24051 px changed (7.158036%), 1843 structure differences; 1024x768: 24070 px changed (7.16369%), 1843 structure differences."
     },
     {
       "id": "research.account.members-leave",
@@ -4748,7 +4839,8 @@
         "state": "members-leave",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 33964 px changed (10.108333%), 1925 structure differences; 1024x768: 34003 px changed (10.11994%), 1925 structure differences."
     },
     {
       "id": "research.account.members-owner-protected",
@@ -4816,7 +4908,8 @@
         "state": "members-owner-protected",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
     },
     {
       "id": "research.account.members-hand-ownership",
@@ -4884,7 +4977,8 @@
         "state": "members-hand-ownership",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 80227 px changed (23.877083%), 1936 structure differences; 1024x768: 80274 px changed (23.891071%), 1936 structure differences."
     },
     {
       "id": "research.account.members-conflict",
@@ -4952,7 +5046,8 @@
         "state": "members-conflict",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 61599 px changed (18.333036%), 1822 structure differences; 1024x768: 61647 px changed (18.347321%), 1822 structure differences."
     },
     {
       "id": "research.account.members-first-invite",
@@ -5020,7 +5115,8 @@
         "state": "members-first-invite",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 6538 px changed (1.945833%), 552 structure differences; 1024x768: 6577 px changed (1.95744%), 552 structure differences."
     },
     {
       "id": "research.account.members-open-to-join",
@@ -5088,7 +5184,8 @@
         "state": "members-open-to-join",
         "selector": "[data-pop=\"settings\"]"
       },
-      "routes": []
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 62918 px changed (18.725595%), 1947 structure differences; 1024x768: 62990 px changed (18.747024%), 1947 structure differences."
     }
   ]
 }

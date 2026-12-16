@@ -134,6 +134,17 @@ function formatPreciseTime(milliseconds: number) {
   return `${(milliseconds / 1_000).toFixed(3)}s`;
 }
 
+type ExpiredClipDraft = {
+  userId: string;
+  projectId: string;
+  request: { videoId: string; canonicalUrl: string; id: string };
+  selection: TranscriptSelection;
+  transcriptHash: string;
+  notes: string;
+  tags: string;
+  commandId: ReturnType<typeof crypto.randomUUID>;
+};
+
 function App() {
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
   const [tabCounts, setTabCounts] = useState<{
@@ -202,6 +213,10 @@ function App() {
   const knownSession = useRef(false);
   const previousSession = useRef<BrowserSession | undefined>(undefined);
   const accountOperation = useRef(false);
+  // Quarantined in this tab only, never written to browser storage or sent
+  // during sign-in. Reopen only after fresh account and project admission.
+  const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
+  const expiredDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const [accountScreen, setAccountScreen] = useState<AccountScreen>(() =>
     new URLSearchParams(window.location.search).get("signin") === "failed"
       ? "refused"
@@ -320,6 +335,16 @@ function App() {
   }, []);
   const failAccount = useCallback(
     (reason: AccountFailure) => {
+      if (reason === "expired") {
+        const previous = previousSession.current;
+        if (
+          previous?.authenticated &&
+          previous.registered &&
+          currentDraft.current?.userId === previous.user.id
+        ) {
+          expiredDraft.current = currentDraft.current;
+        }
+      }
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
@@ -377,6 +402,17 @@ function App() {
         if (!active()) return;
         const previouslyKnown = knownSession.current;
         const previous = previousSession.current;
+        if (!loaded.authenticated && previous?.authenticated) {
+          failAccount("expired");
+          return;
+        }
+        if (
+          loaded.authenticated &&
+          expiredDraft.current &&
+          (!loaded.registered || loaded.user.id !== expiredDraft.current.userId)
+        ) {
+          expiredDraft.current = undefined;
+        }
         previousSession.current = loaded;
         const changed = accountScope.replace(sessionIdentity(loaded));
         if (changed) {
@@ -494,6 +530,7 @@ function App() {
       if (!active()) return;
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
+      expiredDraft.current = undefined;
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
@@ -560,6 +597,20 @@ function App() {
         .parse(await accountRequest("/api/projects"));
       if (!active()) return;
       setProjects(loaded);
+      const draft = expiredDraft.current;
+      if (draft?.userId === sessionUserId) {
+        if (loaded.some((project) => project.id === draft.projectId)) {
+          setProjectId(draft.projectId);
+          setUrl(draft.request.canonicalUrl);
+          setVideoId(draft.request.videoId);
+          setLoadRequest(draft.request);
+          setProjectLoad({ generation, status: "loaded" });
+          return;
+        }
+        // Access was revoked: never restore the private selection into
+        // another project.
+        expiredDraft.current = undefined;
+      }
       setProjectId((current) =>
         loaded.some((project) => project.id === current)
           ? current
@@ -935,6 +986,77 @@ function App() {
     transcriptScope,
     unresolvedLinkedProject,
   ]);
+  currentDraft.current =
+    hosted &&
+    sessionUserId &&
+    projectId &&
+    loadRequest &&
+    transcript &&
+    selection &&
+    selectedScope.current === transcriptScope &&
+    !loggedClipId
+      ? {
+          userId: sessionUserId,
+          projectId,
+          request: loadRequest,
+          selection,
+          transcriptHash: transcript.track.contentSha256,
+          notes: clipNotes,
+          tags: clipTags,
+          commandId: selectionCommandId,
+        }
+      : undefined;
+
+  useEffect(() => {
+    const draft = expiredDraft.current;
+    if (
+      !draft ||
+      !sessionUserId ||
+      projectLoad?.generation !== generation ||
+      projectLoad.status !== "loaded"
+    )
+      return;
+    if (
+      draft.userId !== sessionUserId ||
+      draft.projectId !== projectId ||
+      draft.request.id !== loadRequest?.id
+    ) {
+      expiredDraft.current = undefined;
+      return;
+    }
+    if (!transcript) return;
+    expiredDraft.current = undefined;
+    if (
+      transcript.track.id === draft.selection.trackId &&
+      transcript.track.version === draft.selection.transcriptVersion &&
+      transcript.track.contentSha256 === draft.transcriptHash
+    ) {
+      selectedScope.current = transcriptScope;
+      setSelection(draft.selection);
+      setClipNotes(draft.notes);
+      setClipTags(draft.tags);
+      setSelectionCommandId(draft.commandId);
+    } else {
+      // A newer published transcript must not inherit an old exact range.
+      setReloadNotice({
+        scope: videoScope,
+        message:
+          "Published clip evidence changed. Reselect the range after the transcript reloads.",
+        notes: draft.notes,
+        tags: draft.tags,
+      });
+    }
+  }, [
+    sessionUserId,
+    projectId,
+    projectLoad,
+    generation,
+    transcript,
+    loadRequest,
+    transcriptScope,
+    videoScope,
+  ]);
+
   const hasDerivedCaptionEnds =
     transcript?.track.source === "youtube-auto" &&
     transcript.tokens.some((token) => token.endTiming === "derived");
@@ -1621,16 +1743,28 @@ function App() {
               void loadSession();
               return;
             }
-            window.location.assign(
+            const loginUrl =
               "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(
-                  sourceReceiptReturnTo(
-                    window.location.pathname,
-                    window.location.search,
-                  ),
+              encodeURIComponent(
+                sourceReceiptReturnTo(
+                  window.location.pathname,
+                  window.location.search,
                 ),
-            );
+              );
+            if (accountScreen === "expired" && expiredDraft.current) {
+              // Navigating this tab would destroy the memory-only draft.
+              // The regular focus/poll session check admits the new cookie.
+              window.open(loginUrl, "_blank", "noopener,noreferrer");
+            } else {
+              window.location.assign(loginUrl);
+            }
           })}
+          {...(accountScreen === "expired" && expiredDraft.current
+            ? {
+                siBody:
+                  "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here.",
+              }
+            : {})}
         />
       </div>
     );
