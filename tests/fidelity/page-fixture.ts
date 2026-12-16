@@ -2,7 +2,10 @@
 import { readFileSync } from "node:fs";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import type { TranscriptObjectStore } from "@research-video/storage";
-import type { PageEdit } from "@research-video/contracts/page-revision";
+import {
+  oneBoxFromLines,
+  type PageEdit,
+} from "@research-video/contracts/page-revision";
 
 export const PAGE_FIXTURE_MODES = ["empty", "grouped", "failed"] as const;
 export type PageFixtureMode = (typeof PAGE_FIXTURE_MODES)[number];
@@ -14,13 +17,16 @@ export const PAGE_FIXTURE_GROUP = "00000000-0000-4000-8000-000000002661";
 const commentGroup = "00000000-0000-4000-8000-000000002662";
 const id = (n: number) => "00000000-0000-4000-8000-00000000266" + n;
 const textRegion = (n: number, x: number, y: number, width: number) => {
-  const box = { x, y, width, height: 26 };
+  const lineBoxes = [{ x, y, width, height: 26 }];
   return {
     id: id(n),
     kind: "text" as const,
     shape: "lines" as const,
-    box,
-    lineBoxes: [box],
+    box: oneBoxFromLines(lineBoxes, {
+      width: PAGE_FIXTURE_WIDTH,
+      height: PAGE_FIXTURE_HEIGHT,
+    }),
+    lineBoxes,
   };
 };
 
