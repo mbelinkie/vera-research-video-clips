@@ -279,6 +279,31 @@ it("rolls back publication when the pinned PDF bytes do not verify", async () =>
   }
 }, 30_000);
 
+it("rejects a wrong retained PDF version even when the bytes and digest match", async () => {
+  const owner = await user("PDF version tester");
+  const base = await project(owner);
+  const uploaded = await upload(base, owner, "version-bound");
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const path = `${base}/pdfs/${uploaded.json<{ id: string }>().id}/document`;
+  const read = store.getBounded.bind(store);
+  const wrongVersion = vi
+    .spyOn(store, "getBounded")
+    .mockImplementation(async (...args) => {
+      const object = await read(...args);
+      return object ? { ...object, versionId: "wrong-version" } : object;
+    });
+  try {
+    expect(
+      (await cloud.inject({ url: path, headers: auth(owner) })).statusCode,
+    ).toBe(503);
+  } finally {
+    wrongVersion.mockRestore();
+  }
+  expect(
+    (await cloud.inject({ url: path, headers: auth(owner) })).rawPayload,
+  ).toEqual(pdf);
+});
+
 it("authorizes URL import before downloading and reads the retained PDF without refetching", async () => {
   publicPdfReader.mockClear();
   const owner = await user("URL importer");

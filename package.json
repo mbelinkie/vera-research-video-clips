@@ -78,6 +78,7 @@
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
     "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
     "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
+    "test:pdf-guards:mutations": "node scripts/test-pdf-guards-mutations.mjs",
     "test:perf": "node --import tsx scripts/run-research-perf.ts"
   },
   "dependencies": {
