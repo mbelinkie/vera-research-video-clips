@@ -1,4 +1,12 @@
 import {
+  insertPdfAsset,
+  pdfDigest,
+  readPdfAsset,
+  readPdfDocumentRow,
+  readPdfPageRow,
+  assertPdfPagePicture,
+} from "./library-pdf-assets.ts";
+import {
   createLibraryPage,
   preparePageRefresh,
   refreshLibraryPage,
@@ -25,6 +33,9 @@ import {
   AudioSpeechTranscriptSchema,
   type AudioSpeechTranscript,
   CreateItemRequestSchema,
+  PdfQuoteRequestSchema,
+  PdfPageNumberSchema,
+  type PdfQuoteRequest,
   CreateSourceRequestSchema,
   LibrarySourceSchema,
   LibraryItemSchema,
@@ -121,13 +132,20 @@ import {
 type Session = Pick<SqlDatabase, "query">;
 type Actor = AuthenticatedActor;
 
-function createRetry(request: CreateSourceRequest | CreateItemRequest) {
+function createRetry(
+  request: CreateSourceRequest | CreateItemRequest,
+  namespace?: string,
+) {
   return request.idempotencyKey === undefined
     ? undefined
     : {
         key: request.idempotencyKey,
         fingerprint: createHash("sha256")
-          .update(JSON.stringify(request))
+          .update(
+            namespace === undefined
+              ? JSON.stringify(request)
+              : JSON.stringify([namespace, request]),
+          )
           .digest("hex"),
       };
 }
@@ -938,6 +956,213 @@ export class ProjectLibrary {
       return result(id, "created");
     });
   }
+  async publishPdf(
+    actor: Actor,
+    projectId: string,
+    input: CreateSourceRequest,
+    pageCount: number,
+    bytes: Uint8Array,
+  ) {
+    if (
+      input.kind !== "pdf" ||
+      !("pageCount" in input.details) ||
+      input.details.pageCount !== pageCount ||
+      !input.idempotencyKey
+    )
+      throw new CatalogConflictError("Invalid PDF publication metadata.");
+    const retry = createRetry(
+      CreateSourceRequestSchema.parse(input),
+      `pdf:${pdfDigest(bytes)}`,
+    );
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      const existing = await readCreateReplay(
+        tx,
+        "library_sources",
+        projectId,
+        actor.userId,
+        retry,
+      );
+      if (existing) {
+        const ref = await readPdfDocumentRow(tx, projectId, existing);
+        await readPdfAsset(this.store, projectId, existing, ref);
+        return readLibrarySource(tx, projectId, existing);
+      }
+      const id = randomUUID();
+      if (
+        !(await insertLibrarySource(
+          tx,
+          projectId,
+          id,
+          actor.userId,
+          this.now().toISOString(),
+          input,
+          retry,
+        ))
+      )
+        throw new CatalogConflictError(
+          "Could not create this PDF source. Try again.",
+        );
+      await insertPdfAsset(tx, this.store, projectId, id, bytes, { pageCount });
+      return readLibrarySource(tx, projectId, id);
+    });
+  }
+
+  async getPdfDocument(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    const ref = await readPdfDocumentRow(this.db, projectId, sourceId);
+    return readPdfAsset(this.store, projectId, sourceId, ref);
+  }
+
+  async getPdfPagePicture(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    page: number,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    PdfPageNumberSchema.parse(page);
+    const document = await readPdfDocumentRow(this.db, projectId, sourceId);
+    if (page > document.pageCount)
+      throw new CatalogNotFoundError(
+        "No picture has been saved for this PDF page.",
+      );
+    const ref = await readPdfPageRow(this.db, projectId, sourceId, page);
+    if (!ref)
+      throw new CatalogNotFoundError(
+        "No picture has been saved for this PDF page.",
+      );
+    return readPdfAsset(this.store, projectId, sourceId, ref, page);
+  }
+
+  async capturePdfQuote(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    quote: PdfQuoteRequest,
+    render: (bytes: Uint8Array, page: number) => Promise<Uint8Array>,
+  ) {
+    quote = PdfQuoteRequestSchema.parse(quote);
+    const { page } = quote.content.highlight;
+    const input = CreateItemRequestSchema.parse({
+      idempotencyKey: quote.idempotencyKey,
+      notes: quote.notes,
+      topics: quote.topics,
+      kind: "quote",
+      sourceId,
+      content: { location: `p. ${page}`, ...quote.content },
+    });
+    const retry = createRetry(
+      input,
+      `pdf:captured-quote:${quote.documentSha256}`,
+    );
+    const replay = async (tx: Session) => {
+      const id = await readCreateReplay(
+        tx,
+        "library_items",
+        projectId,
+        actor.userId,
+        retry,
+      );
+      if (id) {
+        const pageRef = await readPdfPageRow(tx, projectId, sourceId, page);
+        if (!pageRef)
+          throw new CatalogConflictError(
+            "The captured PDF page is unavailable.",
+          );
+        await readPdfAsset(this.store, projectId, sourceId, pageRef, page);
+        return (await readLibraryItemRow(tx, projectId, id)).item;
+      }
+    };
+    const prepared = await this.write(actor, projectId, async (tx) => {
+      const source = await readLibrarySource(tx, projectId, sourceId);
+      if (source.kind !== "pdf")
+        throw new CatalogConflictError("Choose a retained PDF source.");
+      const ref = await readPdfDocumentRow(tx, projectId, sourceId);
+      if (ref.sha256 !== quote.documentSha256)
+        throw new CatalogConflictError(
+          "The PDF changed. Reopen it before logging the quote.",
+        );
+      const existing = await replay(tx);
+      if (existing) {
+        await readPdfAsset(this.store, projectId, sourceId, ref);
+        return { existing };
+      }
+      if (page > ref.pageCount)
+        throw new CatalogConflictError(
+          "The selected page is outside this PDF.",
+        );
+      return {
+        ref,
+        hasPicture: Boolean(
+          await readPdfPageRow(tx, projectId, sourceId, page),
+        ),
+      };
+    });
+    if (prepared.existing) return prepared.existing;
+    const original = await readPdfAsset(
+      this.store,
+      projectId,
+      sourceId,
+      prepared.ref,
+    );
+    const picture = prepared.hasPicture
+      ? undefined
+      : await render(original.bytes, page);
+    if (picture) assertPdfPagePicture(picture);
+
+    return this.write(actor, projectId, async (tx) => {
+      const locked = await readPdfDocumentRow(tx, projectId, sourceId, true);
+      if (
+        locked.key !== original.key ||
+        locked.versionId !== original.versionId ||
+        locked.sha256 !== original.sha256 ||
+        locked.byteSize !== original.bytes.byteLength ||
+        locked.pageCount !== prepared.ref.pageCount
+      )
+        throw new CatalogConflictError(
+          "The PDF changed. Reopen it before logging the quote.",
+        );
+      const existing = await replay(tx);
+      if (existing) return existing;
+      const pageRef = await readPdfPageRow(tx, projectId, sourceId, page);
+      if (pageRef)
+        await readPdfAsset(this.store, projectId, sourceId, pageRef, page);
+      else {
+        if (!picture)
+          throw new CatalogConflictError(
+            "The page picture changed. Try again.",
+          );
+        await insertPdfAsset(tx, this.store, projectId, sourceId, picture, {
+          page,
+        });
+      }
+      const id = randomUUID();
+      if (
+        !(await insertLibraryItem(
+          tx,
+          projectId,
+          id,
+          actor.userId,
+          this.now().toISOString(),
+          input,
+          retry,
+        ))
+      ) {
+        const winner = await replay(tx);
+        if (winner) return winner;
+        throw new CatalogConflictError(
+          "Could not save this PDF quote. Try again.",
+        );
+      }
+      await tx.query(
+        `UPDATE library_items SET pdf_page_number=$3 WHERE project_id=$1 AND id=$2`,
+        [projectId, id, page],
+      );
+      return (await readLibraryItemRow(tx, projectId, id)).item;
+    });
+  }
+
   async updateSource(
     actor: Actor,
     projectId: string,
@@ -984,6 +1209,20 @@ export class ProjectLibrary {
       let details = input.details;
       if (details) {
         LibrarySourceSchema.parse({ ...current, details });
+        if (current.kind === "pdf") {
+          const retained = await tx.query<{ page_count: number }>(
+            "SELECT page_count FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2",
+            [projectId, id],
+          );
+          if (
+            retained.rows[0] &&
+            (!("pageCount" in details) ||
+              details.pageCount !== retained.rows[0].page_count)
+          )
+            throw new CatalogConflictError(
+              "A retained PDF's page count cannot be changed.",
+            );
+        }
         const localFile =
           "localFile" in current.details
             ? current.details.localFile
@@ -2059,6 +2298,19 @@ export class ProjectLibrary {
         ...item,
         content,
       });
+      if (item.kind === "quote" && updated.kind === "quote" && input.content) {
+        const { rows } = await tx.query<{ pdf_page_number: number }>(
+          `SELECT pdf_page_number FROM library_items WHERE project_id=$1 AND id=$2 AND pdf_page_number IS NOT NULL`,
+          [projectId, id],
+        );
+        if (rows.length) {
+          if (updated.content.text !== item.content.text)
+            throw new CatalogConflictError(
+              "The captured text of a PDF quote cannot be changed.",
+            );
+          updated.content.highlight = item.content.highlight!;
+        }
+      }
       if (updated.kind === "audio" && input.content)
         await validateAudioSelection(
           tx,

@@ -66,6 +66,18 @@ that says why; never loosen the check. At 1280x800 the transcript pane extends
 below the window fold, so the end-scroll metric checks the last word within the
 transcript scroller, not the window.
 
+### Bundle change for PDF sources (#85)
+
+`jsGzipBytes` moved from 337,616 to 2,387,755 (gzip-9 sum of `dist/web/**/*.js`,
+same lockfile; bundle bytes do not depend on runner hardware, so only that
+field changed and the timing metrics keep their original Linux reference).
+All of the growth is lazy: PDF.js loads in its own chunk only when a PDF source
+opens (about 139 KB), and its CMaps (about 1.07 MB), standard fonts (about
+0.62 MB) and JBIG2/OpenJPEG/QCMS decoders (about 0.21 MB) load one file at a time,
+only when a PDF asks for them. They ship as inline JS modules because the desktop
+`rvc:` renderer scheme does not support `fetch`. The initial Sources load is
+unchanged.
+
 ## Live catalog refresh comparison (#491)
 
 Run `npm run test:perf:refresh` separately on the same isolated Linux runner as
