@@ -861,103 +861,105 @@ export function ResearchCatalog({
         </div>
       )}
       {sources && (
-        <div
-          ref={viewRef}
-          className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
-        >
-          <LiftedSourcesListWithHideStatus
-            {...liftedSourcesListValues({
-              sk,
-              shown: sourceRows?.length ?? 0,
-              visible: counts?.visible ?? 0,
-              hidden: hiddenCount,
-              filtered: sk !== "any" || !!filters.query || !!filters.topic,
-              showHidden: listingHidden,
-              note,
-              canUndo: canHide && !!undoSource,
-              wide,
-              onKind: (value) => update("kind", value === "any" ? "" : value),
-              onToggleHidden: () => {
-                setShowHidden(!listingHidden);
-                setFilters((current) => ({ ...current, page: 0 }));
-                setFocusTarget("");
-                setNote("");
-                setUndoSource(undefined);
-              },
-              onAdd: () => setAddOpen(true),
-              onUndo: () => {
-                if (undoSource) void toggleHidden(undoSource, true);
-              },
-            })}
-            {...(!counts
-              ? {
-                  sShownLabel: countsRead.error
-                    ? "Source counts unavailable"
-                    : "Loading source counts…",
-                  hasHidden: false,
-                }
-              : {})}
-            hideStatus={
-              <LiftedSourceHideStatus
-                {...liftedSourceHideStatusValues({
-                  note,
-                  canUndo: canHide && !!undoSource,
-                  onUndo: () => {
-                    if (undoSource) void toggleHidden(undoSource, true);
-                  },
-                })}
-              />
-            }
-            sListRef={listRef}
-            sourceRows={
-              !sourceRows && (error || countsRead.error) ? (
-                <div role="listitem" className="research-sources-message">
-                  <p role="alert">
-                    {error ?? countsRead.error}{" "}
-                    <button
-                      type="button"
-                      onClick={() => setRetry((value) => value + 1)}
-                    >
-                      Try again
-                    </button>
-                  </p>
-                </div>
-              ) : !sourceRows ? (
-                <div role="listitem" className="research-sources-message">
-                  <p role="status">Loading sources…</p>
-                </div>
-              ) : sourceRows.length === 0 ? (
-                <div role="listitem" className="research-sources-message">
-                  <p>No sources match this view.</p>
-                </div>
-              ) : (
-                sourceRows.map((source) => {
-                  const row = sourceRowData(
-                    source,
-                    sourceTitle(source),
-                    source.loggedCounts,
-                    sourceCreatorName(source, userId, memberList),
-                  );
-                  const options = {
-                    wide,
-                    fresh: arrivalIds?.has(source.id) ?? false,
-                    hidden: source.hidden === true,
-                    onOpen: () => onOpenSource(source.id),
-                    onToggleHidden: () => void toggleHidden(source),
-                  };
-                  return (
-                    <LiftedSourceRow
-                      key={source.id}
-                      r={liftedSourceRowValues(row, options)}
-                      sWide={wide}
-                      sNarrow={!wide}
-                    />
-                  );
-                })
-              )
-            }
-          />
-          {active && visible && addOpen && renderAddDialog?.(closeAdd)}
+        <div className="research-sources-frame">
+          <div
+            ref={viewRef}
+            className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
+          >
+            <LiftedSourcesListWithHideStatus
+              {...liftedSourcesListValues({
+                sk,
+                shown: sourceRows?.length ?? 0,
+                visible: counts?.visible ?? 0,
+                hidden: hiddenCount,
+                filtered: sk !== "any" || !!filters.query || !!filters.topic,
+                showHidden: listingHidden,
+                note,
+                canUndo: canHide && !!undoSource,
+                wide,
+                onKind: (value) => update("kind", value === "any" ? "" : value),
+                onToggleHidden: () => {
+                  setShowHidden(!listingHidden);
+                  setFilters((current) => ({ ...current, page: 0 }));
+                  setFocusTarget("");
+                  setNote("");
+                  setUndoSource(undefined);
+                },
+                onAdd: () => setAddOpen(true),
+                onUndo: () => {
+                  if (undoSource) void toggleHidden(undoSource, true);
+                },
+              })}
+              {...(!counts
+                ? {
+                    sShownLabel: countsRead.error
+                      ? "Source counts unavailable"
+                      : "Loading source counts…",
+                    hasHidden: false,
+                  }
+                : {})}
+              hideStatus={
+                <LiftedSourceHideStatus
+                  {...liftedSourceHideStatusValues({
+                    note,
+                    canUndo: canHide && !!undoSource,
+                    onUndo: () => {
+                      if (undoSource) void toggleHidden(undoSource, true);
+                    },
+                  })}
+                />
+              }
+              sListRef={listRef}
+              sourceRows={
+                !sourceRows && (error || countsRead.error) ? (
+                  <div role="listitem" className="research-sources-message">
+                    <p role="alert">
+                      {error ?? countsRead.error}{" "}
+                      <button
+                        type="button"
+                        onClick={() => setRetry((value) => value + 1)}
+                      >
+                        Try again
+                      </button>
+                    </p>
+                  </div>
+                ) : !sourceRows ? (
+                  <div role="listitem" className="research-sources-message">
+                    <p role="status">Loading sources…</p>
+                  </div>
+                ) : sourceRows.length === 0 ? (
+                  <div role="listitem" className="research-sources-message">
+                    <p>No sources match this view.</p>
+                  </div>
+                ) : (
+                  sourceRows.map((source) => {
+                    const row = sourceRowData(
+                      source,
+                      sourceTitle(source),
+                      source.loggedCounts,
+                      sourceCreatorName(source, userId, memberList),
+                    );
+                    const options = {
+                      wide,
+                      fresh: arrivalIds?.has(source.id) ?? false,
+                      hidden: source.hidden === true,
+                      onOpen: () => onOpenSource(source.id),
+                      onToggleHidden: () => void toggleHidden(source),
+                    };
+                    return (
+                      <LiftedSourceRow
+                        key={source.id}
+                        r={liftedSourceRowValues(row, options)}
+                        sWide={wide}
+                        sNarrow={!wide}
+                      />
+                    );
+                  })
+                )
+              }
+            />
+            {active && visible && addOpen && renderAddDialog?.(closeAdd)}
+          </div>
         </div>
       )}
       {!sources && (
