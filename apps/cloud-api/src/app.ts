@@ -1,3 +1,5 @@
+import type { PdfProcessor } from "@research-video/media/pdf-documents";
+import { registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
@@ -235,6 +237,8 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
+  publicPdfReader?: (url: string) => Promise<Uint8Array>;
+  pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
   transcribePublicAudio?: LibraryAudioTranscriber;
   publicAudioPreparation?: PublicAudioPreparation;
@@ -2154,6 +2158,9 @@ export function createCloudApi(
   });
   app.register(async (localFiles) => {
     registerLocalFilePublication(localFiles, dependencies);
+  });
+  app.register(async (pdfRoutes) => {
+    registerPdfRoutes(pdfRoutes, dependencies);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);
