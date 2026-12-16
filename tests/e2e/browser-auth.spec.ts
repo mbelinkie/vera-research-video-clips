@@ -528,6 +528,49 @@ test("protected 401 recovery: newer focus wins over stale status and old protect
   }
 });
 
+test("protected 401 recovery: linked membership forwards the unauthorized cause", async ({
+  browser,
+}) => {
+  const { context, page, snapshot } = await protectedSessionPage(browser);
+  try {
+    const projectId = randomUUID();
+    let reads = 0;
+    let membership = 0;
+    let readsAtFailure = 0;
+    await page.route("**/cloud-api/api/session", (route) => {
+      reads++;
+      return route.fulfill({
+        headers: { "x-vera-session-entry": "owner" },
+        json: membership ? endedSession : snapshot,
+      });
+    });
+    await page.route("**/cloud-api/api/projects", (route) =>
+      route.fulfill({ json: [] }),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/my-membership`,
+      (route) => {
+        membership++;
+        readsAtFailure = reads;
+        return route.fulfill(unauthorized);
+      },
+    );
+    await page.goto(`/?projectId=${projectId}&sourceId=${randomUUID()}`);
+    await expect(page.getByText(launcherText, { exact: true })).toBeVisible();
+    expect(membership).toBe(1);
+    expect(readsAtFailure).toBeGreaterThan(0);
+    expect(reads).toBe(readsAtFailure + 1);
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toHaveCount(0);
+    console.log(
+      `514 linked: initial=${readsAtFailure}, final=${reads}, protected=${membership}`,
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 type SessionSnapshot = {
   authenticated: true;
   registered: boolean;
