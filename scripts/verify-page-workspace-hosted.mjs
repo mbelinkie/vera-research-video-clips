@@ -67,7 +67,12 @@ try {
         } else {
           assert.ok(exact.ok(), `exact raster: ${exact.status()}`);
           assert.equal(exact.headers()["content-type"], "image/png");
-          assert.equal(exact.headers()["cache-control"], "private, no-store");
+          // Browser-auth responses can normalize the route's private,
+          // no-store header to no-store. Neither may be cached.
+          assert.match(
+            exact.headers()["cache-control"] ?? "",
+            /(?:^|,\s*)no-store(?:,|$)/,
+          );
           assert.equal(
             createHash("sha256")
               .update(await exact.body())

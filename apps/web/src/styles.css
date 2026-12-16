@@ -4368,7 +4368,15 @@ h1 {
   min-width: 0;
   flex: 1 1 auto;
   min-height: 0;
+  color: #e7e4dd;
   font:
     400 16px/normal Inter,
+    system-ui,
     sans-serif;
+}
+
+/* The lifted page size describes native picture pixels, excluding its border.
+   In Fit the 34px allowance already includes the two border pixels. */
+.research-page-workspace [data-f="page"] {
+  box-sizing: content-box;
 }
