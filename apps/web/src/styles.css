@@ -4347,10 +4347,28 @@ h1 {
   max-width: calc((1520px - 16px) / 2);
 }
 
-/* Page picture draft is confined to its own lifted workspace. */
+/* Keep the mounted Page view in the source's actual body viewport.
+   Legacy quote/crop and source records stay reachable below it. */
+.research-article--page > .research-web-page-records {
+  display: contents;
+}
+.research-article--page .research-page-view {
+  order: -1;
+  flex: 0 0 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.research-article--page .research-page-view > :not(.research-page-workspace),
+.research-article--page .research-web-page-records > :not(.research-page-view) {
+  margin-inline: 20px;
+}
 .research-page-workspace {
   position: relative;
   min-width: 0;
-  height: max(480px, calc(100vh - 200px));
-  margin-top: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  font:
+    400 16px/normal Inter,
+    sans-serif;
 }

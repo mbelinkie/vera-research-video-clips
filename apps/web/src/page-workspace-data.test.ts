@@ -4,6 +4,7 @@ import {
   hasConflictingSavedHead,
   hasNewerSavedPage,
   pageRasterPath,
+  matchesPageRaster,
   readSourcePage,
   sameDisplayedHead,
   sameDisplayedPage,
@@ -59,6 +60,13 @@ describe("saved Page display data", () => {
     expect(pageRasterPath(result!)).toBe(
       `/api/projects/${projectId}/pages/${pageId}/revisions/2/raster?revisionHash=${encodeURIComponent(hash)}`,
     );
+  });
+  it("requires the exact decoded native raster dimensions", () => {
+    const page = DisplayPageSchema.parse(saved);
+    expect(matchesPageRaster(page, 800, 1200)).toBe(true);
+    expect(matchesPageRaster(page, 1200, 800)).toBe(false);
+    expect(matchesPageRaster(page, 400, 600)).toBe(false);
+    expect(matchesPageRaster(page, 800, 1199)).toBe(false);
   });
   it("rejects wrong source and malformed or out-of-raster geometry", async () => {
     await expect(

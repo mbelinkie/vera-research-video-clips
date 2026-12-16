@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DisplayPage } from "../page-workspace-data.ts";
 import { LiftedPageWorkspace } from "./page-workspace.generated.tsx";
 import {
@@ -174,6 +174,19 @@ describe("Page picture values", () => {
         pictureState: "ready",
       }).saveNote,
     ).toContain("Conflicting saved revision identity");
+  });
+
+  it("allows read-only region navigation only with a decoded raster", () => {
+    const onRegion = vi.fn();
+    const data = { title: "Article", page: saved(), canWrite: false, onRegion };
+    const values = pageWorkspaceValues({ ...data, pictureState: "ready" });
+    values.cards[0]!.regions[0]!.pick?.({} as never);
+    expect(onRegion).toHaveBeenCalledWith("real-group", "b");
+    expect(values.canEdit).toBe(false);
+    expect(
+      pageWorkspaceValues({ ...data, pictureState: "unavailable" }).cards[0]!
+        .regions[0]!.pick,
+    ).toBeUndefined();
   });
 
   it("uses r5 summaries and shapes without inventing OCR text", () => {

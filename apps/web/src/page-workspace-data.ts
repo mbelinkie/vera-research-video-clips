@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   projectPath,
   readResearch,
+  ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
 
@@ -142,7 +143,7 @@ export async function readSourcePage(
     { signal },
   );
   if (page && (page.projectId !== projectId || page.sourceId !== sourceId))
-    throw new Error("Page does not belong to this source.");
+    throw new ResearchScopeError("Page does not belong to this source.");
   return page;
 }
 
@@ -155,5 +156,17 @@ export function pageRasterPath(page: DisplayPage) {
     page.revision.revision +
     "/raster?revisionHash=" +
     encodeURIComponent(page.revision.revisionHash)
+  );
+}
+
+// The receipt describes native pixels, not the rendered CSS dimensions.
+export function matchesPageRaster(
+  page: DisplayPage,
+  width: number,
+  height: number,
+): boolean {
+  return (
+    width === page.revision.capture.width &&
+    height === page.revision.capture.height
   );
 }

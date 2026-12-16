@@ -71,9 +71,11 @@ type Data = {
   openGroups?: readonly string[] | undefined;
   spotlight?: boolean | undefined;
   paneRef?: Ref<HTMLDivElement> | undefined;
+  sizerRef?: Ref<HTMLDivElement> | undefined;
   onBack?: () => void;
   onFit?: (fit: boolean) => void;
   onGroup?: (id: string) => void;
+  onRegion?: (groupId: string, regionId: string) => void;
   onSpotlight?: () => void;
   onLatest?: () => void;
 };
@@ -153,7 +155,7 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
           tag: regionTag(region),
           tagStyle: TAG(region.kind),
           text,
-          pick: undefined,
+          pick: hasPic ? () => data.onRegion?.(group.id, region.id) : undefined,
           pickAria: "Show on the page: " + text,
           edit: undefined,
           editAria: "Edit region: " + text,
@@ -229,7 +231,7 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     closeSupply: undefined,
     webNoSupply: false,
     hasPic,
-    sizerRef: undefined,
+    sizerRef: data.sizerRef,
     pageAria: "Saved page picture",
     pageDown: undefined,
     pageKey: undefined,

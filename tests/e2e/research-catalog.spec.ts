@@ -3975,9 +3975,24 @@ for (const viewport of [
     const prefix = `/cloud-api/api/projects/${projectId}`;
     let latest = 2;
     let absent = false;
+    let refused = false;
+    let badRaster = true;
+    let pageReads = 0;
+    const raster = await sharp({
+      create: { width: 1200, height: 2400, channels: 3, background: "#f9f8f5" },
+    })
+      .png()
+      .toBuffer();
+    const wrongRaster = await sharp({
+      create: { width: 400, height: 400, channels: 3, background: "#f9f8f5" },
+    })
+      .png()
+      .toBuffer();
     const rasterReads: number[] = [];
     await page.route(`**${prefix}/sources/${articleId}/page`, (route) => {
       expect(route.request().method()).toBe("GET");
+      pageReads++;
+      if (refused) return route.fulfill({ status: 403, json: {} });
       const head = { revision: latest, revisionHash: digest(latest) };
       return route.fulfill({
         json: absent
@@ -3995,9 +4010,11 @@ for (const viewport of [
                 ...head,
                 capture: {
                   captureId: id(803),
-                  rasterDigest: digest(1),
-                  width: 400,
-                  height: 400,
+                  rasterDigest:
+                    "sha256:" +
+                    createHash("sha256").update(raster).digest("hex"),
+                  width: 1200,
+                  height: 2400,
                 },
                 groups: [
                   {
@@ -4008,7 +4025,7 @@ for (const viewport of [
                         id: id(804),
                         kind: "box",
                         shape: "box",
-                        box: { x: 10, y: 20, width: 30, height: 40 },
+                        box: { x: 10, y: 1600, width: 30, height: 40 },
                       },
                     ],
                   },
@@ -4027,10 +4044,7 @@ for (const viewport of [
         rasterReads.push(revision);
         return route.fulfill({
           contentType: "image/png",
-          body: Buffer.from(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
-            "base64",
-          ),
+          body: badRaster ? wrongRaster : raster,
         });
       },
     );
@@ -4041,18 +4055,71 @@ for (const viewport of [
       .getByRole("button", { name: "Page picture", exact: true })
       .click();
     const panel = page.locator(".research-page-workspace");
+    await expect(panel.getByText(/dimensions do not match/)).toBeVisible();
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toHaveCount(0);
+    await expect(panel.locator('[data-f="spot"]')).toBeDisabled();
+    await expect(
+      panel.getByRole("button", { name: /^Saved group 2, 1 region · 1 box/ }),
+    ).toBeVisible();
+    badRaster = false;
+    await panel.getByRole("button", { name: "Try picture again" }).click();
     await expect(
       panel.getByRole("img", { name: "Saved page picture" }),
     ).toBeVisible();
+    const picture = panel.getByRole("img", { name: "Saved page picture" });
+    const fitBounds = (await picture.boundingBox())!;
+    expect(fitBounds.width).toBeLessThan(1200);
+    expect(fitBounds.height / fitBounds.width).toBeCloseTo(2, 1);
+    await panel.getByRole("button", { name: "100%", exact: true }).click();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    await panel.getByRole("button", { name: "Fit", exact: true }).click();
     await panel
-      .getByRole("button", { name: "Saved group 2, 1 region" })
+      .getByRole("button", { name: /^Saved group 2, 1 region · 1 box/ })
       .click();
+    await expect
+      .poll(() =>
+        panel.locator('[data-f="pane"]').evaluate((el) => el.scrollTop),
+      )
+      .toBeGreaterThan(0);
     await panel.locator('[data-f="spot"]').click();
     await expect(panel.locator("svg mask")).toHaveCount(1);
+    await expect(panel.locator("svg")).toHaveAttribute(
+      "viewBox",
+      "0 0 1200 2400",
+    );
+    const hole = panel.locator('svg mask rect[fill="black"]');
+    await expect(hole).toHaveAttribute("x", "10");
+    await expect(hole).toHaveAttribute("y", "1600");
+    await expect(hole).toHaveAttribute("width", "30");
+    await expect(hole).toHaveAttribute("height", "40");
     await expect(panel.locator('[data-f="m-box"]')).toHaveAttribute(
       "aria-disabled",
       "true",
     );
+    const wordControl = panel.locator('[data-f="m-box"]');
+    await wordControl.focus();
+    await expect(panel.getByRole("tooltip")).toHaveText("Not available yet");
+    await wordControl.press("Enter");
+    await expect(wordControl).toHaveAttribute("aria-pressed", "false");
+    await panel.locator('[data-f="page"]').click();
+    await expect(panel.locator("svg mask")).toHaveCount(0);
+    await panel.locator('[data-f="spot"]').click();
+    await expect(panel.locator("svg mask")).toHaveCount(1);
+    // A transient null head must not discard the loaded revision and mask.
+    absent = true;
+    const readsBeforeNull = pageReads;
+    await expect
+      .poll(() => pageReads, { timeout: 15000 })
+      .toBeGreaterThan(readsBeforeNull);
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toBeVisible();
+    await expect(panel.locator("svg mask")).toHaveCount(1);
+    absent = false;
     latest = 3;
     await expect(panel.getByText(/Saved revision 3 is available/)).toBeVisible({
       timeout: 15000,
@@ -4061,17 +4128,31 @@ for (const viewport of [
     // different revision is requested until the explicit switch.
     expect([...new Set(rasterReads)]).toEqual([2]);
     await expect(
-      panel.getByRole("button", { name: "Saved group 2, 1 region" }),
+      panel.getByRole("button", { name: /^Saved group 2, 1 region · 1 box/ }),
     ).toBeVisible();
     await expect(
-      panel.getByRole("button", { name: "Saved group 3, 1 region" }),
+      panel.getByRole("button", { name: /^Saved group 3, 1 region · 1 box/ }),
     ).toHaveCount(0);
     await expect(panel.locator("svg mask")).toHaveCount(1);
-    await panel
-      .getByRole("button", { name: "View latest saved revision" })
-      .click();
+    badRaster = true;
+    const latestButton = panel.getByRole("button", {
+      name: "View latest saved revision",
+    });
+    await latestButton.click();
+    await expect(panel.getByRole("alert")).toContainText(
+      "dimensions do not match",
+    );
     await expect(
-      panel.getByRole("button", { name: "Saved group 3, 1 region" }),
+      panel.getByRole("button", { name: /^Saved group 2, 1 region · 1 box/ }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toBeVisible();
+    await expect(panel.locator("svg mask")).toHaveCount(1);
+    badRaster = false;
+    await latestButton.click();
+    await expect(
+      panel.getByRole("button", { name: /^Saved group 3, 1 region · 1 box/ }),
     ).toBeVisible();
     await expect.poll(() => [...new Set(rasterReads)]).toEqual([2, 3]);
     await expect(
@@ -4081,6 +4162,12 @@ for (const viewport of [
       "aria-pressed",
       "false",
     );
+    // An authoritative access refusal is different from a transient null.
+    refused = true;
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toHaveCount(0, { timeout: 15000 });
+    refused = false;
     absent = true;
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
