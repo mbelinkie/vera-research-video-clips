@@ -737,28 +737,323 @@
           "region": "research.local-files.add",
           "viewport": "1280x800",
           "size": {
-            "design": {
-              "width": 438,
-              "height": 167
-            },
-            "app": {
-              "width": 438,
-              "height": 117
-            }
+            "design": { "width": 438, "height": 167 },
+            "app": { "width": 438, "height": 117 }
           }
         },
         {
           "region": "research.local-files.add",
           "viewport": "1024x768",
           "size": {
-            "design": {
-              "width": 438,
-              "height": 167
-            },
-            "app": {
-              "width": 438,
-              "height": 117
-            }
+            "design": { "width": 438, "height": 167 },
+            "app": { "width": 438, "height": 117 }
+          }
+        }
+      ]
+    },
+    {
+      "id": "web-page-failed-reason-text",
+      "difference": "The failed page shows the real extraction reason in place of the sample paywall message.",
+      "reason": "The blocked status cannot identify a publication or paywall.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049"
+      },
+      "applies": [
+        {
+          "region": "research.source.web-page.failed",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:0>span:1>span:0",
+                "properties": ["text", "box.width", "box.x"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 371, "y": 68, "width": 538, "height": 14 },
+              { "x": 462, "y": 89, "width": 355, "height": 14 }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 243, "y": 68, "width": 538, "height": 14 },
+              { "x": 334, "y": 89, "width": 355, "height": 14 }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "web-page-inline-pictures",
+      "difference": "No picture counts or two sample rows. The shorter Show images label widens search and shifts its controls.",
+      "reason": "Inline picture extraction is unavailable.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049"
+      },
+      "applies": [
+        {
+          "region": "research.source.web-page.article",
+          "structure": {
+            "elements": { "design": 153, "app": 139 },
+            "ignore": [
+              {
+                "path": "div>div:0>div:0>div:0>div:0",
+                "properties": ["box.width"]
+              },
+              {
+                "path": "div>div:0>div:0>div:0>div:0>input:0",
+                "properties": ["box.width"]
+              },
+              {
+                "path": "div>div:0>div:0>div:0>div:0>span:1",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:0>div:0>span:1>span:0",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:0>button:1",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:0>button:2",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:0>label:3",
+                "properties": ["text", "box.width", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:0>label:3>input:0",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>aside:1>div:0>details:5>div:1",
+                "properties": ["box.height"]
+              },
+              {
+                "path": "div>aside:1>div:0>details:5>summary:0",
+                "properties": ["text"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 682, "y": 10, "width": 201, "height": 30 },
+              { "x": 991, "y": 437, "width": 15, "height": 10 }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 466, "y": 10, "width": 201, "height": 30 },
+              { "x": 775, "y": 477, "width": 15, "height": 10 }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "web-page-keyword-order",
+      "difference": "The first four chips, counts and accessible labels follow alphabetical order. The final chip edges move fractionally.",
+      "reason": "Keep the shared alphabetical keyword order for now.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049"
+      },
+      "applies": [
+        {
+          "region": "research.source.web-page.article",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:0>div:0>div:1>button:1",
+                "properties": ["aria.aria-label", "box.width"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:1>span:0",
+                "properties": ["text", "box.width"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:1>span:1",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:1>span:1>span:0",
+                "properties": ["text", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:2",
+                "properties": ["aria.aria-label", "box.width", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:2>span:0",
+                "properties": ["text", "box.width", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:2>span:1",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:2>span:1>span:0",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:3",
+                "properties": ["aria.aria-label", "box.width", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:3>span:0",
+                "properties": ["text", "box.width", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:3>span:1",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:3>span:1>span:0",
+                "properties": ["box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:4",
+                "properties": ["aria.aria-label", "box.width", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:4>span:0",
+                "properties": ["text", "box.width", "box.x"]
+              },
+              {
+                "path": "div>div:0>div:0>div:1>button:4>span:1>span:0",
+                "properties": ["text"]
+              }
+            ]
+          },
+          "pixels": {
+            "rectangles": [
+              { "x": 105, "y": 48, "width": 325, "height": 24 },
+              { "x": 436, "y": 48, "width": 6, "height": 24 },
+              { "x": 541, "y": 48, "width": 6, "height": 24 }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "review-frame-subpixel",
+      "difference": "A one-pixel text offset affects the placeholder, wide last card and failed action labels.",
+      "reason": "The review frame starts below the fractional r14 top bar.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049"
+      },
+      "applies": [
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 27, "y": 20, "width": 99, "height": 13 },
+              { "x": 929, "y": 358, "width": 218, "height": 13 }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 445, "y": 124, "width": 115, "height": 13 },
+              { "x": 595, "y": 124, "width": 80, "height": 13 },
+              { "x": 710, "y": 124, "width": 125, "height": 13 }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 27, "y": 20, "width": 99, "height": 13 }]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 317, "y": 124, "width": 115, "height": 13 },
+              { "x": 467, "y": 124, "width": 80, "height": 13 },
+              { "x": 582, "y": 124, "width": 125, "height": 13 }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "review-frame-corners",
+      "difference": "Both lower corners are rounded in review.",
+      "reason": "The presentation frame clips the design.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049"
+      },
+      "applies": [
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 660, "width": 9, "height": 9 },
+              { "x": 1271, "y": 660, "width": 9, "height": 9 }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 660, "width": 9, "height": 9 },
+              { "x": 1271, "y": 660, "width": 9, "height": 9 }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 630, "width": 9, "height": 9 },
+              { "x": 1015, "y": 630, "width": 9, "height": 9 }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 599, "width": 9, "height": 9 },
+              { "x": 1015, "y": 599, "width": 9, "height": 9 }
+            ]
           }
         }
       ]

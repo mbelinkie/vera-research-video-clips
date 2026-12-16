@@ -1651,7 +1651,7 @@
     {
       "id": "research.source.web-page.article",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -1698,7 +1698,7 @@
     {
       "id": "research.source.web-page.failed",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
