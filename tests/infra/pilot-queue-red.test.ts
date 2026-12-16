@@ -1035,3 +1035,39 @@ it("running cancellation uses the lease, rejects a stale attempt, and does not c
     await f.database.close();
   }
 });
+
+it("admits and claims a pilot transcription submitted by a stored Editor", async () => {
+  const f = await fixture();
+  try {
+    const editor = { userId: randomUUID(), externalSubject: "fixture:editor" };
+    await f.catalog.registerUser(editor, "Editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
+    const member = await f.database.query(
+      "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [f.project.id, editor.userId],
+    );
+    expect(member.rows).toEqual([{ role: "editor" }]);
+    const video = await f.submit(editor);
+    const claimed = await f.claim();
+    expect(claimed?.job.payload).toMatchObject({ catalogVideoId: video.id });
+    // A Viewer is still refused, so the Editor result is the role, not a hole.
+    const viewer = { userId: randomUUID(), externalSubject: "fixture:viewer" };
+    await f.catalog.registerUser(viewer, "Viewer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      viewer.userId,
+      "viewer",
+    );
+    await expect(f.submit(viewer)).rejects.toMatchObject({ statusCode: 403 });
+  } finally {
+    await f.database.close();
+  }
+});

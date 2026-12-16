@@ -179,8 +179,8 @@ try {
       ],
       [
         "current submitter membership",
-        "AND member.role IN ('owner', 'administrator', 'researcher')",
-        "AND member.role IN ('owner', 'administrator', 'researcher', 'viewer')",
+        "AND member.role IN ('owner', 'administrator', 'editor', 'researcher')",
+        "AND member.role IN ('owner', 'administrator', 'editor', 'researcher', 'viewer')",
         "rotates across connections, preserves the lease and excludes ineligible work",
         /AssertionError/,
       ],

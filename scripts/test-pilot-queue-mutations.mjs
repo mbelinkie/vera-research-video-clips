@@ -166,7 +166,7 @@ const cases = [
     "const pilotOperatorScope",
     "export type PilotTranscriptionAdmissionPolicy",
     "pm.role = 'owner'",
-    "pm.role IN ('owner', 'administrator', 'researcher')",
+    "pm.role IN ('owner', 'administrator', 'editor', 'researcher')",
     queue,
     privateTitle,
   ],

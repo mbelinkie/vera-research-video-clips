@@ -987,7 +987,7 @@ const invitedPilotSubmission = `AND pm.role = 'owner'
     JOIN videos v ON v.id = pv.video_id
     WHERE admission.job_id = j.id AND admission.project_id = j.project_id
       AND NOT submitter.admission_disabled
-      AND member.role IN ('owner', 'administrator', 'researcher')
+      AND member.role IN ('owner', 'administrator', 'editor', 'researcher')
       AND v.source_provider = 'youtube' AND v.youtube_video_id IS NOT NULL
   )`;
 
@@ -14264,7 +14264,7 @@ export class SharedProjectCatalog {
            JOIN project_members member ON member.project_id = p.id AND member.user_id = submitter.id
            WHERE j.id = $1 AND producer.external_subject = $3
              AND NOT producer.admission_disabled AND NOT submitter.admission_disabled
-             AND member.role IN ('owner', 'administrator', 'researcher')
+             AND member.role IN ('owner', 'administrator', 'editor', 'researcher')
              ${invitedPilotSubmission}
            FOR SHARE OF p, pm, producer, member, submitter NOWAIT`,
           [row.id, actor.userId, actor.externalSubject],
@@ -18628,7 +18628,7 @@ export class SharedProjectCatalog {
         const submitter = await this.database.query(
           `SELECT u.id FROM users u JOIN project_members pm ON pm.user_id = u.id
            WHERE pm.project_id = $1 AND u.id = $2 AND NOT u.admission_disabled
-             AND pm.role IN ('owner', 'administrator', 'researcher')
+             AND pm.role IN ('owner', 'administrator', 'editor', 'researcher')
            FOR SHARE OF u, pm`,
           [projectId, submitterId],
         );
