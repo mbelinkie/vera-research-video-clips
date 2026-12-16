@@ -4099,14 +4099,6 @@ for (const viewport of [
 
 test.describe("Research #276 live arrivals", () => {
   test.describe.configure({ timeout: 120_000 });
-  test.skip(
-    process.env.VERA274_NATIVE !== "1",
-    "Explicit native PostgreSQL acceptance only",
-  );
-  test.beforeEach(() => {
-    expect(process.env.VERA48_TEST_PG_URL).toBeTruthy();
-  });
-
   async function openSource(actor: Actor, projectId: string, title: string) {
     await actor.page.getByLabel("Target project").selectOption(projectId);
     await actor.page

@@ -53,6 +53,8 @@ jobs:
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"
+      - name: Signed-in Research #276 live arrivals (PGlite)
+        run: npm run test:research-276:ci
       - name: Signed-in browser session tests (attribution)
         run: npx --no-install playwright test --config playwright.attribution.config.ts
         env:
