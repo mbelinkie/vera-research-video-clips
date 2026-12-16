@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ApiErrorSchema,
   LocalProjectBookmarkPageSchema,
@@ -48,7 +54,11 @@ export function BookmarksPanel(props: {
     },
     [props.authorization],
   );
+  const listGeneration = useRef(0);
+  const contextGeneration = useRef(0);
   const load = useCallback(async () => {
+    const generation = ++listGeneration.current;
+    const isLatest = () => generation === listGeneration.current;
     if (!props.projectId || !props.videoId || !props.authorization) return;
     const query = new URLSearchParams({
       scope: wholeProject ? "project" : "video",
@@ -61,9 +71,11 @@ export function BookmarksPanel(props: {
       await request(`/api/projects/${props.projectId}/bookmark-outbox/replay`, {
         method: "POST",
       });
+      if (!isLatest()) return;
       const result = LocalProjectBookmarkPageSchema.parse(
         await request(`/api/projects/${props.projectId}/bookmarks?${query}`),
       );
+      if (!isLatest()) return;
       setPage(result.items);
       setOutbox(result.outbox);
       setFreshness(result.freshness);
@@ -73,6 +85,7 @@ export function BookmarksPanel(props: {
           : "",
       );
     } catch (error) {
+      if (!isLatest()) return;
       setMessage(
         error instanceof Error ? error.message : "Unable to load bookmarks.",
       );
@@ -85,13 +98,34 @@ export function BookmarksPanel(props: {
     showArchived,
     wholeProject,
   ]);
+  // Mutation receipts may settle after a filter changes. Reload the committed
+  // query, not the query captured when the mutation began.
+  const latestLoad = useRef(load);
+  useLayoutEffect(() => {
+    latestLoad.current = load;
+    return () => {
+      ++listGeneration.current;
+    };
+  }, [load]);
+  useLayoutEffect(() => {
+    // Context changes must not expose rows or late receipts from the old scope.
+    setPage([]);
+    setOutbox([]);
+    setFreshness("fresh");
+    setMessage("");
+    return () => {
+      ++contextGeneration.current;
+    };
+  }, [props.projectId, props.videoId, props.authorization]);
   useEffect(() => void load(), [load]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     createIntent.current = undefined;
   }, [props.projectId, props.authorization]);
 
   async function create() {
     if (creating.current) return;
+    const context = contextGeneration.current;
+    const isCurrentContext = () => context === contextGeneration.current;
     creating.current = true;
     setCreateBusy(true);
     const intent = saveIntent(createIntent.current, [
@@ -115,6 +149,7 @@ export function BookmarksPanel(props: {
           }),
         }),
       );
+      if (!isCurrentContext()) return;
       if (result.state !== "conflict") {
         createIntent.current = undefined;
         setTitle("");
@@ -127,8 +162,9 @@ export function BookmarksPanel(props: {
             ? "Bookmark queued offline and will replay in order."
             : "Bookmark conflict retained with its title and note.",
       );
-      await load();
+      await latestLoad.current();
     } catch (error) {
+      if (!isCurrentContext()) return;
       setMessage(
         error instanceof Error ? error.message : "Unable to save bookmark.",
       );
@@ -142,6 +178,8 @@ export function BookmarksPanel(props: {
     bookmark: ProjectBookmark,
     action: "archive" | "restore" | "edit",
   ) {
+    const context = contextGeneration.current;
+    const isCurrentContext = () => context === contextGeneration.current;
     try {
       let path = `/api/projects/${props.projectId}/bookmarks/${bookmark.id}`;
       let body: Record<string, unknown> = { expectedVersion: bookmark.version };
@@ -169,6 +207,7 @@ export function BookmarksPanel(props: {
           body: JSON.stringify(body),
         }),
       );
+      if (!isCurrentContext()) return;
       setMessage(
         result.state === "applied"
           ? "Bookmark updated."
@@ -176,14 +215,15 @@ export function BookmarksPanel(props: {
             ? "Bookmark change queued offline."
             : "Bookmark conflict retained for review.",
       );
-      await load();
+      await latestLoad.current();
     } catch (error) {
+      if (!isCurrentContext()) return;
       setMessage(
         error instanceof Error
           ? error.message
           : "Bookmark conflict retained; reload and retry.",
       );
-      await load();
+      await latestLoad.current();
     }
   }
 
