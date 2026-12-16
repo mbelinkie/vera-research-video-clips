@@ -41,7 +41,7 @@ import { pilotBackupGatePath } from "../../packages/db-cloud/src/maintenance.ts"
 import { readLauncherRepoPath } from "../producer-controls/launcher.ts";
 import { ensurePrivateDir, readState, writeState } from "./files.ts";
 import { labelFor, PILOT_JOBS, type PilotJob } from "./launchd.ts";
-import { readAccessIntent } from "./access-intent.ts";
+import { pilotUpdateLockPath, readAccessIntent } from "./access-intent.ts";
 import {
   Monitor,
   monitorConfig,
@@ -860,6 +860,15 @@ export async function collectStatus(
     problems.push(
       `Latest backup FAILED: ${backup.lastFailure.message ?? "unknown error"}`,
     );
+  try {
+    await lstat(pilotUpdateLockPath(s.home));
+    problems.push(
+      "state/update.lock exists. An access change or update may still be running. Check the update runbook before removing it.",
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      problems.push("Could not check state/update.lock.");
+  }
   if (
     await lstat(stateFile(s, "update")).then(
       () => true,
