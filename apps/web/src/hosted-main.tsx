@@ -2417,7 +2417,7 @@ function App() {
         </aside>
       </section>
       <BatchWorkspace
-        key={credential?.generation}
+        key={sessionUserId}
         hidden={hideResearchTools}
         batchScope={handoff.scope}
         bulkAddRequest={bulkAddRequest}

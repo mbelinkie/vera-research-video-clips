@@ -185,6 +185,26 @@ test("owner session ended shows launcher instructions instead of public login or
   await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
 });
 
+test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
+  const page = await signIn(context, "alice");
+  const initial = await session(context);
+  await page.getByLabel("Create a project").fill("Draft project");
+  await page
+    .getByRole("button", { name: "Create project", exact: true })
+    .click();
+  const links = page.getByLabel("YouTube URLs or video IDs, one per line");
+  const draft = "abcdefghijk\nlmnopqrstuv";
+  await links.fill(draft);
+  await (await signIn(context, "alice")).close();
+  expect((await session(context)).csrfToken).not.toBe(initial.csrfToken);
+
+  // The members panel reloads after React applies the renewed token.
+  const refreshed = page.waitForResponse("**/projects/*/my-membership");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await refreshed;
+  await expect(links).toHaveValue(draft);
+});
+
 test("owner session ended removes the authenticated workspace on focus", async ({
   browser,
 }) => {
