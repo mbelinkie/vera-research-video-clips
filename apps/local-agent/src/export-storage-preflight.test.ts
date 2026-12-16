@@ -12,6 +12,7 @@ import {
   type ExportSourceLanguageClass,
 } from "@research-video/contracts";
 import { resolveExportSettings } from "@research-video/export-settings";
+import type { LocalClipOriginalResult } from "./local-files.ts";
 import { createLocalAgent } from "./app.ts";
 
 import {
@@ -489,10 +490,9 @@ describe("local original classification on candidate lookup failure", () => {
       },
     );
     const checkLocalClipOriginal = vi.fn(
-      async (
-        _lookup: typeof lookup,
-      ): Promise<"not_local" | "available" | "relink_required"> =>
-        "relink_required",
+      async (_lookup: typeof lookup): Promise<LocalClipOriginalResult> => ({
+        kind: "relink_required",
+      }),
     );
     const deps = {
       getClip,
@@ -631,11 +631,61 @@ describe("local original classification on candidate lookup failure", () => {
     },
   );
 
+  function verified(f: ReturnType<typeof fixture>) {
+    return {
+      kind: "available" as const,
+      id: f.candidate.id,
+      projectId: f.input.projectId,
+      sourceId: randomUUID(),
+      sha256: "a".repeat(64),
+      startMs: 1000,
+      endMs: 3000,
+    };
+  }
+
+  it("costs verified Authoring ranges once per output without acquiring the original", async () => {
+    const f = fixture();
+    const original = verified(f);
+    const otherId = randomUUID();
+    f.checkLocalClipOriginal.mockImplementation(async ({ clipId }) => ({
+      ...original,
+      id: clipId,
+    }));
+    const input = {
+      ...f.input,
+      requestOrigin: "authoring_build" as const,
+      request: { ...f.input.request, clipIds: [original.id, otherId] },
+    };
+    const result = await f.service.prepare(input);
+    expect(result).toMatchObject({
+      decision: "ready",
+      uniqueSourceCount: 1,
+      knownSourceBytes: 0,
+      unknownSourceCount: 0,
+    });
+    expect(result.items.map((item) => item.clipId)).toEqual(
+      input.request.clipIds.toSorted(),
+    );
+    expect(result.outputEstimatedBytes).toBe(
+      2 *
+        estimateOutputPackageBytes(2000, preview("unknown").snapshot.settings),
+    );
+    expect(f.deps.estimateSourceBytes).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain(original.sha256);
+    original.startMs++;
+    original.endMs++;
+    expect((await f.service.prepare(input)).preflightFingerprint).not.toBe(
+      result.preflightFingerprint,
+    );
+  });
+
   it.each(["not_local", "available"] as const)(
     "preserves the original 404 identity when the classifier returns %s",
     async (classification) => {
       const f = fixture();
-      f.checkLocalClipOriginal.mockResolvedValue(classification);
+      f.checkLocalClipOriginal.mockResolvedValue(
+        classification === "available" ? verified(f) : { kind: classification },
+      );
       await expect(f.service.prepare(f.input)).rejects.toBe(f.error);
       expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(
         f.lookup,

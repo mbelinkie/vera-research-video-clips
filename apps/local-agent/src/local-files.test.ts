@@ -984,7 +984,12 @@ describe("files registered by reference", () => {
         },
       );
 
-    expect(await check()).toEqual({ kind: "available" });
+    expect(await check()).toMatchObject({
+      kind: "available",
+      id: clip.id,
+      startMs: 18000,
+      endMs: 19000,
+    });
     expect(await check(viewer)).toEqual({ kind: "relink_required" });
     await expect(check(outsider)).rejects.toMatchObject({ statusCode: 403 });
     const moved = join(scratch, "Moved clip original.mp4");
@@ -996,7 +1001,12 @@ describe("files registered by reference", () => {
     expect(await check()).toEqual({ kind: "relink_required" });
     const relinked = await choose(moved, source.id);
     expect(relinked.statusCode, relinked.body).toBe(200);
-    expect(await check()).toEqual({ kind: "available" });
+    expect(await check()).toMatchObject({
+      kind: "available",
+      id: clip.id,
+      startMs: 18000,
+      endMs: 19000,
+    });
     await rm(moved);
     expect(await check()).toEqual({ kind: "relink_required" });
   }, 45_000);
@@ -1129,7 +1139,7 @@ describe("files registered by reference", () => {
       f.reply({ id: profileId });
       f.reply(f.item);
       f.reply(f.source);
-      expect(await classify(input)).toBe("relink_required");
+      expect(await classify(input)).toEqual({ kind: "relink_required" });
       expect(f.get).toHaveBeenCalledExactlyOnceWith(key);
       f.expectReads(["/api/session/profile", f.itemPath, f.sourcePath]);
 
@@ -1139,7 +1149,11 @@ describe("files registered by reference", () => {
       f.reply({ id: profileId });
       f.reply(f.item);
       f.reply(f.source);
-      expect(await classify(input)).toBe("available");
+      expect(await classify(input)).toMatchObject({
+        kind: "available",
+        sourceId: key.sourceId,
+        sha256: f.identity.sha256,
+      });
       expect(f.get).toHaveBeenCalledExactlyOnceWith(key);
       f.expectReads(["/api/session/profile", f.itemPath, f.sourcePath]);
     });
@@ -1154,7 +1168,7 @@ describe("files registered by reference", () => {
           clipId: f.input.clipId,
           authorization: f.dependencies.authorization,
         }),
-      ).toBe("not_local");
+      ).toEqual({ kind: "not_local" });
       f.expectNoOriginal(["/api/session/profile", f.itemPath]);
     });
 
@@ -1436,7 +1450,7 @@ describe("files registered by reference", () => {
         await closePromise;
         if (original && original.file.fd !== -1) await original.file.close();
       }
-      expect(await result).toEqual({ kind: "available" });
+      expect(await result).toMatchObject({ kind: "available" });
       expect(original!.file.fd).toBe(-1);
       expect(close).toHaveBeenCalledTimes(1);
       expect(f.get).toHaveBeenCalledExactlyOnceWith(key);
