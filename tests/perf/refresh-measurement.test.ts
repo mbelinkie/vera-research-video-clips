@@ -5,6 +5,7 @@ import {
   refreshRequest,
   refreshSample,
   refreshReceipt,
+  refreshComparison,
   REFRESH_VIEWS,
   REFRESH_STAGES,
 } from "./refresh-measurement.ts";
@@ -135,5 +136,26 @@ describe("refresh cost receipt", () => {
       ),
     ).toThrow();
     expect(() => refreshReceipt(samples, "")).toThrow();
+    const reference = {
+      metrics: { sourcesFilterMs: 20, sourcesColdMs: 40 },
+      tolerance: 0.25,
+    };
+    const comparison = refreshComparison(receipt, reference);
+    expect(comparison).toMatchObject({
+      filterLimitMs: 25,
+      coldLimitMs: 50,
+      withinBudget: true,
+    });
+    expect(comparison.scenarios[0]).toMatchObject({
+      activeMs: { median: 22, max: 30 },
+      withinBudget: true,
+    });
+    expect(
+      refreshComparison(receipt, { ...reference, tolerance: 0.09 })
+        .withinBudget,
+    ).toBe(false);
+    expect(() =>
+      refreshComparison(receipt, { ...reference, tolerance: Number.NaN }),
+    ).toThrow();
   });
 });

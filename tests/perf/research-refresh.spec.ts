@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { performance } from "node:perf_hooks";
+import { readFile } from "node:fs/promises";
+import { baselineSchema } from "./budget.ts";
 import { ProjectMemberSummarySchema } from "@research-video/contracts";
 import { projectId, now } from "./fixtures/large-project.ts";
 import { createRouteModel } from "./fixtures/routes.ts";
@@ -19,6 +21,7 @@ import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import {
   REFRESH_VIEWS,
   refreshReceipt,
+  refreshComparison,
   refreshRequest,
   refreshSample,
   type RefreshRequest,
@@ -64,7 +67,8 @@ function completePage(
     return (
       url.pathname === scope + resource &&
       url.searchParams.get("limit") === "100" &&
-      url.searchParams.get("q") === query
+      url.searchParams.get("q") === query &&
+      (query !== null || url.searchParams.size === 2)
     );
   });
   const offsets = Array.from(
@@ -79,6 +83,7 @@ function completePage(
     ),
   );
   if (
+    pages.length !== offsets.length ||
     ordered.some(
       (row, i) => !row || row.fullRows !== Math.min(100, count - offsets[i]!),
     )
@@ -230,6 +235,14 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
           });
           await page.goto(PERF_ORIGIN);
           await expectView(page, "sources", false, fixture);
+          await expect
+            .poll(
+              () =>
+                pending === 0 &&
+                !!completePage(requests, "/sources", null, 300),
+              { timeout: 20_000 },
+            )
+            .toBe(true);
           if (view !== "sources") {
             await page.locator('[data-restab="library"]').click();
             await expectView(page, "library", false, fixture);
@@ -244,11 +257,18 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
           // Ensure the initial authoritative snapshot is fully read before
           // measuring warm, naturally scheduled visible refresh cycles.
           await expect
-            .poll(() => !!completePage(requests, resource, null, 300), {
-              timeout: 20_000,
-            })
+            .poll(
+              () =>
+                pending === 0 && !!completePage(requests, resource, null, 300),
+              {
+                timeout: 20_000,
+              },
+            )
             .toBe(true);
           await twoFrames(page);
+          // The initial render can schedule secondary reads. Establish a quiet
+          // boundary before attributing the next visible polling cycle.
+          await expect.poll(() => pending, { timeout: 10_000 }).toBe(0);
           let cursor = requests.length;
           async function record(stage: RefreshStage) {
             const changed = stage === "changed";
@@ -338,4 +358,17 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
     contentType: "application/json",
   });
   console.log("REFRESH COST", JSON.stringify(receipt));
+  const reference = baselineSchema.parse(
+    JSON.parse(
+      await readFile(new URL("./baseline.json", import.meta.url), "utf8"),
+    ),
+  );
+  const comparison = refreshComparison(receipt, reference);
+  console.log("REFRESH COMPARISON", JSON.stringify(comparison));
+  // A measured regression must route back to implementation, rather than
+  // allowing a successful gate to imply the optimization decision was made.
+  expect(
+    comparison.withinBudget,
+    "Refresh exceeds the #481 Sources-filter limit; retain receipt and implement changed-only reads",
+  ).toBe(true);
 });

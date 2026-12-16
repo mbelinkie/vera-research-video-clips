@@ -65,3 +65,30 @@ systematically slower, refresh the baseline from comparable hardware in a PR
 that says why; never loosen the check. At 1280x800 the transcript pane extends
 below the window fold, so the end-scroll metric checks the last word within the
 transcript scroller, not the window.
+
+## Live catalog refresh comparison (#491)
+
+Run `npm run test:perf:refresh` separately on the same isolated Linux runner as
+`npm run test:perf`. It uses the existing production-preview route allowlist,
+a distinct 300-source/300-quote fixture, and five fresh contexts each for Sources,
+Library and narrowed Library. After the first authoritative snapshot and visible
+list settle, each context observes three actual visible polling cycles: a warm
+baseline, an unchanged tick, and a tick after one collaborator addition. The
+benchmark requires every snapshot page (including the terminal empty page at
+300 rows), the exact displayed first-page identities, correct counts, and the
+Library arrival notice. It reports all project request paths, full/compact row
+counts, exact UTF-8 JSON payload bytes, and active elapsed time from the first
+request through the completed list and two paint frames. The intentional four-
+second delay before the first request is not measured. The short quiet boundary
+check is not part of the timing unless further traffic is observed.
+
+The `REFRESH COST` JSON contains the raw samples; `REFRESH COMPARISON` contains
+the nine median/max summaries and the exact limits derived from the unmodified
+#481 baseline. #481 did not measure refresh itself: its Sources-filter metric
+plus the committed tolerance is the engineering comparison for warm list work;
+the cold Sources limit is also reported for context. A median above the filter
+limit is a failing comparison requiring changed-only refresh work. Do not
+rebaseline #481 or interpret synthetic local browser results as real backend
+latency. Retain the logs, runner environment, exact SHA and measured values in
+the PR. If no production refresh code changes, the same measured mechanism is
+both the before and candidate mechanism; otherwise rerun the identical workload.

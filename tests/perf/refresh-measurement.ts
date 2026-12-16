@@ -217,3 +217,42 @@ export function refreshReceipt(
     scenarios,
   };
 }
+
+/** #481 has no refresh metric. Use its committed Sources-filter limit for
+ * an already-open list interaction, not a newly blessed timing baseline. */
+export function refreshComparison(
+  receipt: ReturnType<typeof refreshReceipt>,
+  reference: {
+    metrics: { sourcesFilterMs: number; sourcesColdMs: number };
+    tolerance: number;
+  },
+) {
+  const filterLimitMs =
+    reference.metrics.sourcesFilterMs * (1 + reference.tolerance);
+  const coldLimitMs =
+    reference.metrics.sourcesColdMs * (1 + reference.tolerance);
+  if (
+    !Number.isFinite(filterLimitMs) ||
+    filterLimitMs <= 0 ||
+    !Number.isFinite(coldLimitMs) ||
+    coldLimitMs <= 0
+  )
+    throw new Error("Invalid #481 comparison limit");
+  const scenarios = receipt.scenarios.map(({ view, stage, summary }) => {
+    const timing = summary.activeMs;
+    if (!timing || !Number.isFinite(timing.median) || timing.median <= 0)
+      throw new Error("Missing refresh timing");
+    return {
+      view,
+      stage,
+      ...summary,
+      withinBudget: timing.median <= filterLimitMs,
+    };
+  });
+  return {
+    filterLimitMs,
+    coldLimitMs,
+    scenarios,
+    withinBudget: scenarios.every((scenario) => scenario.withinBudget),
+  };
+}
