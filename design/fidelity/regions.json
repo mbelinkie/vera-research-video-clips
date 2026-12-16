@@ -3473,6 +3473,75 @@
       "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
     },
     {
+      "id": "research.account.signin-session-expired",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-signin]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-session-expired",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-session-expired",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "signin-session-expired",
+        "selector": "[data-signin]"
+      },
+      "routes": [],
+      "note": "Added after review of 49bbf4a; not yet measured in CI."
+    },
+    {
       "id": "research.account.signin-unavailable",
       "kind": "region",
       "status": "pending",
