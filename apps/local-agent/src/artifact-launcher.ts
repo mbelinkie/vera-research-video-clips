@@ -22,11 +22,17 @@ export class PlatformArtifactLauncher implements LocalArtifactLauncher {
 
 function run(command: string, arguments_: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, arguments_, {
-      shell: false,
-      stdio: "ignore",
-      windowsHide: true,
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, arguments_, {
+        shell: false,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } catch {
+      reject(new Error("Artifact action failed."));
+      return;
+    }
     child.once("error", () => reject(new Error("Artifact action failed.")));
     child.once("exit", (code) => {
       if (code === 0) resolve();

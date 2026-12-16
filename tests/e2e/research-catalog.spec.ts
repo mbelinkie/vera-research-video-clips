@@ -7115,7 +7115,11 @@ test.describe("saved Chrome picture crop (#97)", () => {
   };
   const prefix = `/cloud-api/api/projects/${projectId}`;
 
-  async function connect(page: Page, reader = false) {
+  async function connect(
+    page: Page,
+    reader = false,
+    options: { savedPage?: boolean; storedPageUrl?: string } = {},
+  ) {
     const { items, sent } = await research(page, { reader });
     const quote = LibraryItemSchema.parse({
       id: quoteId,
@@ -7168,8 +7172,39 @@ test.describe("saved Chrome picture crop (#97)", () => {
       hold?: { wait: Promise<void>; finished: () => void };
       holdPreview?: { role: Role; wait: Promise<void>; finished: () => void };
     } = { preview: "ok", save: "ok" };
+    const pageId = id(890);
+    const revisionHash = "sha256:" + "a".repeat(64);
+    const head = { revision: 1, revisionHash };
     await page.route(`**${prefix}/sources/${articleId}/page`, (route) =>
-      route.fulfill({ json: null }),
+      route.fulfill({
+        json: options.savedPage
+          ? {
+              kind: "page",
+              id: pageId,
+              projectId,
+              sourceId: articleId,
+              head,
+              revision: {
+                schema: "vera.page-revision.v1",
+                pageId,
+                sourceId: articleId,
+                ...head,
+                capture: {
+                  captureId,
+                  rasterDigest:
+                    "sha256:" + createHash("sha256").update(top).digest("hex"),
+                  width: 100,
+                  height: 300,
+                },
+                groups: [],
+              },
+            }
+          : null,
+      }),
+    );
+    await page.route(
+      `**${prefix}/pages/${pageId}/revisions/1/raster?*`,
+      (route) => route.fulfill({ contentType: "image/png", body: top }),
     );
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
@@ -7302,6 +7337,32 @@ test.describe("saved Chrome picture crop (#97)", () => {
         return route.fulfill({ status: 201, json: child });
       },
     );
+    await page.route(`**${prefix}/stills/*/assets`, async (route) => {
+      const itemId = new URL(route.request().url()).pathname.split("/").at(-2)!;
+      const raster = derived.get(itemId);
+      if (!raster) return route.fulfill({ status: 404 });
+      const { width, height } = await sharp(raster).metadata();
+      const asset = {
+        versionId: "v1",
+        sha256: createHash("sha256").update(raster).digest("hex"),
+        byteCount: raster.length,
+        mimeType: "image/png",
+        width,
+        height,
+      };
+      return route.fulfill({
+        json: {
+          assets: { original: asset, display: asset, thumbnail: asset },
+          provenance: {
+            kind: "page_picture",
+            ...(options.storedPageUrl
+              ? { pageUrl: options.storedPageUrl }
+              : {}),
+            inputSha256: createHash("sha256").update(top).digest("hex"),
+          },
+        },
+      });
+    });
     await page.route(`**${prefix}/stills/*/assets/*`, (route) => {
       const itemId = new URL(route.request().url()).pathname.split("/").at(-3)!;
       const body = derived.get(itemId);
@@ -7317,11 +7378,15 @@ test.describe("saved Chrome picture crop (#97)", () => {
       .click();
     await expect(
       page.getByRole("img", {
-        name: "Saved picture of the top of the article",
+        name: options.savedPage
+          ? "Saved page picture"
+          : "Saved picture of the top of the article",
       }),
     ).toBeVisible();
     const cropButton = page.getByRole("button", {
-      name: "Crop picture",
+      name: options.savedPage
+        ? "Crop saved Chrome top picture"
+        : "Crop picture",
       exact: true,
     });
     const stills = page.getByRole("region", { name: "Stills", exact: true });
@@ -7371,6 +7436,86 @@ test.describe("saved Chrome picture crop (#97)", () => {
       openCrop,
       selectPassage,
     };
+  }
+
+  for (const storedPageUrl of [
+    "https://example.org/captured-page",
+    undefined,
+  ]) {
+    test(`crops a saved Page's Chrome top picture and links provenance (${storedPageUrl ? "stored URL" : "citation fallback"})`, async ({
+      page,
+    }) => {
+      const { form, save, stills, writes, openCrop } = await connect(
+        page,
+        false,
+        {
+          savedPage: true,
+          ...(storedPageUrl ? { storedPageUrl } : {}),
+        },
+      );
+      await openCrop("top");
+      await form.getByLabel("Width", { exact: true }).fill("0.5");
+      await expect(save).toBeEnabled();
+      const manifestResponse = page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/stills/" + id(896) + "/assets") &&
+          response.ok(),
+      );
+      await save.click();
+      await expect(
+        stills.getByRole("button", { name: /Top picture crop/ }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await manifestResponse;
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        sourceId: articleId,
+        captureId,
+        role: "top",
+        revisionId: assets[0].revisionId,
+        crop: { x: 0, y: 0, width: 0.5, height: 1 },
+      });
+      await expect(
+        stills.getByRole("link", { name: "Open source link" }),
+      ).toHaveAttribute("href", storedPageUrl ?? "https://example.org/article");
+    });
+  }
+
+  for (const finish of ["save", "cancel"] as const) {
+    test(`finished Chrome crop preserves a newer draft across view and quote changes (${finish})`, async ({
+      page,
+    }) => {
+      const { form, save, stills, writes, openCrop, selectPassage } =
+        await connect(page);
+      await openCrop("top");
+      await expect(save).toBeEnabled();
+      if (finish === "save") {
+        await save.click();
+        await expect(
+          stills.getByRole("status").filter({ hasText: "Still saved" }),
+        ).toBeVisible();
+        expect(writes).toHaveLength(1);
+      } else {
+        await form.getByRole("button", { name: "Cancel crop" }).click();
+        expect(writes).toHaveLength(0);
+      }
+      await expect(
+        form.getByRole("heading", { name: "Save a new still" }),
+      ).toBeVisible();
+      const title = form.getByLabel("Title", { exact: true });
+      await title.fill("New independent draft");
+      await selectPassage();
+      await expect(
+        stills.getByRole("button", { name: "Close stills" }),
+      ).toBeVisible();
+      await expect(title).toHaveValue("New independent draft");
+      const views = page.getByRole("navigation", { name: "Article views" });
+      await views.getByRole("button", { name: "Text", exact: true }).click();
+      await expect(title).toHaveValue("New independent draft");
+      await views.getByRole("button", { name: "Page picture" }).click();
+      await expect(title).toHaveValue("New independent draft");
+      await openCrop("passage");
+      await expect(title).toHaveValue("Passage picture crop");
+    });
   }
 
   for (const viewport of [
