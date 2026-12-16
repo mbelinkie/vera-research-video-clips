@@ -231,6 +231,8 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.source.video.capture-tools",
       "research.stills.detail",
       "research.local-files.web",
+      "research.source.web-page.article",
+      "research.source.web-page.failed",
       "research.sources.hide-status",
       "research.sources.hidden-row",
       "research.frame.row1",
@@ -1154,7 +1156,7 @@ test("the web page openers wait for the article text and the failed status", asy
   );
 });
 
-test("the web page source regions are measured in the app (RS-DF-15, #258)", () => {
+test("the web page source regions are locked with only the accepted differences (RS-DF-15, #258)", () => {
   const expected = {
     "research.source.web-page.article": "source-article",
     "research.source.web-page.failed": "source-failed",
@@ -1163,6 +1165,23 @@ test("the web page source regions are measured in the app (RS-DF-15, #258)", () 
     const region = inputs.regions.regions.find((entry) => entry.id === id);
     assert.ok(region, id);
     assert.equal(region.app?.state, state, id);
+    assert.equal(region.status, "locked");
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    for (const viewport of region.viewports) {
+      const allowed = exceptionsFor(inputs.exceptions, id, viewport);
+      assert.deepEqual(allowed.ids, [
+        ...(state === "source-article"
+          ? ["web-page-inline-pictures", "web-page-keyword-order"]
+          : ["web-page-failed-reason-text"]),
+        "review-frame-subpixel",
+        "review-frame-corners",
+      ]);
+      assert.deepEqual(allowed.ignoreProperties, []);
+      assert.deepEqual(
+        allowed.elementCounts,
+        state === "source-article" ? [{ design: 153, app: 139 }] : [],
+      );
+    }
     assert.ok(region.app.selector, id);
     assert.deepEqual(region.design.frame, {
       "1280x800": "#F1280",
