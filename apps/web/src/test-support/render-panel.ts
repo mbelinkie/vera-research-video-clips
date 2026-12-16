@@ -15,6 +15,8 @@ export async function renderPanel(element: ReactNode) {
   const { window, document } = parseHTML("<html><body></body></html>");
   // React detects native input events at module initialization.
   Object.defineProperty(document, "oninput", { value: null });
+  // Research reads only run while the page is visible; linkedom leaves this unset.
+  Object.defineProperty(document, "visibilityState", { value: "visible" });
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
