@@ -7,7 +7,20 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import type { YouTubeCaptureDetails } from "@research-video/contracts";
+import {
+  ClipCandidateSchema,
+  CreateHostedClipCandidateRequestSchema,
+  LibraryItemSchema,
+  PublishedClipEvidenceTracksSchema,
+  type TranscriptManifest,
+  type YouTubeCaptureDetails,
+} from "@research-video/contracts";
+import {
+  buildClipLanguageEvidence,
+  deriveTranscriptSelection,
+  normalizeTranscriptFixture,
+} from "@research-video/transcript";
+import wordFixture from "../../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createCloudApi } from "../app.ts";
@@ -66,9 +79,10 @@ async function setup(
   const db = new PGlite();
   dbs.push(db);
   await runCloudMigrations(db);
+  const store = new MemoryTranscriptObjectStore();
   const catalog = new SharedProjectCatalog(
     db,
-    new MemoryTranscriptObjectStore(),
+    store,
     () => new Date(now),
     undefined,
     pilotQuota
@@ -176,6 +190,7 @@ async function setup(
     app,
     db,
     catalog,
+    store,
     emails,
     login,
     inject,
@@ -1966,7 +1981,7 @@ it("isolates the Mac launcher, hosted identity and paired Chrome access from tun
 
 // Use real launcher authentication with a synthetic registered owner.
 async function setupOwnerSession() {
-  const { catalog, login, inject } = await setup();
+  const { catalog, db, store, login, inject } = await setup();
   const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
   const subject = `cognito:${issuer}#${names[0]}`;
   const host = "127.0.0.1:43212";
@@ -2050,6 +2065,11 @@ async function setupOwnerSession() {
   };
   return {
     catalog,
+    db,
+    store,
+    app,
+    host,
+    localOrigin,
     inject,
     alice,
     subject,
@@ -2169,3 +2189,180 @@ it("owner session status retains admission denial and unexpected faults", async 
     spy.mockRestore();
   }
 }, 45_000);
+
+it("owner session logs a published English clip and reads the same Library item without export", async () => {
+  const {
+    catalog,
+    db,
+    store,
+    app,
+    host,
+    localOrigin,
+    subject,
+    launch,
+    create,
+    get,
+  } = await setupOwnerSession();
+  const local = await launch();
+  const state = (await get(local.cookie)).json<{ user: { id: string } }>();
+  const actor = { userId: state.user.id, externalSubject: subject };
+  const created = await create(local);
+  expect(created.statusCode, created.body).toBe(201);
+  const projectId = created.json<{ id: string }>().id;
+  const transcript = normalizeTranscriptFixture(wordFixture);
+  const video = {
+    youtubeVideoId: transcript.track.videoId,
+    canonicalUrl: `https://www.youtube.com/watch?v=${transcript.track.videoId}`,
+    title: "Synthetic owner transcript",
+    sourceLanguage: "en",
+    durationMs: 6000,
+  };
+  const linked = await catalog.addVideo(actor, projectId, video, {
+    automaticLocalProcessing: false,
+  });
+  const grant = await catalog.createTranscriptUpload(actor, {
+    projectId,
+    catalogVideoId: linked.id,
+    lineageId: randomUUID(),
+    version: transcript.track.version,
+    artifactTypes: ["english-normalized"],
+  });
+  async function storeJson<T extends "english-normalized" | "manifest">(
+    type: T,
+    value: unknown,
+  ) {
+    const objectKey = grant.targets.find(
+      (target) => target.type === type,
+    )!.objectKey;
+    const bytes = Buffer.from(JSON.stringify(value));
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const stored = await store.put({
+      key: objectKey,
+      bytes,
+      sha256,
+      contentType: "application/json",
+    });
+    return {
+      type,
+      objectKey,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.length,
+      sha256,
+    };
+  }
+  const manifest: TranscriptManifest = {
+    schemaVersion: 1,
+    id: randomUUID(),
+    projectId,
+    catalogVideoId: linked.id,
+    videoId: transcript.track.videoId,
+    lineageId: grant.lineageId,
+    version: transcript.track.version,
+    sourceLanguage: "en",
+    targetLanguage: "en",
+    timingPrecision: transcript.track.timingPrecision,
+    normalizationSchemaVersion: transcript.track.schemaVersion,
+    provider: "fixture",
+    jobId: grant.jobId,
+    createdBy: actor.userId,
+    createdAt: new Date().toISOString(),
+    artifacts: [await storeJson("english-normalized", transcript)],
+  };
+  await catalog.finalizeTranscript(actor, {
+    uploadId: grant.uploadId,
+    idempotencyKey: manifest.id,
+    manifest: await storeJson("manifest", manifest),
+  });
+  const base = `/cloud-api/api/projects/${projectId}`;
+  const evidenceResponse = await get(
+    local.cookie,
+    `${base}/transcripts/clip-evidence/${video.youtubeVideoId}`,
+  );
+  expect(evidenceResponse.statusCode, evidenceResponse.body).toBe(200);
+  const published = PublishedClipEvidenceTracksSchema.parse(
+    evidenceResponse.json(),
+  );
+  expect(published.transcriptVersionId).toBe(manifest.id);
+  expect(published.english).toEqual(transcript);
+  expect(published.original).toEqual(transcript);
+  const segment = published.english.segments[0]!;
+  const tokens = published.english.tokens.filter(
+    (token) => token.segmentId === segment.id,
+  );
+  const selection = deriveTranscriptSelection({
+    transcript: published.english,
+    anchor: { segmentId: segment.id, tokenId: tokens[0]!.id },
+    focus: { segmentId: segment.id, tokenId: tokens.at(-1)!.id },
+    sourceDurationMs: video.durationMs,
+  });
+  const languageEvidence = buildClipLanguageEvidence({
+    original: published.original!,
+    english: published.english,
+    startMs: selection.transcriptStartMs,
+    endMs: selection.transcriptEndMs,
+  });
+  const command = CreateHostedClipCandidateRequestSchema.parse({
+    transcriptVersionId: published.transcriptVersionId,
+    clip: {
+      idempotencyKey: "owner-queue:" + randomUUID(),
+      video,
+      selection,
+      languageEvidence,
+      notes: "Owner queue regression",
+      tags: ["Fixture"],
+    },
+  });
+  const saved = await app.inject({
+    method: "POST",
+    url: base + "/clips/hosted",
+    headers: {
+      host,
+      cookie: local.cookie,
+      origin: localOrigin,
+      "x-vera-csrf": local.csrf,
+    },
+    payload: command,
+  });
+  expect(saved.statusCode, saved.body).toBe(201);
+  const clip = ClipCandidateSchema.parse(saved.json());
+  expect(clip).toMatchObject({
+    projectId,
+    catalogVideoId: linked.id,
+    createdBy: actor.userId,
+    selection,
+    languageEvidence,
+    englishText: segment.text,
+    notes: "Owner queue regression",
+    tags: ["Fixture"],
+    researchStatus: "candidate",
+    exportStatus: "not_requested",
+  });
+  const readback = await get(local.cookie, base + "/items");
+  expect(readback.statusCode, readback.body).toBe(200);
+  const items = LibraryItemSchema.array().parse(readback.json());
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({
+    id: clip.id,
+    projectId,
+    sourceId: linked.id,
+    createdBy: actor.userId,
+    kind: "clip",
+    notes: "Owner queue regression",
+    topics: ["Fixture"],
+    content: {
+      startMs: selection.exportStartMs,
+      endMs: selection.exportEndMs,
+      text: segment.text,
+    },
+  });
+  const item = await get(local.cookie, base + "/items/" + clip.id);
+  expect(item.statusCode, item.body).toBe(200);
+  expect(LibraryItemSchema.parse(item.json())).toEqual(items[0]);
+  expect(
+    (
+      await db.query("SELECT id FROM export_requests WHERE project_id = $1", [
+        projectId,
+      ])
+    ).rows,
+  ).toEqual([]);
+});
