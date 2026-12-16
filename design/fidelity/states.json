@@ -36,7 +36,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-failed",
       "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
     },
     {
@@ -406,7 +406,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-article",
       "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
@@ -566,7 +566,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-failed",
       "region": ["RS-DF-10", "RS-DF-15", "RS-DF-16"]
     },
     {
@@ -1056,7 +1056,7 @@
           }
         ]
       },
-      "app": null,
+      "app": "source-article",
       "region": ["RS-DF-10", "RS-DF-15"]
     },
     {
