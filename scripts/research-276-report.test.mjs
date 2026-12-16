@@ -72,6 +72,10 @@ for (const [name, mutate] of [
   ],
   ["missing test", (r) => specs(r).pop()],
   [
+    "missing Library case despite all timing receipts",
+    (r) => specs(r).splice(1, 1),
+  ],
+  [
     "duplicate title",
     (r) => {
       specs(r)[3].title = specs(r)[0].title;
