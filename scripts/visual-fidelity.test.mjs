@@ -1615,3 +1615,80 @@ test("the audio card is measured in the app's source-audio state", () => {
   assert.equal(region.app.selector, "#card-audio");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
 });
+
+test("423 diagnostic scope includes only viewer and home controls", async () => {
+  const { needsCaptureDiagnostics } =
+    await import("./visual-fidelity-capture.mjs");
+  for (const id of [
+    "state.tl1104.research-viewer.1024x768",
+    "state.tl1104.research-viewer.1280x800",
+    "research.frame.row1.home",
+  ])
+    assert.equal(needsCaptureDiagnostics(id), true);
+  for (const id of [
+    "state.tl1104.research-not-member.1024x768",
+    "state.tl1104.research-viewer.1600x1000",
+    "research.frame.row1.account",
+  ])
+    assert.equal(needsCaptureDiagnostics(id), false);
+});
+
+test("423 diagnostic captures bounded paint evidence and exact screenshot hashes without replacing captures", async () => {
+  const { createCaptureDiagnostics } =
+    await import("./visual-fidelity-capture.mjs");
+  const { EventEmitter } = await import("node:events");
+  const { createHash } = await import("node:crypto");
+  const session = new EventEmitter();
+  session.send = async (command) => assert.equal(command, "LayerTree.enable");
+  const diagnostics = createCaptureDiagnostics({
+    design: { selector: "[data-frame]" },
+  });
+  const geometry = { scroll: [0, 0], fonts: "loaded" };
+  const page = {
+    context: () => ({ newCDPSession: async () => session }),
+    evaluate: async (_fn, selectors) => {
+      assert.equal(selectors.filter((x) => x === "[data-frame]").length, 1);
+      return geometry;
+    },
+  };
+  await diagnostics.attach(page);
+  session.emit("LayerTree.layerTreeDidChange", {
+    layers: [{ layerId: "1", paintCount: 2 }],
+  });
+  for (let i = 0; i < 35; i++)
+    session.emit("LayerTree.layerPainted", {
+      layerId: "1",
+      clip: { x: i, y: 0, width: 1, height: 1 },
+    });
+  await diagnostics.snapshot(page, "after-alignment");
+  const screenshot = Buffer.from("original screenshot");
+  diagnostics.shot(screenshot, 0);
+  session.emit("LayerTree.layerTreeDidChange", {
+    layers: [{ layerId: "2", paintCount: 3 }],
+  });
+  diagnostics.shot(screenshot, 1);
+  const [first, shot, repeat] = diagnostics.evidence.stages;
+  assert.deepEqual(first.geometry, geometry);
+  assert.equal(first.paintEvents, 35);
+  assert.equal(first.recentPaints.length, 32);
+  assert.equal(first.recentPaints[0].clip.x, 3);
+  assert.equal(
+    shot.pngSha256,
+    createHash("sha256").update(screenshot).digest("hex"),
+  );
+  assert.equal(repeat.pngSha256, shot.pngSha256);
+  assert.equal(shot.layers[0].layerId, "1");
+  assert.equal(repeat.layers[0].layerId, "2");
+  await diagnostics.snapshot(
+    {
+      evaluate: async () => {
+        throw new Error("closed page");
+      },
+    },
+    "settled",
+  );
+  assert.deepEqual(diagnostics.evidence.errors, [
+    { stage: "settled", message: "closed page" },
+  ]);
+  assert.equal(screenshot.toString(), "original screenshot");
+});

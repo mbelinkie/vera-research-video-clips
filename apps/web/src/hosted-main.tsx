@@ -64,6 +64,7 @@ import {
   hostedClipLanguageEvidence,
   hostedNativeEnglishTrack,
 } from "./clip-request.ts";
+import { SignedOutPanel } from "./signed-out-panel.tsx";
 import { ChromePairing } from "./chrome-pairing.tsx";
 import { ResearchProject, type ResearchTab } from "./research-project.tsx";
 import { BatchWorkspace } from "./batch-workspace.tsx";
@@ -71,6 +72,7 @@ import { StillsWorkspace } from "./stills-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import {
   browserMode,
+  readBrowserSession,
   cloudFetch,
   managedResearch,
   managedResearchSession,
@@ -187,6 +189,7 @@ function App() {
   const [devAuthorization, setDevAuthorization] = useState("");
   const sessionRead = useRef(0);
   const [session, setSession] = useState<BrowserSession>();
+  const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
@@ -272,6 +275,7 @@ function App() {
     sessionRead.current++;
     clearPrivateState();
     setSession(undefined);
+    setOwnerEntry(false);
     setSessionIssue(
       "Research is unavailable or your session ended. It runs on the host's laptop, which may be asleep or offline; your saved work is safe. Try again later, or sign in again.",
     );
@@ -296,13 +300,10 @@ function App() {
   async function loadSession() {
     const read = ++sessionRead.current;
     try {
-      const response = await fetch("/cloud-api/api/session", {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error();
-      const loaded = (await response.json()) as BrowserSession;
+      const { session: loaded, ownerEntry: localEntry } =
+        await readBrowserSession();
       if (read !== sessionRead.current) return;
+      setOwnerEntry(localEntry);
       setSession((previous) => {
         if (
           previous?.authenticated &&
@@ -1405,28 +1406,21 @@ function App() {
           className="panel"
           style={{ maxWidth: 650, margin: "5rem auto", padding: 32 }}
         >
-          <p className="eyebrow">VERA Research · invited access</p>
+          <p className="eyebrow">
+            VERA Research · {ownerEntry ? "local access" : "invited access"}
+          </p>
           <h1>Research workspace</h1>
           {sessionIssue && <p role="alert">{sessionIssue}</p>}
           {!session ? (
             <button onClick={() => void loadSession()}>Retry connection</button>
           ) : !session.authenticated ? (
-            <>
-              <p>
-                Sign in using your administrator-invited Cognito account. There
-                is no public signup.
-              </p>
-              <a
-                href={`/cloud-api/auth/login?returnTo=${encodeURIComponent(
-                  sourceReceiptReturnTo(
-                    window.location.pathname,
-                    window.location.search,
-                  ),
-                )}`}
-              >
-                Sign in
-              </a>
-            </>
+            <SignedOutPanel
+              ownerEntry={ownerEntry}
+              returnTo={sourceReceiptReturnTo(
+                window.location.pathname,
+                window.location.search,
+              )}
+            />
           ) : (
             <>
               <p>Welcome. Choose a display name to finish your profile.</p>

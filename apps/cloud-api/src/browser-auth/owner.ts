@@ -157,14 +157,23 @@ export function createOwnerEntry(options: {
             .code(303)
             .redirect("/");
         });
-        app.get("/api/session", async (request) => {
-          const { user, csrf } = await resolve(request);
-          return {
-            authenticated: true,
-            registered: true,
-            user: { id: user.id, displayName: user.displayName },
-            csrfToken: csrf,
-          };
+        app.get("/api/session", async (request, reply) => {
+          try {
+            const { user, csrf } = await resolve(request);
+            reply.header("x-vera-session-entry", "owner");
+            return {
+              authenticated: true,
+              registered: true,
+              user: { id: user.id, displayName: user.displayName },
+              csrfToken: csrf,
+            };
+          } catch (error) {
+            // Status is a snapshot, not a protected action. Only a missing or
+            // invalid session is signed out; denial and service faults still fail.
+            if (!(error instanceof AuthenticationError)) throw error;
+            reply.header("x-vera-session-entry", "owner");
+            return { authenticated: false, registered: false };
+          }
         });
         app.post("/auth/logout", async (_request, reply) => {
           session = undefined;
