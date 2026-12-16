@@ -48,6 +48,16 @@ jobs:
         run: npm run check
       - name: Install locked Playwright Chromium
         run: npx --no-install playwright install --with-deps chromium
+      - name: Concurrent contributor adds and source navigation (#275)
+        env:
+          CI: "true"
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/source-dedup.json
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          rm -f test-results/source-dedup.json
+          npx --no-install playwright test -c playwright.auth.config.ts --grep 'Research #275 simultaneous contributor adds and source navigation$' --workers=1 --reporter=line,json
+          node scripts/check-source-dedup-browser-report.mjs test-results/source-dedup.json
       - name: Workspace browser tests
         run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium
         env:

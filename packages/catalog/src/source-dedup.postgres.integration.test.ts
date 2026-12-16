@@ -51,6 +51,14 @@ it.skipIf(!enabled)(
         "SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' UNION ALL SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' UNION ALL SELECT t.oid FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public'",
       );
       if (existing.rows.length) throw Error("An empty database is required");
+      const backendIds = await Promise.all(
+        [a, b].map(
+          async (db) =>
+            (await db.query("SELECT pg_backend_pid() AS pid")).rows[0]?.pid,
+        ),
+      );
+      expect(backendIds.every((pid) => typeof pid === "number")).toBe(true);
+      expect(new Set(backendIds).size).toBe(2);
       await runCloudMigrations(a);
       const store = new MemoryTranscriptObjectStore();
       const left = new SharedProjectCatalog(a, store);
@@ -313,6 +321,82 @@ it.skipIf(!enabled)(
         (await left.youtubeSourceDetails(owner, project.id, sourceId))
           .contributorReasons,
       ).toHaveLength(2);
+
+      // Race a Chrome force-generate capture against an ordinary named web
+      // batch on a new source. The independent pools contend on the actual
+      // PostgreSQL registry upsert, not a single PGlite transaction queue.
+      const preference = await left.getProjectSourceCaptions(owner, project.id);
+      expect(
+        await left.updateProjectSourceCaptions(owner, project.id, {
+          preferred: false,
+          expectedVersion: preference.version,
+          idempotencyKey: randomUUID(),
+        }),
+      ).toMatchObject({ preferred: false });
+      const mixedVideo = "M7lc1UVf-VG";
+      const mixedItem = {
+        ...first.items[0]!,
+        input: "https://youtu.be/" + mixedVideo,
+        youtubeVideoId: mixedVideo,
+        canonicalUrl: "https://www.youtube.com/watch?v=" + mixedVideo,
+      };
+      const capture = {
+        ...first,
+        chromeRequestId: randomUUID(),
+        options: { ...first.options, sourcePolicy: "force-generate" as const },
+        items: [mixedItem],
+      };
+      const web = {
+        projectId: project.id,
+        name: "Mixed-policy named web batch",
+        options: first.options,
+        items: [{ ...mixedItem, input: mixedItem.canonicalUrl }],
+      };
+      const [chromeResult, webResult] = await Promise.all([
+        left.createTranscriptionBatch(owner, capture),
+        right.createTranscriptionBatch(member, web),
+      ]);
+      const mixedSourceId = chromeResult.captureReceipt!.sourceId;
+      const mixedJobId = chromeResult.items[0]!.jobId;
+      expect(mixedJobId).toBeTruthy();
+      expect(webResult.batch.id).not.toBe(chromeResult.batch.id);
+      expect(webResult.items[0]!.catalogVideoId).toBe(mixedSourceId);
+      expect(webResult.items[0]!.jobId).toBe(mixedJobId);
+      expect(
+        [
+          chromeResult.captureReceipt?.sourceDisposition,
+          webResult.items[0]!.sourceDisposition,
+        ].sort(),
+      ).toEqual(["created", "reused"]);
+      expect(
+        (
+          await a.query(
+            "SELECT s.id FROM library_sources s JOIN videos v ON v.id=s.id WHERE s.project_id=$1 AND v.youtube_video_id=$2",
+            [project.id, mixedVideo],
+          )
+        ).rows,
+      ).toEqual([{ id: mixedSourceId }]);
+      expect(
+        (
+          await b.query(
+            "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription' AND payload->>'catalogVideoId'=$2",
+            [project.id, mixedSourceId],
+          )
+        ).rows,
+      ).toEqual([{ id: mixedJobId }]);
+      expect(
+        (await left.createTranscriptionBatch(owner, capture)).captureReceipt,
+      ).toEqual(chromeResult.captureReceipt);
+      expect(
+        (await left.youtubeSourceDetails(owner, project.id, mixedSourceId))
+          .contributorReasons,
+      ).toEqual([
+        expect.objectContaining({ authorId: owner.userId, text: "Owner Why" }),
+      ]);
+      expect(
+        (await left.lookupYouTubeSource(owner, other.id, mixedVideo, "author"))
+          .sourceId,
+      ).toBeNull();
     } finally {
       await Promise.all(pools.map((pool) => pool.end()));
     }
