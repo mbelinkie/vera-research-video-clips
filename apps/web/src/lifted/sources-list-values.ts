@@ -85,7 +85,7 @@ function short(text: string, length: number) {
 export function hideNote(title: string, hidden: boolean) {
   const name = `“${short(title, 60)}”`;
   return hidden
-    ? `${name} is hidden from Sources. Its Library items stay in Library.`
+    ? `${name} is hidden. Its Library items stay in Library.`
     : `${name} is back in Sources.`;
 }
 

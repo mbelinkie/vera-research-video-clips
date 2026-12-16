@@ -648,7 +648,7 @@ export function TypedQuotesWorkspace({
             setEditConflict(true);
             setError(
               refusal.message +
-                " Reload its latest version before editing again; your draft has not been overwritten.",
+                " Reload its latest version before editing again; your draft was replaced.",
             );
           }
           return;

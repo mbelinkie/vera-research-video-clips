@@ -37,7 +37,7 @@ const intentRequestIds = new Map();
 const noteDrafts = new Map();
 let prefillGeneration = 0;
 
-byId("cancel").onclick = () => window.close();
+byId("cancel").onclick = () => {};
 byId("settings").onclick = () => chrome.runtime.openOptionsPage();
 
 function picture(title, src) {
