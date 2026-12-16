@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { pdfFixture } from "../fixtures/pdf-document.ts";
 import { CreateSourceRequestSchema } from "@research-video/contracts";
 
 import { restorePilot } from "../../scripts/pilot-data.ts";
@@ -165,9 +166,57 @@ it("requires a backup policy for each stored-object column in the migrated catal
         mime_type: "image/png",
       });
     }
+    const pdf = pdfFixture();
+    const pdfSource = await catalog.library.publishPdf(
+      actor,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "pdf",
+        idempotencyKey: "backup-pdf-source",
+        bibliography: {},
+        details: { pageCount: 3 },
+      }),
+      3,
+      pdf,
+    );
+    await catalog.library.capturePdfQuote(
+      actor,
+      project.id,
+      pdfSource.id,
+      {
+        idempotencyKey: "backup-pdf-quote",
+        documentSha256: sha(pdf),
+        content: {
+          text: "A retained passage.",
+          highlight: {
+            page: 1,
+            rectangles: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.1 }],
+          },
+        },
+        notes: "",
+        topics: [],
+      },
+      async () => bytes,
+    );
+    const pdfExpected = [];
+    for (const [asset, data] of [
+      ["document", pdf],
+      ["1", bytes],
+    ] as const) {
+      const key = `projects/${project.id}/library/pdfs/${pdfSource.id}/${asset}/${sha(data)}`;
+      const object = await store.head(key);
+      expect(object).toBeDefined();
+      pdfExpected.push({
+        object_key: key,
+        object_version_id: object!.versionId,
+        sha256: sha(data),
+        byte_size: String(data.length),
+      });
+    }
     const inventory = await readPilotObjectReferences(db);
     expect(inventory.references).toEqual(expect.arrayContaining(expected));
-    expect(inventory.references).toHaveLength(2);
+    expect(inventory.references).toEqual(expect.arrayContaining(pdfExpected));
+    expect(inventory.references).toHaveLength(4);
     expect(inventory.tables).toEqual(
       expect.arrayContaining([
         "transcript_artifacts",
@@ -179,6 +228,8 @@ it("requires a backup policy for each stored-object column in the migrated catal
         "library_audio_assets",
         "library_local_file_assets",
         "library_page_captures",
+        "library_pdf_documents",
+        "library_pdf_pages",
         "local_model_feed_snapshots",
         "local_model_candidates",
         "local_model_evaluations",
