@@ -15,6 +15,8 @@ const original = readFileSync(catalog, "utf8");
 const file = "apps/cloud-api/src/browser-auth/routes.test.ts";
 const title =
   "mixed policy Chrome and named web intake share active transcription work (#479)";
+// Vitest treats -t as a regular expression, not a literal test title.
+const titlePattern = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$";
 const scope =
   "WHERE project_id = $1 AND kind = 'transcription'\n             AND state IN ('queued', 'claimed', 'processing', 'needs_user_action')\n             AND payload->>'catalogVideoId' = $2";
 const cases = [
@@ -43,7 +45,7 @@ function run(label, marker) {
       "--maxWorkers=1",
       file,
       "-t",
-      title,
+      titlePattern,
       "--reporter=default",
       "--reporter=json",
       "--outputFile.json=" + report,

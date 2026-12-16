@@ -1216,6 +1216,24 @@ it("mixed policy Chrome and named web intake share active transcription work (#4
     (await jobs()).map((job) => job.id),
     "cross-project job reuse",
   ).not.toContain(otherBatch.json().items[0].jobId);
+
+  // A normal cross-project source has a distinct catalogVideoId, so that
+  // alone would mask removal of the explicit project predicate. Inject a
+  // stale foreign job payload in this isolated synthetic database to exercise
+  // the tenant guard independently of the catalog ID guard.
+  const firstJob = (await jobs()).find(
+    (job) => job.payload.youtubeVideoId === "M7lc1UVf-VE",
+  )!;
+  expect(firstJob).toBeDefined();
+  await db.query(
+    "UPDATE jobs SET payload=$1::jsonb, created_at='1969-01-01' WHERE id=$2",
+    [JSON.stringify(firstJob.payload), otherBatch.json().items[0].jobId],
+  );
+  const scoped = await named("M7lc1UVf-VE");
+  expect(scoped.statusCode, scoped.body).toBe(201);
+  expect(scoped.json().items[0].jobId, "cross-project job reuse").toBe(
+    firstJob.id,
+  );
 }, 60_000);
 
 // Phase 2: switch these submissions to the new independent contributor protocol, then remove this gate.
