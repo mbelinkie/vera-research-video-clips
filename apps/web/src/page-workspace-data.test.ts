@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   DisplayPageSchema,
+  hasConflictingSavedHead,
+  hasNewerSavedPage,
   pageRasterPath,
   readSourcePage,
+  sameDisplayedHead,
+  sameDisplayedPage,
 } from "./page-workspace-data.ts";
 
 const pageId = "10000000-0000-4000-8000-000000000000";
@@ -103,5 +107,73 @@ describe("saved Page display data", () => {
         false,
       );
     }
+  });
+  it("compares the exact immutable head within its project, source and Page", () => {
+    const active = DisplayPageSchema.parse(saved);
+    const newHead = { revision: 3, revisionHash: "sha256:" + "b".repeat(64) };
+    const latest = DisplayPageSchema.parse({
+      ...saved,
+      head: newHead,
+      revision: { ...saved.revision, ...newHead },
+    });
+    expect(sameDisplayedHead(active, structuredClone(active))).toBe(true);
+    expect(sameDisplayedPage(active, latest)).toBe(true);
+    expect(sameDisplayedHead(active, latest)).toBe(false);
+    expect(hasNewerSavedPage(active, latest)).toBe(true);
+    expect(hasNewerSavedPage(latest, active)).toBe(false);
+    for (const other of [
+      { ...latest, projectId: captureId },
+      { ...latest, sourceId: captureId },
+      { ...latest, id: captureId },
+    ]) {
+      expect(sameDisplayedPage(active, other)).toBe(false);
+      expect(hasNewerSavedPage(active, other)).toBe(false);
+    }
+    for (const conflicting of [
+      { ...latest, head: { ...newHead, revision: 2 } },
+      { ...latest, head: { ...newHead, revisionHash: hash } },
+    ]) {
+      expect(hasConflictingSavedHead(active, conflicting)).toBe(true);
+      expect(sameDisplayedHead(active, conflicting)).toBe(false);
+      expect(hasNewerSavedPage(active, conflicting)).toBe(false);
+    }
+  });
+  it("refuses ambiguous IDs and line geometry outside its region", () => {
+    const group = saved.revision.groups[0]!;
+    const box = group.regions[0]!;
+    const withRegions = (regions: unknown[]) => ({
+      ...saved,
+      revision: { ...saved.revision, groups: [{ ...group, regions }] },
+    });
+    expect(DisplayPageSchema.safeParse(withRegions([box, box])).success).toBe(
+      false,
+    );
+    expect(
+      DisplayPageSchema.safeParse(withRegions([{ ...box, id: groupId }]))
+        .success,
+    ).toBe(false);
+    expect(
+      DisplayPageSchema.safeParse(
+        withRegions([{ ...box, lineBoxes: [box.box] }]),
+      ).success,
+    ).toBe(false);
+    const text = {
+      ...box,
+      kind: "text",
+      shape: "lines",
+      lineBoxes: [{ x: 12, y: 22, width: 30, height: 10 }],
+    };
+    expect(DisplayPageSchema.safeParse(withRegions([text])).success).toBe(true);
+    expect(
+      DisplayPageSchema.safeParse(withRegions([{ ...text, lineBoxes: [] }]))
+        .success,
+    ).toBe(false);
+    expect(
+      DisplayPageSchema.safeParse(
+        withRegions([
+          { ...text, lineBoxes: [{ x: 0, y: 22, width: 30, height: 10 }] },
+        ]),
+      ).success,
+    ).toBe(false);
   });
 });

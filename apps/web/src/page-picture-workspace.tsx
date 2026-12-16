@@ -8,7 +8,13 @@ import {
 } from "react";
 import type { ResearchRequest } from "./research-library-data.ts";
 import { useResearchImage } from "./research-catalog.tsx";
-import { pageRasterPath, type DisplayPage } from "./page-workspace-data.ts";
+import {
+  hasNewerSavedPage,
+  pageRasterPath,
+  sameDisplayedPage,
+  type DisplayPage,
+} from "./page-workspace-data.ts";
+import { useCompact } from "./video-source-head.tsx";
 import { LiftedPageWorkspace } from "./lifted/page-workspace.generated.tsx";
 import {
   pageWorkspaceValues,
@@ -20,29 +26,23 @@ const unavailable =
 
 function Raster({
   page,
-  request,
+  url,
   groupId,
   spot,
 }: {
   page: DisplayPage;
-  request: ResearchRequest;
+  url: string;
   groupId: string | undefined;
   spot: boolean;
 }) {
   const maskId = useId();
   const { capture, groups } = page.revision;
-  const path = pageRasterPath(page);
-  const image = useResearchImage(request, path);
   const selected = groups.find((g) => g.id === groupId);
   const rects = selected?.regions.flatMap(regionRects) ?? [];
-  if (!image || !image.url)
-    return (
-      <p role="status">{image ? "Picture unavailable." : "Loading picture…"}</p>
-    );
   return (
     <div style={{ position: "relative", width: "100%", height: "100%" }}>
       <img
-        src={image.url}
+        src={url}
         alt="Saved page picture"
         style={{ width: "100%", height: "100%", display: "block" }}
       />
@@ -117,7 +117,13 @@ export function PagePictureWorkspace({
   // Keep a pinned, already displayed revision together with its raster and
   // groups when polling discovers another saved revision.
   const [pinned, setPinned] = useState(page);
-  const active = pinned?.id === page?.id ? pinned : page;
+  const samePage = pinned && page && sameDisplayedPage(pinned, page);
+  const active = samePage ? pinned : page;
+  const image = useResearchImage(
+    request,
+    active ? pageRasterPath(active) : undefined,
+  );
+  const compact = useCompact();
   const [fit, setFit] = useState(true);
   const [groupId, setGroupId] = useState<string>();
   const [open, setOpen] = useState<string[]>([]);
@@ -127,17 +133,17 @@ export function PagePictureWorkspace({
   const root = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<{ left: number; top: number }>();
   useEffect(() => {
-    if (pinned?.id !== page?.id) {
+    if (!samePage && pinned !== page) {
       setPinned(page);
       setGroupId(undefined);
       setOpen([]);
       setSpot(false);
     }
-  }, [page, pinned?.id]);
+  }, [page, pinned, samePage]);
   useLayoutEffect(() => {
     const element = pane.current;
     if (!element) return;
-    const resize = () => setAvailable(Math.max(1, element.clientWidth - 32));
+    const resize = () => setAvailable(element.clientWidth);
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
@@ -159,14 +165,23 @@ export function PagePictureWorkspace({
   }
   const values = pageWorkspaceValues({
     title,
-    revision: active?.revision,
-    latestRevision: page?.revision.revision,
-    picture: active && (
-      <Raster page={active} request={request} groupId={groupId} spot={spot} />
+    page: active,
+    latestPage: page,
+    pictureState: active
+      ? !image
+        ? "loading"
+        : image.url
+          ? "ready"
+          : "unavailable"
+      : undefined,
+    picture: active && image?.url && (
+      <Raster page={active} url={image.url} groupId={groupId} spot={spot} />
     ),
     captureMessage,
     fit,
-    width: fit ? available : active?.revision.capture.width,
+    paneWidth: available,
+    compact,
+    canWrite,
     selectedGroup: groupId,
     openGroups: open,
     spotlight: spot,
@@ -183,6 +198,7 @@ export function PagePictureWorkspace({
     },
     onSpotlight: () => setSpot((current) => !current),
     onLatest: () => {
+      if (!active || !page || !hasNewerSavedPage(active, page)) return;
       setPinned(page);
       setGroupId(undefined);
       setOpen([]);
@@ -198,11 +214,7 @@ export function PagePictureWorkspace({
       onFocus={pointTo}
       onBlur={() => setTip(undefined)}
     >
-      <LiftedPageWorkspace
-        {...values}
-        canEdit={!!active && canWrite}
-        toolsOn={!!active && canWrite}
-      />
+      <LiftedPageWorkspace {...values} />
       {tip && (
         <span role="tooltip" className="not-available-tip" style={tip}>
           Not available yet
