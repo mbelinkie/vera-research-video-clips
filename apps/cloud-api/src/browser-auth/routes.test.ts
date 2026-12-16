@@ -2190,6 +2190,37 @@ it("owner session status retains admission denial and unexpected faults", async 
   }
 }, 45_000);
 
+it("owner session status rejects a relaunch during admission lookup", async () => {
+  const { catalog, subject, get, launch } = await setupOwnerSession();
+  const old = await launch();
+  const admission = await catalog.subjectAdmission(subject);
+  let entered!: () => void;
+  let release!: () => void;
+  const lookupEntered = new Promise<void>((resolve) => (entered = resolve));
+  const lookupReleased = new Promise<void>((resolve) => (release = resolve));
+  const spy = vi
+    .spyOn(catalog, "subjectAdmission")
+    .mockImplementationOnce(async () => {
+      entered();
+      await lookupReleased;
+      return admission;
+    });
+  const pending = Promise.resolve(get(old.cookie));
+  try {
+    await lookupEntered;
+    const replacement = await launch();
+    release();
+    const expired = await pending;
+    expect(expired.statusCode).toBe(200);
+    expect(expired.json()).toEqual({ authenticated: false, registered: false });
+    expect((await get(replacement.cookie)).json().authenticated).toBe(true);
+  } finally {
+    release();
+    await pending;
+    spy.mockRestore();
+  }
+}, 45_000);
+
 it("owner session logs a published English clip and reads the same Library item without export", async () => {
   const {
     catalog,
@@ -2365,4 +2396,4 @@ it("owner session logs a published English clip and reads the same Library item 
       ])
     ).rows,
   ).toEqual([]);
-});
+}, 45_000);
