@@ -199,6 +199,28 @@ describe("monthly project spending", () => {
     expect(() =>
       projectBatchBudget(snapshot, "researcher", estimate, true),
     ).toThrow(MonthlyLimitReachedError);
+    expect(() =>
+      projectBatchBudget(
+        { ...snapshot, uncertainOutstanding: true },
+        "owner",
+        { estimateMicros: 1 },
+        true,
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        code: "paid_estimate_unavailable",
+        details: { freeRoute: "local", estimateMicros: 1, fits: false },
+      }),
+    );
+    expect(
+      estimateBatchPaidWork(
+        [ready],
+        BatchOptionsSchema.parse({
+          translationConsent: options.translationConsent,
+        }),
+        providers,
+      ),
+    ).toEqual({ estimateMicros: 78 });
   });
 
   it("validates strict safe limit updates", () => {

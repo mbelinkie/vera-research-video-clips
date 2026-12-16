@@ -36,6 +36,7 @@ import {
   type CloudDatabaseInput,
 } from "@research-video/db-cloud";
 import {
+  YouTubeDataApiDurationMetadataProvider,
   YouTubeDataApiSearchProvider,
   YouTubeOEmbedMetadataProvider,
 } from "@research-video/providers";
@@ -418,7 +419,12 @@ const app = createCloudApi({
           getAuthorizationHeader: (request) => request.headers.authorization,
         }).authenticate
       : authenticateDevBearer,
-  videoMetadataProvider: new YouTubeOEmbedMetadataProvider(),
+  videoMetadataProvider: config.youtubeApiKey
+    ? new YouTubeDataApiDurationMetadataProvider(
+        new YouTubeOEmbedMetadataProvider(),
+        config.youtubeApiKey,
+      )
+    : new YouTubeOEmbedMetadataProvider(),
   ...(localObjects && uploadUrlIssuer instanceof LocalStagedUploadUrlIssuer
     ? {
         localArtifacts: {

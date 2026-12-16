@@ -6,7 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
-import { runCloudMigrations } from "@research-video/db-cloud";
+import { canonicalWebLink, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
@@ -278,15 +278,16 @@ describe("browser extension project capture ingress", () => {
         payload,
       });
     // Change the current citation, not the immutable captured page URL.
+    const edited = canonicalWebLink("https://fixture.example/edited");
     await database.query(
-      "UPDATE library_sources SET bibliography=jsonb_set(bibliography,'{url}', $3::jsonb) WHERE project_id=$1 AND id=$2",
+      "UPDATE library_sources SET bibliography=jsonb_set(bibliography,'{url}', $3::jsonb), web_url_raw=$4, web_url_canonical=$5, web_url_sha256=$6 WHERE project_id=$1 AND id=$2",
       [
         projectId,
         receipt.sourceId,
-        JSON.stringify({
-          value: "https://fixture.example/edited",
-          state: "confirmed",
-        }),
+        JSON.stringify({ value: edited.raw, state: "confirmed" }),
+        edited.raw,
+        edited.canonical,
+        edited.digest,
       ],
     );
     const top = receipt.assets.find((a) => a.role === "top")!;
@@ -735,6 +736,7 @@ describe("browser extension project capture ingress", () => {
     expect(page.statusCode, page.body).toBe(201);
     const pageReceipt = page.json<{ sourceId: string; itemId?: string }>();
     expect(pageReceipt.itemId).toBeUndefined();
+    expect(page.json().sourceDisposition).toBe("created");
 
     const repeated = captureBody(
       crypto.randomUUID(),
@@ -748,6 +750,14 @@ describe("browser extension project capture ingress", () => {
       payload: repeated,
     });
     expect(quote.statusCode, quote.body).toBe(201);
+    expect(quote.json().sourceDisposition).toBe("reused");
+    const replay = await cloud.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/extension-captures`,
+      headers: auth(researcher),
+      payload: repeated,
+    });
+    expect(replay.json()).toEqual(quote.json());
     expect(quote.json<{ sourceId: string }>().sourceId).toBe(
       pageReceipt.sourceId,
     );

@@ -386,7 +386,9 @@ export function projectBatchBudget(
         ? "paid_estimate_unavailable"
         : "monthly_limit_reached",
       paidEstimate.estimateMicros,
-      producer ? (snapshot.remainingMicros ?? undefined) : undefined,
+      producer && !snapshot.uncertainOutstanding
+        ? (snapshot.remainingMicros ?? undefined)
+        : undefined,
     );
   }
   return { ...projectSpending(snapshot, role), paidEstimate };

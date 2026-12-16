@@ -12,6 +12,7 @@ export default defineConfig({
       "scripts/**/*.test.ts",
       "tests/infra/**/*.test.ts",
       "tests/integration/**/*.test.ts",
+      "tests/perf/**/*.test.ts",
     ],
     // Several suites create and migrate independent PGlite catalogs. Bounding
     // file workers prevents migration/FFmpeg contention from turning the
