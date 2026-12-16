@@ -759,7 +759,13 @@ test("a version conflict retains the unsaved correction until explicit reload, t
     .click();
   await workspace.getByLabel("Quote text").fill("My unsaved correction");
   await workspace.getByRole("button", { name: "Save changes" }).click();
-  await expect(workspace.getByText(/changed elsewhere/)).toBeVisible();
+  // The notice carries the server's conflict message, then tells the person
+  // their draft was not overwritten and that reloading is deliberate.
+  await expect(
+    workspace.getByText(
+      /Conflict: Version has changed.*Reload its latest version before editing again; your draft has not been overwritten\./,
+    ),
+  ).toBeVisible();
   await expect(workspace.getByLabel("Quote text")).toHaveValue(
     "My unsaved correction",
   );

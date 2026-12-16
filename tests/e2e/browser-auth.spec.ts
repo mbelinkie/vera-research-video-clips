@@ -368,7 +368,10 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
         ).status(),
       ).toBe(200);
     }
-    await owner.getByRole("button", { name: "Refresh", exact: true }).click();
+    await owner
+      .getByLabel("Project members")
+      .getByRole("button", { name: "Refresh", exact: true })
+      .click();
     const members = await json<Member[]>(
       await api(ownerContext, `/cloud-api/api/projects/${projectId}/members`),
     );
@@ -517,7 +520,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     for (const member of await json<Array<Record<string, unknown>>>(
       viewerRoster,
     )) {
-      expect(member.verifiedEmail).toBeNull();
+      expect(member).not.toHaveProperty("verifiedEmail");
       expect(member.displayName).toEqual(expect.any(String));
     }
     expect(
@@ -744,7 +747,7 @@ test("RS285 second Producer manages independent sessions with Owner signed out",
         403,
       );
       expect(
-        (await roster(member)).every((row) => row.verifiedEmail === null),
+        (await roster(member)).every((row) => !("verifiedEmail" in row)),
       ).toBe(true);
     }
     expect(await json(await api(producer, settings))).toEqual(initialSetting);

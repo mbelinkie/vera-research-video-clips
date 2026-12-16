@@ -1,0 +1,131 @@
+name: Extended browser tests
+
+# Research browser specs that the main Test workflow does not run: sign-in,
+# export preflight, the pilot queue, source comments and hiding, typed quotes,
+# and the Chrome capture extension (#449). Linux only; synthetic fixtures only.
+# Not a required check.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-extended-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  browser-specs:
+    name: Browser specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      VITE_BROWSER_AUTH: "false"
+      VITE_MANAGED_RESEARCH: "false"
+      PLAYWRIGHT_HTML_OPEN: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install locked Playwright Chromium
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Build the web app
+        run: npm run build:web
+      # Each step runs even if an earlier one failed, so one run shows every red.
+      # Report names are distinct so nothing overwrites another report.
+      - name: Sign-in and account (browser-auth)
+        if: ${{ !cancelled() }}
+        run: npx --no-install playwright test -c playwright.auth.config.ts --workers=1 --reporter=line,html
+        env:
+          CI: "true"
+          PLAYWRIGHT_HTML_REPORT: playwright-report/browser-auth
+      - name: Export preflight, pilot queue and typed quotes
+        if: ${{ !cancelled() }}
+        run: npm run test:e2e -- tests/e2e/export-preflight.spec.ts tests/e2e/pilot-queue.spec.ts tests/e2e/typed-quotes.spec.ts --project=chromium --workers=1 --reporter=line,html
+        env:
+          CI: "true"
+          PLAYWRIGHT_HTML_REPORT: playwright-report/standard
+      - name: Source comments and hiding in the real app (rs-df-20)
+        if: ${{ !cancelled() }}
+        run: npm run test:e2e -- tests/e2e/rs-df-20-real-app.spec.ts --project=chromium --workers=1 --reporter=line,html
+        env:
+          CI: "true"
+          PLAYWRIGHT_HTML_REPORT: playwright-report/rs-df-20
+      - name: Upload the Playwright reports
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-specs-report
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: warn
+          retention-days: 14
+
+  extension:
+    name: Chrome extension capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VITE_BROWSER_AUTH: "false"
+      VITE_MANAGED_RESEARCH: "false"
+      PLAYWRIGHT_HTML_OPEN: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install locked Playwright Chromium
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Capture extension in real Chromium against a disposable local fixture
+        env:
+          CI: "true"
+          PLAYWRIGHT_HTML_REPORT: playwright-report/extension
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/extension.json
+          VERA_EXTENSION_REAL_CHROME: "1"
+          VERA_EXTENSION_DESTINATION_URL: http://127.0.0.1:43112
+          VERA_EXTENSION_PROJECT_NAME: Synthetic capture CI
+          VERA_EXTENSION_PAIR: "1"
+          VERA_EXTENSION_CREATE_PROJECT: "1"
+          VERA_EXTENSION_HEADLESS: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          # Loopback-only, throwaway catalog; stopped below whatever happens.
+          node --import tsx tests/e2e/extension-managed-fixture.ts > test-results/fixture.log 2>&1 &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true; wait "$fixture" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 90); do
+            curl -sf -o /dev/null http://127.0.0.1:43112/ && break
+            kill -0 "$fixture" 2>/dev/null || { cat test-results/fixture.log; echo "fixture exited"; exit 1; }
+            sleep 2
+          done
+          curl -sf -o /dev/null http://127.0.0.1:43112/ || { cat test-results/fixture.log; echo "fixture not ready"; exit 1; }
+          export VERA_EXTENSION_CHROME_PATH="$(node --input-type=module -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')"
+          xvfb-run -a npx --no-install playwright test -c playwright.extension.config.ts --reporter=line,html,json
+      - name: Every extension test ran
+        # The extension specs skip themselves silently when their gates are
+        # unset, which would still be a green run. Require at least the seven
+        # known tests, all expected and none skipped.
+        run: |
+          jq -e '.stats.expected >= 7 and .stats.skipped == 0 and .stats.unexpected == 0 and .stats.flaky == 0' test-results/extension.json
+      - name: Upload the Playwright report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-report
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: warn
+          retention-days: 14
