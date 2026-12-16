@@ -1197,9 +1197,10 @@ it("mixed policy Chrome and named web intake share active transcription work (#4
   );
   expect(otherBatch.statusCode, otherBatch.body).toBe(201);
   expect(otherBatch.json().items[0].jobId).toBeTruthy();
-  expect((await jobs()).map((job) => job.id)).not.toContain(
-    otherBatch.json().items[0].jobId,
-  );
+  expect(
+    (await jobs()).map((job) => job.id),
+    "cross-project job reuse",
+  ).not.toContain(otherBatch.json().items[0].jobId);
 }, 60_000);
 
 // Phase 2: switch these submissions to the new independent contributor protocol, then remove this gate.

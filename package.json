@@ -76,6 +76,8 @@
     "test:capture-crop:mutations": "node scripts/test-capture-crop-mutations.mjs",
     "test:batch-cancel:mutations": "node scripts/test-batch-cancel-mutations.mjs",
     "test:source-dedup:postgres": "node scripts/test-source-dedup-postgres.mjs",
+    "test:source-dedup:browser": "mkdir -p test-results && rm -f test-results/source-dedup.json && CI=true PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/source-dedup.json playwright test -c playwright.auth.config.ts --grep 'Research #275 simultaneous contributor adds and source navigation$' --workers=1 --reporter=line,json && node scripts/check-source-dedup-browser-report.mjs test-results/source-dedup.json",
+    "verify:source-dedup-mutations": "node scripts/verify-source-dedup-mutations.mjs",
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
     "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
     "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
