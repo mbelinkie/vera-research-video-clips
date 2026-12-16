@@ -1410,6 +1410,208 @@ async function assertRace(
   return { winner: [a, b][winner]!, saved };
 }
 
+test("Research #275 simultaneous contributor adds and source navigation", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const p = await sharedProject(browser, 2, "bob");
+  const clients = await Promise.all(
+    p.actors.map(() =>
+      playwrightRequest.newContext({
+        baseURL: "https://127.0.0.1:43177",
+        ignoreHTTPSErrors: true,
+      }),
+    ),
+  );
+  try {
+    const [a, b] = p.actors as [Actor, Actor];
+    const keys = p.actors.map(
+      () => randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", ""),
+    );
+    const origin = "chrome-extension://" + "a".repeat(32);
+    const headers = (i: number) => ({
+      origin,
+      "x-vera-capture-key": keys[i]!,
+    });
+    for (const [i, actor] of p.actors.entries()) {
+      const pair = await clients[i]!.post("/cloud-api/extension/v1/pair", {
+        headers: { origin },
+        data: {
+          digest: createHash("sha256").update(keys[i]!, "hex").digest("hex"),
+        },
+      });
+      expect(pair.status()).toBe(200);
+      accepted(
+        await browserWrite(
+          actor,
+          "/cloud-api/api/extension-connections",
+          "POST",
+          await pair.json(),
+        ),
+        200,
+      );
+    }
+    const url = "https://www.youtube.com/watch?v=VERA275fake";
+    const path = "/cloud-api/extension/v1/projects/" + p.id;
+    const submit = (i: number, body: unknown) =>
+      clients[i]!.post(path + "/captures", {
+        headers: headers(i),
+        data: body,
+        timeout: 15_000,
+      });
+    const lookup = async (i: number) => {
+      const result = await clients[i]!.post(path + "/youtube-source", {
+        headers: headers(i),
+        data: { url, reasonScope: "author" },
+      });
+      expect(result.status()).toBe(200);
+      return result.json() as Promise<{
+        sourceId: string | null;
+        reasonVersion: number;
+      }>;
+    };
+    expect(await lookup(0)).toMatchObject({ reasonVersion: 0 });
+    expect(await lookup(1)).toMatchObject({ reasonVersion: 0 });
+    const inputs = [a, b].map((actor, i) => ({
+      kind: "youtube",
+      requestId: randomUUID(),
+      url: i ? "https://youtu.be/VERA275fake?t=20" : url,
+      youtubeDetails: {
+        kind: "author-reason",
+        reason: actor.name + " why",
+        expectedReasonVersion: 0,
+      },
+    }));
+    const replies = await Promise.all(inputs.map((body, i) => submit(i, body)));
+    expect(replies.map((r) => r.status())).toEqual([201, 201]);
+    const receipts = await Promise.all(replies.map((r) => r.json()));
+    expect(receipts.map((r) => r.sourceDisposition).sort()).toEqual([
+      "created",
+      "reused",
+    ]);
+    const current = await lookup(0);
+    expect(current.reasonVersion).toBe(1);
+    expect(await lookup(1)).toMatchObject({
+      sourceId: current.sourceId,
+      reasonVersion: 1,
+    });
+    expect(receipts.map((r) => r.sourceId)).toEqual([
+      current.sourceId,
+      current.sourceId,
+    ]);
+    expect(await (await submit(1, inputs[1])).json()).toEqual(receipts[1]);
+    const jobIds = new Set<string>();
+    for (const receipt of receipts) {
+      const batch = accepted<{
+        items: { jobId?: string; catalogVideoId?: string }[];
+      }>(
+        await browserWrite(
+          b,
+          p.root + "/transcription-batches/" + receipt.batchId,
+        ),
+        200,
+      );
+      expect(batch.items).toHaveLength(1);
+      expect(batch.items[0]?.catalogVideoId).toBe(current.sourceId);
+      expect(batch.items[0]?.jobId).toBeTruthy();
+      jobIds.add(batch.items[0]!.jobId!);
+    }
+    expect(jobIds.size).toBe(1);
+    expect(
+      (await paged<SharedSource>(b, p.root + "/sources")).filter(
+        (r) => r.kind === "youtube",
+      ),
+    ).toHaveLength(1);
+    const moments = [a, b].map((actor) => ({
+      kind: "youtube",
+      requestId: randomUUID(),
+      url,
+      youtubeDetails: {
+        kind: "moment",
+        timecodeMs: 1234,
+        note: actor.name + " moment",
+      },
+    }));
+    const momentReplies = await Promise.all(
+      moments.map((body, i) => submit(i, body)),
+    );
+    for (const r of momentReplies) expect(r.status()).toBe(201);
+    expect((await submit(0, moments[0])).status()).toBe(201);
+    expect(
+      (
+        await submit(0, {
+          ...moments[0],
+          youtubeDetails: {
+            ...moments[0]!.youtubeDetails,
+            note: "different",
+          },
+        })
+      ).status(),
+    ).toBe(409);
+    const details = accepted<{
+      reason: null;
+      contributorReasons: unknown[];
+      moments: unknown[];
+    }>(
+      await browserWrite(
+        b,
+        p.root + "/sources/" + current.sourceId + "/youtube-details",
+      ),
+      200,
+    );
+    expect(details.reason).toBeNull();
+    expect(details.contributorReasons).toHaveLength(2);
+    expect(details.contributorReasons).toEqual(
+      expect.arrayContaining(
+        [a, b].map((actor) =>
+          expect.objectContaining({
+            text: actor.name + " why",
+            authorId: actor.id,
+          }),
+        ),
+      ),
+    );
+    const reused = receipts.find((r) => r.sourceDisposition === "reused");
+    expect(reused.sourcePath).toBe(
+      "/?projectId=" + p.id + "&sourceId=" + current.sourceId,
+    );
+    for (const member of [a, b]) {
+      // Stub only the third-party player, not the source API or the persistence path.
+      await member.page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: "/* synthetic player unavailable */",
+        }),
+      );
+      await member.page.goto(reused.sourcePath);
+      await expect(
+        member.page.getByTestId("youtube-source-view"),
+      ).toBeVisible();
+      const notes = member.page.getByTestId("youtube-contributor-reason");
+      await expect(notes).toHaveCount(2);
+      for (const actor of [a, b])
+        await expect(
+          notes.filter({ hasText: actor.name + " why" }),
+        ).toBeVisible();
+    }
+    expect(details.moments).toHaveLength(2);
+    expect(details.moments).toEqual(
+      expect.arrayContaining(
+        [a, b].map((actor) =>
+          expect.objectContaining({
+            timecodeMs: 1234,
+            note: actor.name + " moment",
+            authorId: actor.id,
+          }),
+        ),
+      ),
+    );
+  } finally {
+    await Promise.all(clients.map((client) => client.dispose()));
+    await p.close();
+  }
+});
+
 test.describe("Research #274 native PostgreSQL", () => {
   test.describe.configure({ timeout: 120_000 });
   test.skip(

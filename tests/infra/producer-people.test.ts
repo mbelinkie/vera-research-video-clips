@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import {
   peopleBinding,
+  localQueueProvider,
   ProviderPeoplePort,
   requestPeopleCatalog,
   type PeopleTransport,
@@ -763,6 +764,85 @@ describe("private People adapters", () => {
     PILOT_PEOPLE_CF_POLICY: policyId,
     PILOT_PEOPLE_SOLE_WRITER: "yes",
   };
+  it("queue transport uses only the bound loopback endpoint and private token, with strict response parsing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-queue-transport-"));
+    const tokenFile = join(root, "token");
+    const token = "q".repeat(43);
+    await writeFile(tokenFile, token, { mode: 0o600 });
+    const calls: { path: string | undefined; token: unknown; body: unknown }[] =
+      [];
+    let response: unknown = { jobs: [], truncated: false };
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      calls.push({
+        path: req.url,
+        token: req.headers["x-vera-people-token"],
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(response));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No fixture port");
+      const config = {
+        ...env,
+        PILOT_INVITED_TRANSCRIPTION_ENABLED: "true",
+        PILOT_PEOPLE_TOKEN_FILE: tokenFile,
+        OPERATOR_PORT: String(address.port),
+      };
+      const provider = await localQueueProvider(config);
+      await expect(provider.list()).resolves.toEqual(response);
+      const command = {
+        jobId: guestId,
+        expectedAttempt: 1,
+        expectedGeneration: 1,
+        idempotencyKey: "fixture",
+      };
+      response = { outcome: "canceling" };
+      await expect(provider.cancel(command)).resolves.toEqual(response);
+      expect(calls).toEqual([
+        {
+          path: "/__operator/transcription-queue",
+          token,
+          body: {
+            action: "list",
+            issuer,
+            publicOrigin: env.BROWSER_PUBLIC_ORIGIN,
+            audience: env.CF_ACCESS_AUD,
+            producerSubject,
+          },
+        },
+        {
+          path: "/__operator/transcription-queue",
+          token,
+          body: {
+            action: "cancel",
+            ...command,
+            issuer,
+            publicOrigin: env.BROWSER_PUBLIC_ORIGIN,
+            audience: env.CF_ACCESS_AUD,
+            producerSubject,
+          },
+        },
+      ]);
+      response = { jobs: [], truncated: false, privateToken: "not allowed" };
+      await expect(provider.list()).rejects.toThrow();
+      await expect(
+        localQueueProvider({
+          ...config,
+          PILOT_INVITED_TRANSCRIPTION_ENABLED: "false",
+        }),
+      ).rejects.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   const producerEmail = "producer@example.test";
   const guestEmail = target.email;
   const account = (email: string, sub: string, username: string) => ({

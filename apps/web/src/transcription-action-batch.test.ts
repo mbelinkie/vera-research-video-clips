@@ -17,6 +17,7 @@ import {
 
 import {
   findRetryableTranscriptionItem,
+  reusedBatchSource,
   selectTranscriptionBatchId,
 } from "./transcription-action-batch.ts";
 
@@ -562,6 +563,37 @@ describe("desktop Retry transcript action through the fake API bridge", () => {
         await database.close();
       }
     },
-    30_000,
+    // Match the shared validation slot's existing timeout policy while
+    // retaining this database-backed suite's 30-second CI timeout.
+    Number(process.env.VERA_TEST_TIMEOUT_MS) || 30_000,
   );
+});
+
+it("only offers reuse navigation for the acknowledged project and batch item", () => {
+  const batch = { id: "batch", projectId: "project" };
+  const item = {
+    batchId: "batch",
+    sourceDisposition: "reused",
+    catalogVideoId: "source",
+  };
+  expect(reusedBatchSource("project", batch, item)).toBe("source");
+  expect(reusedBatchSource("other", batch, item)).toBeUndefined();
+  expect(
+    reusedBatchSource("project", batch, { ...item, batchId: "other" }),
+  ).toBeUndefined();
+  expect(
+    reusedBatchSource("project", batch, {
+      ...item,
+      sourceDisposition: undefined,
+    }),
+  ).toBeUndefined();
+  expect(
+    reusedBatchSource("project", batch, {
+      ...item,
+      sourceDisposition: "created",
+    }),
+  ).toBeUndefined();
+  expect(
+    reusedBatchSource("project", batch, { ...item, catalogVideoId: undefined }),
+  ).toBeUndefined();
 });

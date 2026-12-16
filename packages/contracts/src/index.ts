@@ -10,6 +10,7 @@ import { LocalFileIdentitySchema } from "./local-file-identity.js";
 export * from "./library.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
+export * from "./pilot-queue.js";
 
 const IdSchema = z.string().uuid();
 const UtcTimestampSchema = z.string().datetime({ offset: true });
@@ -6761,6 +6762,7 @@ export const VideoCommentSchema = z.object({
 export type VideoComment = z.infer<typeof VideoCommentSchema>;
 
 export const TranscriptionBatchItemSchema = BatchPreflightItemSchema.extend({
+  sourceDisposition: z.enum(["created", "reused"]).optional(),
   videoCommentCount: z.int().nonnegative().optional(),
   videoComments: VideoCommentSchema.array().max(3).optional(),
   id: IdSchema,
@@ -6801,6 +6803,12 @@ export const TranscriptionBatchProgressSchema = z.object({
 });
 
 export const CreateTranscriptionBatchResponseSchema = z.object({
+  captureReceipt: z
+    .strictObject({
+      sourceId: IdSchema,
+      sourceDisposition: z.enum(["created", "reused"]).optional(),
+    })
+    .optional(),
   batch: TranscriptionBatchSchema,
   items: z.array(TranscriptionBatchItemSchema),
   summary: BatchPreflightSummarySchema,

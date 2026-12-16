@@ -479,6 +479,8 @@ export const APP_STATES = new Set([
   "add",
   "add-file-desktop",
   "library-still",
+  "source-article",
+  "source-failed",
   "source-audio",
   "not-member",
   "new-project",

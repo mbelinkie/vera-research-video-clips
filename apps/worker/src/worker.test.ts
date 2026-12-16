@@ -172,19 +172,55 @@ describe("claiming transcription worker", () => {
     ).not.toContain("private-key");
   });
 
-  it("records policy refusal as a safe nonretryable failure", async () => {
+  it.each([
+    [
+      "paid_service_not_allowed",
+      "This project does not allow this paid service for your role.",
+    ],
+    [
+      "monthly_limit_reached",
+      "This project's monthly limit for paid services is reached. Use the free local route instead.",
+    ],
+    [
+      "paid_estimate_unavailable",
+      "The paid service estimate is unavailable. Use the free local route instead.",
+    ],
+  ] as const)(
+    "records %s as a safe nonretryable failure",
+    async (code, message) => {
+      const api = controlPlane();
+      const worker = new ClaimingTranscriptionWorker(api, async () => {
+        throw Object.assign(new Error("private fixture detail"), {
+          code,
+          retryable: true,
+          details: { remainingMicros: 123, private: "secret" },
+        });
+      });
+      await expect(worker.runOnce()).resolves.toBe("failed");
+      expect(api.fail).toHaveBeenCalledExactlyOnceWith(job.id, {
+        attempt: 1,
+        code,
+        message,
+        retryable: false,
+      });
+    },
+  );
+
+  it("keeps missing Producer pilot tools safely retryable", async () => {
     const api = controlPlane();
     const worker = new ClaimingTranscriptionWorker(api, async () => {
       throw Object.assign(new Error("private fixture detail"), {
-        code: "paid_service_not_allowed",
+        code: "pilot_tool_missing",
+        retryable: false,
       });
     });
     await expect(worker.runOnce()).resolves.toBe("failed");
-    expect(api.fail).toHaveBeenCalledWith(job.id, {
+    expect(api.fail).toHaveBeenCalledExactlyOnceWith(job.id, {
       attempt: 1,
-      code: "paid_service_not_allowed",
-      message: "This project does not allow this paid service for your role.",
-      retryable: false,
+      code: "pilot_tool_missing",
+      message:
+        "Required transcription tools or models are missing on the Producer Mac.",
+      retryable: true,
     });
   });
 

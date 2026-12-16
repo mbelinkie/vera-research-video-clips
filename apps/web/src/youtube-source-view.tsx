@@ -483,24 +483,7 @@ function ScopedYouTubeSourceView({
 
   const loaded = Boolean(details && videoId);
   const reasonCard = details ? (
-    <section
-      className="queue-card youtube-source-record"
-      aria-label="Shared source reason"
-      data-testid="youtube-source-reason"
-    >
-      <h3>Shared source reason</h3>
-      {details.reason ? (
-        <>
-          <p>{details.reason.text}</p>
-          <p className="muted">
-            Last edited by {details.reason.updatedByName} ·{" "}
-            {new Date(details.reason.updatedAt).toLocaleString()}
-          </p>
-        </>
-      ) : (
-        <p className="muted">No shared reason has been saved.</p>
-      )}
-    </section>
+    <YouTubeSourceReasons details={details} />
   ) : null;
 
   return (
@@ -638,6 +621,47 @@ function ScopedYouTubeSourceView({
           {toolbar}
           {loaded ? reasonCard : null}
         </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function YouTubeSourceReasons({
+  details,
+}: {
+  details: YouTubeSourceDetails;
+}) {
+  return (
+    <section
+      className="queue-card youtube-source-record"
+      aria-label="Shared source reason"
+      data-testid="youtube-source-reason"
+    >
+      <h3>Shared source reason</h3>
+      {details.reason ? (
+        <>
+          <p>{details.reason.text}</p>
+          <p className="muted">
+            Last edited by {details.reason.updatedByName} ·{" "}
+            {new Date(details.reason.updatedAt).toLocaleString()}
+          </p>
+        </>
+      ) : (
+        <p className="muted">No shared reason has been saved.</p>
+      )}
+      {details.contributorReasons?.length ? (
+        <section aria-label="Contributor Why notes">
+          <h3>Contributor Why notes</h3>
+          {details.contributorReasons.map((entry) => (
+            <div key={entry.authorId} data-testid="youtube-contributor-reason">
+              <p>{entry.text}</p>
+              <p className="muted">
+                {entry.authorName} ·{" "}
+                {new Date(entry.updatedAt).toLocaleString()}
+              </p>
+            </div>
+          ))}
+        </section>
       ) : null}
     </section>
   );

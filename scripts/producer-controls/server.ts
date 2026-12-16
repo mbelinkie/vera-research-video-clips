@@ -1,3 +1,4 @@
+import { PilotQueueCancelSchema } from "../../packages/contracts/src/index.ts";
 /**
  * Producer Controls (#107): a page on this Mac only, for setting up,
  * operating and accepting the friends-only Research pilot without Terminal.
@@ -268,6 +269,20 @@ export async function startControls(options: {
 
       if (req.method === "GET" && path === "/api/state")
         return json(res, 200, await statePayload());
+      if (
+        req.method === "GET" &&
+        path === "/api/transcription-queue" &&
+        provider.queue
+      ) {
+        try {
+          return json(res, 200, await provider.queue.list());
+        } catch {
+          return json(res, 503, {
+            message:
+              "Transcription queue unavailable. Check private configuration.",
+          });
+        }
+      }
       if (req.method === "GET" && path === "/api/people" && provider.people)
         return json(res, 200, { ...provider.people.state(), busy: peopleBusy });
       if (req.method === "GET" && path === "/api/diagnostics")
@@ -287,6 +302,29 @@ export async function startControls(options: {
         return json(res, 415, { message: "JSON only." });
       const input = await body(req);
 
+      if (path === "/api/transcription-queue" && provider.queue) {
+        if (
+          typeof origin !== "string" ||
+          origin !== "http://" + req.headers.host
+        )
+          return json(res, 403, { message: "Wrong origin." });
+        const parsed = PilotQueueCancelSchema.safeParse(input);
+        if (!parsed.success)
+          return json(res, 400, { message: "Invalid cancellation." });
+        if (peopleBusy || operation?.state === "running")
+          return json(res, 409, { message: "Another operation is running." });
+        peopleBusy = true;
+        try {
+          return json(res, 200, await provider.queue.cancel(parsed.data));
+        } catch {
+          return json(res, 409, {
+            message:
+              "Cancellation unavailable or job changed. Refresh the queue.",
+          });
+        } finally {
+          peopleBusy = false;
+        }
+      }
       if (path === "/api/people" && provider.people) {
         if (
           typeof origin !== "string" ||

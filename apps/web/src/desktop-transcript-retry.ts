@@ -213,7 +213,18 @@ export async function retryWorkspaceTranscript({
           : "Unable to retry this video's transcription job.",
       );
     }
-    RetryTranscriptionBatchItemResponseSchema.parse(retryPayload);
+    const receipt =
+      RetryTranscriptionBatchItemResponseSchema.parse(retryPayload);
+    if (
+      receipt.projectId !== target.projectId ||
+      receipt.batchId !== retryable.batchId ||
+      receipt.item.id !== retryable.itemId ||
+      receipt.item.batchId !== retryable.batchId ||
+      receipt.item.catalogVideoId !== target.catalogVideoId
+    )
+      throw new Error(
+        "The retry receipt does not belong to this workspace item.",
+      );
     setWorkspaceRetry({
       ...attempt,
       batchId: retryable.batchId,
@@ -252,9 +263,26 @@ export function pollWorkspaceRetry({
 }) {
   let stopped = false;
   let polling = false;
+  let timer: number | undefined;
+  function stop() {
+    stopped = true;
+    if (timer !== undefined) {
+      window.clearInterval(timer);
+      timer = undefined;
+    }
+  }
+  function stillCurrent() {
+    if (stopped) return false;
+    if (isCurrent()) return true;
+    stop();
+    return false;
+  }
   async function poll() {
-    if (polling || stopped || !isCurrent()) return;
+    if (!stillCurrent() || polling) return;
     polling = true;
+    // A failed status check says nothing about the job, so report it and let
+    // the next tick try again.
+    let transient = true;
     try {
       const response = await apiFetch(
         "cloud",
@@ -262,9 +290,10 @@ export function pollWorkspaceRetry({
         {},
         authorization,
       );
-      if (stopped || !isCurrent()) return;
+      transient = response.status >= 500 || response.status === 429;
+      if (!stillCurrent()) return;
       const payload = await response.json().catch(() => undefined);
-      if (stopped || !isCurrent()) return;
+      if (!stillCurrent()) return;
       if (!response.ok) throw new Error("Unable to refresh transcript retry.");
       const detail = CreateTranscriptionBatchResponseSchema.parse(payload);
       if (
@@ -280,9 +309,12 @@ export function pollWorkspaceRetry({
       );
       if (!item) throw new Error("The retried transcription item is missing.");
       if (item.state === "ready_for_review") {
+        stop();
+        setWorkspaceRetry(undefined);
         setWorkspaceMessage("Transcript published. Loading it now…");
         setWorkspaceReload((value) => value + 1);
       } else if (item.state === "failed") {
+        stop();
         setWorkspaceRetry(undefined);
         setWorkspaceLoadState("failed");
         setWorkspaceMessage(
@@ -293,6 +325,7 @@ export function pollWorkspaceRetry({
           item.state,
         )
       ) {
+        stop();
         setWorkspaceRetry(undefined);
         setWorkspaceLoadState("unavailable");
         setWorkspaceMessage(
@@ -311,7 +344,12 @@ export function pollWorkspaceRetry({
         );
       }
     } catch (caught: unknown) {
-      if (!stopped && isCurrent()) {
+      if (stillCurrent()) {
+        if (!transient) {
+          stop();
+          setWorkspaceRetry(undefined);
+          setWorkspaceLoadState("failed");
+        }
         setWorkspaceMessage(
           caught instanceof Error
             ? caught.message
@@ -322,10 +360,9 @@ export function pollWorkspaceRetry({
       polling = false;
     }
   }
-  void poll();
-  const timer = window.setInterval(() => void poll(), 3_000);
-  return () => {
-    stopped = true;
-    window.clearInterval(timer);
-  };
+  if (stillCurrent()) {
+    timer = window.setInterval(() => void poll(), 3_000);
+    void poll();
+  }
+  return stop;
 }

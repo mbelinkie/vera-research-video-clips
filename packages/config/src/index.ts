@@ -13,6 +13,11 @@ const LoopbackHostSchema = z
 
 const PortSchema = z.coerce.number().int().min(1).max(65_535);
 const LocalAgentPortSchema = z.coerce.number().int().min(0).max(65_535);
+const PilotQueueLimitSchema = z.coerce.number().int().min(1).max(10_000);
+const PilotInvitedTranscriptionSchema = z
+  .enum(["true", "false"])
+  .transform((value) => value === "true");
+
 const MillisecondsSchema = z.coerce.number().int().min(1).max(60_000);
 
 export const AppConfigSchema = z
@@ -42,6 +47,13 @@ export const AppConfigSchema = z
     cloudflareAccessAud: z.string().optional(),
     operatorPort: PortSchema,
     diskPauseBelowMb: z.coerce.number().int().min(256).max(1_048_576),
+    pilotInvitedTranscriptionEnabled: PilotInvitedTranscriptionSchema,
+    pilotQueueLimits: z.object({
+      personOutstanding: PilotQueueLimitSchema,
+      projectOutstanding: PilotQueueLimitSchema,
+      personDaily: PilotQueueLimitSchema,
+      projectDaily: PilotQueueLimitSchema,
+    }),
     browserSessionIdleMs: z.coerce.number().int().min(60_000).max(3_600_000),
     browserSessionAbsoluteMs: z.coerce
       .number()
@@ -569,6 +581,23 @@ export const AppConfigSchema = z
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;
 
+/** The same explicit pilot-only policy is used by API, worker and status. */
+export function pilotQueuePolicy(config: AppConfig, subject?: string) {
+  if (
+    config.runtimeMode !== "mac-pilot" ||
+    !config.pilotInvitedTranscriptionEnabled
+  )
+    return undefined;
+  const prefix = `cognito:${config.cognitoIssuer}#`;
+  if (
+    !config.cognitoIssuer ||
+    !subject?.startsWith(prefix) ||
+    !z.uuid().safeParse(subject.slice(prefix.length)).success
+  )
+    throw new Error("Configure the pilot Producer for the current issuer.");
+  return { producerSubject: subject, limits: config.pilotQueueLimits };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return AppConfigSchema.parse({
     nodeEnv: env.NODE_ENV ?? "development",
@@ -594,6 +623,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cloudflareAccessAud: env.CF_ACCESS_AUD,
     operatorPort: env.OPERATOR_PORT ?? 43_114,
     diskPauseBelowMb: env.PILOT_DISK_PAUSE_BELOW_MB ?? 2_048,
+    pilotInvitedTranscriptionEnabled:
+      env.PILOT_INVITED_TRANSCRIPTION_ENABLED ?? "false",
+    pilotQueueLimits: {
+      personOutstanding: env.PILOT_TRANSCRIPTION_PERSON_OUTSTANDING ?? 5,
+      projectOutstanding: env.PILOT_TRANSCRIPTION_PROJECT_OUTSTANDING ?? 20,
+      personDaily: env.PILOT_TRANSCRIPTION_PERSON_DAILY ?? 10,
+      projectDaily: env.PILOT_TRANSCRIPTION_PROJECT_DAILY ?? 50,
+    },
     browserSessionIdleMs: env.BROWSER_SESSION_IDLE_MS ?? 1_800_000,
     browserSessionAbsoluteMs: env.BROWSER_SESSION_ABSOLUTE_MS ?? 28_800_000,
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,

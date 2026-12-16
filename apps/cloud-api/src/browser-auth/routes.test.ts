@@ -52,7 +52,11 @@ function identityProvider(
     async revoke() {},
   };
 }
-async function setup(noticeHome?: string) {
+async function setup(
+  noticeHome?: string,
+  pilotQuota = false,
+  sourceLanguage?: string,
+) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
     alice: "alice@example.com",
@@ -65,6 +69,18 @@ async function setup(noticeHome?: string) {
     db,
     new MemoryTranscriptObjectStore(),
     () => new Date(now),
+    undefined,
+    pilotQuota
+      ? {
+          producerSubject: `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
+          limits: {
+            personOutstanding: 1,
+            projectOutstanding: 10,
+            personDaily: 10,
+            projectDaily: 10,
+          },
+        }
+      : undefined,
   );
   const auth = createBrowserAuth({
     publicOrigin: origin,
@@ -73,34 +89,45 @@ async function setup(noticeHome?: string) {
     provider: identityProvider(() => now, emails),
     now: () => now,
   });
-  const app = createCloudApi({
-    catalog,
-    authenticate: (request) => auth.authenticate(request),
-    browserAuth: auth,
-    ...(noticeHome
-      ? {
-          plannedDowntime: new PlannedDowntime(
-            noticeHome,
-            `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
-            () => now,
-          ),
-        }
-      : {}),
-    videoMetadataProvider: {
-      resolve: async (videoId) => ({ videoId, title: "Synthetic video" }),
-    },
-  });
-  apps.push(app);
-  const inject = (options: {
-    method: "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
-    url: string;
-    headers?: Record<string, string>;
-    payload?: object;
-  }) =>
-    app.inject({
-      ...options,
-      headers: { host: new URL(origin).host, ...options.headers },
+  function makeGateway() {
+    const app = createCloudApi({
+      catalog,
+      authenticate: (request) => auth.authenticate(request),
+      browserAuth: auth,
+      ...(noticeHome
+        ? {
+            plannedDowntime: new PlannedDowntime(
+              noticeHome,
+              `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[0]}`,
+              () => now,
+            ),
+          }
+        : {}),
+      videoMetadataProvider: {
+        resolve: async (videoId) => ({
+          videoId,
+          title: "Synthetic video",
+          ...(sourceLanguage ? { sourceLanguage } : {}),
+          ...(pilotQuota && videoId === "QuotaChrome"
+            ? { sourceLanguage: "en" }
+            : {}),
+        }),
+      },
     });
+    apps.push(app);
+    const inject = (options: {
+      method: "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
+      url: string;
+      headers?: Record<string, string>;
+      payload?: object;
+    }) =>
+      app.inject({
+        ...options,
+        headers: { host: new URL(origin).host, ...options.headers },
+      });
+    return { app, inject };
+  }
+  const { app, inject } = makeGateway();
   async function login(code: "alice" | "bob") {
     const begun = await inject({
       method: "GET",
@@ -151,6 +178,7 @@ async function setup(noticeHome?: string) {
     emails,
     login,
     inject,
+    makeGateway,
     advance: (ms: number) => {
       now += ms;
     },
@@ -690,7 +718,7 @@ describe("browser BFF and catalog authorization", () => {
 });
 
 it("pairs once with same-origin consent, then queues an attributed video from Chrome with no VERA cookie", async () => {
-  const { db, login, inject } = await setup();
+  const { db, login, inject } = await setup(undefined, true);
   const alice = await login("alice");
   const web = { origin, cookie: alice.cookie, "x-vera-csrf": alice.csrf };
   const post = (
@@ -815,15 +843,17 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
     timecodeMs: 490012,
   };
   const secondSave = await post(path, client, second);
-  expect(secondSave.json()).toEqual(queued.json());
-  expect((await post(path, client, second)).json()).toEqual(queued.json());
+  // A distinct request that lands on the existing source reports it as reused.
+  const reused = { ...queued.json(), sourceDisposition: "reused" };
+  expect(secondSave.json()).toEqual(reused);
+  expect((await post(path, client, second)).json()).toEqual(reused);
   const timestampOnly = await post(path, client, {
     kind: video.kind,
     url: video.url,
     requestId: randomUUID(),
     timecodeMs: 0,
   });
-  expect(timestampOnly.json()).toEqual(queued.json());
+  expect(timestampOnly.json()).toEqual(reused);
   expect(
     (
       await post(path, client, {
@@ -832,7 +862,7 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
         requestId: randomUUID(),
       })
     ).json(),
-  ).toEqual(queued.json());
+  ).toEqual(reused);
   const comments = await read(commentsPath);
   expect(comments).toMatchObject([
     { text: video.comment, timecodeMs: null },
@@ -872,6 +902,27 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
       .rows,
   ).toHaveLength(1);
   expect((await db.query("SELECT id FROM jobs")).rows).toHaveLength(1);
+  expect(
+    (await db.query("SELECT * FROM pilot_transcription_admission_events")).rows,
+  ).toHaveLength(1);
+  const refused = await post(path, client, {
+    kind: "youtube",
+    url: "https://www.youtube.com/watch?v=QuotaChrome",
+    requestId: randomUUID(),
+  });
+  expect(refused.statusCode, refused.body).toBe(429);
+  expect(refused.json().error).toMatchObject({
+    code: "transcription_queue_limit",
+    message: expect.stringMatching(/per-person outstanding.*1/i),
+  });
+  expect(
+    (await db.query("SELECT * FROM pilot_transcription_admission_events")).rows,
+  ).toHaveLength(1);
+  expect((await db.query("SELECT id FROM jobs")).rows).toHaveLength(1);
+  expect(
+    (await db.query("SELECT id FROM transcription_batches")).rows,
+  ).toHaveLength(1);
+  expect((await post(path, client, video)).statusCode).toBe(201);
   await db.query(
     "UPDATE transcription_batch_items SET state='ready_for_review' WHERE batch_id=$1",
     [queued.json().batchId],
@@ -899,8 +950,268 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
   expect((await post(projects, client)).statusCode).toBe(401);
 }, 60_000);
 
+// Phase 2: switch these submissions to the new independent contributor protocol, then remove this gate.
+// On main the two legacy general submissions share one job but the second gets a 409.
+it("concurrent first adds share one video and job while retaining both authored Why notes (#275)", async () => {
+  const { db, login, inject } = await setup(undefined, false, "en");
+  const extOrigin = "chrome-extension://" + "a".repeat(32);
+  const post = (
+    url: string,
+    headers: Record<string, string>,
+    payload: object,
+  ) => inject({ method: "POST", url, headers, payload });
+  async function member(identity: TestIdentity) {
+    const session = await login(identity);
+    const web = {
+      origin,
+      cookie: session.cookie,
+      "x-vera-csrf": session.csrf,
+    };
+    const registered = await post("/api/session/register", web, {
+      displayName: identity,
+    });
+    expect(registered.statusCode, registered.body).toBe(200);
+    const key = randomBytes(32);
+    const pair = await post(
+      "/extension/v1/pair",
+      { origin: extOrigin },
+      {
+        digest: createHash("sha256").update(key).digest("hex"),
+      },
+    );
+    expect(pair.statusCode, pair.body).toBe(200);
+    const approved = await post("/api/extension-connections", web, pair.json());
+    expect(approved.statusCode, approved.body).toBe(200);
+    return {
+      web,
+      cookie: session.cookie,
+      userId: registered.json<{ id: string }>().id,
+      client: {
+        origin: extOrigin,
+        "x-vera-capture-key": key.toString("hex"),
+      },
+    };
+  }
+  const alice = await member("alice");
+  const bob = await member("bob");
+  const created = await post("/api/projects", alice.web, {
+    name: "Concurrent additions",
+  });
+  expect(created.statusCode, created.body).toBe(201);
+  const projectId = created.json<{ id: string }>().id;
+  const base = "/api/projects/" + projectId;
+  const path = "/extension/v1/projects/" + projectId + "/captures";
+  const payload = (url: string, reason: string) => ({
+    kind: "youtube",
+    requestId: randomUUID(),
+    url,
+    youtubeDetails: { kind: "author-reason", reason, expectedReasonVersion: 0 },
+  });
+  const first = payload(
+    "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+    "Alice's Why",
+  );
+  // The same client-generated key belongs to each authenticated author,
+  // not to the project globally.
+  const second = {
+    ...payload("https://youtu.be/M7lc1UVf-VE?t=20", "Bob's Why"),
+    requestId: first.requestId,
+  };
+  expect((await post(path, bob.client, second)).statusCode).toBe(403);
+  expect(
+    (
+      await post(
+        "/extension/v1/projects/" + projectId + "/youtube-source",
+        bob.client,
+        { url: second.url, reasonScope: "author" },
+      )
+    ).statusCode,
+  ).toBe(403);
+  const grant = await post(base + "/members/by-email", alice.web, {
+    email: "bob@example.com",
+    role: "editor",
+  });
+  expect(grant.statusCode, grant.body).toBe(204);
+  const replies = await Promise.all([
+    post(path, alice.client, first),
+    post(path, bob.client, second),
+  ]);
+  const sources = (
+    await db.query<{ id: string }>(
+      "SELECT id FROM library_sources WHERE project_id=$1 AND kind='youtube'",
+      [projectId],
+    )
+  ).rows;
+  expect(sources).toHaveLength(1);
+  expect(
+    (
+      await db.query(
+        "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+        [projectId],
+      )
+    ).rows,
+  ).toHaveLength(1);
+  for (const reply of replies) {
+    expect(reply.statusCode, reply.body).toBe(201);
+    expect(reply.json().sourceId).toBe(sources[0]!.id);
+  }
+  expect(replies.map((r) => r.json().sourceDisposition).sort()).toEqual([
+    "created",
+    "reused",
+  ]);
+  expect((await post(path, alice.client, first)).json()).toEqual(
+    replies[0]!.json(),
+  );
+  expect((await post(path, bob.client, second)).json()).toEqual(
+    replies[1]!.json(),
+  );
+  const countReceipts = async () =>
+    (
+      await db.query(
+        "SELECT id FROM chrome_video_submissions WHERE project_id=$1 ORDER BY id",
+        [projectId],
+      )
+    ).rows;
+  const before = await countReceipts();
+  expect(
+    (
+      await post(path, alice.client, {
+        ...first,
+        youtubeDetails: { ...first.youtubeDetails, reason: "Changed payload" },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (await post(path, alice.client, payload(first.url, "Stale edit")))
+      .statusCode,
+  ).toBe(409);
+  expect(await countReceipts()).toEqual(before);
+  const own = (
+    await post(
+      "/extension/v1/projects/" + projectId + "/youtube-source",
+      alice.client,
+      { url: first.url, reasonScope: "author" },
+    )
+  ).json();
+  expect(own).toMatchObject({
+    reasonVersion: 1,
+    reason: { text: "Alice's Why", updatedBy: alice.userId },
+  });
+  const moment = (timecodeMs: number) => ({
+    kind: "youtube",
+    requestId: randomUUID(),
+    url: first.url,
+    youtubeDetails: { kind: "moment", timecodeMs, note: "Independent moment" },
+  });
+  const momentReplies = await Promise.all([
+    post(path, alice.client, moment(100)),
+    post(path, bob.client, moment(200)),
+  ]);
+  for (const reply of momentReplies)
+    expect(reply.statusCode, reply.body).toBe(201);
+  const response = await inject({
+    method: "GET",
+    url: base + "/sources/" + sources[0]!.id + "/youtube-details",
+    headers: { cookie: alice.cookie },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json().contributorReasons).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        text: "Alice's Why",
+        authorId: alice.userId,
+      }),
+      expect.objectContaining({ text: "Bob's Why", authorId: bob.userId }),
+    ]),
+  );
+  expect(response.json().contributorReasons).toHaveLength(2);
+  expect(response.json().moments).toMatchObject([
+    { timecodeMs: 100, authorId: alice.userId },
+    { timecodeMs: 200, authorId: bob.userId },
+  ]);
+  const clear = {
+    ...payload(first.url, ""),
+    youtubeDetails: {
+      kind: "author-reason",
+      reason: "",
+      expectedReasonVersion: 1,
+    },
+  };
+  expect((await post(path, alice.client, clear)).statusCode).toBe(201);
+  expect((await post(path, alice.client, first)).json()).toEqual(
+    replies[0]!.json(),
+  );
+  expect(
+    (
+      await post(
+        "/extension/v1/projects/" + projectId + "/youtube-source",
+        alice.client,
+        { url: first.url, reasonScope: "author" },
+      )
+    ).json(),
+  ).toMatchObject({ reasonVersion: 2, reason: null });
+  expect(
+    (await post(path, alice.client, payload(first.url, "ABA"))).statusCode,
+  ).toBe(409);
+  const afterClear = await countReceipts();
+  expect(
+    (
+      await post(path, alice.client, {
+        ...payload(first.url, "Stale nonzero version"),
+        youtubeDetails: {
+          kind: "author-reason",
+          reason: "Stale nonzero version",
+          expectedReasonVersion: 1,
+        },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(await countReceipts()).toEqual(afterClear);
+  const bobOwn = (
+    await post(
+      "/extension/v1/projects/" + projectId + "/youtube-source",
+      bob.client,
+      { url: first.url, reasonScope: "author" },
+    )
+  ).json();
+  expect(bobOwn).toMatchObject({
+    reasonVersion: 1,
+    reason: { text: "Bob's Why", updatedBy: bob.userId },
+  });
+  const other = await post("/api/projects", alice.web, {
+    name: "Other author-note project",
+  });
+  expect(other.statusCode, other.body).toBe(201);
+  const otherId = other.json().id;
+  const otherLookup = "/extension/v1/projects/" + otherId + "/youtube-source";
+  expect(
+    (
+      await post(otherLookup, alice.client, {
+        url: first.url,
+        reasonScope: "author",
+      })
+    ).json(),
+  ).toEqual({ sourceId: null, reasonVersion: 0, reason: null });
+  const otherAdd = await post(
+    "/extension/v1/projects/" + otherId + "/captures",
+    alice.client,
+    first,
+  );
+  expect(otherAdd.statusCode, otherAdd.body).toBe(201);
+  expect(otherAdd.json().sourceDisposition).toBe("created");
+  // The global registry ID may match; the project-scoped source and notes must not.
+  expect(
+    (
+      await db.query(
+        "SELECT project_id FROM youtube_source_author_reasons WHERE source_id=$1 AND author_id=$2 AND note IS NOT NULL",
+        [sources[0]!.id, alice.userId],
+      )
+    ).rows,
+  ).toEqual([{ project_id: otherId }]);
+}, 60_000);
+
 it("keeps one project reason and independent YouTube moments across replays", async () => {
-  const { db, login, inject } = await setup();
+  const { db, login, inject, makeGateway } = await setup();
   const extOrigin = "chrome-extension://" + "a".repeat(32);
   const projectsPath = "/extension/v1/projects";
   const post = (
@@ -964,6 +1275,7 @@ it("keeps one project reason and independent YouTube moments across replays", as
     capture({ kind: "general", reason: "", expectedReasonVersion: 0 }),
   );
   expect(blank.statusCode, blank.body).toBe(201);
+  expect(blank.json().sourceDisposition).toBe("created");
   const receipt = blank.json<{ sourceId: string; batchId: string }>();
   const base = "/api/projects/" + projectId;
   const sourcePath = base + "/sources/" + receipt.sourceId;
@@ -987,7 +1299,10 @@ it("keeps one project reason and independent YouTube moments across replays", as
     reason: "Look at the opening",
     expectedReasonVersion: 0,
   });
-  expect((await post(path, alice.client, first)).json()).toEqual(blank.json());
+  expect((await post(path, alice.client, first)).json()).toEqual({
+    ...blank.json(),
+    sourceDisposition: "reused",
+  });
   expect(
     (await post(lookup, alice.client, { url: alias })).json(),
   ).toMatchObject({
@@ -1026,10 +1341,10 @@ it("keeps one project reason and independent YouTube moments across replays", as
   });
   expect(
     (await post(path, bob.client, { ...edit, url: alias })).json(),
-  ).toEqual(blank.json());
+  ).toEqual({ ...blank.json(), sourceDisposition: "reused" });
   expect(
     (await post(path, alice.client, { ...first, url: alias })).json(),
-  ).toEqual(blank.json());
+  ).toEqual({ ...blank.json(), sourceDisposition: "reused" });
   const receiptsBefore = await db.query(
     "SELECT id FROM chrome_video_submissions ORDER BY id",
   );
@@ -1081,14 +1396,26 @@ it("keeps one project reason and independent YouTube moments across replays", as
     note: "Interview",
   });
   const timeOnly = capture({ kind: "moment", timecodeMs: 0, note: "" });
+  // Each real gateway admits at most two concurrent captures. Keep the mixed
+  // pair on one gateway and replay the alias on another sharing the catalog.
+  const aliasGateway = makeGateway();
   const replies = await Promise.all([
     post(path, alice.client, moment),
-    post(path, alice.client, { ...moment, url: alias }),
+    post(path, bob.client, timeOnly),
+    aliasGateway.inject({
+      method: "POST",
+      url: path,
+      headers: alice.client,
+      payload: { ...moment, url: alias },
+    }),
   ]);
-  for (const reply of replies) expect(reply.json()).toEqual(blank.json());
-  // Cut scope (#398): Bob's time-only save is sent after Alice's pair, so a
-  // noted and a time-only Moment arriving together is not covered here yet.
-  expect((await post(path, bob.client, timeOnly)).json()).toEqual(blank.json());
+  for (const reply of replies) {
+    expect(reply.statusCode, reply.body).toBe(201);
+    expect(reply.json()).toEqual({
+      ...blank.json(),
+      sourceDisposition: "reused",
+    });
+  }
   expect(
     (
       await post(path, alice.client, {
@@ -1101,7 +1428,8 @@ it("keeps one project reason and independent YouTube moments across replays", as
       })
     ).statusCode,
   ).toBe(409);
-  expect(await read(detailsPath)).toMatchObject({
+  const savedDetails = await read(detailsPath);
+  expect(savedDetails).toMatchObject({
     reason,
     moments: [
       {
@@ -1118,6 +1446,10 @@ it("keeps one project reason and independent YouTube moments across replays", as
       },
     ],
   });
+  expect(savedDetails.moments).toHaveLength(2);
+  expect(
+    new Set(savedDetails.moments.map((entry: { id: string }) => entry.id)).size,
+  ).toBe(2);
   expect(await read(sourcePath + "/comments")).toEqual([]);
   expect((await db.query("SELECT id FROM library_items")).rows).toHaveLength(0);
   expect(

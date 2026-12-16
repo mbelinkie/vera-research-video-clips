@@ -170,7 +170,11 @@ const app = createCloudApi({
   browserAuth: auth,
   // Synthetic metadata only; all capture persistence uses the real catalog.
   videoMetadataProvider: {
-    resolve: async (videoId) => ({ videoId, title: "Synthetic video" }),
+    resolve: async (videoId) => ({
+      videoId,
+      title: "Synthetic video",
+      ...(videoId === "VERA275fake" && { sourceLanguage: "en" }),
+    }),
   },
   plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },

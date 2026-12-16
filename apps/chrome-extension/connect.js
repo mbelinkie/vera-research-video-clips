@@ -40,7 +40,8 @@ export async function gateway(origin, path, body, key) {
       if (
         payload?.error?.code === "conflict" &&
         typeof message === "string" &&
-        (message.startsWith("Why changed by ") ||
+        (message === "Your Why changed; reload to see it before saving." ||
+          message.startsWith("Why changed by ") ||
           message === "Reload the saved Why before editing it.")
       )
         throw new Error(message);

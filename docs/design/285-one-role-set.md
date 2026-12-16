@@ -253,7 +253,7 @@ six PRs below returned fewer than 100 files, no further pages) checked:
 | #386 | e04a918ac9cf42760637642189e758ad0f889b44 | 0072_project_paid_service_limits.sql                                     |
 | #376 | 375b84436ff27fb5ecd14973c5213c0e5596ff77 | 0077_concurrent_editor_attribution.sql                                   |
 
-Reserve `0082_one_vera_project_roles.sql`; recheck open PRs and in-flight
+Reserve `0085_one_vera_project_roles.sql`; recheck open PRs and in-flight
 local reservations before implementation and final integration. Do not reuse
 another ticket's number or edit historical files. 0027 previously converted
 editor to researcher and installed project_members_role_check plus

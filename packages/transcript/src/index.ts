@@ -747,6 +747,11 @@ export class WebVttNormalizationError extends Error {
   readonly retryable = false;
 }
 
+export class SrtNormalizationError extends Error {
+  readonly code = "invalid_srt";
+  readonly retryable = false;
+}
+
 export type WebVttNormalizationInput = {
   contents: string | Uint8Array;
   videoId: string;
@@ -785,8 +790,30 @@ const maxWebVttCues = 100_000;
 export async function normalizeWebVttCaption(
   input: WebVttNormalizationInput,
 ): Promise<NormalizedTranscript> {
-  const contents = decodeWebVtt(input.contents);
-  const sortedCues = parseWebVtt(contents).toSorted(
+  return normalizeCaptionCues(
+    input,
+    parseWebVtt(decodeCaption(input.contents, "WebVTT")),
+    true,
+  );
+}
+
+/** Provider-acquired SRT, not the strict clip-relative export sidecar format. */
+export async function normalizeSrtCaption(
+  input: WebVttNormalizationInput,
+): Promise<NormalizedTranscript> {
+  return normalizeCaptionCues(
+    input,
+    parseAcquiredSrt(decodeCaption(input.contents, "SRT")),
+    false,
+  );
+}
+
+async function normalizeCaptionCues(
+  input: WebVttNormalizationInput,
+  parsedCues: ParsedCue[],
+  allowInlineTiming: boolean,
+): Promise<NormalizedTranscript> {
+  const sortedCues = parsedCues.toSorted(
     (left, right) =>
       left.startMs - right.startMs ||
       left.endMs - right.endMs ||
@@ -797,7 +824,9 @@ export async function normalizeWebVttCaption(
       ? mergeRollingAutoCaptionCues(sortedCues)
       : sortedCues;
   if (cues.length === 0) {
-    throw new WebVttNormalizationError("WebVTT input contains no usable cues.");
+    throw allowInlineTiming
+      ? new WebVttNormalizationError("WebVTT input contains no usable cues.")
+      : new SrtNormalizationError("SRT input contains no usable cues.");
   }
   const canonicalCues = cues.map(({ startMs, endMs, text }) => ({
     startMs,
@@ -805,7 +834,9 @@ export async function normalizeWebVttCaption(
     text,
   }));
   const cueWordTimings = cues.map((cue) =>
-    input.source === "youtube-auto" ? extractAutoCaptionWordTimings(cue) : [],
+    allowInlineTiming && input.source === "youtube-auto"
+      ? extractAutoCaptionWordTimings(cue)
+      : [],
   );
   const hasWordStarts = cueWordTimings.some((timings) =>
     timings.some((timing) => timing !== undefined),
@@ -1843,7 +1874,7 @@ function parseStrictManualTimedText(
     }
   } else if (format === "vtt") {
     try {
-      cues = parseWebVtt(decodeWebVtt(bytes)).map(
+      cues = parseWebVtt(decodeCaption(bytes, "WebVTT")).map(
         ({ startMs, endMs, text }) => ({ startMs, endMs, text }),
       );
     } catch (error) {
@@ -2086,21 +2117,94 @@ function assertSrtCueText(text: string) {
   }
 }
 
-function decodeWebVtt(input: string | Uint8Array) {
+function decodeCaption(input: string | Uint8Array, format: "WebVTT" | "SRT") {
+  const NormalizationError =
+    format === "WebVTT" ? WebVttNormalizationError : SrtNormalizationError;
   const byteLength =
     typeof input === "string"
       ? new TextEncoder().encode(input).byteLength
       : input.byteLength;
   if (byteLength > maxWebVttBytes) {
-    throw new WebVttNormalizationError("WebVTT input exceeds the 20 MB limit.");
+    throw new NormalizationError(`${format} input exceeds the 20 MB limit.`);
   }
   try {
     return typeof input === "string"
       ? input
       : new TextDecoder("utf-8", { fatal: true }).decode(input);
   } catch {
-    throw new WebVttNormalizationError("WebVTT input is not valid UTF-8.");
+    throw new NormalizationError(`${format} input is not valid UTF-8.`);
   }
+}
+
+function parseAcquiredSrt(input: string): ParsedCue[] {
+  const blocks = input
+    .replace(/^\uFEFF/u, "")
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n")
+    .split(/\n(?:[\t ]*\n)+/u);
+  const cues: ParsedCue[] = [];
+  let parsedCueCount = 0;
+  for (const rawBlock of blocks) {
+    const block = rawBlock.trim();
+    if (!block) continue;
+    const cueNumber = ++parsedCueCount;
+    if (cueNumber > maxWebVttCues) {
+      throw new SrtNormalizationError(
+        "SRT input exceeds the 100,000 cue limit.",
+      );
+    }
+    const [index, timing, ...rawLines] = block.split("\n");
+    if (
+      !index ||
+      !/^\d+$/u.test(index.trim()) ||
+      !Number.isSafeInteger(Number(index)) ||
+      Number(index) < 1
+    ) {
+      throw new SrtNormalizationError(
+        `SRT cue ${cueNumber} has an invalid index.`,
+      );
+    }
+    const match =
+      /^(\d{2,}):([0-5]\d):([0-5]\d),(\d{3})\s+-->\s+(\d{2,}):([0-5]\d):([0-5]\d),(\d{3})(?:\s+.*)?$/u.exec(
+        timing?.trim() ?? "",
+      );
+    if (!match) {
+      throw new SrtNormalizationError(
+        `SRT cue ${cueNumber} has invalid timing.`,
+      );
+    }
+    let startMs: number;
+    let endMs: number;
+    try {
+      startMs = srtMilliseconds(match.slice(1, 5));
+      endMs = srtMilliseconds(match.slice(5, 9));
+      assertSrtBounds(startMs, endMs, "SRT cue");
+    } catch (error) {
+      if (!(error instanceof SrtValidationError)) throw error;
+      throw new SrtNormalizationError(
+        `SRT cue ${cueNumber} has invalid bounds.`,
+      );
+    }
+    // SRT carries cue bounds, never VTT inline word-timing markers.
+    const lines = normalizeCueLines(rawLines).map((line) => ({
+      ...line,
+      hasInlineTiming: false,
+    }));
+    const text = lines.map((line) => line.text).join("\n");
+    if (!text) continue;
+    cues.push({
+      inputOrdinal: cues.length,
+      startMs,
+      endMs,
+      text,
+      lines,
+      rawLines,
+    });
+  }
+  if (!cues.length) {
+    throw new SrtNormalizationError("SRT input contains no usable cues.");
+  }
+  return cues;
 }
 
 function parseWebVtt(input: string): ParsedCue[] {

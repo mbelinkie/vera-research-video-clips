@@ -516,6 +516,16 @@ export const StillCropRequestSchema = StillUploadSchema.omit({
   pageUrl: true,
 }).extend({ crop: StillCropSchema });
 
+export const StillCapturePictureSchema = z.strictObject({
+  captureId: IdSchema,
+  role: z.enum(["top", "passage"]),
+  revisionId: IdSchema,
+});
+export const StillCaptureCropRequestSchema = StillCropRequestSchema.extend({
+  sourceId: IdSchema,
+  ...StillCapturePictureSchema.shape,
+});
+
 export const StillAssetRoleSchema = z.enum([
   "original",
   "display",
@@ -548,6 +558,7 @@ export const StillAssetManifestSchema = z.strictObject({
     pageUrl: StillProvenanceUrlSchema.optional(),
     altText: TextSchema.max(2000).optional(),
     parentItemId: IdSchema.optional(),
+    capturePicture: StillCapturePictureSchema.optional(),
     crop: StillCropSchema.optional(),
     inputSha256: Sha256Schema,
   }),
@@ -766,12 +777,26 @@ export type ExtensionCaptureRequest = z.infer<
   typeof ExtensionCaptureRequestSchema
 >;
 
+export const SourceDispositionSchema = z.enum(["created", "reused"]);
+export type SourceDisposition = z.infer<typeof SourceDispositionSchema>;
+
 export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("general"),
     reason: TextSchema.trim().max(200).optional(),
     expectedReasonVersion: z.int().nonnegative().optional(),
   }),
+  z
+    .strictObject({
+      kind: z.literal("author-reason"),
+      reason: TextSchema.trim().max(200).optional(),
+      expectedReasonVersion: z.int().nonnegative().optional(),
+    })
+    .refine(
+      (value) =>
+        value.reason === undefined || value.expectedReasonVersion !== undefined,
+      "A Why edit requires its version.",
+    ),
   z.strictObject({
     kind: z.literal("moment"),
     timecodeMs: z.int().nonnegative(),
@@ -793,6 +818,17 @@ export const YouTubeSourceDetailsSchema = z.strictObject({
   url: WebUrlSchema,
   title: z.string(),
   reason: YouTubeSourceReasonSchema.nullable(),
+  contributorReasons: z
+    .array(
+      z.strictObject({
+        text: TextSchema.min(1).max(200),
+        authorId: IdSchema,
+        authorName: z.string(),
+        version: z.int().positive(),
+        updatedAt: TimestampSchema,
+      }),
+    )
+    .optional(),
   moments: z.array(
     z.strictObject({
       id: IdSchema,

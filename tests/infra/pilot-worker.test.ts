@@ -9,11 +9,13 @@ import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { loadConfig } from "@research-video/config";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import { createTranscriptPipelineExecutor } from "../../apps/worker/src/pipeline.ts";
+import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
 import {
   createPilotWorkerAdapter,
   checkPilotTools,
   pilotProducerSubject,
+  pilotWorkerDiskWrite,
 } from "../../scripts/pilot-host/worker.ts";
 
 it("requires the configured issuer, exact Producer UUID and local providers", async () => {
@@ -191,3 +193,297 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it("rotates ten real fixture publications across worker restart and refuses unsafe disk claims", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-277-worker-"));
+  const database = await createMigratedCloudTestDatabase();
+  try {
+    const owner = {
+      userId: randomUUID(),
+      externalSubject: "fixture:fair-owner",
+    };
+    const guest = {
+      userId: randomUUID(),
+      externalSubject: "fixture:fair-guest",
+    };
+    const policy = {
+      producerSubject: owner.externalSubject,
+      limits: {
+        personOutstanding: 5,
+        projectOutstanding: 20,
+        personDaily: 10,
+        projectDaily: 50,
+      },
+    };
+    let tick = Date.parse("2026-12-14T12:00:00Z");
+    const makeCatalog = () =>
+      new SharedProjectCatalog(
+        database,
+        new LocalTranscriptObjectStore(join(root, "objects")),
+        () => new Date(tick++),
+        undefined,
+        policy,
+      );
+    let catalog = makeCatalog();
+    await catalog.registerUser(owner, "Producer");
+    await catalog.registerUser(guest, "Researcher");
+    const project = await catalog.createProject(owner, {
+      name: "Fair fixture",
+    });
+    await catalog.addMember(owner, project.id, guest.userId, "researcher");
+    for (const [actor, prefix] of [
+      [owner, "Owner"],
+      [guest, "Guest"],
+    ] as const)
+      for (let i = 0; i < 5; i++) {
+        const id = prefix + String(i).padStart(6, "0");
+        await catalog.addVideo(
+          actor,
+          project.id,
+          {
+            youtubeVideoId: id,
+            canonicalUrl: "https://www.youtube.com/watch?v=" + id,
+            title: "Synthetic",
+            sourceLanguage: "en",
+            durationMs: 60000,
+          },
+          { automaticLocalProcessing: true },
+        );
+      }
+    // High priority is honored only within the selected person's queue.
+    await database.query(
+      "UPDATE jobs SET payload = jsonb_set(payload, '{priority}', '\"high\"'::jsonb) WHERE payload->>'youtubeVideoId' = 'Guest000004'",
+    );
+    const scratchRoot = join(root, "scratch");
+    const vtt = await readFile(
+      new URL("../fixtures/transcripts/auto-word-timed.vtt", import.meta.url),
+    );
+    let free = 49;
+    let unreadable = false;
+    let fenced = 0;
+    const disk = new DiskSpaceMonitor(
+      root,
+      50,
+      Date.now,
+      async () => {
+        if (unreadable) throw new Error("fixture probe failure");
+        return free;
+      },
+      0,
+    );
+    const write = pilotWorkerDiskWrite(disk, async (action) => {
+      fenced++;
+      return action();
+    });
+    const order: string[] = [];
+    const makeWorker = (race?: "cancel-first" | "complete-first") => {
+      const adapter = createPilotWorkerAdapter(catalog, owner, write, 120);
+      const publication = race
+        ? {
+            ...adapter,
+            async finalize(
+              jobId: string,
+              input: Parameters<typeof adapter.finalize>[1],
+            ) {
+              const queued = (
+                await catalog.pilotTranscriptionQueue(owner.externalSubject)
+              ).jobs.find((job) => job.jobId === jobId)!;
+              expect(queued.state).toBe("running");
+              const command = {
+                jobId,
+                expectedAttempt: queued.attempt,
+                expectedGeneration: queued.generation,
+                idempotencyKey: race,
+              };
+              if (race === "cancel-first") {
+                expect(
+                  await catalog.cancelPilotTranscription(
+                    owner.externalSubject,
+                    command,
+                  ),
+                ).toEqual({ outcome: "canceling" });
+                return adapter.finalize(jobId, input);
+              }
+              const result = await adapter.finalize(jobId, input);
+              await expect(
+                catalog.cancelPilotTranscription(
+                  owner.externalSubject,
+                  command,
+                ),
+              ).rejects.toMatchObject({ statusCode: 409 });
+              return result;
+            },
+          }
+        : adapter;
+      return {
+        adapter,
+        worker: new ClaimingTranscriptionWorker(
+          adapter,
+          createTranscriptPipelineExecutor({
+            scratchRoot,
+            publication,
+            captions: {
+              discover: async (videoId) => {
+                order.push(videoId);
+                return [
+                  {
+                    id: "english:auto",
+                    language: "en",
+                    kind: "automatic",
+                    translatable: false,
+                    downloadAccess: "available",
+                  },
+                ];
+              },
+              acquire: async (videoId, track, scratch) => {
+                const path = join(scratch, "captions.vtt");
+                await writeFile(path, vtt);
+                return {
+                  videoId,
+                  track,
+                  path,
+                  format: "vtt",
+                  byteSize: vtt.length,
+                  provider: "fixture",
+                };
+              },
+            },
+          }),
+        ),
+      };
+    };
+    let lane = makeWorker();
+    expect(
+      await catalog.producerTranscriptionCounts(owner.externalSubject),
+    ).toEqual({ queued: 10, running: 0 });
+    await expect(lane.adapter.claim()).rejects.toThrow("storage unavailable");
+    unreadable = true;
+    free = 100;
+    await expect(lane.adapter.claim()).rejects.toThrow("storage unavailable");
+    expect(fenced).toBe(2);
+    expect(
+      await catalog.producerTranscriptionCounts(owner.externalSubject),
+    ).toEqual({ queued: 10, running: 0 });
+    expect(
+      (
+        await database.query(
+          "SELECT service_ordinal::int AS ordinal FROM pilot_transcription_scheduler",
+        )
+      ).rows,
+    ).toEqual([{ ordinal: 0 }]);
+    unreadable = false;
+    free = 50;
+    for (let i = 0; i < 10; i++) {
+      if (i === 3) {
+        catalog = makeCatalog();
+        lane = makeWorker();
+      }
+      expect(await lane.worker.runOnce()).toBe("processed");
+    }
+    expect(order).toEqual([
+      "Owner000000",
+      "Guest000004",
+      "Owner000001",
+      "Guest000000",
+      "Owner000002",
+      "Guest000001",
+      "Owner000003",
+      "Guest000002",
+      "Owner000004",
+      "Guest000003",
+    ]);
+    expect(await lane.worker.runOnce()).toBe("idle");
+    expect(
+      await catalog.producerTranscriptionCounts(owner.externalSubject),
+    ).toEqual({ queued: 0, running: 0 });
+    expect(
+      (await database.query("SELECT id FROM transcript_versions")).rows,
+    ).toHaveLength(10);
+    expect(
+      (
+        await database.query(
+          "SELECT * FROM pilot_transcription_admission_events",
+        )
+      ).rows,
+    ).toHaveLength(10);
+    expect(
+      (
+        await database.query(
+          "SELECT service_ordinal::int AS ordinal FROM pilot_transcription_scheduler",
+        )
+      ).rows,
+    ).toEqual([{ ordinal: 10 }]);
+    expect(await readdir(scratchRoot)).toEqual([]);
+    // Exercise both orders at the real publication boundary using the same
+    // local adapter and immutable fixture objects, not fabricated job states.
+    for (const [race, id, expected] of [
+      ["cancel-first", "RaceCancel1", "canceled"],
+      ["complete-first", "RaceFinish1", "complete"],
+    ] as const) {
+      const video = await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId: id,
+          canonicalUrl: "https://www.youtube.com/watch?v=" + id,
+          title: "Fixture publication race",
+          sourceLanguage: "en",
+          durationMs: 60000,
+        },
+        { automaticLocalProcessing: true },
+      );
+      const before = (
+        await catalog.pilotTranscriptionQueue(owner.externalSubject)
+      ).jobs[0]!;
+      const outcome = await makeWorker(race).worker.runOnce();
+      expect(outcome).toBe(race === "cancel-first" ? "failed" : "processed");
+      expect(
+        (
+          await database.query("SELECT state FROM jobs WHERE id=$1", [
+            before.jobId,
+          ])
+        ).rows,
+      ).toEqual([{ state: expected }]);
+      expect(
+        (
+          await database.query(
+            "SELECT job_id FROM worker_leases WHERE job_id=$1",
+            [before.jobId],
+          )
+        ).rows,
+      ).toEqual([]);
+      const versions = (
+        await database.query(
+          "SELECT id FROM transcript_versions WHERE video_id=$1",
+          [video.id],
+        )
+      ).rows;
+      expect(versions).toHaveLength(race === "cancel-first" ? 0 : 1);
+      expect(
+        (
+          await database.query(
+            "SELECT state FROM transcription_batch_items WHERE job_id=$1",
+            [before.jobId],
+          )
+        ).rows,
+      ).toEqual([
+        { state: race === "cancel-first" ? "canceled" : "ready_for_review" },
+      ]);
+      expect(
+        (
+          await database.query(
+            "SELECT video_id FROM project_videos WHERE project_id=$1 AND video_id=$2",
+            [project.id, video.id],
+          )
+        ).rows,
+      ).toHaveLength(1);
+      expect(await readdir(scratchRoot)).toEqual([]);
+    }
+    expect(
+      (await database.query("SELECT id FROM transcript_versions")).rows,
+    ).toHaveLength(11);
+  } finally {
+    await database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);

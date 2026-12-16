@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { YouTubeSourceDetailsSchema } from "@research-video/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,6 +9,7 @@ import {
   draftWithMark,
   emptyCaptureDraft,
   sourceReceiptReturnTo,
+  YouTubeSourceReasons,
 } from "./youtube-source-view.tsx";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -67,4 +71,55 @@ describe("source capture draft", () => {
     expect(draftWithMark(draft, "out", 1900).selection).toBeUndefined();
     expect(draft.selection).toBe(selection);
   });
+});
+
+it("renders independent Why notes with author attribution while retaining the shared historical reason", () => {
+  const base = {
+    sourceId,
+    url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+    title: "Synthetic video",
+    reason: {
+      text: "Historical shared reason",
+      updatedBy: projectId,
+      updatedByName: "Original researcher",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    moments: [],
+  };
+  const legacy = renderToStaticMarkup(
+    createElement(YouTubeSourceReasons, {
+      details: YouTubeSourceDetailsSchema.parse(base),
+    }),
+  );
+  expect(legacy).toContain("Historical shared reason");
+  expect(legacy).toContain("Original researcher");
+  expect(legacy).not.toContain("Contributor Why notes");
+  const details = YouTubeSourceDetailsSchema.parse({
+    ...base,
+    contributorReasons: [
+      {
+        text: "First Why",
+        authorId: projectId,
+        authorName: "Alice",
+        version: 1,
+        updatedAt: base.reason.updatedAt,
+      },
+      {
+        text: "Second Why",
+        authorId: sourceId,
+        authorName: "Bob",
+        version: 2,
+        updatedAt: base.reason.updatedAt,
+      },
+    ],
+  });
+  const rendered = renderToStaticMarkup(
+    createElement(YouTubeSourceReasons, { details }),
+  );
+  expect(rendered).toContain("Historical shared reason");
+  expect(rendered).toMatch(/First Why<\/p><p[^>]*>Alice/);
+  expect(rendered).toMatch(/Second Why<\/p><p[^>]*>Bob/);
+  expect(
+    rendered.match(/data-testid="youtube-contributor-reason"/g),
+  ).toHaveLength(2);
 });

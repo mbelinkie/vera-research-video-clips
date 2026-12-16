@@ -183,7 +183,16 @@ export async function prepareSourceAudioClock(
   try {
     // Reproduce the worker's conversion and measure the native timestamps
     // before the FLAC container resets the clock.
-    const common = ["-nostdin", "-hide_banner", "-loglevel", "error", "-n"];
+    // FFmpeg can otherwise exit successfully after decoding only a prefix of
+    // a damaged faststart MP4, yielding a plausible but incomplete PCM clock.
+    const common = [
+      "-nostdin",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-xerror",
+      "-n",
+    ];
     const traceFlags = (path: string) => [
       "-stats_enc_pre:a",
       path,

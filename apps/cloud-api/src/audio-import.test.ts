@@ -8,9 +8,12 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   AudioPeakCount,
+  MaxAudioBytes,
   type AudioSpeechTranscript,
 } from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
+import { InvalidAudio } from "@research-video/providers/library-audio-media";
+import { CaptureDenied } from "@research-video/providers/public-egress";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
@@ -143,6 +146,219 @@ function importFile(key: string, changes = {}) {
     },
   });
 }
+
+function importUrl(key: string, url = sourceUrl, user = owner) {
+  return cloud.inject({
+    method: "POST",
+    url: audioPath + "/from-url",
+    headers: auth(user),
+    payload: { idempotencyKey: key, title: "Rejected public audio", url },
+  });
+}
+
+async function audioPublicationRows() {
+  return {
+    sources: (await db.query("SELECT id FROM library_sources ORDER BY id"))
+      .rows,
+    assets: (
+      await db.query(
+        "SELECT project_id, source_id FROM library_audio_assets ORDER BY project_id, source_id",
+      )
+    ).rows,
+    objects: await store.list(""),
+  };
+}
+
+it("refuses a downloaded original over MaxAudioBytes before preparation or publication", async () => {
+  const before = await audioPublicationRows();
+  reader.mockClear();
+  prepare.mockClear();
+  const oversized = Buffer.alloc(MaxAudioBytes + 1);
+  reader.mockResolvedValueOnce(oversized);
+  try {
+    const response = await importUrl("oversized-original");
+    expect(response.statusCode, response.body).toBe(413);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: "This audio exceeds the import size limit.",
+        retryable: false,
+      },
+    });
+    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await audioPublicationRows()).toEqual(before);
+  } finally {
+    reader.mockReset().mockResolvedValue(fullAudio);
+    prepare.mockClear();
+  }
+});
+
+it.each([
+  {
+    code: "dns_not_public",
+    phase: "dns",
+    message: "The host did not resolve to a public address.",
+    status: 400,
+  },
+  {
+    code: "response_too_large",
+    phase: "response",
+    message: "The response exceeded the capture limit.",
+    status: 413,
+  },
+] as const)(
+  "maps reader denial $code without preparing or publishing",
+  async ({ code, phase, message, status }) => {
+    const before = await audioPublicationRows();
+    reader.mockClear();
+    prepare.mockClear();
+    reader.mockRejectedValueOnce(new CaptureDenied(code, message, phase));
+    try {
+      const response = await importUrl("reader-" + code);
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.json()).toEqual({
+        error: { code: "audio_import_failed", message, retryable: false },
+      });
+      expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(await audioPublicationRows()).toEqual(before);
+    } finally {
+      reader.mockReset().mockResolvedValue(fullAudio);
+      prepare.mockClear();
+    }
+  },
+);
+
+it("maps InvalidAudio from preparation to 422 without publishing", async () => {
+  const before = await audioPublicationRows();
+  const invalid = new InvalidAudio("Synthetic undecodable audio.");
+  reader.mockClear();
+  prepare.mockClear();
+  prepare.mockRejectedValueOnce(invalid);
+  try {
+    const response = await importUrl("invalid-original");
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: invalid.message,
+        retryable: false,
+      },
+    });
+    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(fullAudio);
+    expect(await audioPublicationRows()).toEqual(before);
+  } finally {
+    reader.mockClear();
+    prepare
+      .mockReset()
+      .mockResolvedValue({ mimeType: "audio/wav", durationMs, peaks });
+  }
+});
+
+it("refuses unsafe URLs before reader or preparation and leaves publication unchanged", async () => {
+  const before = await audioPublicationRows();
+  reader.mockClear();
+  prepare.mockClear();
+  const unsafeUrls = [
+    [
+      "http://127.0.0.1/private.wav",
+      "Capture URLs must use a public DNS name.",
+    ],
+    ["http://localhost/private.wav", "Local host names cannot be captured."],
+    [
+      "https://audio.example.org:8443/file.wav",
+      "Only ports 80 and 443 are allowed.",
+    ],
+    [
+      "https://user:fixture@audio.example.org/file.wav",
+      "Credentials are not allowed in capture URLs.",
+    ],
+    [
+      sourceUrl + "?X-Amz-Signature=fixture",
+      "Credential-shaped query parameters are not allowed.",
+    ],
+  ];
+  for (const [url, message] of unsafeUrls) {
+    const response = await importUrl("unsafe-url", url);
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json()).toEqual({
+      error: { code: "audio_import_failed", message, retryable: false },
+    });
+  }
+  const forbidden = await importUrl("viewer-url", sourceUrl, viewer);
+  expect(forbidden.statusCode, forbidden.body).toBe(403);
+  expect(reader).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(await audioPublicationRows()).toEqual(before);
+});
+
+it("rejects malformed PCM previews and mismatched local identities before publication", async () => {
+  const before = await audioPublicationRows();
+  reader.mockClear();
+  prepare.mockClear();
+  const modified = (mutate: (bytes: Buffer) => void) => {
+    const bytes = Buffer.from(preview);
+    mutate(bytes);
+    return bytes;
+  };
+  const invalidPreviews = [
+    ["short", Buffer.alloc(43)],
+    ["no samples", fixtureWav(1).subarray(0, 44)],
+    ["odd samples", preview.subarray(0, -1)],
+    ["over cap", fixtureWav(15_001)],
+    ["wrong RIFF tag", modified((bytes) => bytes.write("RIFX", 0))],
+    [
+      "wrong RIFF length",
+      modified((bytes) => bytes.writeUInt32LE(bytes.length - 9, 4)),
+    ],
+    ["wrong WAVE tag", modified((bytes) => bytes.write("NOPE", 8))],
+    ["wrong fmt length", modified((bytes) => bytes.writeUInt32LE(18, 16))],
+    ["non-PCM", modified((bytes) => bytes.writeUInt16LE(3, 20))],
+    ["stereo", modified((bytes) => bytes.writeUInt16LE(2, 22))],
+    ["wrong sample rate", modified((bytes) => bytes.writeUInt32LE(16000, 24))],
+    ["wrong byte rate", modified((bytes) => bytes.writeUInt32LE(32000, 28))],
+    ["wrong block align", modified((bytes) => bytes.writeUInt16LE(4, 32))],
+    ["wrong bit depth", modified((bytes) => bytes.writeUInt16LE(8, 34))],
+    ["wrong data tag", modified((bytes) => bytes.write("JUNK", 36))],
+    [
+      "wrong data length",
+      modified((bytes) => bytes.writeUInt32LE(bytes.length - 46, 40)),
+    ],
+    ["duration mismatch", fixtureWav(14_998)],
+  ] as const;
+  for (const [label, bytes] of invalidPreviews) {
+    const response = await importFile("bad-preview", {
+      previewBase64: bytes.toString("base64"),
+    });
+    expect(response.statusCode, label + ": " + response.body).toBe(400);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: "The audio preview is invalid. Select the file again.",
+        retryable: false,
+      },
+    });
+  }
+  for (const localFile of [
+    { sha256: "a".repeat(64), byteSize: fullAudio.length, format: "wav" },
+    { sha256: originalSha256, byteSize: fullAudio.length, format: "mp4" },
+  ]) {
+    const response = await importFile("bad-identity", { localFile });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: "Invalid original audio identity.",
+        retryable: false,
+      },
+    });
+  }
+  expect(reader).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(await audioPublicationRows()).toEqual(before);
+});
 
 it("publishes only the preview for a file and saves a named Library selection", async () => {
   const response = await importFile("file-fixture");
@@ -406,4 +622,463 @@ it("transcribes a verified public asset once without downloading the URL again",
     expect.any(AbortSignal),
   );
   expect(reader).not.toHaveBeenCalled();
+});
+
+const playbackHash = (bytes: Buffer) =>
+  createHash("sha256").update(bytes).digest("hex");
+
+async function storedAudioRows() {
+  return {
+    ...(await audioPublicationRows()),
+    references: (
+      await db.query(
+        "SELECT * FROM library_audio_assets ORDER BY project_id, source_id",
+      )
+    ).rows,
+  };
+}
+
+function urlSpeech(key: string, role: "speech" | "ambience" = "speech") {
+  return cloud.inject({
+    method: "POST",
+    url: audioPath + "/from-url",
+    headers: auth(owner),
+    payload: { idempotencyKey: key, title: key, role, url: sourceUrl },
+  });
+}
+
+function transcriptFor(audioSha256: string): AudioSpeechTranscript {
+  return {
+    audioSha256,
+    language: "en",
+    model: "phase-two-fixture",
+    segments: [{ startMs: 1000, endMs: 2000, text: "Synthetic speech" }],
+  };
+}
+
+it.each(["file", "url"] as const)(
+  "publishes one pinned %s object and reference across sequential retries",
+  async (kind) => {
+    const key = "publication-retry-" + kind;
+    const bytes = kind === "file" ? preview : fullAudio;
+    const hash = playbackHash(bytes);
+    const before = await storedAudioRows();
+    const put = vi.spyOn(store, "put");
+    reader.mockClear();
+    prepare.mockClear();
+    const send = (changed = false) =>
+      kind === "file"
+        ? importFile(key, changed ? { title: "Divergent retry" } : {})
+        : cloud.inject({
+            method: "POST",
+            url: audioPath + "/from-url",
+            headers: auth(owner),
+            payload: {
+              idempotencyKey: key,
+              title: changed ? "Divergent retry" : key,
+              url: "https://AUDIO.example.org/room-tone.wav#fragment",
+            },
+          });
+    try {
+      const first = await send();
+      expect(first.statusCode, first.body).toBe(201);
+      const source = first.json<{ id: string }>();
+      const projectId = projectPath.split("/").at(-1)!;
+      const objectKey = `projects/${projectId}/library/audio/${source.id}/${hash}`;
+      const expected = {
+        durationMs,
+        peaks,
+        playbackDurationMs: kind === "file" ? 15_000 : durationMs,
+        mimeType: "audio/wav",
+        playbackSha256: hash,
+        origin: kind === "file" ? { kind, originalSha256 } : { kind },
+      };
+      const published = await storedAudioRows();
+      expect(published.sources).toHaveLength(before.sources.length + 1);
+      expect(published.references).toHaveLength(before.references.length + 1);
+      expect(published.objects).toEqual([...before.objects, objectKey].sort());
+      const pinned = await db.query<{
+        object_version_id: string;
+        manifest: unknown;
+        playback_sha256: string;
+        mime_type: string;
+        byte_size: number;
+      }>(
+        "SELECT object_version_id, manifest, playback_sha256, mime_type, byte_size FROM library_audio_assets WHERE project_id=$1 AND source_id=$2",
+        [projectId, source.id],
+      );
+      expect(pinned.rows).toEqual([
+        {
+          object_version_id: expect.any(String),
+          manifest: expected,
+          playback_sha256: hash,
+          mime_type: "audio/wav",
+          byte_size: bytes.length,
+        },
+      ]);
+      const object = await store.get(
+        objectKey,
+        pinned.rows[0]!.object_version_id,
+      );
+      expect(object).toMatchObject({
+        key: objectKey,
+        sha256: hash,
+        contentType: "audio/wav",
+        bytes: Uint8Array.from(bytes),
+      });
+
+      const replay = await send();
+      expect(replay.statusCode, replay.body).toBe(201);
+      expect(replay.json()).toEqual(first.json());
+      const conflict = await send(true);
+      expect(conflict.statusCode, conflict.body).toBe(409);
+      expect(conflict.json()).toMatchObject({
+        error: { code: "conflict", retryable: false },
+      });
+      expect(await storedAudioRows()).toEqual(published);
+      expect(put).toHaveBeenCalledTimes(1);
+      if (kind === "url") {
+        expect(first.json().bibliography.url.value).toBe(sourceUrl);
+        expect(reader.mock.calls).toEqual([
+          [sourceUrl],
+          [sourceUrl],
+          [sourceUrl],
+        ]);
+        expect(prepare).toHaveBeenCalledTimes(3);
+      } else {
+        expect(reader).not.toHaveBeenCalled();
+        expect(prepare).not.toHaveBeenCalled();
+      }
+      const path = audioPath + "/" + source.id;
+      const manifest = await cloud.inject({ url: path, headers: auth(viewer) });
+      expect(manifest.statusCode, manifest.body).toBe(200);
+      expect(manifest.headers["cache-control"]).toBe("private, no-store");
+      expect(manifest.json()).toEqual(expected);
+      const playback = await cloud.inject({
+        url: path + "/playback",
+        headers: auth(viewer),
+      });
+      expect(playback.statusCode).toBe(200);
+      expect(playback.headers["cache-control"]).toBe("private, no-store");
+      expect(playback.headers["x-content-type-options"]).toBe("nosniff");
+      expect(playback.headers["content-type"]).toBe("audio/wav");
+      expect(playback.rawPayload).toEqual(bytes);
+    } finally {
+      put.mockRestore();
+    }
+  },
+);
+
+it.each(["file", "kept_audio", "url"] as const)(
+  "binds %s transcript mode to verified speech and preserves the first transcript",
+  async (mode) => {
+    const isFile = mode === "file";
+    const imported = isFile
+      ? await importFile("transcript-mode-file", { role: "speech" })
+      : await urlSpeech("transcript-mode-" + mode);
+    expect(imported.statusCode, imported.body).toBe(201);
+    const sourceId = imported.json<{ id: string }>().id;
+    const path = audioPath + "/" + sourceId + "/transcript";
+    const expected = transcriptFor(
+      isFile ? originalSha256 : playbackHash(fullAudio),
+    );
+    const post = (payload: object, user = owner) =>
+      cloud.inject({ method: "POST", url: path, headers: auth(user), payload });
+    const read = () => cloud.inject({ url: path, headers: auth(viewer) });
+    const payload = mode === "url" ? { mode } : { mode, transcript: expected };
+    const before = await storedAudioRows();
+    const empty = await read();
+    expect(empty.statusCode, empty.body).toBe(200);
+    expect(empty.headers["cache-control"]).toBe("private, no-store");
+    expect(empty.json()).toEqual({ transcript: null });
+    publicTranscriber.mockClear();
+    reader.mockClear();
+    prepare.mockClear();
+    expect((await post(payload, viewer)).statusCode).toBe(403);
+    for (const wrong of [
+      { mode: isFile ? "kept_audio" : "file", transcript: expected },
+      {
+        mode: isFile ? "file" : "kept_audio",
+        transcript: { ...expected, audioSha256: "a".repeat(64) },
+      },
+      {
+        mode: isFile ? "file" : "kept_audio",
+        transcript: {
+          ...expected,
+          segments: [{ ...expected.segments[0]!, endMs: durationMs + 1 }],
+        },
+      },
+    ]) {
+      const refused = await post(wrong);
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json()).toEqual({
+        error: {
+          code: "conflict",
+          message: "The transcript does not match this audio source.",
+          retryable: false,
+        },
+      });
+    }
+    const malformed = await post({ mode: "url", transcript: expected });
+    expect(malformed.statusCode, malformed.body).toBe(400);
+    expect(malformed.json()).toMatchObject({
+      error: { code: "invalid_request" },
+    });
+    expect(await storedAudioRows()).toEqual(before);
+    expect(publicTranscriber).not.toHaveBeenCalled();
+    const saved = await post(payload);
+    const accepted =
+      mode === "url"
+        ? {
+            ...expected,
+            model: "fixture",
+            segments: [
+              { startMs: 1000, endMs: 2000, text: "Public speech fixture" },
+            ],
+          }
+        : expected;
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.headers["cache-control"]).toBe("private, no-store");
+    expect(saved.json()).toEqual(accepted);
+    const after = await storedAudioRows();
+    const replay = await post(
+      mode === "url"
+        ? payload
+        : { mode, transcript: { ...expected, model: "replacement" } },
+    );
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(accepted);
+    const fetched = await read();
+    expect(fetched.statusCode, fetched.body).toBe(200);
+    expect(fetched.headers["cache-control"]).toBe("private, no-store");
+    expect(fetched.json()).toEqual({ transcript: accepted });
+    expect(await storedAudioRows()).toEqual(after);
+    expect(after.sources).toEqual(before.sources);
+    expect(after.objects).toEqual(before.objects);
+    expect(
+      (
+        await db.query(
+          "SELECT speech_transcript FROM library_audio_assets WHERE source_id=$1",
+          [sourceId],
+        )
+      ).rows,
+    ).toEqual([{ speech_transcript: accepted }]);
+    if (mode === "url") {
+      expect(publicTranscriber).toHaveBeenCalledExactlyOnceWith(
+        sourceId,
+        fullAudio,
+        durationMs,
+        expect.any(AbortSignal),
+      );
+    } else {
+      expect(publicTranscriber).not.toHaveBeenCalled();
+    }
+    expect(reader).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  },
+);
+
+it("refuses a real foreign source inside a project the caller owns", async () => {
+  const imported = await urlSpeech("foreign-speech");
+  expect(imported.statusCode, imported.body).toBe(201);
+  const sourceId = imported.json<{ id: string }>().id;
+  const other = await cloud.inject({
+    method: "POST",
+    url: "/api/projects",
+    headers: auth(outsider),
+    payload: { name: "Independent audio project" },
+  });
+  expect(other.statusCode, other.body).toBe(201);
+  const otherPath = "/api/projects/" + other.json<{ id: string }>().id;
+  const ownProject = await cloud.inject({
+    url: otherPath + "/sources",
+    headers: auth(outsider),
+  });
+  expect(ownProject.statusCode, ownProject.body).toBe(200);
+  const path = otherPath + "/audio/" + sourceId;
+  const before = await storedAudioRows();
+  publicTranscriber.mockClear();
+  reader.mockClear();
+  prepare.mockClear();
+  const get = vi.spyOn(store, "get");
+  try {
+    for (const suffix of ["", "/playback", "/transcript"]) {
+      const response = await cloud.inject({
+        url: path + suffix,
+        headers: auth(outsider),
+      });
+      expect(response.statusCode, response.body).toBe(404);
+      expect(response.json()).toMatchObject({
+        error: { code: "not_found", retryable: false },
+      });
+    }
+    for (const payload of [
+      { mode: "url" },
+      {
+        mode: "kept_audio",
+        transcript: transcriptFor(playbackHash(fullAudio)),
+      },
+      { mode: "file", transcript: transcriptFor(originalSha256) },
+    ]) {
+      const response = await cloud.inject({
+        method: "POST",
+        url: path + "/transcript",
+        headers: auth(outsider),
+        payload,
+      });
+      expect(response.statusCode, response.body).toBe(404);
+      expect(response.json()).toMatchObject({
+        error: { code: "not_found", retryable: false },
+      });
+    }
+    expect(get).not.toHaveBeenCalled();
+    expect(publicTranscriber).not.toHaveBeenCalled();
+    expect(reader).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await storedAudioRows()).toEqual(before);
+  } finally {
+    get.mockRestore();
+  }
+  const original = await cloud.inject({
+    url: audioPath + "/" + sourceId + "/transcript",
+    headers: auth(owner),
+  });
+  expect(original.statusCode, original.body).toBe(200);
+  expect(original.json()).toEqual({ transcript: null });
+});
+
+it("refuses remote transcription of a file or non-speech source and missing transcriber", async () => {
+  const file = await importFile("remote-file-refusal", { role: "speech" });
+  const ambience = await urlSpeech("remote-non-speech", "ambience");
+  const speech = await urlSpeech("remote-unavailable");
+  for (const response of [file, ambience, speech])
+    expect(response.statusCode, response.body).toBe(201);
+  const noTranscriber = createCloudApi({
+    catalog: new SharedProjectCatalog(db, store),
+    authenticate: authenticateDevBearer,
+    publicAudioReader: reader,
+    publicAudioPreparation: prepare,
+  });
+  const before = await storedAudioRows();
+  publicTranscriber.mockClear();
+  reader.mockClear();
+  prepare.mockClear();
+  const get = vi.spyOn(store, "get");
+  try {
+    for (const [app, imported, status, message] of [
+      [
+        cloud,
+        file,
+        400,
+        "Relink the original in the workstation app to transcribe this file.",
+      ],
+      [
+        cloud,
+        ambience,
+        409,
+        "Set the source role to Speech before transcribing.",
+      ],
+      [
+        noTranscriber,
+        speech,
+        503,
+        "Local Whisper is unavailable on the Research host.",
+      ],
+    ] as const) {
+      const response = await app.inject({
+        method: "POST",
+        url:
+          audioPath + "/" + imported.json<{ id: string }>().id + "/transcript",
+        headers: auth(owner),
+        payload: { mode: "url" },
+      });
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.json()).toEqual({
+        error: {
+          code: "audio_import_failed",
+          message,
+          retryable: status === 503,
+        },
+      });
+    }
+    expect(get).not.toHaveBeenCalled();
+    expect(publicTranscriber).not.toHaveBeenCalled();
+    expect(reader).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await storedAudioRows()).toEqual(before);
+  } finally {
+    get.mockRestore();
+    await noTranscriber.close();
+  }
+});
+
+it("refuses a valid by-reference audio registration in pilot mode before publication", async () => {
+  // Only test the route's browserAuth presence gate here; real cookie/CSRF
+  // authentication is exercised by the browser-auth routes regression.
+  const pilot = createCloudApi({
+    catalog: new SharedProjectCatalog(db, store),
+    authenticate: authenticateDevBearer,
+    publicAudioReader: reader,
+    publicAudioPreparation: prepare,
+    browserAuth: {
+      routes() {},
+      invalidateSubject() {},
+      async onRequest() {},
+      authenticate: authenticateDevBearer,
+      async register() {
+        throw new Error("Unexpected registration");
+      },
+    },
+  });
+  const payload = {
+    idempotencyKey: "pilot-audio-valid-preview",
+    title: "Pilot audio fixture",
+    role: "speech",
+    originalSha256: playbackHash(fullAudio),
+    durationMs,
+    peaks,
+    previewBase64: preview.toString("base64"),
+  };
+  const localFile = {
+    sha256: payload.originalSha256,
+    byteSize: fullAudio.length,
+    format: "wav",
+  };
+  const before = await storedAudioRows();
+  const put = vi.spyOn(store, "put");
+  reader.mockClear();
+  prepare.mockClear();
+  try {
+    const refused = await pilot.inject({
+      method: "POST",
+      url: audioPath + "/from-file",
+      headers: auth(owner),
+      payload: { ...payload, localFile },
+    });
+    expect(refused.statusCode, refused.body).toBe(403);
+    expect(refused.json()).toEqual({
+      error: {
+        code: "local_files_unavailable_in_pilot",
+        message:
+          "Registering or relinking files by reference is unavailable in the pilot.",
+        retryable: false,
+      },
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(reader).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await storedAudioRows()).toEqual(before);
+    // The same valid preview without a by-reference identity remains allowed.
+    const allowed = await pilot.inject({
+      method: "POST",
+      url: audioPath + "/from-file",
+      headers: auth(owner),
+      payload,
+    });
+    expect(allowed.statusCode, allowed.body).toBe(201);
+    expect(put).toHaveBeenCalledTimes(1);
+  } finally {
+    put.mockRestore();
+    await pilot.close();
+  }
 });

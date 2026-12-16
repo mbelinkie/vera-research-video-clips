@@ -142,8 +142,11 @@ export function registerChromeConnection(
         async (request) => {
           const { actor } = await authenticate(request);
           const { projectId } = captureProjectParams.parse(request.params);
-          const { url } = z
-            .strictObject({ url: z.url().max(4096) })
+          const { url, reasonScope } = z
+            .strictObject({
+              url: z.url().max(4096),
+              reasonScope: z.literal("author").optional(),
+            })
             .parse(request.body);
           let videoId: string;
           try {
@@ -151,7 +154,12 @@ export function registerChromeConnection(
           } catch {
             fail(400, "Select a YouTube video.");
           }
-          return catalog.lookupYouTubeSource(actor, projectId, videoId);
+          return catalog.lookupYouTubeSource(
+            actor,
+            projectId,
+            videoId,
+            reasonScope,
+          );
         },
       );
       gateway.post("/disconnect", async (request) => {
@@ -258,10 +266,14 @@ export function registerChromeConnection(
               (entry) =>
                 entry.youtubeVideoId === preflight.items[0]?.youtubeVideoId,
             );
-            const sourceId = item?.catalogVideoId;
+            const sourceId =
+              result.captureReceipt?.sourceId ?? item?.catalogVideoId;
             return reply.code(201).send({
               batchId: result.batch.id,
               status: item?.state,
+              ...(result.captureReceipt?.sourceDisposition && {
+                sourceDisposition: result.captureReceipt.sourceDisposition,
+              }),
               ...(sourceId && {
                 sourceId,
                 sourcePath: `/?${new URLSearchParams({ projectId, sourceId })}`,

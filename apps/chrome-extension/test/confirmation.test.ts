@@ -41,6 +41,8 @@ async function runConfirmation(
     sourceReason?: string | null;
     reviewedReason?: string;
     delayReason?: Promise<void>;
+    projects?: Array<{ id: string; name: string }>;
+    lookupForProject?: (path: string) => Promise<unknown>;
     captureResponses?: Array<unknown | Error>;
   } = {},
 ) {
@@ -61,13 +63,19 @@ async function runConfirmation(
   let lookupIndex = 0;
   const gateway = vi.fn(
     async (_origin: string, path: string, body: unknown) => {
-      if (path === "projects") return [{ id: "project", name: "Editorial" }];
+      if (path === "projects")
+        return (
+          options.projects ?? [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Editorial" },
+          ]
+        );
       if (path.endsWith("/youtube-source")) {
+        if (options.lookupForProject) return options.lookupForProject(path);
         await options.delayReason;
         const reviewed =
           lookupIndex++ > 0 && options.reviewedReason !== undefined;
         return {
-          sourceId: "source-id",
+          sourceId: "22222222-2222-4222-8222-222222222222",
           reasonVersion: reviewed ? 2 : options.sourceReason === null ? 0 : 1,
           reason:
             options.sourceReason === null
@@ -89,8 +97,9 @@ async function runConfirmation(
         response ?? {
           batchId: "batch-id",
           status: "queued",
-          sourceId: "source-id",
-          sourcePath: "/?projectId=project&sourceId=source-id",
+          sourceId: "22222222-2222-4222-8222-222222222222",
+          sourcePath:
+            "/?projectId=11111111-1111-4111-8111-111111111111&sourceId=22222222-2222-4222-8222-222222222222",
         }
       );
     },
@@ -110,10 +119,12 @@ async function runConfirmation(
       .replace(/^import .*?;\s*/u, "")
       .replace("void load();\n", "load();\n"),
     {
-      document: { getElementById: byId },
-      window: {},
+      document: { getElementById: byId, createElement: () => element() },
+      window: { close: vi.fn() },
+      setTimeout: vi.fn(),
       location: { hash: "#" + requestId },
       URL,
+      URLSearchParams,
       Option: class {},
       crypto: { randomUUID: () => "fresh-request-id" },
       chrome: {
@@ -135,15 +146,28 @@ async function runConfirmation(
 it("prefills and explicitly clears a general YouTube reason", async () => {
   const fixture = await runConfirmation();
   expect(fixture.byId("reason").value).toBe("Compare this video.");
+  expect(fixture.gateway).toHaveBeenCalledWith(
+    "https://vera.example",
+    expect.stringContaining("/youtube-source"),
+    {
+      url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      reasonScope: "author",
+    },
+    "fixture",
+  );
   fixture.byId("reason").value = "";
   fixture.byId("reason").oninput!();
-  fixture.byId("project").value = "project";
+  fixture.byId("project").value = "11111111-1111-4111-8111-111111111111";
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.captures[0]).toEqual({
     kind: "youtube",
     requestId: fixture.requestId,
     url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-    youtubeDetails: { kind: "general", reason: "", expectedReasonVersion: 1 },
+    youtubeDetails: {
+      kind: "author-reason",
+      reason: "",
+      expectedReasonVersion: 1,
+    },
   });
 });
 
@@ -159,7 +183,7 @@ it("waits for the selected project's reason before enabling an untouched general
   expect(fixture.byId("reason").value).toBe("Compare this video.");
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.captures[0]).toMatchObject({
-    youtubeDetails: { kind: "general" },
+    youtubeDetails: { kind: "author-reason" },
   });
   expect(fixture.captures[0]).not.toHaveProperty("youtubeDetails.reason");
 });
@@ -177,7 +201,7 @@ it("samples a frozen time once and sends a separate moment note", async () => {
   expect(fixture.byId("moment-note-field").hidden).toBe(false);
   fixture.byId("note").value = "Revisit the opening claim.";
   fixture.byId("note").oninput!();
-  fixture.byId("project").value = "project";
+  fixture.byId("project").value = "11111111-1111-4111-8111-111111111111";
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.captures[0]).toEqual({
     kind: "youtube",
@@ -197,7 +221,7 @@ it("samples a frozen time once and sends a separate moment note", async () => {
 });
 
 it.each([
-  ["general", "Video"],
+  ["author-reason", "Video"],
   ["moment", "Moment"],
 ] as const)(
   "reports language confirmation for a %s capture",
@@ -206,7 +230,9 @@ it.each([
       captureResponses: [
         {
           status: "needs_language_confirmation",
-          sourcePath: "/?projectId=project&sourceId=source-id",
+          sourceId: "22222222-2222-4222-8222-222222222222",
+          sourcePath:
+            "/?projectId=11111111-1111-4111-8111-111111111111&sourceId=22222222-2222-4222-8222-222222222222",
         },
       ],
     });
@@ -219,7 +245,7 @@ it.each([
     expect(fixture.captures[0]).toMatchObject({ youtubeDetails: { kind } });
     expect(fixture.byId("open-source").hidden).toBe(false);
     expect(fixture.byId("open-source").href).toBe(
-      "https://vera.example/?projectId=project&sourceId=source-id",
+      "https://vera.example/?projectId=11111111-1111-4111-8111-111111111111&sourceId=22222222-2222-4222-8222-222222222222",
     );
     expect(fixture.byId("status").textContent).toBe(
       `${label} saved in Editorial. Open Research and confirm the spoken language before transcription can continue.`,
@@ -323,7 +349,7 @@ it("keeps the request ID for an unchanged retry and refreshes it after intent ch
       { batchId: "batch-id", status: "queued" },
     ],
   });
-  fixture.byId("project").value = "project";
+  fixture.byId("project").value = "11111111-1111-4111-8111-111111111111";
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   const first = fixture.captures[0] as { requestId: string };
@@ -340,20 +366,20 @@ it("keeps the request ID for an unchanged retry and refreshes it after intent ch
 it("retains a refused Why draft and requires explicit review before retry", async () => {
   const fixture = await runConfirmation({
     captureResponses: [
-      new Error("Why changed by Bob; reload to see it before saving."),
+      new Error("Your Why changed; reload to see it before saving."),
     ],
-    reviewedReason: "Bob’s saved Why",
+    reviewedReason: "My newer saved Why",
   });
   fixture.byId("reason").value = "My draft";
   fixture.byId("reason").oninput!();
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.byId("reason").value).toBe("My draft");
-  expect(fixture.byId("status").textContent).toContain("Bob");
+  expect(fixture.byId("status").textContent).toContain("Your Why changed");
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.captures).toHaveLength(1);
   expect(fixture.byId("submit").disabled).toBe(true);
   await fixture.byId("why-reload").onclick!();
-  expect(fixture.byId("why-saved").textContent).toContain("Bob’s saved Why");
+  expect(fixture.byId("why-saved").textContent).toContain("My newer saved Why");
   expect(fixture.byId("reason").value).toBe("My draft");
   expect(fixture.byId("submit").disabled).toBe(true);
   await fixture.byId("why-accept").onclick!();
@@ -367,36 +393,181 @@ it("retains a refused Why draft and requires explicit review before retry", asyn
   );
   expect(fixture.captures[0]).toMatchObject({
     youtubeDetails: {
-      kind: "general",
+      kind: "author-reason",
       reason: "My draft",
       expectedReasonVersion: 1,
     },
   });
 });
 
-it("the actual extension gateway forwards the authorized Why conflict", async () => {
-  const script = await readFile(
-    new URL("../connect.js", import.meta.url),
-    "utf8",
-  );
-  const gateway = runInNewContext(
-    script.replaceAll("export ", "") + "\ngateway;",
-    {
-      URL,
-      AbortSignal,
-      fetch: async () => ({
-        ok: false,
-        status: 409,
-        json: async () => ({
-          error: {
-            code: "conflict",
-            message: "Why changed by Bob; reload to see it before saving.",
-          },
+it.each([
+  "Why changed by Bob; reload to see it before saving.",
+  "Your Why changed; reload to see it before saving.",
+])(
+  "the actual extension gateway forwards the authorized Why conflict: %s",
+  async (message) => {
+    const script = await readFile(
+      new URL("../connect.js", import.meta.url),
+      "utf8",
+    );
+    const gateway = runInNewContext(
+      script.replaceAll("export ", "") + "\ngateway;",
+      {
+        URL,
+        AbortSignal,
+        fetch: async () => ({
+          ok: false,
+          status: 409,
+          json: async () => ({
+            error: {
+              code: "conflict",
+              message,
+            },
+          }),
         }),
-      }),
-    },
+      },
+    );
+    await expect(
+      gateway("https://vera.example", "projects/p/captures", {}, "key"),
+    ).rejects.toThrow(message);
+  },
+);
+
+it("shows reuse only from the acknowledged receipt and opens its exact source", async () => {
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const sourceId = "22222222-2222-4222-8222-222222222222";
+  const fixture = await runConfirmation({
+    sourceReason: null,
+    captureResponses: [
+      {
+        status: "queued",
+        sourceDisposition: "reused",
+        sourceId,
+        sourcePath: `/?projectId=${projectId}&sourceId=${sourceId}`,
+      },
+    ],
+  });
+  expect(fixture.byId("reason").value).toBe("");
+  fixture.byId("reason").value = "My own reason";
+  fixture.byId("reason").oninput!();
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.byId("status").textContent).toContain(
+    "Already in this project",
   );
-  await expect(
-    gateway("https://vera.example", "projects/p/captures", {}, "key"),
-  ).rejects.toThrow("Why changed by Bob");
+  expect(fixture.byId("open-source").href).toBe(
+    `https://vera.example/?projectId=${projectId}&sourceId=${sourceId}`,
+  );
+  expect(fixture.captures[0]).toMatchObject({
+    youtubeDetails: {
+      kind: "author-reason",
+      reason: "My own reason",
+      expectedReasonVersion: 0,
+    },
+  });
+});
+
+it.each([
+  "https://evil.example/",
+  "/?projectId=wrong&sourceId=22222222-2222-4222-8222-222222222222",
+  "/?projectId=11111111-1111-4111-8111-111111111111&sourceId=wrong",
+])("does not navigate to an unverified receipt path %s", async (sourcePath) => {
+  const fixture = await runConfirmation({
+    captureResponses: [
+      {
+        status: "queued",
+        sourceId: "22222222-2222-4222-8222-222222222222",
+        sourcePath,
+      },
+    ],
+  });
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.byId("open-source").hidden).toBe(true);
+  expect(fixture.byId("status").textContent).not.toContain(
+    "Already in this project",
+  );
+});
+
+it("retains quote draft and repair instructions on reuse, with a verified source link", async () => {
+  const requestId = "3874ec11-5ba7-4249-8985-e16bbe14dbde";
+  const sourceId = "22222222-2222-4222-8222-222222222222";
+  const fixture = await runConfirmation({
+    draft: {
+      kind: "quote",
+      requestId,
+      url: "https://example.test/article",
+      quote: { text: "A selected passage" },
+    },
+    captureResponses: [
+      new Error("lost receipt"),
+      {
+        captureId: requestId,
+        sourceId,
+        sourceDisposition: "reused",
+        missingPictures: ["top"],
+      },
+    ],
+  });
+  fixture.byId("notes").value = "My quote draft";
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toEqual(fixture.captures[1]);
+  expect(fixture.captures[1]).toMatchObject({
+    requestId,
+    notes: "My quote draft",
+    quote: { text: "A selected passage" },
+  });
+  expect(fixture.byId("status").textContent).toContain(
+    "existing source citation retained",
+  );
+  expect(fixture.byId("status").textContent).toContain(requestId);
+  expect(fixture.byId("open-source").href).toContain(sourceId);
+});
+
+it("ignores a late lookup from another project and retains the active own-note draft and version", async () => {
+  const first = "11111111-1111-4111-8111-111111111111";
+  const second = "33333333-3333-4333-8333-333333333333";
+  let resolveFirst!: (value: unknown) => void;
+  const pending = new Promise((resolve) => {
+    resolveFirst = resolve;
+  });
+  const fixture = await runConfirmation({
+    projects: [
+      { id: first, name: "First" },
+      { id: second, name: "Second" },
+    ],
+    lookupForProject: (path) =>
+      path.includes(first)
+        ? pending
+        : Promise.resolve({ sourceId: null, reasonVersion: 0, reason: null }),
+  });
+  fixture.byId("project").value = first;
+  fixture.byId("project").onchange!();
+  fixture.byId("project").value = second;
+  fixture.byId("project").onchange!();
+  await vi.waitFor(() => expect(fixture.byId("submit").disabled).toBe(false));
+  fixture.byId("reason").value = "Second project draft";
+  fixture.byId("reason").oninput!();
+  resolveFirst({
+    sourceId: "22222222-2222-4222-8222-222222222222",
+    reasonVersion: 3,
+    reason: { text: "First project reason" },
+  });
+  await vi.waitFor(() =>
+    expect(fixture.byId("reason").value).toBe("Second project draft"),
+  );
+  expect(fixture.byId("existing-source").hidden).toBe(true);
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures[0]).toMatchObject({
+    youtubeDetails: {
+      kind: "author-reason",
+      reason: "Second project draft",
+      expectedReasonVersion: 0,
+    },
+  });
+  expect(fixture.gateway).toHaveBeenLastCalledWith(
+    "https://vera.example",
+    `projects/${second}/captures`,
+    expect.anything(),
+    "fixture",
+  );
 });
