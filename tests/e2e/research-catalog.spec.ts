@@ -2934,17 +2934,41 @@ for (const viewport of [
         .toBeGreaterThan(8);
       await expect(hidden).toBeEnabled();
       await page.evaluate(() => window.scrollTo(0, 0));
+      console.log(
+        "Sources geometry",
+        JSON.stringify({
+          viewport,
+          role,
+          browserSession,
+          root: await root.boundingBox(),
+          list: await list.boundingBox(),
+          scroll: await list.evaluate((el) => ({
+            clientHeight: el.clientHeight,
+            scrollHeight: el.scrollHeight,
+          })),
+        }),
+      );
       await expect
-        .poll(async () => {
-          const bounds = await root.boundingBox();
-          return (
-            bounds && {
-              x: Math.round(bounds.x),
-              width: Math.round(bounds.width),
-            }
-          );
-        })
+        .poll(
+          async () => {
+            const bounds = await root.boundingBox();
+            return (
+              bounds && {
+                x: Math.round(bounds.x),
+                width: Math.round(bounds.width),
+              }
+            );
+          },
+          { message: "Sources must span the viewport width" },
+        )
         .toEqual({ x: 0, width: viewport.width });
+      // Only the signed-in hosted route has the lifted project header used
+      // for both of the design's Desktop and Web review regions.
+      if (browserSession) {
+        await expect
+          .poll(async () => Math.round((await root.boundingBox())?.height ?? 0))
+          .toBe(viewport.height === 800 ? 715 : 685);
+      }
       await expect
         .poll(async () => {
           const bounds = await root.boundingBox();
