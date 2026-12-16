@@ -52,16 +52,34 @@ const bookmark = {
   title: "Cached scene",
   note: "Offline note",
 };
-const conflict = { state: "conflict", outboxId, command };
+const conflict = { state: "conflict" as const, outboxId, command };
+const { code: _code, ...queuedFields } = command;
+const queued = {
+  state: "queued" as const,
+  outboxId,
+  command: { ...queuedFields, state: "queued" },
+};
+const applied = {
+  state: "applied" as const,
+  outboxId,
+  bookmark: { ...bookmark, title: "Scene", note: "Keep this" },
+};
+const warning = "Showing the last authorized offline bookmark cache.";
+const listFailure = (message: string) =>
+  Response.json(
+    { error: { code: "unavailable", message, retryable: true } },
+    { status: 503 },
+  );
 let panel: Awaited<ReturnType<typeof renderPanel>> | undefined;
 
-async function mount(currentMs = 1234.6) {
+async function mount(currentMs = 1234.6, currentUserId?: string) {
   panel = await renderPanel(
     <BookmarksPanel
       authorization="test-auth"
       projectId={projectId}
       videoId={videoId}
       currentMs={currentMs}
+      {...(currentUserId === undefined ? {} : { currentUserId })}
       onSeek={vi.fn()}
       onOpen={vi.fn()}
     />,
@@ -73,6 +91,7 @@ function fakeRequests(
   create: () => Promise<Response>,
   list: (path: string) => Response | Promise<Response> = () =>
     Response.json(page),
+  mutate?: (path: string, init: RequestInit) => Promise<Response>,
 ) {
   request.mockImplementation(async (target, path, init, authorization) => {
     expect(target).toBe("local");
@@ -83,6 +102,8 @@ function fakeRequests(
       return list(path);
     if (path === `${base}/bookmarks` && init?.method === "POST")
       return create();
+    if (mutate && path.startsWith(`${base}/bookmarks/`) && init)
+      return mutate(path, init);
     throw new Error(`Unexpected bookmark request: ${path}`);
   });
 }
@@ -333,6 +354,9 @@ describe("BookmarksPanel", () => {
       .map(([, path]) => path);
     expect(listPaths).toHaveLength(3);
     expect(listPaths[2]).toBe(listPaths[1]);
+    expect(ui.host.textContent).toContain(
+      "Bookmark conflict retained with its title and note.",
+    );
     expect(ui.button("0:01 · Latest result")).toBeDefined();
     expect(ui.host.textContent).not.toContain("Unfiltered result");
   });
@@ -444,6 +468,235 @@ describe("BookmarksPanel", () => {
     );
     const ui = await mount();
     expect(ui.find('[role="status"]').textContent).toBe(message);
+  });
+
+  it.each([
+    [applied, "Bookmark saved."],
+    [queued, "Bookmark queued offline and will replay in order."],
+    [conflict, "Bookmark conflict retained with its title and note."],
+  ] as const)(
+    "keeps %j receipt after a fresh list reload",
+    async (receipt, message) => {
+      let lists = 0;
+      const followup = deferredResponse();
+      fakeRequests(
+        () => Promise.resolve(Response.json(receipt)),
+        () => (++lists === 1 ? Response.json(page) : followup.promise),
+      );
+      const ui = await mount();
+      const title = ui.find<HTMLInputElement>('[aria-label="Bookmark title"]');
+      const note = ui.find<HTMLTextAreaElement>('[aria-label="Bookmark note"]');
+      await act(async () => ui.type(title, "Scene"));
+      await act(async () => ui.type(note, "Keep this"));
+      try {
+        await act(async () => ui.click(ui.button("Bookmark current time")));
+        expect(lists).toBe(2);
+        expect(ui.host.textContent).toContain(message);
+      } finally {
+        await act(async () =>
+          followup.resolve(
+            Response.json({
+              ...page,
+              items: receipt.state === "applied" ? [receipt.bookmark] : [],
+              outbox: receipt.state === "applied" ? [] : [receipt.command],
+            }),
+          ),
+        );
+      }
+      expect(ui.host.textContent).toContain(message);
+      expect(ui.button("Bookmark current time").disabled).toBe(false);
+      expect(title.value).toBe(receipt.state === "conflict" ? "Scene" : "");
+      expect(note.value).toBe(receipt.state === "conflict" ? "Keep this" : "");
+      if (receipt.state === "applied") {
+        expect(ui.button("0:01 · Scene")).toBeDefined();
+      } else {
+        expect(
+          ui.host.querySelector('[aria-label="Bookmark sync status"]'),
+        ).not.toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    [queued, "Bookmark queued offline and will replay in order."],
+    [conflict, "Bookmark conflict retained with its title and note."],
+  ] as const)(
+    "keeps %j receipt and stale warning independently",
+    async (receipt, message) => {
+      let lists = 0;
+      fakeRequests(
+        () => Promise.resolve(Response.json(receipt)),
+        () =>
+          ++lists === 2
+            ? Response.json({
+                ...page,
+                freshness: "stale",
+                outbox: [receipt.command],
+              })
+            : Response.json(page),
+      );
+      const ui = await mount();
+      await act(async () => ui.click(ui.button("Bookmark current time")));
+      expect(lists).toBe(2);
+      expect(
+        Array.from(
+          ui.host.querySelectorAll('[role="status"]'),
+          (node) => node.textContent,
+        ),
+      ).toEqual([message, warning]);
+      expect(ui.host.textContent).toContain("Offline cache");
+      expect(
+        ui.host.querySelector('[aria-label="Bookmark sync status"]'),
+      ).not.toBeNull();
+      await act(async () => ui.click(ui.button("Refresh")));
+      expect(lists).toBe(3);
+      expect(ui.host.querySelector('[role="status"]')).toBeNull();
+      expect(ui.host.textContent).not.toContain("Offline cache");
+    },
+  );
+
+  it("retains the action receipt and stale cache when its reload fails", async () => {
+    let lists = 0;
+    fakeRequests(
+      () => Promise.resolve(Response.json(applied)),
+      () => {
+        ++lists;
+        if (lists === 1)
+          return Response.json({
+            ...page,
+            freshness: "stale",
+            items: [bookmark],
+          });
+        if (lists === 2) return listFailure("Reload unavailable.");
+        return Response.json(page);
+      },
+    );
+    const ui = await mount();
+    await act(async () => ui.click(ui.button("Bookmark current time")));
+    expect(lists).toBe(2);
+    expect(
+      Array.from(
+        ui.host.querySelectorAll('[role="status"]'),
+        (node) => node.textContent,
+      ),
+    ).toEqual(["Bookmark saved.", "Reload unavailable.", warning]);
+    expect(ui.button("0:01 · Cached scene")).toBeDefined();
+    expect(ui.host.textContent).toContain("Offline cache");
+    await act(async () => ui.click(ui.button("Refresh")));
+    expect(lists).toBe(3);
+    expect(ui.host.querySelector('[role="status"]')).toBeNull();
+    expect(ui.host.textContent).not.toContain("Offline cache");
+  });
+
+  it.each(["search", "whole project", "archived"] as const)(
+    "dismisses an existing receipt on explicit %s change",
+    async (action) => {
+      const pending = deferredResponse();
+      let lists = 0;
+      fakeRequests(
+        () => Promise.resolve(Response.json(applied)),
+        () => (++lists === 3 ? pending.promise : Response.json(page)),
+      );
+      const ui = await mount();
+      await act(async () => ui.click(ui.button("Bookmark current time")));
+      expect(ui.find('[role="status"]').textContent).toBe("Bookmark saved.");
+      try {
+        await act(async () => {
+          if (action === "search") {
+            ui.type(
+              ui.find<HTMLInputElement>('[aria-label="Search bookmarks"]'),
+              "new",
+            );
+          } else {
+            const boxes = ui.host.querySelectorAll<HTMLInputElement>(
+              'input[type="checkbox"]',
+            );
+            const box = boxes[action === "whole project" ? 0 : 1]!;
+            box.checked = true;
+            ui.click(box);
+          }
+        });
+        expect(lists).toBe(3);
+        expect(ui.host.querySelector('[role="status"]')).toBeNull();
+      } finally {
+        await act(async () => pending.resolve(Response.json(page)));
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "keeps archive outcome through fresh reload (failure: %s)",
+    async (fails) => {
+      let lists = 0;
+      const archive = vi.fn(async (_path: string, _init: RequestInit) =>
+        fails
+          ? listFailure("Archive unavailable.")
+          : Response.json({
+              ...applied,
+              bookmark: { ...bookmark, state: "archived", version: 2 },
+            }),
+      );
+      fakeRequests(
+        () => Promise.resolve(Response.json(conflict)),
+        () =>
+          Response.json(++lists === 1 ? { ...page, items: [bookmark] } : page),
+        archive,
+      );
+      const ui = await mount(1234.6, person.userId);
+      await act(async () => ui.click(ui.button("Archive")));
+      expect(archive).toHaveBeenCalledOnce();
+      expect(archive).toHaveBeenCalledWith(
+        `${base}/bookmarks/${bookmark.id}/archive`,
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(JSON.parse(String(archive.mock.calls[0]?.[1].body))).toEqual({
+        expectedVersion: 1,
+        idempotencyKey: expect.stringMatching(
+          /^bookmark-archive:[0-9a-f-]{36}$/,
+        ),
+      });
+      expect(lists).toBe(2);
+      expect(ui.find('[role="status"]').textContent).toBe(
+        fails ? "Archive unavailable." : "Bookmark updated.",
+      );
+      expect(ui.host.textContent).not.toContain("Cached scene");
+    },
+  );
+
+  it("clears the preceding receipt on admission and ignores an older mutation receipt", async () => {
+    const older = deferredResponse();
+    const newer = deferredResponse();
+    let mutations = 0;
+    fakeRequests(
+      () => Promise.resolve(Response.json(applied)),
+      () => Response.json({ ...page, items: [bookmark] }),
+      () => (++mutations === 1 ? older.promise : newer.promise),
+    );
+    const ui = await mount(1234.6, person.userId);
+    await act(async () => ui.click(ui.button("Bookmark current time")));
+    expect(ui.host.textContent).toContain("Bookmark saved.");
+    try {
+      await act(async () => ui.click(ui.button("Archive")));
+      expect(ui.host.querySelector('[role="status"]')).toBeNull();
+      await act(async () => ui.click(ui.button("Archive")));
+      expect(mutations).toBe(2);
+      await act(async () =>
+        newer.resolve(
+          Response.json({
+            ...applied,
+            bookmark: { ...bookmark, state: "archived", version: 2 },
+          }),
+        ),
+      );
+      expect(ui.host.textContent).toContain("Bookmark updated.");
+    } finally {
+      await act(async () => {
+        newer.resolve(Response.json(applied));
+        older.resolve(listFailure("Older archive failed."));
+      });
+    }
+    expect(ui.find('[role="status"]').textContent).toBe("Bookmark updated.");
+    expect(ui.host.textContent).not.toContain("Older archive failed.");
   });
 
   it("clamps negative times, retains conflict text and reuses the same intent on retry", async () => {

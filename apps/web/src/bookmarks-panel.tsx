@@ -37,7 +37,17 @@ export function BookmarksPanel(props: {
   const [search, setSearch] = useState("");
   const [wholeProject, setWholeProject] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
-  const [message, setMessage] = useState("");
+  const [actionMessage, setActionMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const actionGeneration = useRef(0);
+
+  function beginAction() {
+    setActionMessage("");
+    const generation = ++actionGeneration.current;
+    return (message: string) => {
+      if (generation === actionGeneration.current) setActionMessage(message);
+    };
+  }
   const request = useCallback(
     async (path: string, init: RequestInit = {}) => {
       const response = await apiFetch("local", path, init, props.authorization);
@@ -79,14 +89,10 @@ export function BookmarksPanel(props: {
       setPage(result.items);
       setOutbox(result.outbox);
       setFreshness(result.freshness);
-      setMessage(
-        result.freshness === "stale"
-          ? "Showing the last authorized offline bookmark cache."
-          : "",
-      );
+      setLoadError("");
     } catch (error) {
       if (!isLatest()) return;
-      setMessage(
+      setLoadError(
         error instanceof Error ? error.message : "Unable to load bookmarks.",
       );
     }
@@ -112,7 +118,8 @@ export function BookmarksPanel(props: {
     setPage([]);
     setOutbox([]);
     setFreshness("fresh");
-    setMessage("");
+    setActionMessage("");
+    setLoadError("");
     return () => {
       ++contextGeneration.current;
     };
@@ -126,6 +133,7 @@ export function BookmarksPanel(props: {
     if (creating.current) return;
     const context = contextGeneration.current;
     const isCurrentContext = () => context === contextGeneration.current;
+    const publishReceipt = beginAction();
     creating.current = true;
     setCreateBusy(true);
     const intent = saveIntent(createIntent.current, [
@@ -155,7 +163,7 @@ export function BookmarksPanel(props: {
         setTitle("");
         setNote("");
       }
-      setMessage(
+      publishReceipt(
         result.state === "applied"
           ? "Bookmark saved."
           : result.state === "queued"
@@ -165,7 +173,7 @@ export function BookmarksPanel(props: {
       await latestLoad.current();
     } catch (error) {
       if (!isCurrentContext()) return;
-      setMessage(
+      publishReceipt(
         error instanceof Error ? error.message : "Unable to save bookmark.",
       );
     } finally {
@@ -180,6 +188,7 @@ export function BookmarksPanel(props: {
   ) {
     const context = contextGeneration.current;
     const isCurrentContext = () => context === contextGeneration.current;
+    let publishReceipt: ((message: string) => void) | undefined;
     try {
       let path = `/api/projects/${props.projectId}/bookmarks/${bookmark.id}`;
       let body: Record<string, unknown> = { expectedVersion: bookmark.version };
@@ -200,6 +209,7 @@ export function BookmarksPanel(props: {
           note: nextNote.trim() || null,
         };
       } else path += `/${action}`;
+      publishReceipt = beginAction();
       body.idempotencyKey = `bookmark-${action}:${crypto.randomUUID()}`;
       const result = OfflineProjectBookmarkMutationResultSchema.parse(
         await request(path, {
@@ -208,7 +218,7 @@ export function BookmarksPanel(props: {
         }),
       );
       if (!isCurrentContext()) return;
-      setMessage(
+      publishReceipt(
         result.state === "applied"
           ? "Bookmark updated."
           : result.state === "queued"
@@ -218,7 +228,7 @@ export function BookmarksPanel(props: {
       await latestLoad.current();
     } catch (error) {
       if (!isCurrentContext()) return;
-      setMessage(
+      (publishReceipt ?? beginAction())(
         error instanceof Error
           ? error.message
           : "Bookmark conflict retained; reload and retry.",
@@ -231,7 +241,13 @@ export function BookmarksPanel(props: {
     <section className="bookmarks-panel" aria-label="Bookmarks">
       <div className="selection-heading">
         <strong>Bookmarks</strong>
-        <button type="button" onClick={() => void load()}>
+        <button
+          type="button"
+          onClick={() => {
+            setActionMessage("");
+            void load();
+          }}
+        >
           Refresh
         </button>
       </div>
@@ -262,14 +278,20 @@ export function BookmarksPanel(props: {
         <input
           aria-label="Search bookmarks"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => {
+            setActionMessage("");
+            setSearch(e.target.value);
+          }}
           placeholder="Search title or note"
         />
         <label>
           <input
             type="checkbox"
             checked={wholeProject}
-            onChange={(e) => setWholeProject(e.target.checked)}
+            onChange={(e) => {
+              setActionMessage("");
+              setWholeProject(e.target.checked);
+            }}
           />
           Whole project
         </label>
@@ -277,14 +299,27 @@ export function BookmarksPanel(props: {
           <input
             type="checkbox"
             checked={showArchived}
-            onChange={(e) => setShowArchived(e.target.checked)}
+            onChange={(e) => {
+              setActionMessage("");
+              setShowArchived(e.target.checked);
+            }}
           />
           Archived
         </label>
       </div>
-      {message ? (
+      {actionMessage ? (
         <p role="status" className="muted">
-          {message}
+          {actionMessage}
+        </p>
+      ) : null}
+      {loadError ? (
+        <p role="status" className="muted">
+          {loadError}
+        </p>
+      ) : null}
+      {freshness === "stale" ? (
+        <p role="status" className="muted">
+          Showing the last authorized offline bookmark cache.
         </p>
       ) : null}
       {freshness === "stale" ? (
