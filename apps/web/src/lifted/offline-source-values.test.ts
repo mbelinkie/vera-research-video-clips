@@ -20,6 +20,11 @@ import {
   pendingOfflineQuoteFocus,
 } from "./offline-source-values.ts";
 
+const expectedDay = (instant: string) =>
+  new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(
+    new Date(instant),
+  );
+
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const sourceId = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 const userId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
@@ -159,7 +164,9 @@ describe("offline source lifts", () => {
     const row = props.other.logged[0]!;
     expect(row.text).toBe(item.content.text);
     expect(row.whoText).toBe("— Witness, Editor");
-    expect(row.meta).toBe("p. 12 · Catalog member · 19 Nov");
+    expect(row.meta).toBe(
+      `p. 12 · Catalog member · ${expectedDay(item.createdAt)}`,
+    );
     expect(row.id).toBe(item.id);
     expect(row.style).toContain("#806a3f");
     expect(row.edit).toBeDefined();
@@ -173,6 +180,15 @@ describe("offline source lifts", () => {
     expect(markup).toContain("white-space:pre-wrap");
     expect(markup).toContain("Exact quote ");
   });
+  it("shows the viewer's local logged day without changing the persisted instant", () => {
+    const instant = "2026-03-08T04:30:00.000Z";
+    const item = quote({ createdAt: instant });
+    const props = offlineSourceQuoteValues(source, [item], {
+      canWrite: false,
+    });
+    expect(props.other.logged[0]?.meta).toBe(expectedDay(instant));
+    expect(item.createdAt).toBe(instant);
+  });
   it("does not invent missing fields or grant write callbacks", () => {
     const props = offlineSourceQuoteValues(source, [quote()], {
       canWrite: false,
@@ -180,7 +196,7 @@ describe("offline source lifts", () => {
     });
     const row = props.other.logged[0]!;
     expect(row.whoText).toBe("No quoted person");
-    expect(row.meta).toBe("19 Nov");
+    expect(row.meta).toBe(expectedDay(quote().createdAt));
     expect(row.edit).toBeUndefined();
     expect(row.lib).toBeUndefined();
     expect(row.style).toContain("#262b33");

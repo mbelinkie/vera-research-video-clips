@@ -23,6 +23,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # packages.microsoft.com can 403 and fail apt-get update (also inside Playwright --with-deps).
+      - name: Drop the Microsoft apt source
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
@@ -50,6 +53,10 @@ jobs:
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"
+      - name: Signed-in browser session tests (attribution)
+        run: npx --no-install playwright test --config playwright.attribution.config.ts
+        env:
+          VITE_MANAGED_RESEARCH: "false"
 
   design-fidelity:
     # RS-DF-01 (#249): renders every region of the locked Research designs
@@ -66,6 +73,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # packages.microsoft.com can 403 and fail apt-get update (also inside Playwright --with-deps).
+      - name: Drop the Microsoft apt source
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22

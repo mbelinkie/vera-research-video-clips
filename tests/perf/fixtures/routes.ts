@@ -126,6 +126,14 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
     if (path === "/cloud-api/api/session" && !url.search) return reply(session);
     if (path === "/cloud-api/api/projects" && !url.search)
       return reply(projects);
+    // The shared access panel lists pending invitations and open projects;
+    // this synthetic owner has neither.
+    if (
+      (path === "/cloud-api/api/project-invitations" ||
+        path === "/cloud-api/api/projects/discover") &&
+      !url.search
+    )
+      return reply([]);
     if (!path.startsWith(scope + "/"))
       return blocked("Unknown route or wrong project");
     const resource = path.slice(scope.length);
@@ -179,6 +187,9 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
       switch (resource) {
         case "/members":
           return reply(members);
+        case "/invitations":
+        case "/governance-events":
+          return reply([]);
         case "/my-membership":
           return reply({ membership: members[0] });
         case "/clips":

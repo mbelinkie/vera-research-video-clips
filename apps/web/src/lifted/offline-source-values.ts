@@ -1,5 +1,6 @@
 /** Offline-only values for the r14 status and logged quotes lifts. */
 import type { LibrarySource } from "@research-video/contracts";
+import { addedDay } from "../source-row-data.ts";
 import type { QuoteItem } from "../typed-quote-model.ts";
 import type { LiftedOfflineSourceQuotesProps } from "./offline-source-quotes.generated.tsx";
 import type { LiftedSourceStatusProps } from "./source-status.generated.tsx";
@@ -83,12 +84,6 @@ export type OfflineQuoteValuesOptions = {
   onLibrary?: (item: QuoteItem) => void;
 };
 
-const dateLabel = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  timeZone: "UTC",
-});
-
 export function offlineSourceQuoteValues(
   source: LibrarySource,
   rows: readonly QuoteItem[],
@@ -111,7 +106,7 @@ export function offlineSourceQuoteValues(
           meta: [
             item.content.location,
             options.authorName?.(item.createdBy),
-            dateLabel.format(new Date(item.createdAt)),
+            addedDay(item.createdAt),
           ]
             .filter(Boolean)
             .join(" · "),

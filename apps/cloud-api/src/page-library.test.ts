@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { expect, it } from "vitest";
@@ -50,8 +51,20 @@ it("authorizes Page commands, retains exact below-fold pixels and publishes only
       name: "HTTP Page",
       kind: "shared",
     });
-    await catalog.addMember(actor, project.id, viewer.userId, "viewer");
-    await catalog.addMember(actor, project.id, writer.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      project.id,
+      writer.userId,
+      "researcher",
+    );
     const root = "/api/projects/" + project.id;
     const request = (
       method: "GET" | "POST" | "PATCH" | "DELETE",

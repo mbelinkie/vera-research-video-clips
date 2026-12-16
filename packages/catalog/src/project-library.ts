@@ -2158,12 +2158,7 @@ export class ProjectLibrary {
     });
   }
 
-  /**
-   * Hide an item from the default Library view for the whole team, or show it
-   * again. Like hiding a source, it is the project's Owner's or a Producer's
-   * call (stored as "administrator"). Setting the state it already has is a
-   * no-op, so a retried request is safe.
-   */
+  /** Hide or show a Library item for the team. Repeating the state is safe. */
   async setItemHidden(
     actor: Actor,
     projectId: string,
@@ -2171,11 +2166,7 @@ export class ProjectLibrary {
     hidden: boolean,
     undoHiddenAt?: string,
   ) {
-    return this.write(actor, projectId, async (tx, role) => {
-      if (role !== "owner" && role !== "administrator")
-        throw new AuthorizationError(
-          "Only the project's Owner or a Producer can hide or show an item.",
-        );
+    return this.write(actor, projectId, async (tx) => {
       await readLibraryItemRow(tx, projectId, id);
       if (!hidden && undoHiddenAt !== undefined) {
         // Undo only removes the hide it was given. Lock the row so a

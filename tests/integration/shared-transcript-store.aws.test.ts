@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,7 +69,8 @@ awsDescribe("AWS shared transcript acceptance", () => {
         name: `AWS acceptance ${randomUUID()}`,
       });
       projectPrefix = `projects/${project.id}/`;
-      await catalog.addMember(
+      await inviteAndAcceptFixtureMember(
+        catalog,
         owner,
         project.id,
         assistant.userId,

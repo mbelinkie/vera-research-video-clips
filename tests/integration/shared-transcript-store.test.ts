@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -93,7 +94,13 @@ describe("shared transcript store", () => {
     const project = await catalog.createProject(owner, {
       name: "Essay research",
     });
-    await catalog.addMember(owner, project.id, assistant.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      assistant.userId,
+      "researcher",
+    );
     const video = await catalog.addVideo(assistant, project.id, {
       youtubeVideoId: "fixture-english",
       canonicalUrl: "https://www.youtube.com/watch?v=fixture-english",
@@ -363,8 +370,15 @@ describe("shared transcript store", () => {
     const project = await catalog.createProject(owner, {
       name: "Shared keyword evidence",
     });
-    await catalog.addMember(owner, project.id, worker.userId, "researcher");
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      worker.userId,
+      "researcher",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       collaborator.userId,
@@ -751,7 +765,8 @@ describe("shared transcript store", () => {
         replacementFailure,
       ),
     ).rejects.toBeInstanceOf(AuthorizationError);
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       owner,
       project.id,
       collaborator.userId,
@@ -819,7 +834,13 @@ describe("shared transcript store", () => {
     const project = await catalog.createProject(owner, {
       name: "Memory keyword evidence",
     });
-    await catalog.addMember(owner, project.id, worker.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      worker.userId,
+      "researcher",
+    );
     const video = await catalog.addVideo(
       owner,
       project.id,

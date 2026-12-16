@@ -55,7 +55,12 @@ import {
   registeredFile,
 } from "./local-file-player.tsx";
 import { LocalFilesWorkspace } from "./local-files-workspace.tsx";
-import type { CaptureCropTarget } from "./still-workspace-values.ts";
+import {
+  chooseCaptureCropSession,
+  finishCaptureCropSession,
+  type CaptureCropSession,
+  type CaptureCropTarget,
+} from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
 import { VideoSourceHead } from "./video-source-head.tsx";
@@ -136,17 +141,11 @@ export function ResearchProject({
     closeIntake();
     onOpenSource(id);
   }
-  const [captureCrop, setCaptureCrop] = useState<{
-    target: CaptureCropTarget;
-    request: ResearchRequest;
-    sequence: number;
-  }>();
+  const [captureCrop, setCaptureCrop] = useState<CaptureCropSession>();
   const chooseCaptureCrop = useCallback(
     (target?: CaptureCropTarget) => {
       setCaptureCrop((previous) =>
-        target
-          ? { target, request, sequence: (previous?.sequence ?? 0) + 1 }
-          : undefined,
+        chooseCaptureCropSession(previous, request, target),
       );
     },
     [request],
@@ -231,14 +230,15 @@ export function ResearchProject({
   const sourceState = useResearchRead(
     loadSource,
     tab === "sources" && Boolean(sourceId),
-    sourceRetry,
+    sourceRetry + refresh,
+    true,
   );
   const loadedSource = sourceState.data;
   const source =
     loadedSource &&
     updatedSource?.projectId === loadedSource.projectId &&
     updatedSource?.id === loadedSource.id &&
-    updatedSource.version >= loadedSource.version
+    updatedSource.version > loadedSource.version
       ? updatedSource
       : loadedSource;
   const video = source?.kind === "youtube" ? source : undefined;
@@ -266,12 +266,31 @@ export function ResearchProject({
       focusSource.current = sourceId;
       sourceHeading.current?.focus();
     } else if (focusSource.current) {
-      const title = document.querySelector<HTMLButtonElement>(
-        `[data-srow="${focusSource.current}"] [data-f="stitle"]`,
-      );
-      if (title) title.focus();
-      else focusAdd();
+      const selector = `[data-srow="${focusSource.current}"] [data-f="stitle"]`;
       focusSource.current = "";
+      const title = document.querySelector<HTMLButtonElement>(selector);
+      if (title) {
+        title.focus();
+        return;
+      }
+      // The list clears while a source is open and reloads on return. Focus
+      // the row when it reappears, unless the user has moved focus meanwhile.
+      const observer = new MutationObserver(() => {
+        const row = document.querySelector<HTMLButtonElement>(selector);
+        if (!row) return;
+        observer.disconnect();
+        window.clearTimeout(timer);
+        if (document.activeElement === document.body) row.focus();
+      });
+      const timer = window.setTimeout(() => {
+        observer.disconnect();
+        if (document.activeElement === document.body) focusAdd();
+      }, 3_000);
+      observer.observe(document.body, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        window.clearTimeout(timer);
+      };
     }
   }, [sourceId, tab]);
 
@@ -350,11 +369,17 @@ export function ResearchProject({
             memberId={userId}
             {...(canWrite &&
             captureCrop?.request === request &&
-            captureCrop.target.projectId === projectId &&
-            captureCrop.target.sourceId === source.id
+            captureCrop.projectId === projectId &&
+            captureCrop.sourceId === source.id
               ? {
-                  initialCaptureTarget: captureCrop.target,
+                  ...(captureCrop.target
+                    ? { initialCaptureTarget: captureCrop.target }
+                    : {}),
                   captureSequence: captureCrop.sequence,
+                  onCaptureFinished: () =>
+                    setCaptureCrop((current) =>
+                      finishCaptureCropSession(current, captureCrop),
+                    ),
                 }
               : {})}
             onSaved={bump}
@@ -724,6 +749,7 @@ export function ResearchProject({
                 projectName={project.name}
                 onClose={onCloseSource}
                 onDetails={setVideoDetails}
+                refresh={refresh}
                 durationMs={
                   "durationMs" in source.details
                     ? source.details.durationMs
@@ -796,6 +822,8 @@ export function ResearchProject({
               request={request}
               source={source}
               canWrite={canWrite}
+              userId={userId}
+              refreshFromProject={refresh}
               localSpeech={localImport}
               file={
                 localAudio?.sourceId === source.id ? localAudio.file : undefined
@@ -815,6 +843,8 @@ export function ResearchProject({
                 source={source}
                 request={request}
                 canWrite={canWrite}
+                userId={userId}
+                refreshFromProject={refresh}
                 onLogged={bump}
               />
             )}

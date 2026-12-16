@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { expect, it } from "vitest";
@@ -24,7 +25,13 @@ it("backfills only known initial local admissions, preserving unknown provenance
     await catalog.registerUser(owner, "Producer");
     await catalog.registerUser(guest, "Researcher");
     const project = await catalog.createProject(owner, { name: "Fixture" });
-    await catalog.addMember(owner, project.id, guest.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      guest.userId,
+      "researcher",
+    );
     const video = (id: string) => ({
       youtubeVideoId: id,
       canonicalUrl: "https://www.youtube.com/watch?v=" + id,

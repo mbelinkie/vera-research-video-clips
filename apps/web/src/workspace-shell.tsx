@@ -97,9 +97,7 @@ export function WorkspaceShell({
     ),
   );
   const activeProject = projects.find((project) => project.id === projectId);
-  const canManageProject =
-    activeProject?.currentUserRole === "owner" ||
-    activeProject?.currentUserRole === "administrator";
+  const canViewProject = Boolean(activeProject);
   const personalProjects = projects.filter(
     (project) => project.kind === "personal",
   );
@@ -116,9 +114,9 @@ export function WorkspaceShell({
   }, [transcriptWidth]);
 
   useEffect(() => {
-    if (destination === "project_settings" && !canManageProject)
+    if (destination === "project_settings" && !canViewProject)
       onDestinationChange("videos");
-  }, [canManageProject, destination, onDestinationChange]);
+  }, [canViewProject, destination, onDestinationChange]);
 
   const style = {
     "--transcript-column-width": `${transcriptWidth}%`,
@@ -262,7 +260,7 @@ export function WorkspaceShell({
         >
           Logged
         </button>
-        {canManageProject ? (
+        {canViewProject ? (
           <button
             type="button"
             aria-current={
@@ -386,11 +384,10 @@ function destinationLabel(destination: ProjectDestination) {
 }
 
 function roleLabel(role: ProjectSummary["currentUserRole"]) {
-  if (role === "owner") return "Owner";
-  if (role === "administrator") return "Administrator";
+  if (role === "owner" || role === "administrator") return "Producer";
   if (role === "researcher") return "Researcher";
-  if (role === "editor") return "Legacy Editor";
-  return "Legacy Viewer";
+  if (role === "editor") return "Editor";
+  return "Viewer";
 }
 
 type VideoIngestPanelProps = Readonly<{

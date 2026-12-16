@@ -35,7 +35,10 @@ describe("video source head values", () => {
       why: {
         who: "Jun Park",
         full: reason.text,
-        attr: "Last edited by Jun Park · 17 Nov",
+        attr: `Last edited by Jun Park · ${new Intl.DateTimeFormat("en-GB", {
+          day: "numeric",
+          month: "short",
+        }).format(new Date(reason.updatedAt))}`,
       },
       whyOpenAttr: "false",
       whyWrap:

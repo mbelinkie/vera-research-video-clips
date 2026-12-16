@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { afterAll, expect, it } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
@@ -55,7 +56,13 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     name: "Query B",
     kind: "shared",
   });
-  await catalog.addMember(owner, a.id, colleague.userId, "researcher");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    a.id,
+    colleague.userId,
+    "researcher",
+  );
   const lib = catalog.library;
   const makeSource = (project: string, title: string) =>
     lib.createSource(
@@ -155,7 +162,7 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   // Assign explicit ordering values after the real writes, including ties
   // and the nullable legacy timestamp, independent of trigger behavior.
   await db.query(
-    "UPDATE library_sources SET recent_sort_at = CASE WHEN id=$2 THEN '2026-01-01'::timestamptz WHEN id=$3 OR id=$4 THEN '2026-01-02'::timestamptz WHEN id=$5 THEN '2026-01-03'::timestamptz ELSE NULL END WHERE project_id=$1",
+    "UPDATE library_sources SET recent_sort_at = CASE WHEN id=$2 THEN '2026-01-01T00:00:00Z'::timestamptz WHEN id=$3 OR id=$4 THEN '2026-01-02T00:00:00Z'::timestamptz WHEN id=$5 THEN '2026-01-03T00:00:00Z'::timestamptz ELSE NULL END WHERE project_id=$1",
     [a.id, old.id, recent.id, tied.id, legacySourceId],
   );
   await lib.updateSource(owner, a.id, recent.id, {

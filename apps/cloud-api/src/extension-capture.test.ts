@@ -1,3 +1,7 @@
+import {
+  fixtureHttpRequest,
+  inviteAndAcceptHttpFixtureMember,
+} from "../../../tests/fixtures/project-membership.ts";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { deflateSync } from "node:zlib";
@@ -103,13 +107,12 @@ describe("browser extension project capture ingress", () => {
     const owner = await register("capture owner");
     const viewer = await register("capture viewer");
     const projectId = await createProject(owner);
-    const membership = await cloud.inject({
-      method: "POST",
-      url: `/api/projects/${projectId}/members`,
-      headers: auth(owner),
-      payload: { userId: viewer, role: "viewer" },
-    });
-    expect(membership.statusCode, membership.body).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(viewer)),
+      `/api/projects/${projectId}`,
+      "viewer",
+    );
 
     const requestId = crypto.randomUUID();
     const body = captureBody(requestId);
@@ -231,13 +234,12 @@ describe("browser extension project capture ingress", () => {
     const projectId = await createProject(owner);
     const otherProjectId = await createProject(owner);
     const root = `/api/projects/${projectId}`;
-    const membership = await cloud.inject({
-      method: "POST",
-      url: root + "/members",
-      headers: auth(owner),
-      payload: { userId: viewer, role: "viewer" },
-    });
-    expect(membership.statusCode).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(viewer)),
+      root,
+      "viewer",
+    );
     const create = async () => {
       const body = captureBody(crypto.randomUUID());
       const saved = await cloud.inject({
@@ -643,16 +645,12 @@ describe("browser extension project capture ingress", () => {
     const editor = await register("repair editor");
     const projectId = await createProject(owner);
     const base = `/api/projects/${projectId}`;
-    expect(
-      (
-        await cloud.inject({
-          method: "POST",
-          url: base + "/members",
-          headers: auth(owner),
-          payload: { userId: editor, role: "editor" },
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(editor)),
+      base,
+      "editor",
+    );
     const input = captureBody(crypto.randomUUID());
     const post = (payload: object) =>
       cloud.inject({
@@ -712,13 +710,12 @@ describe("browser extension project capture ingress", () => {
     const outsider = await register("page outsider");
     const projectId = await createProject(owner);
     const researcher = await register("Page researcher");
-    const grant = await cloud.inject({
-      method: "POST",
-      url: `/api/projects/${projectId}/members`,
-      headers: auth(owner),
-      payload: { userId: researcher, role: "researcher" },
-    });
-    expect(grant.statusCode, grant.body).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(researcher)),
+      `/api/projects/${projectId}`,
+      "researcher",
+    );
     const pageId = crypto.randomUUID();
     const page = await cloud.inject({
       method: "POST",

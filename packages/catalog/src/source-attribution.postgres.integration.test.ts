@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -137,7 +138,13 @@ describe.skipIf(!enabled)("real PostgreSQL source creator", () => {
       const { id: projectId } = await left.createProject(a, {
         name: "Attribution fixture",
       });
-      await left.addMember(a, projectId, b.userId, "researcher");
+      await inviteAndAcceptFixtureMember(
+        left,
+        a,
+        projectId,
+        b.userId,
+        "researcher",
+      );
       const persisted = async (id: string) =>
         (
           await second.query(

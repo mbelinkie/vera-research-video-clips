@@ -144,6 +144,9 @@
       "file": "Research App r14.dc.html",
       "start": "<div role=\"option\" data-row=\"{{ r.id }}\"",
       "component": "LiftedLibraryRow",
+      "fills": {
+        "<span style=\"font:600 12px/1 ui-monospace,Menlo,monospace;color:#e7e4dd\">{{ r.id }}</span>": "<span style=\"font:600 12px/1 ui-monospace,Menlo,monospace;color:#e7e4dd\">{{ r.displayId }}</span>"
+      },
       "props": { "r": "LiftedLibraryRowValues" },
       "types": { "./library-row-values.ts": ["LiftedLibraryRowValues"] },
       "code": [
@@ -274,6 +277,7 @@
       "file": "Capture Frame r13.dc.html",
       "start": "<div ref=\"{{ listRef }}\" data-f=\"list\"",
       "component": "LiftedVideoRailList",
+      "listKeys": { "logged": "id", "moments": "id" },
       "code": [
         {
           "name": "fmt",
@@ -366,12 +370,26 @@
       ]
     },
     {
+      "id": "library-arrivals",
+      "design": "tl1258-r3-arrivals",
+      "references": "design/arrivals-lift-reference.json",
+      "file": "TL1258 Import from other projects r3.dc.html",
+      "start": "<sc-if value=\"{{ hasLive }}\" hint-placeholder-val=\"{{ false }}\">",
+      "component": "LiftedLibraryArrivals"
+    },
+    {
       "id": "library-view",
       "design": "research-r14",
       "file": "Research App r14.dc.html",
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr)\">",
       "component": "LiftedLibraryView",
-      "slots": { "libraryBody": "<div style=\"{{ bodyGrid }}\">" },
+      "fills": {
+        "<sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">": "<span data-arrivals-slot=\"1\"></span><sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">"
+      },
+      "slots": {
+        "arrivals": "<span data-arrivals-slot=\"1\">",
+        "libraryBody": "<div style=\"{{ bodyGrid }}\">"
+      },
       "code": [
         { "name": "KPLURAL", "start": "const KPLURAL = " },
         {
@@ -632,6 +650,7 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"min-height:0;overflow:auto;display:grid;align-content:start;justify-items:center;gap:16px;padding:32px 24px\">",
       "component": "LiftedWebPageFailed",
+      "listKeys": { "other.logged": "id" },
       "code": [
         {
           "name": "pill",
@@ -679,6 +698,7 @@
       "file": "Capture Frame r13.dc.html",
       "start": "<div style=\"{{ bodyGrid }}\">",
       "component": "LiftedWebPageBody",
+      "listKeys": { "logged": "id" },
       "slots": {
         "videoText": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"display:grid;gap:18px;max-width:68ch\">",
         "player": "<sc-if value=\"{{ isVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div data-keep=\"1\" data-f=\"playerblock\"",
@@ -752,6 +772,7 @@
       "file": "Research App r14.dc.html",
       "start": "<sc-if value=\"{{ other.hasLogged }}\" hint-placeholder-val=\"{{ false }}\">",
       "component": "LiftedOfflineSourceQuotes",
+      "listKeys": { "other.logged": "id" },
       "code": [
         {
           "name": "whoStyle",

@@ -1,0 +1,46 @@
+name: Time zones
+
+# Independent PR diagnostic; does not change required branch checks.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: timezones-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  timezones:
+    name: Time zones
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # packages.microsoft.com can 403 and fail apt-get update (also inside Playwright --with-deps).
+      - name: Drop the Microsoft apt source
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Provide FFmpeg paths required by checkpoint integration tests
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ffmpeg
+          fi
+          for tool in ffmpeg ffprobe; do
+            path="$(command -v "$tool")"
+            if [ "$path" != "/usr/local/bin/$tool" ]; then
+              sudo ln -sfn "$path" "/usr/local/bin/$tool"
+            fi
+          done
+          /usr/local/bin/ffmpeg -version | head -n 1
+      - name: Run non-e2e Vitest tests in three time zones
+        run: npm run test:timezones

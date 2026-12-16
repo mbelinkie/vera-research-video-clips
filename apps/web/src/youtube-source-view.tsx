@@ -8,7 +8,6 @@ import {
 } from "react";
 
 import {
-  ApiErrorSchema,
   YouTubeSourceDetailsSchema,
   type YouTubeSourceDetails,
   type TranscriptSelection,
@@ -32,7 +31,14 @@ import {
 import { useCompact } from "./video-source-head.tsx";
 import type { RailClip } from "./lifted/video-rail-list-values.ts";
 import { transcriptText } from "./lifted/video-transcript-values.ts";
-import { researchRequest } from "./research-library-data.ts";
+import {
+  readResearch,
+  researchRequest,
+  ResearchScopeError,
+  ResearchRequestError,
+  projectPath,
+} from "./research-library-data.ts";
+import { useResearchRead } from "./research-refresh.ts";
 import { VideoTransport } from "./video-transport.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 
@@ -57,6 +63,7 @@ type YouTubeSourceViewProps = Readonly<{
   /** The source's recorded length (Research), until the player has its own. */
   durationMs?: number | undefined;
   /** Research's rail (RS-DF-13c): the video's logged clips and who logged them. */
+  refresh?: number;
   rail?: {
     clips: readonly RailClip[] | undefined;
     clipsError?: string | undefined;
@@ -122,13 +129,22 @@ function formatMomentTime(milliseconds: number) {
   return `${minutes}:${String(seconds).padStart(2, "0")}.${String(remainder).padStart(3, "0")}`;
 }
 
-function errorMessage(response: Response, payload: unknown) {
-  if (response.status === 403 || response.status === 404)
-    return "This YouTube source is not available in the selected project.";
-  const parsed = ApiErrorSchema.safeParse(payload);
-  return parsed.success
-    ? parsed.data.error.message
-    : "Unable to load this YouTube source.";
+/** Refuse a mismatched source or provider identity, rather than switching playback. */
+export function verifyVideoDetails(
+  details: YouTubeSourceDetails,
+  sourceId: string,
+  previousVideoId?: string,
+) {
+  if (details.sourceId !== sourceId)
+    throw new ResearchScopeError(
+      "Source details do not match the requested project.",
+    );
+  const { videoId } = normalizeYouTubeUrl(details.url);
+  if (previousVideoId && previousVideoId !== videoId)
+    throw new ResearchScopeError(
+      "The source's video identity changed. Reopen the source.",
+    );
+  return { details, videoId };
 }
 
 export type CaptureDraft = {
@@ -199,19 +215,63 @@ function ScopedYouTubeSourceView({
   onDetails,
   durationMs,
   rail,
+  refresh = 0,
   toolbar,
   transcript,
   captureTranscript,
   captureLog,
 }: YouTubeSourceViewProps) {
-  const [details, setDetails] = useState<YouTubeSourceDetails>();
-  const [videoId, setVideoId] = useState<string>();
   const [currentMs, setCurrentMs] = useState(0);
   const pendingSeekRef = useRef<number | undefined>(undefined);
-  const [state, setState] = useState<"idle" | "loading" | "ready" | "error">(
-    "idle",
+  const expectedVideoId = useRef<string | undefined>(undefined);
+  const { projectId, sourceId } = receipt;
+  const loadDetails = useCallback(
+    async (signal: AbortSignal) => {
+      const request = researchRequest({
+        authorization,
+        csrfToken,
+        onUnavailable: onAuthUnavailable,
+      });
+      try {
+        const result = verifyVideoDetails(
+          await readResearch(
+            request,
+            `${projectPath(projectId)}/sources/${encodeURIComponent(sourceId)}/youtube-details`,
+            YouTubeSourceDetailsSchema,
+            { signal, headers: { accept: "application/json" } },
+          ),
+          sourceId,
+          expectedVideoId.current,
+        );
+        signal.throwIfAborted();
+        expectedVideoId.current = result.videoId;
+        return result;
+      } catch (error) {
+        if (
+          error instanceof ResearchRequestError &&
+          [403, 404].includes(error.status)
+        )
+          throw new ResearchRequestError(
+            error.status,
+            "This YouTube source is not available in the selected project.",
+          );
+        throw error;
+      }
+    },
+    [authorization, csrfToken, onAuthUnavailable, projectId, sourceId],
   );
-  const [message, setMessage] = useState<string>();
+  const enabled = Boolean(authorization && projectId && sourceId);
+  const read = useResearchRead(loadDetails, enabled, refresh, true);
+  const details = read.data?.details;
+  const videoId = read.data?.videoId;
+  const state = read.error
+    ? "error"
+    : read.loaded
+      ? "ready"
+      : enabled
+        ? "loading"
+        : "idle";
+  const message = read.error;
   const playerRef = useRef<YouTubePlayerHandle>(null);
   const seekRef = useRef<((ms: number) => boolean) | undefined>(undefined);
   const [playhead, setPlayhead] = useState({ ph: 0, playing: false });
@@ -406,62 +466,6 @@ function ScopedYouTubeSourceView({
   ) : undefined;
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
-
-  useEffect(() => {
-    if (!authorization || !receipt.projectId || !receipt.sourceId) {
-      setDetails(undefined);
-      setVideoId(undefined);
-      setState("idle");
-      setMessage(undefined);
-      return;
-    }
-    const controller = new AbortController();
-    let active = true;
-    setDetails(undefined);
-    setVideoId(undefined);
-    pendingSeekRef.current = undefined;
-    setState("loading");
-    setMessage(undefined);
-    void researchRequest({
-      authorization,
-      csrfToken,
-      onUnavailable: onAuthUnavailable,
-    })(
-      `/api/projects/${encodeURIComponent(receipt.projectId)}/sources/${encodeURIComponent(receipt.sourceId)}/youtube-details`,
-      { signal: controller.signal, headers: { accept: "application/json" } },
-    )
-      .then(async (response) => {
-        const payload = await response.json().catch(() => undefined);
-        if (!response.ok) throw new Error(errorMessage(response, payload));
-        const parsed = YouTubeSourceDetailsSchema.parse(payload);
-        if (parsed.sourceId !== receipt.sourceId)
-          throw new Error("Source details do not match the requested project.");
-        const normalized = normalizeYouTubeUrl(parsed.url);
-        if (!active || controller.signal.aborted) return;
-        setDetails(parsed);
-        setVideoId(normalized.videoId);
-        setState("ready");
-      })
-      .catch((caught: unknown) => {
-        if (!active || controller.signal.aborted) return;
-        setState("error");
-        setMessage(
-          caught instanceof Error
-            ? caught.message
-            : "Unable to load this YouTube source.",
-        );
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [
-    authorization,
-    csrfToken,
-    onAuthUnavailable,
-    receipt.projectId,
-    receipt.sourceId,
-  ]);
 
   function seekMoment(timecodeMs: number) {
     if (playerRef.current?.seekTo(timecodeMs)) {

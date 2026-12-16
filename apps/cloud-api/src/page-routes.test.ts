@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
@@ -67,8 +68,20 @@ async function fixture() {
       name: "Page project B",
       kind: "shared",
     });
-    await catalog.addMember(owner, a.id, viewer.userId, "viewer");
-    await catalog.addMember(owner, a.id, writer.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      a.id,
+      viewer.userId,
+      "viewer",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      a.id,
+      writer.userId,
+      "researcher",
+    );
     const request = (
       projectId: string,
       method: "GET" | "POST",

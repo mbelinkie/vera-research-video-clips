@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
@@ -68,7 +69,13 @@ async function setup() {
     name: "Direct pages",
     kind: "shared",
   });
-  await catalog.addMember(owner, project.id, second.userId, "researcher");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    project.id,
+    second.userId,
+    "researcher",
+  );
   const source = await lib.createSource(
     owner,
     project.id,

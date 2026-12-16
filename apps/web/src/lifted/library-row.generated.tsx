@@ -166,7 +166,7 @@ export function LiftedLibraryRow({ r }: LiftedLibraryRowProps) {
               "font:600 12px/1 ui-monospace,Menlo,monospace;color:#e7e4dd",
             )}
           >
-            {fill(r.id)}
+            {fill(r.displayId)}
           </span>
           {r.isNew ? (
             <>

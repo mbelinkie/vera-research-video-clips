@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../../tests/fixtures/project-membership.ts";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -278,7 +279,7 @@ it("disables by-reference registration and Relink in the pilot while rejecting b
 });
 
 describe("browser BFF and catalog authorization", () => {
-  it("limits exact grants to Owners and available registered verified addresses", async () => {
+  it("limits pending email invitations to Producers and available registered verified addresses", async () => {
     const { login, emails, inject, advance } = await setup();
     const alice = await login("alice");
     const bob = await login("bob");
@@ -301,7 +302,11 @@ describe("browser BFF and catalog authorization", () => {
     ).json<{ id: string }>();
     const base = `/projects/${project.id}`;
     const grant = (session: typeof alice, email: string, role = "editor") =>
-      post(session, base + "/members/by-email", { email, role });
+      post(session, base + "/members/by-email", {
+        email,
+        role,
+        idempotencyKey: randomUUID(),
+      });
     const read = (session: typeof alice, path: string) =>
       inject({
         method: "GET",
@@ -319,9 +324,31 @@ describe("browser BFF and catalog authorization", () => {
     expect((await register(bob, "Bob")).statusCode).toBe(200);
     expect((await grant(bob, "alice@example.com")).statusCode).toBe(403);
     expect((await read(bob, "/my-membership")).statusCode).toBe(403);
-    expect((await grant(alice, "BOB@EXAMPLE.COM")).statusCode).toBe(204);
+    const invited = await grant(alice, "BOB@EXAMPLE.COM");
+    expect(invited.statusCode, invited.body).toBe(201);
+    const pending = invited.json<{
+      id: string;
+      version: number;
+      state: string;
+    }>();
+    expect(pending.state).toBe("pending");
+    expect((await read(bob, "/my-membership")).statusCode).toBe(403);
+    expect(
+      (
+        await inject({
+          method: "PATCH",
+          url: "/cloud-api/api/project-invitations/" + pending.id,
+          headers: { cookie: bob.cookie, origin, "x-vera-csrf": bob.csrf },
+          payload: {
+            decision: "accept",
+            expectedVersion: pending.version,
+            idempotencyKey: randomUUID(),
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
     expect((await read(bob, "/my-membership")).json()).toMatchObject({
-      membership: { role: "researcher" },
+      membership: { role: "editor" },
     });
     // Migration 0027's roster lets any reader list members, but only Owners
     // receive verified addresses.
@@ -336,7 +363,7 @@ describe("browser BFF and catalog authorization", () => {
         expect.objectContaining({
           displayName: "Bob",
           verifiedEmail: "bob@example.com",
-          role: "researcher",
+          role: "editor",
         }),
       ]),
     );
@@ -511,7 +538,8 @@ describe("browser BFF and catalog authorization", () => {
         })
       ).statusCode,
     ).toBe(403);
-    await catalog.addMember(
+    await inviteAndAcceptFixtureMember(
+      catalog,
       {
         userId: aId,
         externalSubject: (await catalog.findUserByVerifiedSubject(
@@ -1002,8 +1030,21 @@ it("concurrent first adds share one video and job while retaining both authored 
   const grant = await post(base + "/members/by-email", alice.web, {
     email: "bob@example.com",
     role: "editor",
+    idempotencyKey: randomUUID(),
   });
-  expect(grant.statusCode, grant.body).toBe(204);
+  expect(grant.statusCode, grant.body).toBe(201);
+  const pending = grant.json<{ id: string; version: number }>();
+  const accepted = await inject({
+    method: "PATCH",
+    url: "/api/project-invitations/" + pending.id,
+    headers: bob.web,
+    payload: {
+      decision: "accept",
+      expectedVersion: pending.version,
+      idempotencyKey: randomUUID(),
+    },
+  });
+  expect(accepted.statusCode, accepted.body).toBe(200);
   const replies = await Promise.all([
     post(path, alice.client, first),
     post(path, bob.client, second),
@@ -1284,8 +1325,21 @@ it("keeps one project reason and independent YouTube moments across replays", as
   const grant = await post(base + "/members/by-email", alice.web, {
     email: "bob@example.com",
     role: "editor",
+    idempotencyKey: randomUUID(),
   });
-  expect(grant.statusCode, grant.body).toBe(204);
+  expect(grant.statusCode, grant.body).toBe(201);
+  const pending = grant.json<{ id: string; version: number }>();
+  const accepted = await inject({
+    method: "PATCH",
+    url: "/api/project-invitations/" + pending.id,
+    headers: bob.web,
+    payload: {
+      decision: "accept",
+      expectedVersion: pending.version,
+      idempotencyKey: randomUUID(),
+    },
+  });
+  expect(accepted.statusCode, accepted.body).toBe(200);
   const unchanged = capture({
     kind: "general",
     reason: "Look at the opening",

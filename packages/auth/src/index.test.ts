@@ -13,6 +13,8 @@ import {
   requirePermission,
   requirePlatformCapability,
   requireProjectRoleAssignment,
+  requireProjectDecision,
+  type ProjectDecision,
   type ProjectPermission,
   type CognitoAccessTokenVerifier,
   type OAuthCrypto,
@@ -52,8 +54,228 @@ describe("project authorization", () => {
     }
   });
 
+  it("enforces the staged closed role and membership decisions across every role combination", () => {
+    const roles = [
+      undefined,
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+    ] as const;
+    const assignable = (role: unknown) =>
+      role !== undefined && role !== "owner";
+    for (const actorRole of roles) {
+      const producer = actorRole === "owner" || actorRole === "administrator";
+      const owner = actorRole === "owner";
+      const check = (decision: ProjectDecision, allowed: boolean) => {
+        const assertion = expect(() => requireProjectDecision(decision));
+        if (allowed) assertion.not.toThrow();
+        else assertion.toThrow(AuthorizationError);
+      };
+      check({ operation: "read", actorRole }, actorRole !== undefined);
+      check(
+        { operation: "write", actorRole },
+        actorRole !== undefined && actorRole !== "viewer",
+      );
+      check({ operation: "manage_project", actorRole }, producer);
+      check({ operation: "delete_project", actorRole }, owner);
+      check(
+        {
+          operation: "set_visibility",
+          actorRole,
+          visibility: "invitation_only",
+        },
+        producer,
+      );
+      check(
+        {
+          operation: "set_visibility",
+          actorRole,
+          visibility: "open_to_join",
+          confirmed: true,
+        },
+        owner,
+      );
+      check(
+        {
+          operation: "set_visibility",
+          actorRole,
+          visibility: "open_to_join",
+          confirmed: false,
+        },
+        false,
+      );
+      for (const targetRole of roles) {
+        check(
+          { operation: "remove", actorRole, targetRole },
+          producer && assignable(targetRole),
+        );
+        check(
+          { operation: "transfer", actorRole, targetRole, selfTarget: false },
+          owner && targetRole === "administrator",
+        );
+        check(
+          { operation: "transfer", actorRole, targetRole, selfTarget: true },
+          false,
+        );
+        for (const proposedRole of roles) {
+          check(
+            { operation: "change_role", actorRole, targetRole, proposedRole },
+            producer && assignable(targetRole) && assignable(proposedRole),
+          );
+          check(
+            {
+              operation: "invite",
+              actorRole,
+              targetRole,
+              proposedRole,
+              selfTarget: false,
+            },
+            producer && targetRole === undefined && assignable(proposedRole),
+          );
+          check(
+            {
+              operation: "invite",
+              actorRole,
+              targetRole,
+              proposedRole,
+              selfTarget: true,
+            },
+            false,
+          );
+          check(
+            {
+              operation: "withdraw",
+              actorRole,
+              targetRole,
+              proposedRole,
+              pending: true,
+            },
+            producer && targetRole !== "owner" && assignable(proposedRole),
+          );
+        }
+      }
+    }
+  });
+
+  it("accepts only a bound eligible invitee and a currently authorized inviter; rejection is independent", () => {
+    const roles = [
+      undefined,
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+    ] as const;
+    for (const inviterRole of roles) {
+      for (const proposedRole of roles) {
+        for (const boundInvitee of [true, false]) {
+          for (const eligible of [true, false]) {
+            for (const pending of [true, false]) {
+              const decision = {
+                operation: "accept",
+                actorRole: undefined,
+                targetRole: undefined,
+                inviterRole,
+                proposedRole,
+                boundInvitee,
+                eligible,
+                pending,
+              } as const;
+              const allowed =
+                (inviterRole === "owner" || inviterRole === "administrator") &&
+                proposedRole !== undefined &&
+                proposedRole !== "owner" &&
+                boundInvitee &&
+                eligible &&
+                pending;
+              if (allowed)
+                expect(() => requireProjectDecision(decision)).not.toThrow();
+              else
+                expect(() => requireProjectDecision(decision)).toThrow(
+                  AuthorizationError,
+                );
+            }
+          }
+        }
+      }
+    }
+    expect(() =>
+      requireProjectDecision({
+        operation: "reject",
+        boundInvitee: true,
+        pending: true,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      requireProjectDecision({
+        operation: "reject",
+        boundInvitee: false,
+        pending: true,
+      }),
+    ).toThrow(AuthorizationError);
+    expect(() =>
+      requireProjectDecision({
+        operation: "accept",
+        actorRole: "viewer",
+        targetRole: "viewer",
+        inviterRole: "owner",
+        proposedRole: "editor",
+        boundInvitee: true,
+        eligible: true,
+        pending: true,
+      }),
+    ).toThrow(AuthorizationError);
+    expect(() =>
+      requireProjectDecision({
+        operation: "join",
+        actorRole: undefined,
+        eligible: true,
+        openSharedProject: true,
+        proposedRole: "researcher",
+      }),
+    ).not.toThrow();
+    for (const proposedRole of [
+      undefined,
+      "owner",
+      "administrator",
+      "editor",
+      "viewer",
+    ] as const) {
+      expect(() =>
+        requireProjectDecision({
+          operation: "join",
+          actorRole: undefined,
+          eligible: true,
+          openSharedProject: true,
+          proposedRole,
+        }),
+      ).toThrow(AuthorizationError);
+    }
+  });
+
   it("denies users without membership", () => {
     expect(() => requirePermission(undefined, "read")).toThrow(
+      AuthorizationError,
+    );
+  });
+
+  it("does not prematurely widen legacy role assignment or owner-only gates", () => {
+    for (const role of [
+      "owner",
+      "administrator",
+      "editor",
+      "researcher",
+      "viewer",
+    ] as const) {
+      for (const proposed of ["owner", "editor", "viewer"] as const) {
+        expect(() => requireProjectRoleAssignment(role, proposed)).toThrow(
+          AuthorizationError,
+        );
+      }
+    }
+    expect(() => requirePermission("administrator", "manage_members")).toThrow(
       AuthorizationError,
     );
   });

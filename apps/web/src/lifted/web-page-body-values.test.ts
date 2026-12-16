@@ -164,14 +164,23 @@ describe("web page body values", () => {
 
   it("lists the logged quotes newest first with who, logger and day", () => {
     const v = values();
+    const day = (instant: string) =>
+      new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+      }).format(new Date(instant));
+    const marisolDay = day("2026-11-19T15:30:00Z");
+    const mayaDay = day("2026-11-17T16:05:00Z");
     expect(v.listHead).toBe("Logged on this page (2)");
     expect(v.orderNote).toBe("Newest first");
     expect(v.logged.map((l) => l.meta)).toEqual([
-      "Marisol Vega · You · 19 Nov",
-      "Maya Chen · 17 Nov",
+      `Marisol Vega · You · ${marisolDay}`,
+      `Maya Chen · ${mayaDay}`,
     ]);
     expect(v.logged[0]!.swatch).toContain("solid #c49b50");
-    expect(v.logged[1]!.aria).toMatch(/^Quote, logged by Maya Chen, 17 Nov/);
+    expect(v.logged[1]!.aria).toMatch(
+      new RegExp(`^Quote, logged by Maya Chen, ${mayaDay}`),
+    );
   });
 
   it("names keyword hits in the project's order and counts the rest", () => {

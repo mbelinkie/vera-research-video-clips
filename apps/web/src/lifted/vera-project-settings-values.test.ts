@@ -153,6 +153,31 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     expect(other.secOtherTitle).toBe("Delivery");
   });
 
+  it("allows all members to read the roster but reserves contact details and management for Producers", () => {
+    for (const [selfUserId, role] of [
+      ["jonah", "Editor"],
+      ["wren", "Researcher"],
+      ["dana", "Viewer"],
+    ] as const) {
+      const v = projectSettingsValues(input({ selfUserId }));
+      expect(v.youRole).toBe(role);
+      expect(v.canManage).toBe(false);
+      expect(v.ownCan).toBe(false);
+      expect(
+        v.memGroups
+          .flatMap((g) => g.rows)
+          .every((row) => row.e === "" && !row.ctl),
+      ).toBe(true);
+    }
+    const producer = projectSettingsValues(
+      input({ selfUserId: "mira", openToJoin: true }),
+    );
+    expect(producer.canManage).toBe(true);
+    expect(producer.ownCan).toBe(false);
+    expect(producer.otjRO).toBe(false);
+    expect(producer.memGroups[0]!.rows[0]!.e).toBe("alex@example.test");
+  });
+
   it("closes through the app", () => {
     const onClose = vi.fn();
     projectSettingsValues(input({ onClose })).closeSettings?.({} as never);

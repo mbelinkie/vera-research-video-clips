@@ -4,13 +4,18 @@
  */
 import { useCallback } from "react";
 
-import { ProjectMemberSummarySchema } from "@research-video/contracts";
+import {
+  ProjectMemberSummarySchema,
+  type LibraryItem,
+  type ProjectMemberSummary,
+} from "@research-video/contracts";
 
-import { useResearchRead } from "./research-catalog.tsx";
+import { useResearchRead } from "./research-refresh.ts";
 import {
   listAllItems,
   projectPath,
   readResearch,
+  ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import type { RailClip } from "./lifted/video-rail-list-values.ts";
@@ -29,26 +34,12 @@ export function useVideoRailRecords(
               kind: "clip",
               sourceId,
             })
-          ).flatMap((item) =>
-            item.kind === "clip"
-              ? [
-                  {
-                    id: item.id,
-                    startMs: item.content.startMs,
-                    endMs: item.content.endMs,
-                    text: item.content.text,
-                    notes: item.notes,
-                    createdBy: item.createdBy,
-                    createdAt: item.createdAt,
-                  },
-                ]
-              : [],
-          )
+          ).flatMap(railClipRecord)
         : [],
     [projectId, request, sourceId],
   );
   const enabled = Boolean(sourceId);
-  const clips = useResearchRead(loadClips, enabled, refresh);
+  const clips = useResearchRead(loadClips, enabled, refresh, true);
   const { members, memberName } = useMemberNames(
     request,
     projectId,
@@ -66,24 +57,74 @@ export function useMemberNames(
   refresh: number,
 ) {
   const loadMembers = useCallback(
-    (signal: AbortSignal) =>
-      readResearch(
-        request,
-        `${projectPath(projectId)}/members`,
-        ProjectMemberSummarySchema.array(),
-        { signal },
+    async (signal: AbortSignal) =>
+      verifyMemberRoster(
+        await readResearch(
+          request,
+          `${projectPath(projectId)}/members`,
+          ProjectMemberSummarySchema.array(),
+          { signal },
+        ),
+        projectId,
       ),
     [projectId, request],
   );
-  const members = useResearchRead(loadMembers, enabled, refresh).data;
+  const members = useResearchRead(loadMembers, enabled, refresh, true).data;
   const memberName = useCallback(
-    (id: string) =>
-      // Until the member list has loaded (or when it cannot), name nobody.
-      !members
-        ? ""
-        : (members.find(({ user }) => user.id === id)?.user.displayName ??
-          "Former member"),
+    (id: string) => resolveMemberName(members, id),
     [members],
   );
   return { members, memberName };
+}
+
+export function railClipRecord(item: LibraryItem): RailClip[] {
+  return item.kind === "clip"
+    ? [
+        {
+          id: item.id,
+          startMs: item.content.startMs,
+          endMs: item.content.endMs,
+          text: item.content.text,
+          notes: item.notes,
+          createdBy: item.createdBy,
+          createdAt: item.createdAt,
+        },
+      ]
+    : [];
+}
+
+export function resolveMemberName(
+  members: readonly ProjectMemberSummary[] | undefined,
+  id: string,
+) {
+  return !members
+    ? ""
+    : (members.find(({ user }) => user.id === id)?.user.displayName ??
+        "Former member");
+}
+
+/** Nonvisual attribution for legacy lists with no approved visual author slot. */
+export function recordAuthorDescription(
+  createdBy: string,
+  currentUserId: string | undefined,
+  memberName: (id: string) => string,
+) {
+  const name = createdBy === currentUserId ? "You" : memberName(createdBy);
+  return name ? `Saved by ${name}` : undefined;
+}
+
+export function verifyMemberRoster(
+  members: ProjectMemberSummary[],
+  projectId: string,
+) {
+  if (
+    members.some(
+      (member) =>
+        member.projectId !== projectId || member.user.id !== member.userId,
+    )
+  )
+    throw new ResearchScopeError(
+      "The member roster does not match the requested project.",
+    );
+  return members;
 }
