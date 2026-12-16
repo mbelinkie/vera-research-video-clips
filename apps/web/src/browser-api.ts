@@ -70,13 +70,16 @@ export function hostUnreachable(response: Response): boolean {
   );
 }
 
+export type UnavailableReason = "unauthorized" | "unreachable";
+export type UnavailableHandler = (reason: UnavailableReason) => void;
+
 export async function cloudFetch(
   path: string,
   init: RequestInit,
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
-    onUnavailable?: (() => void) | undefined;
+    onUnavailable?: UnavailableHandler | undefined;
   },
 ): Promise<Response> {
   try {
@@ -100,7 +103,9 @@ export async function cloudFetch(
       (browserMode || managedResearch) &&
       (response.status === 401 || hostUnreachable(response))
     )
-      auth.onUnavailable?.();
+      auth.onUnavailable?.(
+        response.status === 401 ? "unauthorized" : "unreachable",
+      );
     return response;
   } catch (error) {
     // An intentional project/video switch aborts the old request, not the session.
@@ -108,7 +113,7 @@ export async function cloudFetch(
       (browserMode || managedResearch) &&
       !(error instanceof Error && error.name === "AbortError")
     )
-      auth.onUnavailable?.();
+      auth.onUnavailable?.("unreachable");
     throw error;
   }
 }

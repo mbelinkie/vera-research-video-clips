@@ -91,6 +91,44 @@ describe("managed browser fetch boundary", () => {
   });
 });
 
+describe.each(["browser", "managed"])("%s unavailable reasons", (mode) => {
+  it("notifies unauthorized exactly once and returns the original 401 response", async () => {
+    vi.stubEnv("VITE_BROWSER_AUTH", mode === "browser" ? "true" : "false");
+    const response = new Response("session ended", { status: 401 });
+    const fetchMock = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal("fetch", fetchMock);
+    const onUnavailable = vi.fn();
+    const { cloudFetch } = await import("./browser-api.ts");
+    await expect(
+      cloudFetch(
+        "/cloud-api/api/projects",
+        {},
+        { authorization: "", onUnavailable },
+      ),
+    ).resolves.toBe(response);
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unauthorized");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies unreachable exactly once and rethrows the original network error", async () => {
+    vi.stubEnv("VITE_BROWSER_AUTH", mode === "browser" ? "true" : "false");
+    const error = new TypeError("Failed to fetch");
+    const fetchMock = vi.fn().mockRejectedValue(error);
+    vi.stubGlobal("fetch", fetchMock);
+    const onUnavailable = vi.fn();
+    const { cloudFetch } = await import("./browser-api.ts");
+    await expect(
+      cloudFetch(
+        "/cloud-api/api/projects",
+        {},
+        { authorization: "", onUnavailable },
+      ),
+    ).rejects.toBe(error);
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unreachable");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("host laptop unavailable behind Cloudflare", () => {
   it("treats Cloudflare gateway pages as unavailable but not our own JSON errors", async () => {
     vi.stubEnv("PROD", true);
@@ -122,7 +160,7 @@ describe("host laptop unavailable behind Cloudflare", () => {
       {},
       { authorization: "", onUnavailable },
     );
-    expect(onUnavailable).toHaveBeenCalledTimes(1);
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unreachable");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(503)));
     await cloudFetch(
       "/cloud-api/api/projects",

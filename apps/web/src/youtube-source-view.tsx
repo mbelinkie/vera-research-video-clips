@@ -1,3 +1,4 @@
+import type { UnavailableHandler } from "./browser-api.ts";
 import {
   useCallback,
   useEffect,
@@ -52,7 +53,7 @@ type YouTubeSourceViewProps = Readonly<{
   authorization: string;
   csrfToken?: string;
   projectName?: string;
-  onAuthUnavailable?: () => void;
+  onAuthUnavailable?: UnavailableHandler;
   onClose(): void;
   nested?: boolean;
   /**

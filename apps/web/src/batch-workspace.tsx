@@ -50,7 +50,7 @@ import { ClipQueue } from "./clip-queue.tsx";
 import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
 import { cancelBatchItem } from "./batch-item-cancel.ts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
-import { cloudFetch } from "./browser-api.ts";
+import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ProjectMembersPanel } from "./project-members-panel.tsx";
@@ -70,7 +70,7 @@ type BatchWorkspaceProps = {
   browserSession?: boolean;
   autoConnect?: boolean;
   csrfToken?: string | undefined;
-  onAuthUnavailable?: () => void;
+  onAuthUnavailable?: UnavailableHandler;
   onAuthorizationChange(value: string): void;
   onOpenSource?: (sourceId: string) => void;
   onOpenVideo(canonicalUrl: string): void;

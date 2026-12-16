@@ -78,6 +78,7 @@ import {
   managedResearchSession,
   savePlannedDowntime,
   type BrowserSession,
+  type UnavailableReason,
 } from "./browser-api.ts";
 import {
   immediateBatchRequest,
@@ -271,15 +272,18 @@ function App() {
     setClipActionMessage(undefined);
     setProjectMessage(undefined);
   }, []);
-  const loseSession = useCallback(() => {
-    sessionRead.current++;
-    clearPrivateState();
-    setSession(undefined);
-    setOwnerEntry(false);
-    setSessionIssue(
-      "Research is unavailable or your session ended. It runs on the host's laptop, which may be asleep or offline; your saved work is safe. Try again later, or sign in again.",
-    );
-  }, [clearPrivateState]);
+  const loseSession = useCallback(
+    (_reason?: UnavailableReason) => {
+      sessionRead.current++;
+      clearPrivateState();
+      setSession(undefined);
+      setOwnerEntry(false);
+      setSessionIssue(
+        "Research is unavailable or your session ended. It runs on the host's laptop, which may be asleep or offline; your saved work is safe. Try again later, or sign in again.",
+      );
+    },
+    [clearPrivateState],
+  );
   const loseManagedConnection = useCallback(() => {
     clearPrivateState();
     setManagedCsrf(undefined);
@@ -399,8 +403,8 @@ function App() {
   const membershipAccess = useProjectAccess(linkedScope, {
     authorization,
     csrfToken,
-    onUnavailable: () => {
-      if (latestLinkedScope.current === linkedScope) loseSession();
+    onUnavailable: (reason) => {
+      if (latestLinkedScope.current === linkedScope) loseSession(reason);
     },
   });
   useEffect(() => {
@@ -419,8 +423,8 @@ function App() {
           {
             authorization,
             csrfToken,
-            onUnavailable: () => {
-              if (active()) loseSession();
+            onUnavailable: (reason) => {
+              if (active()) loseSession(reason);
             },
           },
         );
@@ -577,8 +581,8 @@ function App() {
       authorization,
       csrfToken,
       onUnavailable: browserMode
-        ? () => {
-            if (active()) loseSession();
+        ? (reason: UnavailableReason) => {
+            if (active()) loseSession(reason);
           }
         : managedResearch
           ? () => {
@@ -1054,8 +1058,8 @@ function App() {
         {
           authorization,
           csrfToken,
-          onUnavailable: () => {
-            if (latestActionScope.current === actionScope) loseSession();
+          onUnavailable: (reason) => {
+            if (latestActionScope.current === actionScope) loseSession(reason);
           },
         },
       );
@@ -1151,8 +1155,8 @@ function App() {
         {
           authorization,
           csrfToken,
-          onUnavailable: () => {
-            if (latestActionScope.current === actionScope) loseSession();
+          onUnavailable: (reason) => {
+            if (latestActionScope.current === actionScope) loseSession(reason);
           },
         },
       );
@@ -1374,8 +1378,8 @@ function App() {
       {
         authorization,
         csrfToken,
-        onUnavailable: () => {
-          if (active()) loseSession();
+        onUnavailable: (reason) => {
+          if (active()) loseSession(reason);
         },
       },
     );
@@ -1488,8 +1492,8 @@ function App() {
         auth={{
           authorization,
           csrfToken,
-          onUnavailable: () => {
-            if (latestLinkedScope.current === linkedScope) loseSession();
+          onUnavailable: (reason) => {
+            if (latestLinkedScope.current === linkedScope) loseSession(reason);
           },
         }}
         ownProjectNames={projects
