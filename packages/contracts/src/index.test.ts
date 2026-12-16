@@ -137,6 +137,7 @@ import {
   ProjectRoleSchema,
   CreateProjectInvitationByEmailRequestSchema,
   ChangeProjectMemberRoleRequestSchema,
+  ProjectMemberRosterEntrySchema,
   CreateProjectRequestSchema,
   CreateProjectInvitationRequestSchema,
   DecideProjectInvitationRequestSchema,
@@ -3545,6 +3546,39 @@ describe("shared contracts", () => {
         }).success,
       ).toBe(false);
     }
+  });
+
+  it("keeps versioned hosted roster rows compatible for managers and readers", () => {
+    const row = {
+      projectId: id,
+      userId: id,
+      role: "editor",
+      version: 3,
+      createdAt: now,
+      updatedAt: now,
+      displayName: "Test editor",
+      user: { id, handle: "test_editor", displayName: "Test editor" },
+    };
+    expect(ProjectMemberRosterEntrySchema.parse(row)).toEqual(row);
+    expect(ProjectMemberRosterEntrySchema.parse(row)).not.toHaveProperty(
+      "verifiedEmail",
+    );
+    expect(
+      ProjectMemberRosterEntrySchema.parse({ ...row, verifiedEmail: null }),
+    ).toEqual({ ...row, verifiedEmail: null });
+    expect(
+      ProjectMemberRosterEntrySchema.parse({
+        ...row,
+        verifiedEmail: "Test@EXAMPLE.TEST",
+      }),
+    ).toEqual({ ...row, verifiedEmail: "test@example.test" });
+    expect(
+      ProjectMemberRosterEntrySchema.safeParse({ ...row, version: 0 }).success,
+    ).toBe(false);
+    expect(
+      ProjectMemberRosterEntrySchema.safeParse({ ...row, role: "Producer" })
+        .success,
+    ).toBe(false);
   });
 
   it("requires explicit owner-open confirmation and disallows implicit open conversion", () => {

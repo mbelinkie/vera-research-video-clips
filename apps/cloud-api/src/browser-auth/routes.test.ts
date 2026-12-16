@@ -7,7 +7,10 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import type { YouTubeCaptureDetails } from "@research-video/contracts";
+import {
+  ProjectMemberRosterEntrySchema,
+  type YouTubeCaptureDetails,
+} from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createCloudApi } from "../app.ts";
@@ -350,7 +353,7 @@ describe("browser BFF and catalog authorization", () => {
     expect((await read(bob, "/my-membership")).json()).toMatchObject({
       membership: { role: "editor" },
     });
-    // Migration 0027's roster lets any reader list members, but only Owners
+    // The roster lets any reader list members, but only Producers
     // receive verified addresses.
     const bobRoster = await read(bob, "/members");
     expect(bobRoster.statusCode).toBe(200);
@@ -394,6 +397,231 @@ describe("browser BFF and catalog authorization", () => {
       expect((await grant(alice, "missing@example.com")).statusCode).toBe(404);
     }
     expect((await grant(alice, "missing@example.com")).statusCode).toBe(429);
+  });
+
+  it("enforces live Producer authority and protected Owner versions through browser sessions", async () => {
+    const { login, inject } = await setup();
+    const alice = await login("alice");
+    const bob = await login("bob");
+    const request = (
+      session: typeof alice,
+      method: "GET" | "POST" | "PATCH" | "DELETE",
+      path: string,
+      payload?: object,
+    ) =>
+      inject({
+        method,
+        url: "/cloud-api/api" + path,
+        headers: {
+          cookie: session.cookie,
+          origin,
+          "x-vera-csrf": session.csrf,
+        },
+        ...(payload ? { payload } : {}),
+      });
+    for (const [session, name] of [
+      [alice, "Alice"],
+      [bob, "Bob"],
+    ] as const) {
+      expect(
+        (
+          await request(session, "POST", "/session/register", {
+            displayName: name,
+          })
+        ).statusCode,
+      ).toBe(200);
+    }
+    const created = await request(alice, "POST", "/projects", {
+      name: "Protected ownership",
+    });
+    expect(created.statusCode).toBe(201);
+    const base = "/projects/" + created.json<{ id: string }>().id;
+    const invited = await request(alice, "POST", base + "/members/by-email", {
+      email: "bob@example.com",
+      role: "administrator",
+      idempotencyKey: randomUUID(),
+    });
+    expect(invited.statusCode, invited.body).toBe(201);
+    const pending = invited.json<{ id: string; version: number }>();
+    expect(
+      (
+        await request(bob, "PATCH", "/project-invitations/" + pending.id, {
+          decision: "accept",
+          expectedVersion: pending.version,
+          idempotencyKey: randomUUID(),
+        })
+      ).statusCode,
+    ).toBe(200);
+    const roster = async (session: typeof alice) => {
+      const response = await request(session, "GET", base + "/members");
+      expect(response.statusCode, response.body).toBe(200);
+      return ProjectMemberRosterEntrySchema.array().parse(response.json());
+    };
+    const initial = await roster(bob);
+    const owner = initial.find((row) => row.role === "owner")!;
+    const producer = initial.find((row) => row.role === "administrator")!;
+    expect(owner.verifiedEmail).toBe("alice@example.com");
+    expect(producer.verifiedEmail).toBe("bob@example.com");
+    const memberPath = (userId: string) => base + "/members/" + userId;
+    const transfer = (
+      session: typeof alice,
+      targetUserId: string,
+      expectedOwnerVersion: number,
+      expectedTargetVersion: number,
+    ) =>
+      request(session, "POST", base + "/members/transfer", {
+        targetUserId,
+        expectedOwnerVersion,
+        expectedTargetVersion,
+      });
+    expect(
+      (
+        await request(bob, "PATCH", memberPath(owner.userId), {
+          role: "viewer",
+          expectedVersion: owner.version,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await request(bob, "DELETE", memberPath(owner.userId), {
+          expectedVersion: owner.version,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await transfer(bob, owner.userId, producer.version, owner.version))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await request(alice, "PATCH", memberPath(producer.userId), {
+          role: "owner",
+          expectedVersion: producer.version,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await request(alice, "PATCH", memberPath(producer.userId), {
+          expectedVersion: producer.version,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await request(alice, "POST", base + "/members", {
+          userId: producer.userId,
+          role: "owner",
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await request(alice, "POST", base + "/members", {
+          userId: producer.userId,
+          role: "viewer",
+        })
+      ).statusCode,
+    ).toBe(410);
+    expect(
+      (
+        await transfer(
+          alice,
+          producer.userId,
+          owner.version + 1,
+          producer.version,
+        )
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await transfer(
+          alice,
+          producer.userId,
+          owner.version,
+          producer.version + 1,
+        )
+      ).statusCode,
+    ).toBe(409);
+    expect(await roster(bob)).toEqual(initial);
+    expect(
+      (await transfer(alice, producer.userId, owner.version, producer.version))
+        .statusCode,
+    ).toBe(204);
+    const transferred = await roster(alice);
+    expect(transferred).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          userId: producer.userId,
+          role: "owner",
+          version: producer.version + 1,
+        }),
+        expect.objectContaining({
+          userId: owner.userId,
+          role: "administrator",
+          version: owner.version + 1,
+        }),
+      ]),
+    );
+    // The same authenticated browser loses management and contact visibility
+    // as soon as its stored membership changes; no session refresh is needed.
+    let version = owner.version + 1;
+    for (const role of ["editor", "researcher", "viewer"]) {
+      expect(
+        (
+          await request(bob, "PATCH", memberPath(owner.userId), {
+            role,
+            expectedVersion: version,
+          })
+        ).statusCode,
+      ).toBe(204);
+      version++;
+      const reader = await roster(alice);
+      expect(reader.find((row) => row.userId === owner.userId)).toMatchObject({
+        role,
+        version,
+      });
+      expect(reader.every((row) => !Object.hasOwn(row, "verifiedEmail"))).toBe(
+        true,
+      );
+      expect(
+        (
+          await request(alice, "PATCH", memberPath(owner.userId), {
+            role: "administrator",
+            expectedVersion: version,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (await transfer(bob, owner.userId, producer.version + 1, version))
+          .statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (
+        await request(bob, "DELETE", memberPath(owner.userId), {
+          expectedVersion: version - 1,
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await request(bob, "DELETE", memberPath(owner.userId), {
+          expectedVersion: version,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await request(alice, "GET", base + "/members")).statusCode).toBe(
+      403,
+    );
+    expect(await roster(bob)).toEqual([
+      expect.objectContaining({
+        userId: producer.userId,
+        role: "owner",
+        version: producer.version + 1,
+      }),
+    ]);
   });
 
   it("binds two invited identities to distinct stable actors and live membership checks", async () => {
