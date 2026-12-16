@@ -3387,6 +3387,46 @@ h1 {
   overflow: hidden;
 }
 
+/* The hosted Sources catalog fills the viewport remainder below the real
+   controls. Leave the document scrollable for the other Research tools, and
+   leave the generated grid's list (not the frame) responsible for row scroll.
+   A minimum keeps a usable list even when legacy controls fill a short screen. */
+.shell:not(.vera-shell)
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame {
+  margin-inline: -8px;
+  block-size: max(12rem, calc(100dvh - var(--research-sources-top, 0px)));
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+/* At the viewport edges the old side borders would steal two pixels from
+   the list, or overflow the page. Retain the top/bottom edges and clipping. */
+.shell:not(.vera-shell)
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 0;
+  min-inline-size: 0;
+  margin-inline: 0;
+  border-inline-width: 0;
+}
+
+.shell:not(.vera-shell)
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view
+  > :first-child {
+  min-inline-size: 0;
+  border-inline-width: 0;
+}
+
 /* The list is the design's: the old frame's control styles
    (.research-project button, label, select) must not reach it. */
 .research-sources-view > :first-child :is(button, label, select) {

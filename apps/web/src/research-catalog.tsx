@@ -239,9 +239,57 @@ export function ResearchCatalog({
     if (restoreFocus) setFocusTarget('[data-f="addsrc"]');
   }
   const viewRef = useRef<HTMLDivElement>(null);
+  const sourcesFrameRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const wide = useWide();
   const compact = useCompact();
+
+  // The hosted page still has controls before and tools after the project.
+  // Measure the actual start of the Sources frame, rather than giving the
+  // whole shell a fixed height (which would squeeze those other controls).
+  useLayoutEffect(() => {
+    const frame = sourcesFrameRef.current;
+    if (!sources || !visible || !frame?.closest(".shell:not(.vera-shell)"))
+      return;
+    const update = () => {
+      const top = `${frame.getBoundingClientRect().top + window.scrollY}px`;
+      if (frame.style.getPropertyValue("--research-sources-top") !== top)
+        frame.style.setProperty("--research-sources-top", top);
+    };
+    update();
+    let pending = 0;
+    const schedule = () => {
+      if (pending) return;
+      pending = window.requestAnimationFrame(() => {
+        pending = 0;
+        update();
+      });
+    };
+    const observer = new ResizeObserver(schedule);
+    // Watch the controls above the frame and their containers, not the rows.
+    // This also catches header wrapping, banners and text-size changes.
+    for (
+      let element: Element | null = frame;
+      element;
+      element = element.parentElement
+    ) {
+      for (
+        let sibling = element.previousElementSibling;
+        sibling;
+        sibling = sibling.previousElementSibling
+      )
+        observer.observe(sibling);
+      if (element.parentElement) observer.observe(element.parentElement);
+      if (element.classList.contains("shell")) break;
+    }
+    window.addEventListener("resize", schedule);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.cancelAnimationFrame(pending);
+      frame.style.removeProperty("--research-sources-top");
+    };
+  }, [sources, visible]);
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -861,7 +909,7 @@ export function ResearchCatalog({
         </div>
       )}
       {sources && (
-        <div className="research-sources-frame">
+        <div className="research-sources-frame" ref={sourcesFrameRef}>
           <div
             ref={viewRef}
             className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}

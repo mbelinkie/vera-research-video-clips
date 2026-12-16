@@ -2897,6 +2897,137 @@ test("Sources keeps its rows when only the totals request fails", async ({
   await expect(title).toBeVisible();
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  for (const role of ["owner", "viewer"] as const) {
+    test(`Sources owns scrolling at ${viewport.width}x${viewport.height} (${role})`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize(viewport);
+      const browserSession = testInfo.project.name === "chromium-attribution";
+      await research(page, {
+        role,
+        hiddenArticle: true,
+        ...(browserSession
+          ? { attribution: { browserSession: true, roster: async () => [] } }
+          : {}),
+      });
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      const list = catalog.getByRole("list", { name: "Sources", exact: true });
+      const root = catalog.locator(
+        'div:has(> [role="list"][aria-label="Sources"])',
+      );
+      const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+      const add = catalog.getByRole("button", {
+        name: "+ Add source",
+        exact: true,
+      });
+      const hidden = catalog.getByRole("button", {
+        name: "Show hidden (1)",
+        exact: true,
+      });
+      const heading = root.getByText("Date added", { exact: true });
+      await expect
+        .poll(() => list.getByRole("listitem").count())
+        .toBeGreaterThan(8);
+      await expect(hidden).toBeEnabled();
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect
+        .poll(async () => {
+          const bounds = await root.boundingBox();
+          return (
+            bounds && {
+              x: Math.round(bounds.x),
+              width: Math.round(bounds.width),
+            }
+          );
+        })
+        .toEqual({ x: 0, width: viewport.width });
+      await expect
+        .poll(async () => {
+          const bounds = await root.boundingBox();
+          return bounds
+            ? Math.abs(bounds.y + bounds.height - viewport.height)
+            : Infinity;
+        })
+        .toBeLessThanOrEqual(2);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              document.documentElement.scrollWidth -
+              document.documentElement.clientWidth,
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+      await expect(kind).toBeInViewport();
+      await expect(add).toBeInViewport();
+      await expect(heading).toBeInViewport();
+      await expect(hidden).toBeInViewport();
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(0);
+      if (role === "viewer") {
+        await expect(
+          catalog.getByRole("button", { name: /^Hide source:/ }),
+        ).toHaveCount(0);
+      } else {
+        await expect(
+          catalog.getByRole("button", { name: /^Hide source:/ }).first(),
+        ).toBeVisible();
+      }
+
+      const controls = [kind, add, heading, hidden];
+      const before = await Promise.all(
+        controls.map((control) => control.boundingBox()),
+      );
+      const pageBefore = await page.evaluate(() => window.scrollY);
+      await list.hover();
+      await page.mouse.wheel(0, 150);
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+      await list.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect
+        .poll(() =>
+          list.evaluate((el) =>
+            Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop),
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+      await expect(list.getByRole("listitem").last()).toBeInViewport();
+      expect(
+        await Promise.all(controls.map((control) => control.boundingBox())),
+      ).toEqual(before);
+      expect(await page.evaluate(() => window.scrollY)).toBe(pageBefore);
+
+      await kind.selectOption("YouTube");
+      await expect(list.getByRole("listitem")).toHaveCount(1);
+      await expect(
+        list.getByRole("button", { name: "A fixture video", exact: true }),
+      ).toBeInViewport();
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBe(0);
+      await kind.selectOption("any");
+      await expect
+        .poll(() => list.getByRole("listitem").count())
+        .toBeGreaterThan(8);
+      await page.locator(LIBRARY_TAB).click();
+      await expect(
+        page.getByRole("region", { name: "Research library" }),
+      ).toBeVisible();
+      await page.locator(SOURCES_TAB).click();
+      await expect(kind).toBeInViewport();
+      await expect(add).toBeInViewport();
+    });
+  }
+}
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
