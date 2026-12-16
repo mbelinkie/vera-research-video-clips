@@ -1651,6 +1651,22 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
   }
 });
 
+test("RS-DF-22 captures the in-project expiry notice against the signed-out app", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-session-expired",
+  );
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  assert.equal(region.design.selector, '[data-notice="expired"]');
+  for (const viewport of region.viewports) {
+    assert.equal(
+      region.design.setup[viewport].at(-1).value,
+      "signin-session-expired",
+    );
+  }
+  assert.equal(region.app.state, "signin-session-expired");
+  assert.equal(region.app.selector, "[data-signin]");
+});
+
 test("RS-DF-22 first-project region advances past onboarding before capturing home", () => {
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.onb-no-project",

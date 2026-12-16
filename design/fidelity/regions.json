@@ -3483,7 +3483,7 @@
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "[data-signin]",
+        "selector": "[data-notice=\"expired\"]",
         "frame": "[data-frame]",
         "window": {
           "width": 1600,
@@ -3539,7 +3539,7 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Added after review of 49bbf4a; not yet measured in CI."
+      "note": "Local Chromium 156 at both sizes measured a 560×230 expiry notice over the TL1104 project. Research hides the workspace and shows a full signed-out page (1280×800 or 1024×768). Visual differences and locking are tracked in #516 per #265, criterion 5."
     },
     {
       "id": "research.account.signin-unavailable",
