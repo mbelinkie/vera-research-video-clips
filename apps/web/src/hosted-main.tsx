@@ -291,14 +291,14 @@ function App() {
     );
   }
 
-  const clearPrivateState = useCallback(() => {
+  const clearPrivateState = useCallback((link?: SourceReceipt) => {
     latestLinkedScope.current = undefined;
     setResearchTab("sources");
     setProjects([]);
-    setLinkedProjectId(undefined);
-    setLinkedBootstrapOwned(false);
-    setProjectId("");
-    setSourceReceipt(undefined);
+    setLinkedProjectId(link?.projectId);
+    setLinkedBootstrapOwned(Boolean(link));
+    setProjectId(link?.projectId ?? "");
+    setSourceReceipt(link);
     setLoggedClipId(undefined);
     setLoggedExportRequestId(undefined);
     setSelection(undefined);
@@ -424,7 +424,24 @@ function App() {
             !previous.registered &&
             loaded.authenticated &&
             previous.csrfToken === loaded.csrfToken;
-          if (previous?.authenticated && !sameRegistration) clearPrivateState();
+          if (previous?.authenticated && !sameRegistration) {
+            // A renewed cookie for the same registered account invalidates
+            // every old response, but not its explicit URL link intent. Run
+            // both membership and list checks again under the new admission.
+            const sameAccount =
+              previous.registered &&
+              loaded.authenticated &&
+              loaded.registered &&
+              previous.user.id === loaded.user.id;
+            const link = sameAccount
+              ? parseYouTubeSourceReceipt(window.location.search)
+              : undefined;
+            clearPrivateState(
+              link?.projectId === latestLinkedScope.current?.projectId
+                ? link
+                : undefined,
+            );
+          }
           accountOperation.current = false;
           setSessionBusy(false);
           setDisplayName("");
