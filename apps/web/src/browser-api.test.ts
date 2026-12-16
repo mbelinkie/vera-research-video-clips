@@ -190,3 +190,24 @@ it("distinguishes expiry from outage, preserves denials, and ignores late aborte
   );
   expect(onUnavailable).toHaveBeenCalledTimes(2);
 });
+
+it("ignores a late network failure from an intentionally abandoned request", async () => {
+  vi.stubEnv("PROD", true);
+  const { cloudFetch } = await import("./browser-api.ts");
+  const onUnavailable = vi.fn();
+  const controller = new AbortController();
+  let fail!: (reason: Error) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise<Response>((_resolve, reject) => (fail = reject))),
+  );
+  const pending = cloudFetch(
+    "/cloud-api/api/projects",
+    { signal: controller.signal },
+    { authorization: "session", csrfToken, onUnavailable },
+  );
+  controller.abort();
+  fail(new TypeError("Network disconnected"));
+  await expect(pending).rejects.toThrow("Network disconnected");
+  expect(onUnavailable).not.toHaveBeenCalled();
+});
