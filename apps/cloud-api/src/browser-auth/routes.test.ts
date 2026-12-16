@@ -1030,8 +1030,21 @@ it("concurrent first adds share one video and job while retaining both authored 
   const grant = await post(base + "/members/by-email", alice.web, {
     email: "bob@example.com",
     role: "editor",
+    idempotencyKey: randomUUID(),
   });
-  expect(grant.statusCode, grant.body).toBe(204);
+  expect(grant.statusCode, grant.body).toBe(201);
+  const pending = grant.json<{ id: string; version: number }>();
+  const accepted = await inject({
+    method: "PATCH",
+    url: "/api/project-invitations/" + pending.id,
+    headers: bob.web,
+    payload: {
+      decision: "accept",
+      expectedVersion: pending.version,
+      idempotencyKey: randomUUID(),
+    },
+  });
+  expect(accepted.statusCode, accepted.body).toBe(200);
   const replies = await Promise.all([
     post(path, alice.client, first),
     post(path, bob.client, second),

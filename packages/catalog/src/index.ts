@@ -7113,6 +7113,7 @@ export class SharedProjectCatalog {
       `SELECT pm.project_id, pm.user_id, pm.role, pm.version,
               pm.created_at, pm.updated_at, u.handle,
               COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS display_name,
+              requester.role AS requester_role,
               CASE WHEN requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
@@ -7134,7 +7135,11 @@ export class SharedProjectCatalog {
     return result.rows.map((row) => ({
       ...mapProjectMemberSummary(row),
       displayName: String(row.display_name),
-      verifiedEmail: row.email ? String(row.email) : null,
+      // Only Producers receive contact details; other roles get no key at all.
+      ...(row.requester_role === "owner" ||
+      row.requester_role === "administrator"
+        ? { verifiedEmail: row.email ? String(row.email) : null }
+        : {}),
     }));
   }
 

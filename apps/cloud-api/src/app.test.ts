@@ -3391,7 +3391,7 @@ describe("cloud API", () => {
       "/export-batches",
       "/transcription-batches",
       "/review-inbox",
-      "/bookmarks",
+      "/bookmarks?scope=project&state=all&limit=25",
       "/activity",
     ];
     const seed = await app.inject({
@@ -3438,7 +3438,7 @@ describe("cloud API", () => {
         >()) {
           expect(row.displayName).toBe(row.role);
           expect(row.verifiedEmail).toBe(
-            producer ? row.role + "@example.test" : null,
+            producer ? row.role + "@example.test" : undefined,
           );
         }
       }
@@ -3532,18 +3532,38 @@ describe("cloud API", () => {
         expect(restore.statusCode, restore.body).toBe(200);
       }
 
-      const discussionPath = sourcePath + "/discussion";
+      const discussionSource = await request(
+        "POST",
+        "/sources",
+        {
+          kind: "web_page",
+          bibliography: {
+            url: {
+              value: "https://example.org/matrix/" + role,
+              state: "confirmed",
+            },
+          },
+          idempotencyKey: "matrix-discussion-" + role,
+        },
+        owner.headers,
+      );
+      expect(discussionSource.statusCode, discussionSource.body).toBe(201);
+      const discussionSourceId = discussionSource.json<{ id: string }>().id;
+      const discussionPath = "/sources/" + discussionSourceId + "/discussion";
       const discussion = await request("GET", discussionPath);
       expect(discussion.statusCode).toBe(member ? 200 : 403);
       const priorReply = { id: randomUUID(), body: "Seed reply " + role };
-      expect(
-        (await request("POST", discussionPath, priorReply, owner.headers))
-          .statusCode,
-      ).toBe(200);
+      const seededReply = await request(
+        "POST",
+        discussionPath,
+        priorReply,
+        owner.headers,
+      );
+      expect(seededReply.statusCode, seededReply.body).toBe(201);
       const reply = { id: randomUUID(), body: "Reply " + role };
       const addedReply = await request("POST", discussionPath, reply);
       expect(addedReply.statusCode, role + " reply: " + addedReply.body).toBe(
-        writer ? 200 : 403,
+        writer ? 201 : 403,
       );
       const comments = (
         await request("GET", discussionPath, undefined, owner.headers)
@@ -3552,8 +3572,12 @@ describe("cloud API", () => {
         comments.some((comment: { id: string }) => comment.id === reply.id),
       ).toBe(writer);
       expect(
-        (await request("GET", "/source-discussion-counts?ids=" + source.id))
-          .statusCode,
+        (
+          await request(
+            "GET",
+            "/source-discussion-counts?ids=" + discussionSourceId,
+          )
+        ).statusCode,
       ).toBe(member ? 200 : 403);
       const marker = await request("POST", discussionPath + "/read", [
         priorReply.id,

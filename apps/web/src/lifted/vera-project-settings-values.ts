@@ -54,7 +54,7 @@ export type SettingsMember = {
   userId: string;
   role: ProjectRole;
   displayName: string;
-  verifiedEmail: string | null;
+  verifiedEmail?: string | null | undefined;
 };
 
 export type ProjectSettingsUi = {

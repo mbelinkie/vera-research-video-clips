@@ -230,7 +230,13 @@ it("rotates ten real fixture publications across worker restart and refuses unsa
     const project = await catalog.createProject(owner, {
       name: "Fair fixture",
     });
-    await catalog.addMember(owner, project.id, guest.userId, "researcher");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      guest.userId,
+      "researcher",
+    );
     for (const [actor, prefix] of [
       [owner, "Owner"],
       [guest, "Guest"],

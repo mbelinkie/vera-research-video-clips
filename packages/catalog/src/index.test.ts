@@ -1850,7 +1850,7 @@ describe("safe project membership", () => {
       } else {
         expect(
           (await f.catalog.listMembers(actor, f.project.id)).every(
-            (member) => member.verifiedEmail === null,
+            (member) => member.verifiedEmail == null,
           ),
         ).toBe(true);
       }

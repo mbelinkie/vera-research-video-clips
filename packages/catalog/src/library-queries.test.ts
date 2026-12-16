@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { afterAll, expect, it } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
@@ -55,7 +56,13 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     name: "Query B",
     kind: "shared",
   });
-  await catalog.addMember(owner, a.id, colleague.userId, "researcher");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    a.id,
+    colleague.userId,
+    "researcher",
+  );
   const lib = catalog.library;
   const makeSource = (project: string, title: string) =>
     lib.createSource(

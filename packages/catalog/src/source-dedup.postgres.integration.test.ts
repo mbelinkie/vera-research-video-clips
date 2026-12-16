@@ -1,3 +1,4 @@
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { expect, it } from "vitest";
@@ -69,7 +70,13 @@ it.skipIf(!enabled)(
         name: "Other project",
         kind: "shared",
       });
-      await left.addMember(owner, project.id, member.userId, "researcher");
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        project.id,
+        member.userId,
+        "researcher",
+      );
       const locator = "https://example.org/article?edition=2";
       const article = (raw: string) =>
         CreateSourceRequestSchema.parse({
@@ -271,7 +278,13 @@ it.skipIf(!enabled)(
         { timecodeMs: 0, note: null, authorId: member.userId },
         { timecodeMs: 100, note: "Independent moment", authorId: owner.userId },
       ]);
-      await left.addMember(owner, other.id, member.userId, "viewer");
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        other.id,
+        member.userId,
+        "viewer",
+      );
       await expect(
         right.createTranscriptionBatch(member, {
           ...second,

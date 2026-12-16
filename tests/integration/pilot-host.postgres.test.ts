@@ -341,8 +341,20 @@ describe.skipIf(!adminUrl)("Pilot #277 quota serialization", () => {
         const p1 = await a.createProject(owner, { name: "First" });
         const p2 = await a.createProject(owner, { name: "Second" });
         for (const project of [p1, p2]) {
-          await a.addMember(owner, project.id, guest.userId, "researcher");
-          await a.addMember(owner, project.id, other.userId, "researcher");
+          await inviteAndAcceptFixtureMember(
+            a,
+            owner,
+            project.id,
+            guest.userId,
+            "researcher",
+          );
+          await inviteAndAcceptFixtureMember(
+            a,
+            owner,
+            project.id,
+            other.userId,
+            "researcher",
+          );
         }
         const person = limitKey.startsWith("person");
         const submit = (
@@ -502,9 +514,21 @@ describe.skipIf(!adminUrl)("Pilot #277 durable fair claim", () => {
         await a.registerUser(person, "Fixture");
       const project = await a.createProject(owner, { name: "Pilot" });
       const outside = await a.createProject(outsider, { name: "Outside" });
-      await a.addMember(outsider, outside.id, owner.userId, "researcher");
+      await inviteAndAcceptFixtureMember(
+        a,
+        outsider,
+        outside.id,
+        owner.userId,
+        "researcher",
+      );
       for (const person of [guest, revoked, disabled, viewer])
-        await a.addMember(owner, project.id, person.userId, "researcher");
+        await inviteAndAcceptFixtureMember(
+          a,
+          owner,
+          project.id,
+          person.userId,
+          "researcher",
+        );
       const submit = (
         person: typeof owner,
         id: string,

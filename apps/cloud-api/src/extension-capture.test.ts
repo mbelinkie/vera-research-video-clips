@@ -234,13 +234,12 @@ describe("browser extension project capture ingress", () => {
     const projectId = await createProject(owner);
     const otherProjectId = await createProject(owner);
     const root = `/api/projects/${projectId}`;
-    const membership = await cloud.inject({
-      method: "POST",
-      url: root + "/members",
-      headers: auth(owner),
-      payload: { userId: viewer, role: "viewer" },
-    });
-    expect(membership.statusCode).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(viewer)),
+      root,
+      "viewer",
+    );
     const create = async () => {
       const body = captureBody(crypto.randomUUID());
       const saved = await cloud.inject({
@@ -646,16 +645,12 @@ describe("browser extension project capture ingress", () => {
     const editor = await register("repair editor");
     const projectId = await createProject(owner);
     const base = `/api/projects/${projectId}`;
-    expect(
-      (
-        await cloud.inject({
-          method: "POST",
-          url: base + "/members",
-          headers: auth(owner),
-          payload: { userId: editor, role: "editor" },
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(cloud, auth(owner)),
+      fixtureHttpRequest(cloud, auth(editor)),
+      base,
+      "editor",
+    );
     const input = captureBody(crypto.randomUUID());
     const post = (payload: object) =>
       cloud.inject({

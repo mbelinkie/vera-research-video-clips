@@ -1233,10 +1233,12 @@ describe("project Library API", () => {
       name: "Item undo fixture",
     });
     const base = `/api/projects/${project.id}`;
-    await owner.request("POST", `${base}/members`, {
-      userId: producer.id,
-      role: "administrator",
-    });
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      producer.request,
+      base,
+      "administrator",
+    );
     const source = await owner.read("POST", `${base}/sources`, {
       kind: "offline",
     });
@@ -1510,14 +1512,12 @@ describe("project Library API", () => {
       name: "Other articles",
     });
     const base = `/api/projects/${id}`;
-    expect(
-      (
-        await request("POST", `${base}/members`, {
-          userId: colleague.id,
-          role: "researcher",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      request,
+      colleague.request,
+      base,
+      "researcher",
+    );
     const sourceRequest = (
       url: string,
       idempotencyKey?: string,
@@ -1775,14 +1775,12 @@ describe("project Library API", () => {
     );
 
     const editor = await register("Concurrent editor");
-    expect(
-      (
-        await request("POST", `${base}/members`, {
-          userId: editor.id,
-          role: "editor",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      request,
+      editor.request,
+      base,
+      "editor",
+    );
     let offlineId = "";
     const sourceDetails = {
       youtube: { durationMs: 3_000 },
@@ -2350,14 +2348,12 @@ describe("project Library API", () => {
       name: "Shared YouTube Library",
     });
     const base = `/api/projects/${project.id}`;
-    expect(
-      (
-        await request("POST", `${base}/members`, {
-          userId: colleague.id,
-          role: "researcher",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      request,
+      colleague.request,
+      base,
+      "researcher",
+    );
     const clipInput = clipFixture("library-fixture:legacy-clip");
     expect(await read("GET", `${base}/item-count`)).toEqual({ total: 0 });
     const first = await read("POST", `${base}/clips`, clipInput);
@@ -2810,14 +2806,12 @@ describe("project Library API", () => {
     expect(fallback.statusCode, fallback.body).toBe(409);
     expect(fallback.body).not.toContain("Changed by");
     const secondEditor = await register("Second clip editor");
-    expect(
-      (
-        await request("POST", `${base}/members`, {
-          userId: secondEditor.id,
-          role: "editor",
-        })
-      ).statusCode,
-    ).toBe(204);
+    await inviteAndAcceptHttpFixtureMember(
+      request,
+      secondEditor.request,
+      base,
+      "editor",
+    );
     const beforeReplay = await database.query(
       "SELECT version FROM library_sources WHERE project_id=$1 AND id=$2",
       [project.id, videoId],

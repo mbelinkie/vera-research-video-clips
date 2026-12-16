@@ -1015,7 +1015,7 @@ export const ProjectMemberSchema = z.object({
 
 export const ProjectMemberDetailsSchema = ProjectMemberSchema.extend({
   displayName: UserSchema.shape.displayName,
-  verifiedEmail: MemberEmailSchema.nullable(),
+  verifiedEmail: MemberEmailSchema.nullable().optional(),
 });
 
 export const ProjectMemberSummarySchema = ProjectMemberSchema.extend({
