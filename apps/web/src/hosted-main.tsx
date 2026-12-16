@@ -325,7 +325,13 @@ function App() {
         ? JSON.stringify([loaded.user?.id, loaded.csrfToken])
         : undefined;
       if (activeCredential.current?.key !== key) {
-        if (activeCredential.current) clearPrivateState();
+        // A renewed session for the same user keeps the open project and
+        // link; only a different user (or sign-out) drops private state.
+        if (
+          activeCredential.current &&
+          JSON.parse(activeCredential.current.key)[0] !== loaded.user?.id
+        )
+          clearPrivateState();
         const next = key === undefined ? undefined : { key, generation: read };
         activeCredential.current = next;
         setCredential(next);

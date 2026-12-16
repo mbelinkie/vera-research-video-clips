@@ -3841,21 +3841,29 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
       await api(context, accessListPath, "POST", { name }),
     );
     const reads = watchLinkedReads(page, project.id);
+    let expired = false;
+    // After the 401, the authoritative session re-check reports the session
+    // ended (#514), so the page shows sign-in, never a project refusal.
+    await page.route("**/cloud-api/api/session", (route) =>
+      expired
+        ? route.fulfill({ json: { authenticated: false, registered: false } })
+        : route.continue(),
+    );
     await page.route(
       `**${accessListPath}/${project.id}/my-membership`,
-      (route) =>
-        route.fulfill({
+      (route) => {
+        expired = true;
+        return route.fulfill({
           status: 401,
           json: { error: { code: "unauthorized" } },
-        }),
+        });
+      },
       { times: 1 },
     );
     await page.goto(
       `/?projectId=${project.id}&sourceId=${crypto.randomUUID()}`,
     );
-    await expect(
-      page.getByRole("button", { name: "Retry connection" }),
-    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: noAccessHeading }),
     ).toHaveCount(0);

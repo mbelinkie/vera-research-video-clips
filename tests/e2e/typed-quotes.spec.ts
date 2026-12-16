@@ -803,6 +803,10 @@ test("a typed quote can be reopened and edited after its first save", async ({
   await workspace
     .getByRole("button", { name: "Edit quote: First edition" })
     .click();
+  // The editor focuses the text once the saved quote has loaded; filling
+  // earlier lets the load overwrite the revision.
+  await expect(workspace.getByLabel("Quote text")).toBeFocused();
+  await expect(workspace.getByLabel("Quote text")).toHaveValue("First edition");
   await workspace.getByLabel("Quote text").fill("Revised edition");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(
