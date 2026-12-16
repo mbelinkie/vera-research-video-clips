@@ -66,6 +66,7 @@ describe("saved Page display data", () => {
     expect(matchesPageRaster(page, 800, 1200)).toBe(true);
     expect(matchesPageRaster(page, 1200, 800)).toBe(false);
     expect(matchesPageRaster(page, 400, 600)).toBe(false);
+    expect(matchesPageRaster(page, 799, 1200)).toBe(false);
     expect(matchesPageRaster(page, 800, 1199)).toBe(false);
   });
   it("rejects wrong source and malformed or out-of-raster geometry", async () => {
