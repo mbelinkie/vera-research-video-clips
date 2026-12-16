@@ -201,6 +201,8 @@ const objectSources = [
           FROM library_page_captures ORDER BY object_key, object_version_id`)
       ).rows,
   },
+  directObjects("library_pdf_documents"),
+  directObjects("library_pdf_pages"),
 ];
 
 const excludedColumns = [

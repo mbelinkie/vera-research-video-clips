@@ -160,3 +160,32 @@ it("sends planned downtime changes through the existing cookie and CSRF boundary
     "DELETE",
   ]);
 });
+
+it("reads the owner marker only from successful session responses", async () => {
+  const signedOut = { authenticated: false, registered: false };
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const { readBrowserSession } = await import("./browser-api.ts");
+  for (const marker of ["owner", undefined, "unknown"]) {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(signedOut), {
+        headers: marker ? { "x-vera-session-entry": marker } : {},
+      }),
+    );
+    await expect(readBrowserSession()).resolves.toEqual({
+      session: signedOut,
+      ownerEntry: marker === "owner",
+    });
+  }
+  expect(fetchMock).toHaveBeenCalledWith("/cloud-api/api/session", {
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  fetchMock.mockResolvedValueOnce(
+    new Response("unavailable", {
+      status: 503,
+      headers: { "x-vera-session-entry": "owner" },
+    }),
+  );
+  await expect(readBrowserSession()).rejects.toThrow("unavailable");
+});

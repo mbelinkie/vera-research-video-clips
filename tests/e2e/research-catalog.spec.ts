@@ -3016,13 +3016,11 @@ for (const viewport of [
     await expect(
       dialog.getByRole("button", { name: "Save", exact: true }),
     ).toBeEnabled();
-    await dialog.getByRole("tab", { name: "PDF · later", exact: true }).click();
+    await dialog.getByRole("tab", { name: "PDF", exact: true }).click();
+    await expect(dialog.getByText("Add a PDF", { exact: true })).toBeVisible();
     await expect(
-      dialog.getByText("PDF sources come later (#85)"),
-    ).toBeVisible();
-    await expect(
-      dialog.getByRole("button", { name: "Add source", exact: true }),
-    ).toBeDisabled();
+      dialog.getByRole("button", { name: "Continue", exact: true }),
+    ).toBeEnabled();
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(add).toBeFocused();
     await add.click();

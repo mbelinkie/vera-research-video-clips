@@ -7,6 +7,7 @@
 // sheets, report.json and summary.md.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -374,6 +375,123 @@ async function alignFrame(page, selector, expectAligned) {
     }, shift);
 }
 
+// #423 diagnostic draft: collect evidence for the two historical flaky
+// regions and their other-size controls, without changing any capture result.
+export function needsCaptureDiagnostics(regionId) {
+  return (
+    /^state\.tl1104\.research-viewer\.(1024x768|1280x800)$/.test(regionId) ||
+    regionId === "research.frame.row1.home"
+  );
+}
+
+export function createCaptureDiagnostics(region) {
+  const evidence = { stages: [], errors: [] };
+  let layers = [];
+  let layerTreeChanges = 0;
+  let paintEvents = 0;
+  const recentPaints = [];
+  const layerState = () => ({
+    layerTreeChanges,
+    paintEvents,
+    layers,
+    recentPaints: [...recentPaints],
+  });
+  const fail = (stage, error) =>
+    evidence.errors.push({ stage, message: errorLine(error) });
+  return {
+    evidence,
+    async attach(page) {
+      try {
+        const session = await page.context().newCDPSession(page);
+        session.on("LayerTree.layerTreeDidChange", (event) => {
+          layerTreeChanges += 1;
+          layers = (event.layers ?? []).map(
+            ({
+              layerId,
+              parentLayerId,
+              backendNodeId,
+              offsetX,
+              offsetY,
+              width,
+              height,
+              transform,
+              paintCount,
+              drawsContent,
+            }) => ({
+              layerId,
+              parentLayerId,
+              backendNodeId,
+              offsetX,
+              offsetY,
+              width,
+              height,
+              transform,
+              paintCount,
+              drawsContent,
+            }),
+          );
+        });
+        session.on("LayerTree.layerPainted", ({ layerId, clip }) => {
+          paintEvents += 1;
+          recentPaints.push({ layerId, clip });
+          if (recentPaints.length > 32) recentPaints.shift();
+        });
+        await session.send("LayerTree.enable");
+      } catch (error) {
+        fail("attach", error);
+      }
+    },
+    async snapshot(page, stage) {
+      try {
+        const geometry = await page.evaluate(
+          (selectors) => ({
+            scroll: [window.scrollX, window.scrollY],
+            viewport: [window.innerWidth, window.innerHeight],
+            devicePixelRatio: window.devicePixelRatio,
+            fonts: document.fonts.status,
+            boxes: selectors.map((selector) => {
+              const element = document.querySelector(selector);
+              if (!element) return { selector, missing: true };
+              const { x, y, width, height } = element.getBoundingClientRect();
+              const style = getComputedStyle(element);
+              return {
+                selector,
+                rect: { x, y, width, height },
+                position: style.position,
+                top: style.top,
+                left: style.left,
+                transform: style.transform,
+                willChange: style.willChange,
+              };
+            }),
+          }),
+          [
+            ...new Set([
+              "[data-harness]",
+              "[data-frame]",
+              "[data-vera-home]",
+              "[data-topline2]",
+              ...[region.design.selector ?? "body"].flat(),
+            ]),
+          ],
+        );
+        evidence.stages.push({ stage, geometry, ...layerState() });
+      } catch (error) {
+        fail(stage, error);
+      }
+    },
+    shot(bytes, attempt) {
+      // These are the screenshots the existing settle loop already took.
+      evidence.stages.push({
+        stage: "screenshot",
+        attempt,
+        pngSha256: createHash("sha256").update(bytes).digest("hex"),
+        ...layerState(),
+      });
+    },
+  };
+}
+
 /** One block's box, in page coordinates. */
 async function blockBox(page, selector) {
   return page
@@ -448,10 +566,11 @@ async function imagesReady(page) {
  * finish the same way every time, then wait until the region paints the same
  * twice running.
  */
-export async function settle(page, selector) {
+export async function settle(page, selector, diagnostics) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
+  if (diagnostics) await diagnostics.snapshot(page, "resources-ready");
   // Promote the region's layer(s) and let the compositor commit them before
   // the first screenshot. Screenshotting in the same moment as the promotion
   // fixed the layer's raster phase at one of two values when the region sits
@@ -459,11 +578,14 @@ export async function settle(page, selector) {
   // 283.78125 rendered two ways at 1024x768; promoted first, 6 of 6 alike).
   if (selector)
     for (const entry of [selector].flat()) await blockBox(page, entry);
+  if (diagnostics) await diagnostics.snapshot(page, "layer-promoted");
   await page.waitForTimeout(250);
   let previous = await screenshotRegion(page, selector);
+  diagnostics?.shot(previous, 0);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
     const current = await screenshotRegion(page, selector);
+    diagnostics?.shot(current, attempt + 1);
     if (current.equals(previous))
       return { stable: true, bytes: current, attempts: attempt + 1 };
     previous = current;
@@ -598,19 +720,25 @@ export async function pauseClock(page) {
 }
 
 /** One side (design or app) in its state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport) {
+async function captureSide(page, region, side, viewport, diagnostics) {
   const selector =
     side === "design"
       ? (region.design.selector ?? null)
       : (region.app.selector ?? null);
   await pauseClock(page);
-  const settled = await settle(page, selector);
+  const settled = await settle(page, selector, diagnostics);
+  if (diagnostics) await diagnostics.snapshot(page, "settled");
   const base = {
     stable: settled.stable,
     bytes: settled.bytes,
     png: PNG.sync.read(settled.bytes),
     structure: await collectStructure(page, selector),
   };
+  if (diagnostics) {
+    diagnostics.evidence.finalRgbaSha256 = createHash("sha256")
+      .update(base.png.data)
+      .digest("hex");
+  }
   const routes = [];
   for (const route of region.routes ?? []) {
     const steps = [];
@@ -647,6 +775,7 @@ export async function openDesign(
   references,
   region,
   viewportName,
+  diagnostics,
 ) {
   const viewport = VIEWPORTS[viewportName];
   const window = region.design.window ?? {
@@ -666,6 +795,7 @@ export async function openDesign(
   await routeDesignNetwork(context, references, log);
   const page = await context.newPage();
   watchPage(page, log);
+  if (diagnostics) await diagnostics.attach(page);
   await installClock(page);
   await page.clock.pauseAt(new Date(FIXED_TIME.getTime() + 1_000));
   const design = references.designs.find(
@@ -699,13 +829,16 @@ export async function openDesign(
       .first()
       .waitFor({ state: "visible", timeout: 30_000 });
   const steps = region.design.setup ?? [];
+  if (diagnostics) await diagnostics.snapshot(page, "before-setup");
   await pauseClock(page);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   for (const step of steps) {
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
+  if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
+  if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
   return { context, page, log };
 }
 
@@ -1507,6 +1640,9 @@ export async function runGate({
     let reachError = null;
     for (let pass = 0; pass < DESIGN_RENDERS && !reachError; pass += 1) {
       let opened;
+      const diagnostics = needsCaptureDiagnostics(region.id)
+        ? createCaptureDiagnostics(region)
+        : undefined;
       try {
         opened = await openDesign(
           browser,
@@ -1514,13 +1650,32 @@ export async function runGate({
           references,
           region,
           viewportName,
+          diagnostics,
         );
         renders.push(
-          await captureSide(opened.page, region, "design", viewportName),
+          await captureSide(
+            opened.page,
+            region,
+            "design",
+            viewportName,
+            diagnostics,
+          ),
         );
       } catch (error) {
         reachError = `the design could not be rendered: ${errorLine(error)}`;
       } finally {
+        if (diagnostics) {
+          try {
+            await writeFile(
+              path.join(regionPath, `capture-diagnostics-${pass + 1}.json`),
+              `${JSON.stringify(diagnostics.evidence, null, 2)}\n`,
+            );
+          } catch (error) {
+            process.stderr.write(
+              `#423 diagnostic write failed: ${errorLine(error)}\n`,
+            );
+          }
+        }
         if (opened) {
           designLog.errors.push(...opened.log.errors);
           for (const url of opened.log.unmapped) designLog.unmapped.add(url);

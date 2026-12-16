@@ -52,7 +52,7 @@ const kinds = [
   ["link", "Link"],
   ["file", "File"],
   ["typed", "Typed"],
-  ["pdf", "PDF · later"],
+  ["pdf", "PDF"],
 ] as const;
 const types = [
   ["article", "Article"],
@@ -160,7 +160,7 @@ export function liftedAddSourceValues(
           state.files.some((choice) => choice.id === state.selectedFileId)
         : typed
           ? need.length === 0
-          : false);
+          : pdf);
   const submit = (another: boolean) => {
     if (ok && (!another || typed)) state.onSubmit(another);
   };
@@ -189,7 +189,13 @@ export function liftedAddSourceValues(
       label,
       on: state.kind === kind,
       pick: () => state.onKind(kind),
-      style: code.kindStyle({ addKind: state.kind }, index, kind),
+      // The lifted design marked PDF as a later feature; now it is enabled.
+      style:
+        kind === "pdf"
+          ? code
+              .kindStyle({ addKind: state.kind }, index, kind)
+              .replace("#9aa1ab", state.kind === kind ? "#f2efe8" : "#c3c8d0")
+          : code.kindStyle({ addKind: state.kind }, index, kind),
     })),
     addIsLink: link,
     addUrl: state.url,
@@ -302,7 +308,9 @@ export function liftedAddSourceValues(
         : "Add by reference"
       : typed
         ? "Save"
-        : "Add source",
+        : pdf
+          ? "Continue"
+          : "Add source",
     whyHelp: null,
   };
   return {

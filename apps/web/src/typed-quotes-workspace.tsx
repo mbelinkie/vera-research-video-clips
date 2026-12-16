@@ -1053,6 +1053,10 @@ export function TypedQuotesWorkspace({
               Quote text *
               <textarea
                 ref={quoteTextRef}
+                readOnly={
+                  selectedSource?.kind === "pdf" &&
+                  Boolean(editingItem?.content.highlight?.page)
+                }
                 required
                 disabled={saving || Boolean(savedPendingPictures.current)}
                 rows={5}

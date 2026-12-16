@@ -5,9 +5,22 @@ import { join } from "node:path";
 import { PlannedDowntime } from "../planned-downtime.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import type { YouTubeCaptureDetails } from "@research-video/contracts";
+import {
+  ClipCandidateSchema,
+  CreateHostedClipCandidateRequestSchema,
+  LibraryItemSchema,
+  PublishedClipEvidenceTracksSchema,
+  type TranscriptManifest,
+  type YouTubeCaptureDetails,
+} from "@research-video/contracts";
+import {
+  buildClipLanguageEvidence,
+  deriveTranscriptSelection,
+  normalizeTranscriptFixture,
+} from "@research-video/transcript";
+import wordFixture from "../../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createCloudApi } from "../app.ts";
@@ -66,9 +79,10 @@ async function setup(
   const db = new PGlite();
   dbs.push(db);
   await runCloudMigrations(db);
+  const store = new MemoryTranscriptObjectStore();
   const catalog = new SharedProjectCatalog(
     db,
-    new MemoryTranscriptObjectStore(),
+    store,
     () => new Date(now),
     undefined,
     pilotQuota
@@ -176,6 +190,7 @@ async function setup(
     app,
     db,
     catalog,
+    store,
     emails,
     login,
     inject,
@@ -1834,7 +1849,12 @@ it("isolates the Mac launcher, hosted identity and paired Chrome access from tun
       headers: { host, ...headers },
       remoteAddress,
     });
-  expect((await get({ cookie: alice.cookie })).statusCode).toBe(401);
+  const foreign = await get({ cookie: alice.cookie });
+  expect(foreign.statusCode).toBe(200);
+  expect(foreign.json()).toEqual({ authenticated: false, registered: false });
+  expect(
+    (await get({ cookie: alice.cookie }, "/cloud-api/api/projects")).statusCode,
+  ).toBe(401);
   expect((await launch({}, "launch=wrong")).statusCode).toBe(403);
   expect((await launch({ host: "research.example" })).statusCode).toBe(403);
   const opened = await launch();
@@ -1950,5 +1970,430 @@ it("isolates the Mac launcher, hosted identity and paired Chrome access from tun
       })
     ).statusCode,
   ).toBe(200);
-  expect((await get({ cookie })).statusCode).toBe(401);
+  const loggedOut = await get({ cookie });
+  expect(loggedOut.statusCode).toBe(200);
+  expect(loggedOut.json()).toEqual({ authenticated: false, registered: false });
+  expect((await get({ cookie }, "/cloud-api/api/projects")).statusCode).toBe(
+    401,
+  );
+  expect((await create(web)).statusCode).toBe(401);
 }, 45000);
+
+// Use real launcher authentication with a synthetic registered owner.
+async function setupOwnerSession() {
+  const { catalog, db, store, login, inject } = await setup();
+  const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
+  const subject = `cognito:${issuer}#${names[0]}`;
+  const host = "127.0.0.1:43212";
+  const localOrigin = "http://" + host;
+  const sessionIdleMs = 1800000;
+  const sessionAbsoluteMs = 3600000;
+  const alice = await login("alice");
+  const registered = await inject({
+    method: "POST",
+    url: "/cloud-api/api/session/register",
+    headers: { cookie: alice.cookie, origin, "x-vera-csrf": alice.csrf },
+    payload: { displayName: "Alice" },
+  });
+  expect(registered.statusCode).toBe(200);
+  const entry = createOwnerEntry({
+    catalog,
+    issuer,
+    subject,
+    port: 43212,
+    publicPort: 43211,
+    operatorPort: 43114,
+    sessionIdleMs,
+    sessionAbsoluteMs,
+  });
+  const app = createCloudApi({ catalog, ...entry.auth });
+  apps.push(app);
+  const home = await mkdtemp(join(tmpdir(), "owner-session-"));
+  let payload: string;
+  try {
+    await entry.writeLauncher(home);
+    const html = await readFile(join(home, "VERA Research.html"), "utf8");
+    payload =
+      "launch=" + html.match(/name="launch" value="([\w-]{43})"/u)![1] + "\r\n";
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+  const get = (cookie?: string, url = "/cloud-api/api/session") =>
+    app.inject({
+      method: "GET",
+      url,
+      headers: { host, ...(cookie ? { cookie } : {}) },
+    });
+  const launch = async () => {
+    const opened = await app.inject({
+      method: "POST",
+      url: "/auth/owner",
+      headers: { host, origin: "null", "content-type": "text/plain" },
+      payload,
+    });
+    expect(opened.statusCode).toBe(303);
+    const cookie = opened.headers["set-cookie"]!.toString().split(";")[0]!;
+    const state = await get(cookie);
+    expect(state.statusCode).toBe(200);
+    expect(state.headers["x-vera-session-entry"]).toBe("owner");
+    expect(state.json()).toMatchObject({
+      authenticated: true,
+      registered: true,
+    });
+    return { cookie, csrf: state.json().csrfToken as string };
+  };
+  const create = (actor: Awaited<ReturnType<typeof launch>>) =>
+    app.inject({
+      method: "POST",
+      url: "/cloud-api/api/projects",
+      headers: {
+        host,
+        cookie: actor.cookie,
+        origin: localOrigin,
+        "x-vera-csrf": actor.csrf,
+      },
+      payload: { name: "Local session regression" },
+    });
+  const assertSignedOut = async (cookie?: string) => {
+    const expired = await get(cookie);
+    expect(expired.statusCode, expired.body).toBe(200);
+    expect(expired.json()).toEqual({ authenticated: false, registered: false });
+    expect(expired.headers["x-vera-session-entry"]).toBe("owner");
+    expect(expired.headers["cache-control"]).toBe("no-store");
+    expect(expired.headers["set-cookie"]).toBeUndefined();
+    expect((await get(cookie, "/cloud-api/api/projects")).statusCode).toBe(401);
+  };
+  return {
+    catalog,
+    db,
+    store,
+    app,
+    host,
+    localOrigin,
+    inject,
+    alice,
+    subject,
+    get,
+    launch,
+    create,
+    assertSignedOut,
+    sessionIdleMs,
+    sessionAbsoluteMs,
+  };
+}
+
+it("owner session status becomes signed out at the idle deadline without touching the session", async () => {
+  const { get, launch, create, assertSignedOut, sessionIdleMs } =
+    await setupOwnerSession();
+  let clock = Date.now();
+  const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    const actor = await launch();
+    clock += sessionIdleMs - 1;
+    expect((await get(actor.cookie)).json().authenticated).toBe(true);
+    clock += 1;
+    await assertSignedOut(actor.cookie);
+    expect((await create(actor)).statusCode).toBe(401);
+    const replacement = await launch();
+    expect(
+      (await get(replacement.cookie, "/cloud-api/api/projects")).statusCode,
+    ).toBe(200);
+  } finally {
+    now.mockRestore();
+  }
+}, 45_000);
+
+it("owner session status preserves absolute expiry even with protected activity", async () => {
+  const {
+    get,
+    launch,
+    create,
+    assertSignedOut,
+    sessionIdleMs,
+    sessionAbsoluteMs,
+  } = await setupOwnerSession();
+  let clock = Date.now();
+  const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    const actor = await launch();
+    clock += sessionIdleMs - 1;
+    expect(
+      (await get(actor.cookie, "/cloud-api/api/projects")).statusCode,
+    ).toBe(200);
+    clock += sessionIdleMs - 1;
+    expect(
+      (await get(actor.cookie, "/cloud-api/api/projects")).statusCode,
+    ).toBe(200);
+    clock += sessionAbsoluteMs - 2 * (sessionIdleMs - 1) - 1;
+    expect((await get(actor.cookie)).json().authenticated).toBe(true);
+    clock += 1;
+    await assertSignedOut(actor.cookie);
+    expect((await create(actor)).statusCode).toBe(401);
+  } finally {
+    now.mockRestore();
+  }
+}, 45_000);
+
+it("owner session status signs out replaced cookies without relaxing protected routes or public auth", async () => {
+  const { get, launch, create, assertSignedOut, inject, alice } =
+    await setupOwnerSession();
+  await assertSignedOut();
+  await assertSignedOut(alice.cookie);
+  const old = await launch();
+  const replacement = await launch();
+  await assertSignedOut(old.cookie);
+  expect((await create(old)).statusCode).toBe(401);
+  expect((await get(replacement.cookie)).json().authenticated).toBe(true);
+  expect((await create(replacement)).statusCode).toBe(201);
+  for (const cookie of [undefined, replacement.cookie, alice.cookie]) {
+    const publicStatus = await inject({
+      method: "GET",
+      url: "/cloud-api/api/session",
+      ...(cookie ? { headers: { cookie } } : {}),
+    });
+    expect(publicStatus.statusCode).toBe(200);
+    expect(publicStatus.headers["x-vera-session-entry"]).toBeUndefined();
+    if (cookie !== alice.cookie)
+      expect(publicStatus.json()).toEqual({
+        authenticated: false,
+        registered: false,
+      });
+    else expect(publicStatus.json().authenticated).toBe(true);
+  }
+}, 45_000);
+
+it("owner session status retains admission denial and unexpected faults", async () => {
+  const { catalog, subject, get, launch, create, assertSignedOut } =
+    await setupOwnerSession();
+  const actor = await launch();
+  const admission = await catalog.subjectAdmission(subject);
+  const spy = vi.spyOn(catalog, "subjectAdmission");
+  try {
+    spy.mockResolvedValueOnce({ ...admission, disabled: true });
+    const denied = await get(actor.cookie);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.headers["x-vera-session-entry"]).toBeUndefined();
+    expect(denied.json().error.code).toBe("local_entry_refused");
+    spy.mockRejectedValueOnce(new Error("Synthetic catalog failure"));
+    const failed = await get(actor.cookie);
+    expect(failed.statusCode).toBe(500);
+    expect(failed.headers["x-vera-session-entry"]).toBeUndefined();
+    expect(failed.json().error.code).toBe("internal_error");
+    spy.mockResolvedValue({
+      ...admission,
+      generation: admission.generation + 1,
+    });
+    await assertSignedOut(actor.cookie);
+    expect((await create(actor)).statusCode).toBe(401);
+  } finally {
+    spy.mockRestore();
+  }
+}, 45_000);
+
+it("owner session status rejects a relaunch during admission lookup", async () => {
+  const { catalog, subject, get, launch } = await setupOwnerSession();
+  const old = await launch();
+  const admission = await catalog.subjectAdmission(subject);
+  let entered!: () => void;
+  let release!: () => void;
+  const lookupEntered = new Promise<void>((resolve) => (entered = resolve));
+  const lookupReleased = new Promise<void>((resolve) => (release = resolve));
+  const spy = vi
+    .spyOn(catalog, "subjectAdmission")
+    .mockImplementationOnce(async () => {
+      entered();
+      await lookupReleased;
+      return admission;
+    });
+  const pending = Promise.resolve(get(old.cookie));
+  try {
+    await lookupEntered;
+    const replacement = await launch();
+    release();
+    const expired = await pending;
+    expect(expired.statusCode).toBe(200);
+    expect(expired.json()).toEqual({ authenticated: false, registered: false });
+    expect((await get(replacement.cookie)).json().authenticated).toBe(true);
+  } finally {
+    release();
+    await pending;
+    spy.mockRestore();
+  }
+}, 45_000);
+
+it("owner session logs a published English clip and reads the same Library item without export", async () => {
+  const {
+    catalog,
+    db,
+    store,
+    app,
+    host,
+    localOrigin,
+    subject,
+    launch,
+    create,
+    get,
+  } = await setupOwnerSession();
+  const local = await launch();
+  const state = (await get(local.cookie)).json<{ user: { id: string } }>();
+  const actor = { userId: state.user.id, externalSubject: subject };
+  const created = await create(local);
+  expect(created.statusCode, created.body).toBe(201);
+  const projectId = created.json<{ id: string }>().id;
+  const transcript = normalizeTranscriptFixture(wordFixture);
+  const video = {
+    youtubeVideoId: transcript.track.videoId,
+    canonicalUrl: `https://www.youtube.com/watch?v=${transcript.track.videoId}`,
+    title: "Synthetic owner transcript",
+    sourceLanguage: "en",
+    durationMs: 6000,
+  };
+  const linked = await catalog.addVideo(actor, projectId, video, {
+    automaticLocalProcessing: false,
+  });
+  const grant = await catalog.createTranscriptUpload(actor, {
+    projectId,
+    catalogVideoId: linked.id,
+    lineageId: randomUUID(),
+    version: transcript.track.version,
+    artifactTypes: ["english-normalized"],
+  });
+  async function storeJson<T extends "english-normalized" | "manifest">(
+    type: T,
+    value: unknown,
+  ) {
+    const objectKey = grant.targets.find(
+      (target) => target.type === type,
+    )!.objectKey;
+    const bytes = Buffer.from(JSON.stringify(value));
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const stored = await store.put({
+      key: objectKey,
+      bytes,
+      sha256,
+      contentType: "application/json",
+    });
+    return {
+      type,
+      objectKey,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.length,
+      sha256,
+    };
+  }
+  const manifest: TranscriptManifest = {
+    schemaVersion: 1,
+    id: randomUUID(),
+    projectId,
+    catalogVideoId: linked.id,
+    videoId: transcript.track.videoId,
+    lineageId: grant.lineageId,
+    version: transcript.track.version,
+    sourceLanguage: "en",
+    targetLanguage: "en",
+    timingPrecision: transcript.track.timingPrecision,
+    normalizationSchemaVersion: transcript.track.schemaVersion,
+    provider: "fixture",
+    jobId: grant.jobId,
+    createdBy: actor.userId,
+    createdAt: new Date().toISOString(),
+    artifacts: [await storeJson("english-normalized", transcript)],
+  };
+  await catalog.finalizeTranscript(actor, {
+    uploadId: grant.uploadId,
+    idempotencyKey: manifest.id,
+    manifest: await storeJson("manifest", manifest),
+  });
+  const base = `/cloud-api/api/projects/${projectId}`;
+  const evidenceResponse = await get(
+    local.cookie,
+    `${base}/transcripts/clip-evidence/${video.youtubeVideoId}`,
+  );
+  expect(evidenceResponse.statusCode, evidenceResponse.body).toBe(200);
+  const published = PublishedClipEvidenceTracksSchema.parse(
+    evidenceResponse.json(),
+  );
+  expect(published.transcriptVersionId).toBe(manifest.id);
+  expect(published.english).toEqual(transcript);
+  expect(published.original).toEqual(transcript);
+  const segment = published.english.segments[0]!;
+  const tokens = published.english.tokens.filter(
+    (token) => token.segmentId === segment.id,
+  );
+  const selection = deriveTranscriptSelection({
+    transcript: published.english,
+    anchor: { segmentId: segment.id, tokenId: tokens[0]!.id },
+    focus: { segmentId: segment.id, tokenId: tokens.at(-1)!.id },
+    sourceDurationMs: video.durationMs,
+  });
+  const languageEvidence = buildClipLanguageEvidence({
+    original: published.original!,
+    english: published.english,
+    startMs: selection.transcriptStartMs,
+    endMs: selection.transcriptEndMs,
+  });
+  const command = CreateHostedClipCandidateRequestSchema.parse({
+    transcriptVersionId: published.transcriptVersionId,
+    clip: {
+      idempotencyKey: "owner-queue:" + randomUUID(),
+      video,
+      selection,
+      languageEvidence,
+      notes: "Owner queue regression",
+      tags: ["Fixture"],
+    },
+  });
+  const saved = await app.inject({
+    method: "POST",
+    url: base + "/clips/hosted",
+    headers: {
+      host,
+      cookie: local.cookie,
+      origin: localOrigin,
+      "x-vera-csrf": local.csrf,
+    },
+    payload: command,
+  });
+  expect(saved.statusCode, saved.body).toBe(201);
+  const clip = ClipCandidateSchema.parse(saved.json());
+  expect(clip).toMatchObject({
+    projectId,
+    catalogVideoId: linked.id,
+    createdBy: actor.userId,
+    selection,
+    languageEvidence,
+    englishText: segment.text,
+    notes: "Owner queue regression",
+    tags: ["Fixture"],
+    researchStatus: "candidate",
+    exportStatus: "not_requested",
+  });
+  const readback = await get(local.cookie, base + "/items");
+  expect(readback.statusCode, readback.body).toBe(200);
+  const items = LibraryItemSchema.array().parse(readback.json());
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({
+    id: clip.id,
+    projectId,
+    sourceId: linked.id,
+    createdBy: actor.userId,
+    kind: "clip",
+    notes: "Owner queue regression",
+    topics: ["Fixture"],
+    content: {
+      startMs: selection.exportStartMs,
+      endMs: selection.exportEndMs,
+      text: segment.text,
+    },
+  });
+  const item = await get(local.cookie, base + "/items/" + clip.id);
+  expect(item.statusCode, item.body).toBe(200);
+  expect(LibraryItemSchema.parse(item.json())).toEqual(items[0]);
+  expect(
+    (
+      await db.query("SELECT id FROM export_requests WHERE project_id = $1", [
+        projectId,
+      ])
+    ).rows,
+  ).toEqual([]);
+}, 45_000);
