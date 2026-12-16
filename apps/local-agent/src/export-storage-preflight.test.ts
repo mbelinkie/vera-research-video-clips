@@ -679,6 +679,31 @@ describe("local original classification on candidate lookup failure", () => {
     );
   });
 
+  it("keeps acquisition and confirmation for the candidate in a mixed Authoring selection", async () => {
+    const f = fixture();
+    const local = verified(f);
+    const candidate = clip(f.input.projectId, "source-b", 2);
+    f.getClip.mockImplementation(async ({ clipId }) => {
+      if (clipId === candidate.id) return candidate;
+      throw f.error;
+    });
+    f.checkLocalClipOriginal.mockResolvedValue(local);
+    const result = await f.service.prepare({
+      ...f.input,
+      requestOrigin: "authoring_build",
+      request: { ...f.input.request, clipIds: [local.id, candidate.id] },
+    });
+    expect(result).toMatchObject({
+      decision: "confirmation_required",
+      uniqueSourceCount: 2,
+      unknownSourceCount: 1,
+    });
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    expect(f.deps.estimateSourceBytes).toHaveBeenCalledExactlyOnceWith(
+      candidate,
+    );
+  });
+
   it.each(["not_local", "available"] as const)(
     "preserves the original 404 identity when the classifier returns %s",
     async (classification) => {
