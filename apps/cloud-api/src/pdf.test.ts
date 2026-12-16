@@ -405,3 +405,302 @@ it("rejects oversized or forged metadata before invoking the processor; supports
     details: { pageCount: 3 },
   });
 });
+
+const documentSha256 = createHash("sha256").update(pdf).digest("hex");
+const rectangles = [
+  { x: 0.1, y: 0.12, width: 0.75, height: 0.04 },
+  { x: 0.1, y: 0.17, width: 0.7, height: 0.04 },
+];
+const quoteText =
+  "The record includes the first finding.\nThe next finding follows on this line.";
+function quoteRequest(idempotencyKey: string, page = 1) {
+  return {
+    idempotencyKey,
+    documentSha256,
+    content: { text: quoteText, highlight: { page, rectangles } },
+    notes: "Keep the original wording.",
+    topics: ["Evidence"],
+  };
+}
+function capture(
+  path: string,
+  actor: string,
+  payload: ReturnType<typeof quoteRequest>,
+) {
+  return cloud.inject({
+    method: "POST",
+    url: path + "/quotes",
+    headers: auth(actor),
+    payload,
+  });
+}
+function picture(path: string, actor: string, page = 1) {
+  return cloud.inject({
+    url: path + `/pages/${page}/picture`,
+    headers: auth(actor),
+  });
+}
+async function pageRows(sourceId: string) {
+  return (
+    await database.query<{
+      object_key: string;
+      object_version_id: string;
+      sha256: string;
+      byte_size: number;
+      page_number: number;
+    }>(
+      "SELECT * FROM library_pdf_pages WHERE source_id=$1 ORDER BY page_number",
+      [sourceId],
+    )
+  ).rows;
+}
+
+it("captures exact text and geometry, reuses the immutable page for another quote, and protects replay and project boundaries", async () => {
+  const owner = await user("PDF quote owner");
+  const viewer = await user("PDF quote viewer");
+  const outsider = await user("PDF quote outsider");
+  const base = await project(owner);
+  const other = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const uploaded = await upload(base, owner, "capture-report");
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const { id: sourceId } = uploaded.json<{ id: string }>();
+  const path = `${base}/pdfs/${sourceId}`;
+  const payload = quoteRequest("quote-first");
+  processor.renderPage.mockClear();
+  expect((await picture(path, viewer)).statusCode).toBe(404);
+  expect((await capture(path, viewer, payload)).statusCode).toBe(403);
+  expect((await capture(path, outsider, payload)).statusCode).toBe(403);
+  expect(
+    (await capture(`${other}/pdfs/${sourceId}`, owner, payload)).statusCode,
+  ).toBe(404);
+  expect(
+    (await capture(path, owner, { ...payload, documentSha256: "0".repeat(64) }))
+      .statusCode,
+  ).toBe(409);
+  expect(
+    (await capture(path, owner, quoteRequest("out-of-range", 4))).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await capture(path, owner, {
+        ...payload,
+        content: {
+          ...payload.content,
+          highlight: {
+            page: 1,
+            rectangles: [{ x: 0.9, y: 0.1, width: 0.2, height: 0.1 }],
+          },
+        },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(processor.renderPage).not.toHaveBeenCalled();
+
+  const result = await capture(path, owner, payload);
+  expect(result.statusCode, result.body).toBe(201);
+  const item = result.json<{
+    id: string;
+    version: number;
+    content: typeof payload.content;
+  }>();
+  expect(item).toMatchObject({
+    sourceId,
+    kind: "quote",
+    content: { ...payload.content, location: "p. 1" },
+    notes: payload.notes,
+    topics: payload.topics,
+  });
+  expect(processor.renderPage).toHaveBeenCalledExactlyOnceWith(
+    expect.any(Uint8Array),
+    1,
+  );
+  expect(Buffer.from(processor.renderPage.mock.calls[0]![0])).toEqual(pdf);
+  const firstPicture = await picture(path, viewer);
+  expect(firstPicture.statusCode, firstPicture.body).toBe(200);
+  expect(firstPicture.headers).toMatchObject({
+    "content-type": "image/png",
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+  });
+  expect(firstPicture.rawPayload.subarray(0, 8)).toEqual(
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  );
+  expect(firstPicture.rawPayload.readUInt32BE(16)).toBeLessThan(
+    firstPicture.rawPayload.readUInt32BE(20),
+  );
+  const [ref] = await pageRows(sourceId);
+  expect(ref).toMatchObject({
+    page_number: 1,
+    byte_size: firstPicture.rawPayload.length,
+    sha256: createHash("sha256").update(firstPicture.rawPayload).digest("hex"),
+  });
+  expect(firstPicture.headers.etag).toBe(`"${ref!.sha256}"`);
+  const replay = await capture(path, owner, payload);
+  expect(replay.statusCode, replay.body).toBe(201);
+  expect(replay.json()).toMatchObject({ id: item.id });
+  expect(
+    (await capture(path, owner, { ...payload, notes: "Changed request" }))
+      .statusCode,
+  ).toBe(409);
+
+  const second = await capture(path, owner, {
+    ...quoteRequest("quote-second"),
+    content: {
+      ...payload.content,
+      text: "The next finding follows on this line.",
+    },
+  });
+  expect(second.statusCode, second.body).toBe(201);
+  expect(second.json().id).not.toBe(item.id);
+  expect(processor.renderPage).toHaveBeenCalledTimes(1);
+  expect(await pageRows(sourceId)).toEqual([ref]);
+  const linked = await database.query<{ pdf_page_number: number }>(
+    "SELECT pdf_page_number FROM library_items WHERE source_id=$1",
+    [sourceId],
+  );
+  expect(linked.rows).toEqual([{ pdf_page_number: 1 }, { pdf_page_number: 1 }]);
+  await store.put({
+    key: ref!.object_key,
+    bytes: new Uint8Array([1, 2, 3]),
+    contentType: "image/png",
+    sha256: ref!.sha256,
+  });
+  expect((await picture(path, owner)).rawPayload).toEqual(
+    firstPicture.rawPayload,
+  );
+  expect((await picture(path, outsider)).statusCode).toBe(403);
+  expect((await picture(`${other}/pdfs/${sourceId}`, owner)).statusCode).toBe(
+    404,
+  );
+  expect((await picture(path, owner, 0)).statusCode).toBe(400);
+  expect((await picture(path, owner, 4)).statusCode).toBe(404);
+
+  const changedText = await cloud.inject({
+    method: "PATCH",
+    url: `${base}/items/${item.id}`,
+    headers: auth(owner),
+    payload: {
+      expectedVersion: item.version,
+      content: { ...item.content, text: "Changed original" },
+    },
+  });
+  expect(changedText.statusCode, changedText.body).toBe(409);
+  const edit = await cloud.inject({
+    method: "PATCH",
+    url: `${base}/items/${item.id}`,
+    headers: auth(owner),
+    payload: {
+      expectedVersion: item.version,
+      content: {
+        ...item.content,
+        speaker: "Witness",
+        highlight: { page: 2, rectangles },
+      },
+    },
+  });
+  expect(edit.statusCode, edit.body).toBe(200);
+  expect(edit.json().content).toMatchObject({
+    text: quoteText,
+    highlight: payload.content.highlight,
+    speaker: "Witness",
+  });
+}, 30_000);
+
+it("rolls back both page and quote when verification or the final quote reference fails; allows a clean retry", async () => {
+  const owner = await user("PDF quote rollback");
+  const base = await project(owner);
+  const uploaded = await upload(base, owner, "rollback-report");
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const { id: sourceId } = uploaded.json<{ id: string }>();
+  const path = `${base}/pdfs/${sourceId}`;
+  const payload = quoteRequest("rollback-quote", 2);
+  const noPublication = async () => {
+    expect(await pageRows(sourceId)).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE source_id=$1",
+          [sourceId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect((await picture(path, owner, 2)).statusCode).toBe(404);
+  };
+  const read = store.getBounded.bind(store);
+  const corrupt = vi
+    .spyOn(store, "getBounded")
+    .mockImplementation(async (...args) => {
+      const object = await read(...args);
+      return object?.contentType === "image/png"
+        ? { ...object, bytes: new Uint8Array(object.bytes.length) }
+        : object;
+    });
+  try {
+    expect((await capture(path, owner, payload)).statusCode).toBe(503);
+    await noPublication();
+  } finally {
+    corrupt.mockRestore();
+  }
+  // Fail *after* the page row and item have been inserted.
+  await database.exec(`
+    CREATE FUNCTION reject_pdf_quote_link() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.pdf_page_number IS NOT NULL THEN RAISE EXCEPTION 'synthetic quote-link failure'; END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER reject_pdf_quote_link BEFORE UPDATE OF pdf_page_number ON library_items
+    FOR EACH ROW EXECUTE FUNCTION reject_pdf_quote_link();
+  `);
+  try {
+    expect((await capture(path, owner, payload)).statusCode).toBe(500);
+    await noPublication();
+  } finally {
+    await database.exec(
+      "DROP TRIGGER reject_pdf_quote_link ON library_items; DROP FUNCTION reject_pdf_quote_link()",
+    );
+  }
+  const [first, replay] = await Promise.all([
+    capture(path, owner, payload),
+    capture(path, owner, payload),
+  ]);
+  expect(first.statusCode, first.body).toBe(201);
+  expect(replay.statusCode, replay.body).toBe(201);
+  expect(replay.json().id).toBe(first.json().id);
+  expect(await pageRows(sourceId)).toHaveLength(1);
+  const raster = await picture(path, owner, 2);
+  expect(raster.statusCode).toBe(200);
+  expect(raster.rawPayload.readUInt32BE(16)).toBeGreaterThan(
+    raster.rawPayload.readUInt32BE(20),
+  );
+  const badPage = vi
+    .spyOn(store, "getBounded")
+    .mockImplementation(async (...args) => {
+      const object = await read(...args);
+      return object?.contentType === "image/png"
+        ? { ...object, versionId: "wrong-version" }
+        : object;
+    });
+  try {
+    expect((await picture(path, owner, 2)).statusCode).toBe(503);
+    expect((await capture(path, owner, payload)).statusCode).toBe(503);
+    expect(
+      (await capture(path, owner, quoteRequest("new-quote", 2))).statusCode,
+    ).toBe(503);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_items WHERE source_id=$1",
+          [sourceId],
+        )
+      ).rows,
+    ).toHaveLength(1);
+  } finally {
+    badPage.mockRestore();
+  }
+}, 30_000);

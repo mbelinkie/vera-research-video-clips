@@ -20,6 +20,29 @@ class PdfUnavailable extends Error {
   }
 }
 
+export function assertPdfPagePicture(bytes: Uint8Array) {
+  const header = Buffer.from(bytes.subarray(0, 24));
+  if (
+    header.length !== 24 ||
+    !header
+      .subarray(0, 8)
+      .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+    header.readUInt32BE(8) !== 13 ||
+    header.toString("ascii", 12, 16) !== "IHDR"
+  )
+    throw new PdfUnavailable();
+  const width = header.readUInt32BE(16);
+  const height = header.readUInt32BE(20);
+  if (
+    !width ||
+    !height ||
+    width > 2560 ||
+    height > 2560 ||
+    width * height > 5_010_000
+  )
+    throw new PdfUnavailable();
+}
+
 export const pdfDigest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 
@@ -85,6 +108,7 @@ export async function readPdfAsset(
       pdfDigest(object.bytes) !== ref.sha256
     )
       throw new PdfUnavailable();
+    if (page !== undefined) assertPdfPagePicture(object.bytes);
     return object;
   } catch {
     throw new PdfUnavailable();
@@ -100,6 +124,7 @@ export async function insertPdfAsset(
   asset: { pageCount: number } | { page: number },
 ) {
   const page = "page" in asset ? asset.page : undefined;
+  if (page !== undefined) assertPdfPagePicture(bytes);
   const byteSize = bytes.byteLength;
   if (byteSize < 1 || byteSize > MaxPdfBytes) throw new PdfUnavailable();
   const sha256 = pdfDigest(bytes);

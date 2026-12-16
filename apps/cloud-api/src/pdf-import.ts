@@ -5,6 +5,7 @@ import {
   MaxPdfBytes,
   PdfFileImportSchema,
   PdfPageNumberSchema,
+  PdfQuoteRequestSchema,
   PdfUrlImportSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
@@ -20,6 +21,13 @@ import type { CloudApiDependencies } from "./app.ts";
 const base = "/api/projects/:projectId/pdfs";
 const ProjectParams = z.object({ projectId: z.uuid() });
 const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
+const PageParams = SourceParams.extend({
+  page: z
+    .string()
+    .regex(/^[1-9]\d*$/)
+    .transform(Number)
+    .pipe(PdfPageNumberSchema),
+});
 const metadataLimit = 8192;
 const multipartLimit = MaxPdfBytes + 2 * metadataLimit;
 
@@ -247,6 +255,32 @@ export function registerPdfRoutes(
       .type(object.contentType)
       .header("etag", `"${object.sha256}"`)
       .header("content-disposition", 'attachment; filename="document.pdf"')
+      .header("x-content-type-options", "nosniff")
+      .send(Buffer.from(object.bytes));
+  });
+  app.post(base + "/:sourceId/quotes", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const quote = await catalog.library.capturePdfQuote(
+      writer(request),
+      projectId,
+      sourceId,
+      PdfQuoteRequestSchema.parse(request.body),
+      (bytes, page) => processor.renderPage(bytes, page),
+    );
+    return reply.code(201).send(quote);
+  });
+
+  app.get(base + "/:sourceId/pages/:page/picture", async (request, reply) => {
+    const { projectId, sourceId, page } = PageParams.parse(request.params);
+    const object = await catalog.library.getPdfPagePicture(
+      await authenticate(request),
+      projectId,
+      sourceId,
+      page,
+    );
+    return reply
+      .type(object.contentType)
+      .header("etag", `"${object.sha256}"`)
       .header("x-content-type-options", "nosniff")
       .send(Buffer.from(object.bytes));
   });
