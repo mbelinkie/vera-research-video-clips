@@ -293,7 +293,7 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
         fetch(`/cloud-api/api/projects/${projectId}/clips`).then(
           (response) => response.status,
         ),
-      ownProjects[0].id,
+      ownProjects[0]!.id,
     );
     expect(unauthorizedRead).toBe(403);
     const csrfRefused = await b.request.post("/cloud-api/api/projects", {
