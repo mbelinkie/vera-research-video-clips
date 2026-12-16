@@ -1022,9 +1022,6 @@ it("refuses a valid by-reference audio registration in pilot mode before publica
     publicAudioPreparation: prepare,
     browserAuth: {
       routes() {},
-      invalidateSubject() {},
-      async onRequest() {},
-      authenticate: authenticateDevBearer,
       async register() {
         throw new Error("Unexpected registration");
       },

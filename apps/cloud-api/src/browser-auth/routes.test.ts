@@ -1,5 +1,5 @@
 import { inviteAndAcceptFixtureMember } from "../../../../tests/fixtures/project-membership.ts";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PlannedDowntime } from "../planned-downtime.ts";
@@ -14,6 +14,7 @@ import {
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createCloudApi } from "../app.ts";
+import { createOwnerEntry } from "./owner.ts";
 import { createBrowserAuth } from "./routes.ts";
 import { LOGIN_COOKIE, SESSION_COOKIE } from "./sessions.ts";
 import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
@@ -2011,3 +2012,192 @@ it("projects host-wide downtime only to registered sessions, and restricts mutat
     await rm(root, { recursive: true, force: true });
   }
 }, 60000);
+
+it("isolates the Mac launcher, hosted identity and paired Chrome access from tunnel traffic", async () => {
+  const { catalog, login, inject } = await setup();
+  const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
+  const subject = `cognito:${issuer}#${names[0]}`;
+  const options = {
+    catalog,
+    issuer,
+    subject,
+    port: 43212,
+    publicPort: 43211,
+    operatorPort: 43114,
+    sessionAbsoluteMs: 3600000,
+    sessionIdleMs: 1800000,
+  };
+  for (const port of [options.publicPort, options.operatorPort, 0])
+    expect(() => createOwnerEntry({ ...options, port })).toThrow();
+  expect(() =>
+    createOwnerEntry({ ...options, issuer: "https://wrong.example" }),
+  ).toThrow();
+  const entry = createOwnerEntry(options);
+  const app = createCloudApi({ catalog, ...entry.auth });
+  apps.push(app);
+  const host = "127.0.0.1:43212";
+  const localOrigin = "http://" + host;
+  const home = await mkdtemp(join(tmpdir(), "owner-"));
+  const path = join(home, "VERA Research.html");
+  let payload: string;
+  try {
+    await entry.writeLauncher(home);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const html = await readFile(path, "utf8");
+    expect(html).toContain('action="' + localOrigin + '/auth/owner"');
+    payload =
+      "launch=" + html.match(/name="launch" value="([\w-]{43})"/u)![1] + "\r\n";
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+  const launch = (headers: Record<string, string> = {}, body = payload) =>
+    app.inject({
+      method: "POST",
+      url: "/auth/owner",
+      headers: {
+        host,
+        origin: "null",
+        "content-type": "text/plain",
+        ...headers,
+      },
+      payload: body,
+    });
+  // A configured subject cannot self-register.
+  expect((await launch()).statusCode).toBe(403);
+  const alice = await login("alice");
+  const registered = await inject({
+    method: "POST",
+    url: "/cloud-api/api/session/register",
+    headers: { cookie: alice.cookie, origin, "x-vera-csrf": alice.csrf },
+    payload: { displayName: "Alice" },
+  });
+  expect(registered.statusCode).toBe(200);
+  const get = (
+    headers: Record<string, string>,
+    url = "/cloud-api/api/session",
+    remoteAddress = "127.0.0.1",
+  ) =>
+    app.inject({
+      method: "GET",
+      url,
+      headers: { host, ...headers },
+      remoteAddress,
+    });
+  expect((await get({ cookie: alice.cookie })).statusCode).toBe(401);
+  expect((await launch({}, "launch=wrong")).statusCode).toBe(403);
+  expect((await launch({ host: "research.example" })).statusCode).toBe(403);
+  const opened = await launch();
+  expect(opened.statusCode, opened.body).toBe(303);
+  const cookie = opened.headers["set-cookie"]!.toString().split(";")[0]!;
+  const state = (await get({ cookie })).json();
+  expect(state).toMatchObject({
+    authenticated: true,
+    registered: true,
+    user: { id: registered.json().id, displayName: "Alice" },
+  });
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/session",
+        headers: { cookie },
+      })
+    ).json(),
+  ).toMatchObject({ authenticated: false });
+  const web = {
+    host,
+    cookie,
+    origin: localOrigin,
+    "x-vera-csrf": state.csrfToken,
+  };
+  const create = (headers: Record<string, string>) =>
+    app.inject({
+      method: "POST",
+      url: "/cloud-api/api/projects",
+      headers,
+      payload: { name: "Local test" },
+    });
+  for (const header of [
+    "Forwarded",
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+    "X-Forwarded-Port",
+    "X-Real-IP",
+    "Via",
+    "CF-Ray",
+    "CF-Connecting-IP",
+    "CF-Access-Jwt-Assertion",
+    "Cf-Other",
+    "Cloudflare-Other",
+  ]) {
+    const proxy = { [header]: "" };
+    expect((await launch(proxy)).statusCode, header).toBe(403);
+    expect((await get({ cookie, ...proxy })).statusCode, header).toBe(403);
+    expect((await create({ ...web, ...proxy })).statusCode, header).toBe(403);
+  }
+  expect((await get({ cookie }, "/health", "192.0.2.5")).statusCode).toBe(403);
+  expect(
+    (await get({ cookie, authorization: "Bearer spoof" })).statusCode,
+  ).toBe(403);
+  expect(
+    (await get({ cookie }, "/api/transcription-jobs/claim")).statusCode,
+  ).toBe(404);
+  expect((await create({ ...web, origin })).statusCode).toBe(403);
+  expect((await create({ ...web, "x-vera-csrf": "wrong" })).statusCode).toBe(
+    403,
+  );
+  const project = await create(web);
+  expect(project.statusCode, project.body).toBe(201);
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/projects",
+        headers: { cookie: alice.cookie },
+      })
+    ).json(),
+  ).toMatchObject([{ id: project.json().id }]);
+
+  const key = randomBytes(32);
+  const extension = { host, origin: "chrome-extension://" + "a".repeat(32) };
+  const pair = await app.inject({
+    method: "POST",
+    url: "/extension/v1/pair",
+    headers: extension,
+    payload: { digest: createHash("sha256").update(key).digest("hex") },
+  });
+  expect(pair.statusCode, pair.body).toBe(200);
+  const approve = await app.inject({
+    method: "POST",
+    url: "/cloud-api/api/extension-connections",
+    headers: web,
+    payload: pair.json(),
+  });
+  expect(approve.statusCode, approve.body).toBe(200);
+  const projects = (headers: Record<string, string>) =>
+    app.inject({
+      method: "POST",
+      url: "/extension/v1/projects",
+      headers: { ...extension, ...headers },
+      payload: {},
+    });
+  expect((await projects({})).statusCode).toBe(401);
+  const paired = { "x-vera-capture-key": key.toString("hex") };
+  expect((await projects({ ...paired, "cf-ray": "proxied" })).statusCode).toBe(
+    403,
+  );
+  expect((await projects(paired)).json()).toMatchObject([
+    { id: project.json().id },
+  ]);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/cloud-api/auth/logout",
+        headers: web,
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect((await get({ cookie })).statusCode).toBe(401);
+}, 45000);

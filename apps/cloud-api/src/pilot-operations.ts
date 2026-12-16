@@ -143,7 +143,8 @@ export class OperatorCounters {
   }
 }
 
-const proxyHeaderPattern = /^(?:x-forwarded-|forwarded$|cf-|x-real-ip$)/u;
+export const proxyHeaderPattern =
+  /^(?:x-forwarded(?:-|$)|forwarded(?:-|$)|cf-|cloudflare-|x-real-ip$|via$)/iu;
 
 export function guardPilotRelease(
   app: FastifyInstance,
@@ -248,7 +249,7 @@ export type PilotPeopleOperator = {
 };
 const tokenDigest = (token: string) =>
   createHash("sha256").update(token).digest();
-function scopedSubject(issuer: string, subject: string) {
+export function scopedSubject(issuer: string, subject: string) {
   const prefix = `cognito:${issuer}#`;
   return (
     subject.startsWith(prefix) &&

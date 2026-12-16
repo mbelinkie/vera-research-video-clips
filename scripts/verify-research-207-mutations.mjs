@@ -45,8 +45,8 @@ const cases = [
   {
     name: "confirmed relink classification",
     file: preflight,
-    before: 'result === "relink_required"',
-    after: 'result !== "not_local"',
+    before: 'result.kind === "relink_required"',
+    after: 'result.kind !== "not_local"',
     test: preflight,
     filter:
       "preserves the original 404 identity when the classifier returns available",

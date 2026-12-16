@@ -63,6 +63,31 @@ export const localFilesUnavailableInPilot = () =>
     { statusCode: 403, code: "local_files_unavailable_in_pilot" },
   );
 
+export function checkBrowserRoute(request: FastifyRequest) {
+  const path = request.url.split("?", 1)[0] ?? "";
+  if (
+    request.method === "POST" &&
+    LocalFileNativeSelectionPath.test(path.replace(/^\/local-agent\//u, "/"))
+  )
+    throw localFilesUnavailableInPilot();
+
+  // Internal transcription workers and direct transcript publication have
+  // a separate trust boundary. A browser login is never worker authority.
+  if (
+    request.url.startsWith("/api/transcription-jobs/") ||
+    request.url.startsWith("/api/transcripts/finalize") ||
+    /^\/api\/projects\/[^/]+\/videos\/[^/]+\/transcript-uploads(?:\/|\?|$)/u.test(
+      request.url,
+    ) ||
+    request.url.startsWith("/local-agent/")
+  ) {
+    throw Object.assign(new Error("Not found."), {
+      statusCode: 404,
+      code: "not_found",
+    });
+  }
+}
+
 export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
   const allowedHost = new URL(options.publicOrigin).host;
   const now = options.now ?? Date.now;
@@ -118,30 +143,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       // A TLS proxy must preserve the exact public Host. Forwarded headers
       // never override this allowlist or determine OAuth redirect targets.
       if (request.headers.host !== allowedHost) throw forbidden();
-      const path = request.url.split("?", 1)[0] ?? "";
-      if (
-        request.method === "POST" &&
-        LocalFileNativeSelectionPath.test(
-          path.replace(/^\/local-agent\//u, "/"),
-        )
-      )
-        throw localFilesUnavailableInPilot();
-
-      // Internal transcription workers and direct transcript publication have
-      // a separate trust boundary. A browser login is never worker authority.
-      if (
-        request.url.startsWith("/api/transcription-jobs/") ||
-        request.url.startsWith("/api/transcripts/finalize") ||
-        /^\/api\/projects\/[^/]+\/videos\/[^/]+\/transcript-uploads(?:\/|\?|$)/u.test(
-          request.url,
-        ) ||
-        request.url.startsWith("/local-agent/")
-      ) {
-        throw Object.assign(new Error("Not found."), {
-          statusCode: 404,
-          code: "not_found",
-        });
-      }
+      checkBrowserRoute(request);
       const forwarded = [
         "x-forwarded-for",
         "x-forwarded-host",

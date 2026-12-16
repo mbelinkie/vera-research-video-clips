@@ -225,7 +225,9 @@ export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
-  browserAuth?: BrowserAuth;
+  browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  /** The private Mac listener also scopes paired extension keys to its owner. */
+  ownerSubject?: string;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
