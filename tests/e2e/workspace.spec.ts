@@ -2883,6 +2883,9 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
   // selected batch with an empty list. Wait for its response before Cancel.
   // Observe the list until the end of the journey so even a temporary
   // regression to an empty list is detected (not just the eventual state).
+  await expect(
+    queue.getByRole("button", { name: /^Immediate review/ }),
+  ).toContainText("2 active");
   await queue.evaluate((element) => {
     const list = element.querySelector(".batch-list");
     if (!list) throw new Error("Expected the created batch list");
