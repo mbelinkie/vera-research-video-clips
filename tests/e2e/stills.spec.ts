@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import sharp from "sharp";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
@@ -60,6 +60,7 @@ async function connectSavedStill(
     failFirstSave?: boolean;
     pagePictures?: boolean;
     byReference?: boolean;
+    readManifest?: (route: Route) => Promise<void>;
   } = {},
 ) {
   const bytes = await savedImage();
@@ -127,6 +128,12 @@ async function connectSavedStill(
           options.byReference ? referenceSourceId : sourceId,
         ),
       });
+    if (
+      options.readManifest &&
+      path === `/api/projects/${projectId}/stills/${parentId}/assets` &&
+      request.method() === "GET"
+    )
+      return options.readManifest(route);
     if (options.byReference && path.includes("/stills/"))
       // By-reference images have no retained still assets.
       return route.fulfill({
@@ -274,6 +281,77 @@ async function connectSavedStill(
     .first()
     .click();
   return { writes, pictureWrites };
+}
+
+for (const outcome of ["failure", "success"] as const) {
+  test(`Page picture keeps its citation while the manifest is pending, then ${outcome === "failure" ? "keeps it after failure" : "uses the captured URL on success"}`, async ({
+    page,
+  }) => {
+    let manifestRequested = false;
+    let releaseManifest!: () => void;
+    const deferred = new Promise<void>((resolve) => {
+      releaseManifest = resolve;
+    });
+    const capturedUrl = "https://example.org/captured-page";
+    const asset = {
+      versionId: "fixture-v1",
+      sha256: "a".repeat(64),
+      byteCount: 1,
+      mimeType: "image/png",
+      width: 100,
+      height: 300,
+    };
+    try {
+      await connectSavedStill(page, {
+        pagePictures: true,
+        readManifest: async (route) => {
+          manifestRequested = true;
+          await deferred;
+          if (outcome === "failure")
+            return route.fulfill({
+              status: 503,
+              json: {
+                error: {
+                  code: "retry",
+                  message: "Temporary storage failure",
+                  retryable: true,
+                },
+              },
+            });
+          return route.fulfill({
+            json: {
+              assets: { original: asset, display: asset, thumbnail: asset },
+              provenance: {
+                kind: "page_picture",
+                inputSha256: asset.sha256,
+                pageUrl: capturedUrl,
+              },
+            },
+          });
+        },
+      });
+      await expect.poll(() => manifestRequested).toBe(true);
+      const link = page.getByRole("link", {
+        name: "Open source link",
+        exact: true,
+      });
+      const warning = page.getByText("Saved picture provenance unavailable.");
+      await expect(link).toBeVisible();
+      await expect(link).toHaveAttribute("href", pageA);
+      await expect(warning).toHaveCount(0);
+      releaseManifest();
+      if (outcome === "failure") {
+        await expect(warning).toBeVisible();
+        await expect(link).toBeVisible();
+        await expect(link).toHaveAttribute("href", pageA);
+      } else {
+        await expect(link).toHaveAttribute("href", capturedUrl);
+        await expect(warning).toHaveCount(0);
+      }
+    } finally {
+      releaseManifest();
+    }
+  });
 }
 
 test("Page picture replaces automatic provenance but preserves manual URL and resets drafts", async ({
