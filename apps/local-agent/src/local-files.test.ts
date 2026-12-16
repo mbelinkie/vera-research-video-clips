@@ -62,6 +62,8 @@ import {
   authenticateDevBearer,
   createCloudApi,
 } from "../../cloud-api/src/app.ts";
+import { resolveExportSettings } from "@research-video/export-settings";
+import { ClipLibraryExportOperationService } from "./export-storage-preflight.ts";
 import { createLocalAgent } from "./app.ts";
 import { backfillLocalVideoDimensions } from "./local-video-dimensions-backfill.ts";
 import { openOriginal, pickedLocation } from "./local-file-original.ts";
@@ -968,47 +970,88 @@ describe("files registered by reference", () => {
     expect(saved.statusCode, saved.body).toBe(201);
     const clip = LibraryItemSchema.parse(saved.json());
     expect(clip.id).not.toBe(source.id);
-    const check = (userId = owner) =>
-      checkLocalClipOriginal(
-        {
-          projectId: clip.projectId,
-          clipId: clip.id,
-          userId,
-          signal: new AbortController().signal,
-        },
-        {
-          cloudOrigin: "https://fixture.invalid",
-          locations: new LocalFileLocations(local),
-          authorization: auth(userId).authorization,
-          fetch: fetchCloud,
-        },
-      );
-
-    expect(await check()).toMatchObject({
-      kind: "available",
-      id: clip.id,
-      startMs: 18000,
-      endMs: 19000,
+    const unexpectedSubmit = async (): Promise<never> => {
+      throw new Error("unexpected submission");
+    };
+    const service = new ClipLibraryExportOperationService({
+      async getClip({ projectId, clipId, authorization }) {
+        const response = await cloud.inject({
+          method: "GET",
+          url: `/api/projects/${projectId}/clips/${clipId}`,
+          headers: { authorization },
+        });
+        if (response.statusCode !== 200)
+          throw Object.assign(new Error("Candidate lookup failed"), {
+            statusCode: response.statusCode,
+          });
+        return response.json();
+      },
+      checkLocalClipOriginal: createLocalClipOriginalChecker({
+        cloudOrigin: "https://fixture.invalid",
+        locations: new LocalFileLocations(local),
+        fetch: fetchCloud,
+      }),
+      previewSettings: async ({ sourceLanguageClass }) =>
+        resolveExportSettings({
+          context: "logged",
+          sourceLanguageClass,
+          useApplicationDefault: true,
+          resolvedAt: new Date().toISOString(),
+        }),
+      capacity: {
+        availableBytes: async () => Number.MAX_SAFE_INTEGER,
+        activeCheckpointReserveBytes: async () => 0,
+      },
+      createIndividual: unexpectedSubmit,
+      createBatch: unexpectedSubmit,
     });
-    expect(await check(viewer)).toEqual({ kind: "relink_required" });
-    await expect(check(outsider)).rejects.toMatchObject({ statusCode: 403 });
-    const moved = join(scratch, "Moved clip original.mp4");
-    await rename(path, moved);
-    expect(await check()).toEqual({ kind: "relink_required" });
-    const replacement = Buffer.from(bytes);
-    replacement[replacement.length - 1] = bytes[bytes.length - 1]! ^ 1;
-    await writeFile(path, replacement);
-    expect(await check()).toEqual({ kind: "relink_required" });
-    const relinked = await choose(moved, source.id);
-    expect(relinked.statusCode, relinked.body).toBe(200);
-    expect(await check()).toMatchObject({
-      kind: "available",
-      id: clip.id,
-      startMs: 18000,
-      endMs: 19000,
+    const app = createLocalAgent({
+      prepareAuthoringExport: (input) =>
+        service.prepare({ ...input, requestOrigin: "authoring_build" }),
     });
-    await rm(moved);
-    expect(await check()).toEqual({ kind: "relink_required" });
+    const check = async (userId = owner) => {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/authoring/projects/${clip.projectId}/export-preflight`,
+        headers: auth(userId),
+        payload: {
+          clipIds: [clip.id],
+          settingsSelection: { base: "application_default", overrides: {} },
+        },
+      });
+      expect(response.body).not.toContain(root);
+      return { status: response.statusCode, body: response.json() };
+    };
+    const ready = {
+      status: 200,
+      body: {
+        decision: "ready",
+        items: [{ clipId: clip.id, sourceLanguageClass: "unknown" }],
+      },
+    };
+    const relink = {
+      status: 409,
+      body: { error: { code: "local_original_relink_required" } },
+    };
+    try {
+      expect(await check()).toMatchObject(ready);
+      expect(await check(viewer)).toMatchObject(relink);
+      expect(await check(outsider)).toMatchObject({ status: 403 });
+      const moved = join(scratch, "Moved clip original.mp4");
+      await rename(path, moved);
+      expect(await check()).toMatchObject(relink);
+      const replacement = Buffer.from(bytes);
+      replacement[replacement.length - 1] = bytes[bytes.length - 1]! ^ 1;
+      await writeFile(path, replacement);
+      expect(await check()).toMatchObject(relink);
+      const relinked = await choose(moved, source.id);
+      expect(relinked.statusCode, relinked.body).toBe(200);
+      expect(await check()).toMatchObject(ready);
+      await rm(moved);
+      expect(await check()).toMatchObject(relink);
+    } finally {
+      await app.close();
+    }
   }, 45_000);
 
   describe("clip original classification and ownership", () => {
