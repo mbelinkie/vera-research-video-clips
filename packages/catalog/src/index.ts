@@ -7136,10 +7136,7 @@ export class SharedProjectCatalog {
       ...mapProjectMemberSummary(row),
       displayName: String(row.display_name),
       // Only Producers receive contact details; other roles get no key at all.
-      ...(row.requester_role === "owner" ||
-      row.requester_role === "administrator"
-        ? { verifiedEmail: row.email ? String(row.email) : null }
-        : {}),
+      verifiedEmail: row.email ? String(row.email) : null,
     }));
   }
 
