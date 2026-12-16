@@ -325,10 +325,16 @@ schemas or extensions. It recreates the application schema and restores its
 data in one PostgreSQL transaction. [PostgreSQL's `psql` transaction option](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-OPTION-SINGLE-TRANSACTION)
 
 If power loss or a rollback error interrupts the update, keep the same
-`pilot.env` and backup destination available. Confirm no updater is still
-running before removing an empty `$PILOT_HOME/state/update.lock` directory
-with `rmdir`. Then run `npm run pilot -- update --recover` from the checkout
-and verify `status`. Recovery uses the private `state/update.json` journal
+`pilot.env` and backup destination available. Run `npm run pilot -- status`.
+The lock also protects access changes. Confirm no update or access change
+is running before removing an empty `$PILOT_HOME/state/update.lock` directory
+with `rmdir`. Check `$PILOT_HOME/state/update.json` before continuing.
+
+- If the journal exists, run `npm run pilot -- update --recover` from the checkout.
+- If it is absent and you were updating, rerun `npm run pilot -- update`.
+  If you were changing access, check the saved intent before retrying that change.
+
+Verify `status` afterward. Recovery uses the private `state/update.json` journal
 to finish an already committed release or restore the previous one. Preserve
 that journal, both releases and the named backup until recovery finishes.
 
