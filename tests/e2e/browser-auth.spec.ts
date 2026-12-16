@@ -335,21 +335,21 @@ test("owner session ended shows launcher instructions instead of public login or
   await page.goto("/");
   await expect(message).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Retry connection" }),
+    page.getByRole("button", { name: "Try now" }),
   ).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Display name")).toHaveCount(0);
   mode = "public";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   await expect(message).toHaveCount(0);
   mode = "unavailable";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(
-    page.getByRole("button", { name: "Retry connection" }),
+    page.getByRole("button", { name: "Try now" }),
   ).toBeVisible();
   await expect(message).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
 });
 
 test("owner session ended removes the authenticated workspace on focus", async ({
@@ -374,9 +374,9 @@ test("owner session ended removes the authenticated workspace on focus", async (
     ).toBeVisible();
     await expect(signedInAs(page, "alice")).toHaveCount(0);
     await expect(page.getByLabel("Create a project")).toHaveCount(0);
-    await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Retry connection" }),
+      page.getByRole("button", { name: "Try now" }),
     ).toHaveCount(0);
   } finally {
     await context.close();
