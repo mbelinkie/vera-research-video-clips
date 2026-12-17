@@ -1157,6 +1157,145 @@ test("the web page openers wait for the article text and the failed status", asy
 });
 
 test("the web page source regions are locked with only the accepted differences (RS-DF-15, #258)", () => {
+  // Pin each approved part, not just the union of effective masks.
+  const article = "article";
+  const failed = "failed";
+  const wide = "1280x800";
+  const compact = "1024x768";
+  const both = "both";
+  const toolbar = "div>div:0>div:0>div:0";
+  const search = toolbar + ">div:0";
+  const pictureDetails = "div>aside:1>div:0>details:5";
+  const keywords = "div>div:0>div:0>div:1";
+  const rect = (x, y, width, height) => ({ x, y, width, height });
+  const ignore = (path, ...properties) => ({ path, properties });
+  const part = (region, viewport, rectangles = [], ignores = []) => [
+    "research.source.web-page." + region,
+    viewport,
+    rectangles,
+    ignores,
+  ];
+
+  const pinned = {
+    "web-page-failed-reason-text": [
+      part(
+        failed,
+        both,
+        [],
+        [ignore("div>div:0>span:1>span:0", "text", "box.width", "box.x")],
+      ),
+      part(failed, wide, [rect(371, 68, 538, 14), rect(462, 89, 355, 14)]),
+      part(failed, compact, [rect(243, 68, 538, 14), rect(334, 89, 355, 14)]),
+    ],
+    "web-page-inline-pictures": [
+      part(
+        article,
+        both,
+        [],
+        [
+          ignore(search, "box.width"),
+          ignore(search + ">input:0", "box.width"),
+          ignore(search + ">span:1", "box.x"),
+          ignore(search + ">span:1>span:0", "box.x"),
+          ignore(toolbar + ">button:1", "box.x"),
+          ignore(toolbar + ">button:2", "box.x"),
+          ignore(toolbar + ">label:3", "text", "box.width", "box.x"),
+          ignore(toolbar + ">label:3>input:0", "box.x"),
+          ignore(pictureDetails + ">div:1", "box.height"),
+          ignore(pictureDetails + ">summary:0", "text"),
+        ],
+      ),
+      part(article, wide, [rect(682, 10, 201, 30), rect(991, 437, 15, 10)]),
+      part(article, compact, [rect(466, 10, 201, 30), rect(775, 477, 15, 10)]),
+    ],
+    "web-page-keyword-order": [
+      part(
+        article,
+        both,
+        [rect(105, 48, 325, 24), rect(436, 48, 6, 24), rect(541, 48, 6, 24)],
+        [
+          ignore(keywords + ">button:1", "aria.aria-label", "box.width"),
+          ignore(keywords + ">button:1>span:0", "text", "box.width"),
+          ignore(keywords + ">button:1>span:1", "box.x"),
+          ignore(keywords + ">button:1>span:1>span:0", "text", "box.x"),
+          ignore(
+            keywords + ">button:2",
+            "aria.aria-label",
+            "box.width",
+            "box.x",
+          ),
+          ignore(keywords + ">button:2>span:0", "text", "box.width", "box.x"),
+          ignore(keywords + ">button:2>span:1", "box.x"),
+          ignore(keywords + ">button:2>span:1>span:0", "box.x"),
+          ignore(
+            keywords + ">button:3",
+            "aria.aria-label",
+            "box.width",
+            "box.x",
+          ),
+          ignore(keywords + ">button:3>span:0", "text", "box.width", "box.x"),
+          ignore(keywords + ">button:3>span:1", "box.x"),
+          ignore(keywords + ">button:3>span:1>span:0", "box.x"),
+          ignore(
+            keywords + ">button:4",
+            "aria.aria-label",
+            "box.width",
+            "box.x",
+          ),
+          ignore(keywords + ">button:4>span:0", "text", "box.width", "box.x"),
+          ignore(keywords + ">button:4>span:1>span:0", "text"),
+        ],
+      ),
+    ],
+    "review-frame-subpixel": [
+      part(article, wide, [rect(27, 20, 99, 13), rect(929, 358, 218, 13)]),
+      part(failed, wide, [
+        rect(445, 124, 115, 13),
+        rect(595, 124, 80, 13),
+        rect(710, 124, 125, 13),
+      ]),
+      part(article, compact, [rect(27, 20, 99, 13)]),
+      part(failed, compact, [
+        rect(317, 124, 115, 13),
+        rect(467, 124, 80, 13),
+        rect(582, 124, 125, 13),
+      ]),
+    ],
+    "review-frame-corners": [
+      part(article, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
+      part(failed, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
+      part(article, compact, [rect(0, 630, 9, 9), rect(1015, 630, 9, 9)]),
+      part(failed, compact, [rect(0, 599, 9, 9), rect(1015, 599, 9, 9)]),
+    ],
+  };
+  const webPageRegions = new Set([
+    "research.source.web-page.article",
+    "research.source.web-page.failed",
+  ]);
+  const touching = inputs.exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some((p) =>
+      webPageRegions.has(p.region),
+    ),
+  );
+  assert.deepEqual(
+    touching.map((exception) => exception.id),
+    Object.keys(pinned),
+    "web page exception IDs",
+  );
+  for (const exception of touching) {
+    assert.equal(
+      exception.approval.link,
+      "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049",
+      exception.id,
+    );
+    const actual = (exception.applies ?? [exception]).map((p) => [
+      p.region,
+      p.viewport ?? both,
+      p.pixels?.rectangles ?? [],
+      p.structure?.ignore ?? [],
+    ]);
+    assert.deepEqual(actual, pinned[exception.id], exception.id);
+  }
   const expected = {
     "research.source.web-page.article": "source-article",
     "research.source.web-page.failed": "source-failed",
@@ -1169,6 +1308,24 @@ test("the web page source regions are locked with only the accepted differences 
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     for (const viewport of region.viewports) {
       const allowed = exceptionsFor(inputs.exceptions, id, viewport);
+      assert.deepEqual(allowed.sizes, [], id + " " + viewport);
+      // Check that the runtime resolver consumes exactly the pinned allowances.
+      const expectedParts = Object.values(pinned)
+        .flat()
+        .filter(
+          ([region, scope]) =>
+            region === id && (scope === both || scope === viewport),
+        );
+      assert.deepEqual(
+        allowed.rectangles,
+        expectedParts.flatMap(([, , rectangles]) => rectangles),
+        id + " " + viewport + " rectangles",
+      );
+      assert.deepEqual(
+        allowed.ignore,
+        expectedParts.flatMap(([, , , ignores]) => ignores),
+        id + " " + viewport + " ignored paths",
+      );
       assert.deepEqual(allowed.ids, [
         ...(state === "source-article"
           ? ["web-page-inline-pictures", "web-page-keyword-order"]
