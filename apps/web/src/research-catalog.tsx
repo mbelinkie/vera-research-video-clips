@@ -62,7 +62,7 @@ import {
   observeArrivals,
   scrollAnchorCandidates,
   scrollAnchorDelta,
-  selectedCatalogItem,
+  selectedSnapshotItem,
   type ScrollRow,
   type ArrivalState,
 } from "./research-arrivals.ts";
@@ -85,11 +85,10 @@ import {
 import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
-  getResearchItem,
-  listAllItems,
-  listAllSources,
-  listItems,
-  listCountedSources,
+  catalogDetailReader,
+  readItemSnapshot,
+  readSourceSnapshot,
+  catalogPageReader,
   readSourceCounts,
   type CountedSource,
   projectPath,
@@ -337,17 +336,9 @@ export function ResearchCatalog({
   if (filters.logger) params.set("logger", filters.logger);
   const filterKey = params.toString();
 
-  const load = useCallback(
-    (signal: AbortSignal): Promise<CountedSource[] | LibraryItem[]> =>
-      sources
-        ? listCountedSources(
-            request,
-            projectId,
-            new URLSearchParams(filterKey),
-            signal,
-          )
-        : listItems(request, projectId, new URLSearchParams(filterKey), signal),
-    [filterKey, projectId, request, sources],
+  const load = useMemo(
+    () => catalogPageReader(request, projectId, filterKey, sources),
+    [filterKey, projectId, request, sources, active],
   );
   const { data, error, refused } = useResearchRead(
     load,
@@ -404,7 +395,7 @@ export function ResearchCatalog({
   // Reuse the complete Library identity read for both visible/hidden totals.
   // Never compare a filtered/paginated display page with the preceding page.
   const loadSnapshot = useCallback(
-    (signal: AbortSignal) => listAllItems(request, projectId, signal),
+    (signal: AbortSignal) => readItemSnapshot(request, projectId, signal),
     [projectId, request],
   );
   const snapshotRead = useResearchRead(
@@ -415,7 +406,7 @@ export function ResearchCatalog({
   );
   const snapshot = snapshotRead.data;
   const loadSourceSnapshot = useCallback(
-    (signal: AbortSignal) => listAllSources(request, projectId, signal),
+    (signal: AbortSignal) => readSourceSnapshot(request, projectId, signal),
     [projectId, request],
   );
   const sourceSnapshotRead = useResearchRead(
@@ -428,11 +419,11 @@ export function ResearchCatalog({
   const loadMatched = useCallback(
     async (signal: AbortSignal) =>
       (
-        await listAllItems(
+        await readItemSnapshot(
           request,
           projectId,
           signal,
-          Object.fromEntries(new URLSearchParams(itemFilterKey)),
+          new URLSearchParams(itemFilterKey),
         )
       ).length,
     [itemFilterKey, projectId, request],
@@ -693,10 +684,12 @@ export function ResearchCatalog({
     setFocusTarget(fromChip ? '[data-f="search"]' : "");
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
-  const loadSelected = useCallback(
-    (signal: AbortSignal) =>
-      getResearchItem(request, projectId, selectedItemId, signal),
-    [request, projectId, selectedItemId],
+  const loadSelected = useMemo(
+    () => catalogDetailReader(request, projectId, selectedItemId),
+    [request, projectId, selectedItemId, active, arrivalScope],
+  );
+  const lastSelected = useRef<{ load: typeof loadSelected; item: LibraryItem }>(
+    undefined,
   );
   const selectedRead = useResearchRead(
     loadSelected,
@@ -713,12 +706,21 @@ export function ResearchCatalog({
     refused ||
     selectedRead.refused
       ? undefined
-      : selectedCatalogItem(
+      : selectedSnapshotItem(
           itemRows,
           snapshot,
           selectedItemId,
           selectedRead.data,
+          lastSelected.current?.load === loadSelected
+            ? lastSelected.current.item
+            : undefined,
         );
+
+  useLayoutEffect(() => {
+    lastSelected.current = selectedItem
+      ? { load: loadSelected, item: selectedItem }
+      : undefined;
+  }, [loadSelected, selectedItem]);
 
   useEffect(() => {
     if (selectedRead.refused || snapshotRead.refused || refused) {

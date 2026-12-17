@@ -6,7 +6,7 @@ import {
   type RenderTask,
 } from "pdfjs-dist";
 import type { PdfQuoteRequest } from "@research-video/contracts";
-import { readPdfSelection } from "./pdf-selection.ts";
+import { readPdfSelection, type PdfSelectionOutcome } from "./pdf-selection.ts";
 
 type Highlight = Pick<PdfQuoteRequest["content"]["highlight"], "rectangles">;
 
@@ -41,7 +41,7 @@ export function PdfPage({
   page: number;
   zoom: number;
   highlight: Highlight | undefined;
-  onSelection?: (selection: PdfQuoteRequest["content"] | undefined) => void;
+  onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -110,13 +110,16 @@ export function PdfPage({
   }, [page, pdf, zoom]);
 
   useEffect(() => {
-    if (!onSelection || status !== "ready") return;
-    function selected() {
-      if (!wrapper.current || !text.current) return;
-      onSelection?.(readPdfSelection(page, wrapper.current, text.current));
-    }
-    document.addEventListener("selectionchange", selected);
-    return () => document.removeEventListener("selectionchange", selected);
+    const pageElement = wrapper.current;
+    const layer = text.current;
+    if (!onSelection || status !== "ready" || !pageElement || !layer) return;
+    const ownerDocument = layer.ownerDocument;
+    const selected = () => {
+      if (wrapper.current !== pageElement || text.current !== layer) return;
+      onSelection(readPdfSelection(page, pageElement, layer));
+    };
+    ownerDocument.addEventListener("selectionchange", selected);
+    return () => ownerDocument.removeEventListener("selectionchange", selected);
   }, [status, onSelection, page]);
 
   return (
@@ -135,7 +138,7 @@ export function PdfPage({
           ref={wrapper}
           role="group"
           aria-label={`PDF page ${page}`}
-          onPointerDown={() => onSelection?.(undefined)}
+          onPointerDown={() => onSelection?.({ kind: "empty" })}
         >
           <canvas ref={canvas} aria-hidden="true" />
           <div className="pdf-text-layer" ref={text} />

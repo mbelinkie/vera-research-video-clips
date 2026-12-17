@@ -154,3 +154,33 @@ export function selectedCatalogItem<T extends { id: string; version: number }>(
     undefined,
   );
 }
+
+/** Snapshot membership is authoritative. While a newer body is in flight,
+ * keep the last verified detail mounted. */
+export function selectedSnapshotItem<
+  T extends { id: string; version: number; hidden?: boolean | undefined },
+>(
+  page: readonly T[] | undefined,
+  snapshot:
+    readonly { id: string; version: number; hidden: boolean }[] | undefined,
+  id: string,
+  detail?: T,
+  lastShown?: T,
+): T | undefined {
+  const identity = snapshot?.find((row) => row.id === id);
+  if (snapshot && !identity) return undefined;
+  const candidates = [detail, page?.find((row) => row.id === id), lastShown];
+  return candidates.reduce<T | undefined>((best, row) => {
+    if (!row || row.id !== id) return best;
+    if (!best || row.version > best.version) return row;
+    if (
+      row.version === best.version &&
+      identity &&
+      row.version === identity.version &&
+      !!row.hidden === identity.hidden &&
+      !!best.hidden !== identity.hidden
+    )
+      return row;
+    return best;
+  }, undefined);
+}

@@ -1883,7 +1883,7 @@
     {
       "id": "research.sources.hide-status",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -3680,7 +3680,7 @@
         }
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. Pending: polish follow-up."
+      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. #567 normal title tracking corrected; pending fresh exact Linux comparison at both sizes."
     },
     {
       "id": "research.account.signin-returning",
@@ -3753,7 +3753,7 @@
         }
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. Pending: polish follow-up."
+      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. #567 normal title tracking corrected; pending fresh exact Linux comparison at both sizes."
     },
     {
       "id": "research.account.signin-failed",
@@ -3826,7 +3826,7 @@
         }
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 6528 px changed (0.67%), 6 structure differences; 1024x768: 6528 px changed (0.87%), 6 structure differences. Pending: polish follow-up."
+      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 6528 px changed (0.67%), 6 structure differences; 1024x768: 6528 px changed (0.87%), 6 structure differences. #567 normal title tracking corrected; real neutral refusal copy deliberately differs from the reference. Pending fresh exact Linux comparison at both sizes."
     },
     {
       "id": "research.account.signin-session-expired",

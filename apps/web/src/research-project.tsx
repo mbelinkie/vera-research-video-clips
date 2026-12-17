@@ -725,6 +725,7 @@ export function ResearchProject({
               canWrite={canWrite}
               refresh={refresh}
               onSourceChange={sourceChanged}
+              onBackToSources={onCloseSource}
               onLogged={bump}
               onCaptureCrop={chooseCaptureCrop}
               onManualQuote={(quote) => {
