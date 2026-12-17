@@ -948,6 +948,10 @@ function recordingPage() {
         `role=${role} ${JSON.stringify(options ?? {}, (_key, value) => (value instanceof RegExp ? value.toString() : value))}`,
       ]),
     locator: (selector) => locator([...chain, selector]),
+    getByLabel: (label) => locator([...chain, `label=${label}`]),
+    fill: async (value) => actions.push([chain.join(" >> "), "fill", value]),
+    selectOption: async (value) =>
+      actions.push([chain.join(" >> "), "selectOption", value]),
     getByText: (text, options) =>
       locator([...chain, `text=${text} ${JSON.stringify(options ?? {})}`]),
     first: () => locator([...chain, "first"]),
@@ -2134,6 +2138,108 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
   }
 });
 
+test("538 routes each shell state to its own design roster and persona", async () => {
+  const { shellCode, shellProjectId } =
+    await import("./visual-fidelity-capture.mjs");
+  const app = {
+    shellProject: "ordinary",
+    largeProject: "normal-20",
+    longProject: "long-20",
+    pendingProject: "ordinary-pending",
+    longPendingProject: "long-pending",
+    firstProject: "owner-only",
+  };
+  const cases = [
+    ["members-owner", "shell-owner", "ordinary"],
+    ["members-20", "shell-owner", "normal-20"],
+    ["members-long", "shell-long-owner", "long-pending"],
+    ["members-owner-long", "shell-long-owner", "long-20"],
+    ["members-pending", "shell-owner", "ordinary-pending"],
+    ["members-first-invite", "shell-owner", "owner-only"],
+    ["members-producer-view", "shell-producer", "ordinary"],
+    ["members-editor-view", "shell-editor", "ordinary"],
+    ["members-researcher-view", "shell-researcher", "ordinary"],
+    ["members-viewer", "shell-viewer", "ordinary"],
+    ["members-invite-sent", "shell-owner", "ordinary"],
+    ["members-no-account-admin", "shell-owner", "ordinary"],
+    ["members-no-account-producer", "shell-producer", "ordinary"],
+    ["members-make-producer", "shell-owner", "ordinary"],
+    ["members-remove", "shell-owner", "ordinary"],
+    ["members-self-demote", "shell-producer", "ordinary"],
+    ["members-leave", "shell-producer", "ordinary"],
+    ["members-owner-protected", "shell-producer", "ordinary"],
+    ["members-hand-ownership", "shell-owner", "ordinary"],
+    ["members-conflict", "shell-owner", "ordinary"],
+    ["members-open-to-join", "shell-owner", "ordinary"],
+  ];
+  for (const [state, code, project] of cases) {
+    assert.equal(shellCode(state), code, state);
+    assert.equal(shellProjectId(app, state), project, state);
+  }
+  assert.throws(
+    () => shellProjectId({}, "members-long"),
+    /missing shell fixture project/,
+  );
+  assert.equal(shellCode("onb-empty-name"), "shell-new");
+  assert.equal(shellCode("onb-no-project"), "shell-no-project");
+  assert.equal(shellCode("signin-welcome"), null);
+  assert.equal(shellCode("signin-session-expired"), "shell-owner");
+});
+
+test("538 reaches real pending, invitation and removal states using approved sample targets", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = {
+    origin: "https://127.0.0.1:1",
+    shellProject: "ordinary",
+    longPendingProject: "long-pending",
+    pendingProject: "ordinary-pending",
+  };
+  for (const [state, project, wait] of [
+    ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
+    ["members-pending", "ordinary-pending", /Invitation pending/],
+  ]) {
+    const page = recordingPage();
+    await APP_STATE_OPENERS[state](page, app);
+    assert.deepEqual(page.actions, [
+      "goto",
+      ["label=Target project", "selectOption", project],
+      "[data-gear]",
+    ]);
+    assert.match(page.waited.at(-1), wait);
+  }
+  for (const [state, address, role, wait] of [
+    [
+      "members-invite-sent",
+      "noor.haddad@harborlights.org",
+      "E",
+      "[data-mem-status]",
+    ],
+    ["members-no-account-admin", "jordan.pike@gmail.com", "R", "#inv-err"],
+    ["members-no-account-producer", "jordan.pike@gmail.com", "R", "#inv-err"],
+  ]) {
+    const page = recordingPage();
+    await APP_STATE_OPENERS[state](page, app);
+    assert.deepEqual(page.actions.slice(3), [
+      [
+        '[data-pop="settings"] >> label=Email address to invite',
+        "fill",
+        address,
+      ],
+      [
+        '[data-pop="settings"] >> label=Role for the invitation',
+        "selectOption",
+        role,
+      ],
+      '[data-pop="settings"] >> role=button {"name":"Invite","exact":true}',
+    ]);
+    assert.ok(page.waited.at(-1).endsWith(wait));
+  }
+  const remove = recordingPage();
+  await APP_STATE_OPENERS["members-remove"](remove, app);
+  assert.match(remove.actions[3], /More actions for Wren Okafor/);
+  assert.match(remove.waited.at(-1), /data-mem-confirm/);
+});
+
 test("537 sign-in welcome uses the TL1104 content canvas at both frame sizes", () => {
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.signin-welcome",
@@ -2411,6 +2517,130 @@ test("423 diagnostic captures bounded paint evidence and exact screenshot hashes
     { stage: "settled", message: "closed page" },
   ]);
   assert.equal(screenshot.toString(), "original screenshot");
+});
+
+test("538 confirmation capture reads design and sets only the settings scroll pane", async () => {
+  const { membersCaptureScroll } =
+    await import("./visual-fidelity-capture.mjs");
+  const actions = [];
+  const focus = {};
+  const element = { scrollTop: 143, ownerDocument: { activeElement: focus } };
+  const page = {
+    locator(selector) {
+      actions.push(selector);
+      return {
+        async waitFor(options) {
+          actions.push(options.state);
+        },
+        async evaluate(fn, target) {
+          return fn(element, target);
+        },
+      };
+    },
+  };
+  for (const state of [
+    "members-remove",
+    "members-hand-ownership",
+    "members-conflict",
+    "members-open-to-join",
+    "members-invite-sent",
+    "members-leave",
+    "members-self-demote",
+  ]) {
+    element.scrollTop = 143;
+    assert.equal(await membersCaptureScroll(page, state), 143);
+    assert.equal(await membersCaptureScroll(page, state, 27), 27);
+    assert.equal(element.ownerDocument.activeElement, focus);
+    assert.deepEqual(actions.splice(0), [
+      '[data-pop="settings"] [data-scroll="1"]',
+      "visible",
+      '[data-pop="settings"] [data-scroll="1"]',
+      "visible",
+    ]);
+  }
+  for (const state of [
+    "members-owner",
+    "members-make-producer",
+    "onb-empty-name",
+    "members-unknown",
+  ]) {
+    assert.equal(await membersCaptureScroll(page, state, 0), undefined);
+    assert.deepEqual(actions, []);
+  }
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", -1),
+    /Invalid design members scroll/,
+  );
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", NaN),
+    /Invalid design members scroll/,
+  );
+  Object.defineProperty(element, "scrollTop", { get: () => 10, set: () => {} });
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", 27),
+    /expected 27, got 10/,
+  );
+});
+
+test("538 delivery report rejects unmeasured pending states, missing scroll, and unrecorded exact members locks", async () => {
+  const { inspectMembersFidelity, MEMBERS_FIDELITY_REGIONS } =
+    await import("./verify-members-fidelity.mjs");
+  assert.equal(MEMBERS_FIDELITY_REGIONS.length, 23);
+  const confirmations = new Set(
+    [
+      "remove",
+      "hand-ownership",
+      "conflict",
+      "open-to-join",
+      "invite-sent",
+      "leave",
+      "self-demote",
+    ].map((state) => "research.account.members-" + state),
+  );
+  const results = MEMBERS_FIDELITY_REGIONS.flatMap((region) =>
+    ["1280x800", "1024x768"].map((viewport) => ({
+      region,
+      viewport,
+      status: "pending",
+      selfCheck: { pass: true },
+      app: {
+        measured: true,
+        pass: false,
+        structure: { differenceCount: 123 },
+        ...(confirmations.has(region)
+          ? { membersScroll: { app: 27, design: [27, 27, 27] } }
+          : {}),
+      },
+    })),
+  );
+  const inspect = () => inspectMembersFidelity({ results });
+  assert.equal(inspect().rows.length, 46);
+  assert.deepEqual(inspect().failures, []);
+  const conflict = results.find((r) => r.region.endsWith("members-conflict"));
+  conflict.app.membersScroll.app = 0;
+  assert.match(
+    inspect().failures.join("\n"),
+    /confirmation scroll not evidenced/,
+  );
+  conflict.app.membersScroll.app = 27;
+  conflict.app.measured = false;
+  assert.match(inspect().failures.join("\n"), /missing or failed measurement/);
+  conflict.app.measured = true;
+  for (const result of results.filter((r) =>
+    r.region.endsWith("members-owner"),
+  )) {
+    result.app.pass = true;
+  }
+  assert.match(
+    inspect().failures.join("\n"),
+    /exact at both viewports; review and lock/,
+  );
+  for (const result of results.filter((r) =>
+    r.region.endsWith("members-owner"),
+  )) {
+    result.status = "locked";
+  }
+  assert.deepEqual(inspect().failures, []);
 });
 
 test("#536 registers each Page preset at both sizes, without locking the overview", async () => {
