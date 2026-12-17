@@ -3332,10 +3332,14 @@
       },
       "app": {
         "state": "signin-welcome",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. Pending: polish follow-up."
     },
     {
       "id": "research.account.signin-returning",
@@ -3401,10 +3405,14 @@
       },
       "app": {
         "state": "signin-returning",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. Pending: polish follow-up."
     },
     {
       "id": "research.account.signin-failed",
@@ -3470,10 +3478,14 @@
       },
       "app": {
         "state": "signin-failed",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 6528 px changed (0.67%), 6 structure differences; 1024x768: 6528 px changed (0.87%), 6 structure differences. Pending: polish follow-up."
     },
     {
       "id": "research.account.signin-session-expired",
@@ -3608,10 +3620,14 @@
       },
       "app": {
         "state": "signin-unavailable",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 18183 px changed (1.85%), 23 structure differences; 1024x768: 18183 px changed (2.42%), 23 structure differences. Pending: polish follow-up."
     },
     {
       "id": "research.account.onb-new-account",
@@ -3677,10 +3693,14 @@
       },
       "app": {
         "state": "onb-new-account",
-        "selector": "[data-onb]"
+        "selector": "[data-onb]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
+      "note": "#537 capture at design content size: design [data-onb] is 1278×768 / 1022×736; the app root is 50 px shorter because the real Sign out button and its margin sit below it (CI run 50014972569 at 241157c: 1278×768 vs 1278×718, 1022×736 vs 1022×686). Pending: polish follow-up."
     },
     {
       "id": "research.account.onb-empty-name",
@@ -3746,10 +3766,14 @@
       },
       "app": {
         "state": "onb-empty-name",
-        "selector": "[data-onb]"
+        "selector": "[data-onb]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
+      "note": "#537 capture at design content size: design [data-onb] is 1278×768 / 1022×736; the app root is 50 px shorter because the real Sign out button and its margin sit below it (CI run 50014972569 at 241157c: 1278×768 vs 1278×718, 1022×736 vs 1022×686). Pending: polish follow-up."
     },
     {
       "id": "research.account.onb-no-project",

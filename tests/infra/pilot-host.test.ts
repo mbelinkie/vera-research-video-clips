@@ -10,6 +10,7 @@ import {
   readdir,
   realpath,
   rm,
+  rmdir,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -973,6 +974,71 @@ describe("status report", () => {
       text.indexOf("Research API running"),
     );
   });
+
+  it("includes a lock-only problem in JSON status and clears it when absent", async () => {
+    const root = await newRoot();
+    const home = join(root, "pilot");
+    const lock = join(home, "state", "update.lock");
+    const envFile = join(home, "pilot.env");
+    await mkdir(join(home, "objects"), { recursive: true, mode: 0o700 });
+    await mkdir(lock, { recursive: true, mode: 0o700 });
+    await writeFile(
+      envFile,
+      [
+        "PILOT_PG_URL=postgresql://a:b@127.0.0.1:1/vera",
+        `PILOT_OBJECT_ROOT=${join(home, "objects")}`,
+        `PILOT_BACKUP_DESTINATION=${join(root, "backups")}`,
+        `PILOT_BACKUP_KEY_FILE=${join(home, "backup.key")}`,
+        "OPERATOR_PORT=1",
+        "PILOT_TUNNEL_METRICS_PORT=2",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+    const run = promisify(execFile);
+    const readJsonStatus = async () => {
+      let stdout: string;
+      let code: number;
+      try {
+        const result = await run(
+          process.execPath,
+          ["--import", "tsx", "scripts/pilot-host/cli.ts", "status", "--json"],
+          {
+            env: { ...process.env, HOME: root, PILOT_ENV_FILE: envFile },
+            encoding: "utf8",
+            timeout: 15_000,
+          },
+        );
+        stdout = result.stdout;
+        code = 0;
+      } catch (error) {
+        const result = error as { code?: unknown; stdout?: unknown };
+        if (result.code !== 2 || typeof result.stdout !== "string") throw error;
+        stdout = result.stdout;
+        code = 2;
+      }
+      return { code, status: JSON.parse(stdout) as { problems: string[] } };
+    };
+    const lockMessage =
+      "state/update.lock exists. An access change or update may still be running. Check the update runbook before removing it.";
+    const locked = await readJsonStatus();
+    expect(locked.code).toBe(2);
+    expect(locked.status.problems).toContain(lockMessage);
+    expect(locked.status.problems.join("\n")).not.toContain("needs recovery");
+    expect((await stat(lock)).isDirectory()).toBe(true);
+    expect(
+      await stat(pilotUpdateJournalPath(home)).catch(
+        (error: NodeJS.ErrnoException) => error.code,
+      ),
+    ).toBe("ENOENT");
+    await rmdir(lock);
+    const unlocked = await readJsonStatus();
+    expect(unlocked.code).toBe(2);
+    expect(unlocked.status.problems).not.toContain(lockMessage);
+    expect(unlocked.status.problems.join("\n")).not.toMatch(
+      /update\.lock|needs recovery/u,
+    );
+    expect(unlocked.status.problems).toContain("PostgreSQL is not reachable");
+  }, 40_000);
 
   describe("Producer Controls launcher", () => {
     // The fixture deliberately has no saved access intent or monitor settings.
