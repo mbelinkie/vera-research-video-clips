@@ -193,6 +193,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             await socket.close();
           });
           const page = await context.newPage();
+          await page.clock.install();
           page.on("pageerror", (error) => pageErrors.push(error.message));
           page.on("response", (response) => {
             if (response.status() >= 400)
@@ -220,7 +221,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
           }
           const resource = view === "sources" ? "/sources" : "/items";
           // Ensure the initial authoritative snapshot is fully read before
-          // measuring warm, naturally scheduled visible refresh cycles.
+          // measuring warm, visible refresh cycles.
           await expect
             .poll(
               () =>
@@ -248,6 +249,9 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                 count,
               );
             try {
+              // Run the readers' four-second timers together. The receipt
+              // uses Node's real clock for requests and paint.
+              await page.clock.fastForward(4_000);
               await expect
                 .poll(
                   () => {

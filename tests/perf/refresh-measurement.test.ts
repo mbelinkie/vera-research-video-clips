@@ -233,26 +233,14 @@ it("requires an exact compact snapshot rather than a full or partial catalog rea
 });
 
 describe("refresh active time", () => {
-  it("counts the final request burst, not the idle wait between reader timers", () => {
-    const early = refreshRequest({
-      ...input,
-      url: PERF_ORIGIN + `/cloud-api/api/projects/${projectId}/members`,
-      startedMs: 100,
-      settledMs: 105,
-    });
-    const sample = refreshSample({ ...sampleInput, requests: [early, row] });
-    expect(sample.activeMs).toBe(20);
-    expect(sample.requests).toBe(2);
-  });
-
-  it("keeps overlapping and closely chained requests in one burst", () => {
+  it("measures the entire cycle from the earliest request to paint", () => {
     const before = refreshRequest({
       ...input,
       url: PERF_ORIGIN + `/cloud-api/api/projects/${projectId}/members`,
       startedMs: 3500,
       settledMs: 3600,
     });
-    const sample = refreshSample({ ...sampleInput, requests: [before, row] });
+    const sample = refreshSample({ ...sampleInput, requests: [row, before] });
     expect(sample.activeMs).toBe(520);
   });
 });

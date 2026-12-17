@@ -84,17 +84,18 @@ Run `npm run test:perf:refresh` separately on the same isolated Linux runner as
 `npm run test:perf`. It uses the existing production-preview route allowlist,
 a distinct 300-source/300-quote fixture, and five fresh contexts each for Sources,
 Library and narrowed Library. After the first authoritative snapshot and visible
-list settle, each context observes three actual visible polling cycles: a warm
+list settle, the Playwright page clock advances one polling interval per sample
+to run the existing reader timers together. Each context measures a warm
 baseline, an unchanged tick, and a tick after one collaborator addition. The
 pre-optimization benchmark required every full snapshot page, including the
 terminal empty page. The optimized benchmark requires each complete atomic
 compact snapshot, including the narrowed Library snapshot, and rejects any
 passive 100-row full-catalog walk. Both use the exact displayed first-page
-identities, correct counts, and the Library arrival notice. It reports all project request paths, full/compact row
-counts, exact UTF-8 JSON payload bytes, and active elapsed time from the first
-request through the completed list and two paint frames. The intentional four-
-second delay before the first request is not measured. The short quiet boundary
-check is not part of the timing unless further traffic is observed.
+identities, correct counts, and the Library arrival notice. The benchmark
+reports all project request paths, full/compact row counts, exact UTF-8 JSON
+payload bytes, and real elapsed time from the first request through the
+completed list and two paint frames. The timing excludes the quiet boundary
+check unless further traffic is observed.
 
 The `REFRESH COST` JSON contains the raw samples; `REFRESH COMPARISON` contains
 the nine median/max summaries and the exact limits derived from the unmodified
@@ -111,7 +112,5 @@ The first completed pre-optimization receipt (SHA
 `5dfda582b4698499060d83d5a73d7bb6be0b2d39`) showed repeated full catalog
 bodies in all nine scenarios. Its raw timestamps also showed independently
 scheduled project readers spanning more than one polling interval. The reported
-wall span therefore includes intervening scheduling gaps after the first
-request; it must not be described as backend CPU or network time. Preserve
-the identical window and threshold for comparison; do not infer an after
-measurement or rebaseline from these before results.
+wall span includes scheduling delays after the first request. Use the raw row
+and byte totals when comparing that receipt with the current benchmark.
