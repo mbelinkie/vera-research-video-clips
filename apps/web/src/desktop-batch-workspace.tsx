@@ -1389,7 +1389,7 @@ export function BatchWorkspace({
     if (!projectId || items.length === 0) return;
     if (
       !window.confirm(
-        `Set ${items.length} selected video${items.length === 1 ? "" : "s"} to ${nextPriority} priority? Owner or Administrator authority is required, and any stale row will cancel the whole change.`,
+        `Set ${items.length} selected video${items.length === 1 ? "" : "s"} to ${nextPriority} priority? Producer authority is required, and any stale row will cancel the whole change.`,
       )
     )
       return;
@@ -1590,7 +1590,7 @@ export function BatchWorkspace({
     if (
       items.length > 1 &&
       !window.confirm(
-        `${action === "dismiss" ? "Dismiss" : "Restore"} ${items.length} selected videos as one all-or-nothing Administrator action?`,
+        `${action === "dismiss" ? "Dismiss" : "Restore"} ${items.length} selected videos as one all-or-nothing Producer action?`,
       )
     )
       return;
@@ -4114,9 +4114,9 @@ function CanonicalWorklistRow({
             }
           >
             <option value="researcher_or_administrator">
-              Researcher or administrator
+              Researcher or Producer
             </option>
-            <option value="administrator_only">Administrator only</option>
+            <option value="administrator_only">Producer only</option>
           </select>
         </label>
       </div>
@@ -4413,7 +4413,7 @@ function BatchDetail({
           </p>
           <p className="muted">
             Paid hosted work cannot dispatch or be claimed until an Owner or
-            Administrator approves this exact batch.
+            Producer approves this exact batch.
           </p>
           {batch.batch.hostedApproval.decidedBy &&
           batch.batch.hostedApproval.decidedAt ? (
@@ -4437,7 +4437,7 @@ function BatchDetail({
               ? "Revoke hosted approval"
               : "Approve hosted processing"}
           </button>
-          <p className="muted">Owner or Administrator authority is required.</p>
+          <p className="muted">Producer authority is required.</p>
         </div>
       ) : null}
       <div className="action-row">

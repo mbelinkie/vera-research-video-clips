@@ -92,7 +92,7 @@ describe("managed browser fetch boundary", () => {
 });
 
 describe.each(["browser", "managed"])("%s unavailable reasons", (mode) => {
-  it("notifies unauthorized exactly once and returns the original 401 response", async () => {
+  it("notifies expired exactly once and returns the original 401 response", async () => {
     vi.stubEnv("VITE_BROWSER_AUTH", mode === "browser" ? "true" : "false");
     const response = new Response("session ended", { status: 401 });
     const fetchMock = vi.fn().mockResolvedValue(response);
@@ -106,11 +106,11 @@ describe.each(["browser", "managed"])("%s unavailable reasons", (mode) => {
         { authorization: "", onUnavailable },
       ),
     ).resolves.toBe(response);
-    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unauthorized");
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("expired");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("notifies unreachable exactly once and rethrows the original network error", async () => {
+  it("notifies unavailable exactly once and rethrows the original network error", async () => {
     vi.stubEnv("VITE_BROWSER_AUTH", mode === "browser" ? "true" : "false");
     const error = new TypeError("Failed to fetch");
     const fetchMock = vi.fn().mockRejectedValue(error);
@@ -124,7 +124,7 @@ describe.each(["browser", "managed"])("%s unavailable reasons", (mode) => {
         { authorization: "", onUnavailable },
       ),
     ).rejects.toBe(error);
-    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unreachable");
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unavailable");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
@@ -160,7 +160,7 @@ describe("host laptop unavailable behind Cloudflare", () => {
       {},
       { authorization: "", onUnavailable },
     );
-    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unreachable");
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unavailable");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(503)));
     await cloudFetch(
       "/cloud-api/api/projects",
@@ -197,6 +197,57 @@ it("sends planned downtime changes through the existing cookie and CSRF boundary
     "PUT",
     "DELETE",
   ]);
+});
+
+it("distinguishes expiry from outage, preserves denials, and ignores late aborted responses", async () => {
+  vi.stubEnv("PROD", true);
+  const { cloudFetch } = await import("./browser-api.ts");
+  const onUnavailable = vi.fn();
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const auth = { authorization: "session", csrfToken, onUnavailable };
+  for (const status of [401, 403, 503, 502]) {
+    fetchMock.mockResolvedValueOnce(
+      new Response("{}", {
+        status,
+        headers: {
+          "content-type": status === 502 ? "text/html" : "application/json",
+        },
+      }),
+    );
+    await cloudFetch("/cloud-api/api/projects", {}, auth);
+  }
+  expect(onUnavailable.mock.calls).toEqual([["expired"], ["unavailable"]]);
+  const controller = new AbortController();
+  controller.abort();
+  fetchMock.mockResolvedValueOnce(new Response("", { status: 401 }));
+  await cloudFetch(
+    "/cloud-api/api/projects",
+    { signal: controller.signal },
+    auth,
+  );
+  expect(onUnavailable).toHaveBeenCalledTimes(2);
+});
+
+it("ignores a late network failure from an intentionally abandoned request", async () => {
+  vi.stubEnv("PROD", true);
+  const { cloudFetch } = await import("./browser-api.ts");
+  const onUnavailable = vi.fn();
+  const controller = new AbortController();
+  let fail!: (reason: Error) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise<Response>((_resolve, reject) => (fail = reject))),
+  );
+  const pending = cloudFetch(
+    "/cloud-api/api/projects",
+    { signal: controller.signal },
+    { authorization: "session", csrfToken, onUnavailable },
+  );
+  controller.abort();
+  fail(new TypeError("Network disconnected"));
+  await expect(pending).rejects.toThrow("Network disconnected");
+  expect(onUnavailable).not.toHaveBeenCalled();
 });
 
 it("reads the owner marker only from successful session responses", async () => {
