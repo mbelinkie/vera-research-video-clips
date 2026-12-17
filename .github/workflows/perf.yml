@@ -8,6 +8,7 @@ on:
       - "packages/**"
       - "tests/perf/**"
       - "playwright.perf.config.ts"
+      - "playwright.refresh.config.ts"
       - "scripts/run-research-perf.ts"
       - "package.json"
       - "package-lock.json"
@@ -21,7 +22,7 @@ jobs:
   perf:
     name: Research performance budget
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +40,18 @@ jobs:
         run: npx --no-install playwright install --with-deps chromium
       - name: Check production performance
         run: npm run test:perf
+      - name: Live catalog refresh cost vs the #481 baseline (#491)
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          npm run test:perf:refresh 2>&1 | tee refresh-perf.log
+      - name: Refresh summary
+        if: ${{ always() }}
+        run: |
+          if [ -f refresh-perf.log ]; then
+            { echo '### Live catalog refresh (#491)'; echo '```'; grep -E 'REFRESH (COMPARISON|INCOMPLETE)' refresh-perf.log || echo 'no refresh comparison printed'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            mkdir -p out/perf && cp refresh-perf.log out/perf/
+          fi
       - name: Summary
         if: ${{ always() }}
         run: |
