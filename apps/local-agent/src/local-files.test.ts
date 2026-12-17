@@ -1239,7 +1239,6 @@ describe("files registered by reference", () => {
             location,
           ),
         ).toBe(true);
-        f.resolve.mockImplementation(f.realResolve);
         const classify = createLocalClipOriginalChecker(f.dependencies);
         const checker = vi.fn(classify);
         const preview = vi.fn(async () =>
@@ -1302,38 +1301,36 @@ describe("files registered by reference", () => {
         const allowRead = new Promise<void>((resolve) => {
           release = resolve;
         });
-        const probe = await open(path, "r");
-        const prototype = Object.getPrototypeOf(probe) as typeof probe;
-        const actualRead = probe.read;
-        await probe.close();
+        type OpenedFile = Awaited<ReturnType<typeof openOriginal>>["file"];
         const handles = new Map<
-          typeof probe,
+          OpenedFile,
           { reads: number; close: ReturnType<typeof vi.spyOn> }
         >();
-        const fileStat = await stat(path, { bigint: true });
-        // Instrument only this fixture's descriptor, never replace the resolver.
-        const read = vi
-          .spyOn(prototype, "read")
-          .mockImplementation(async function (
-            this: typeof probe,
-            ...args: unknown[]
-          ) {
-            const stats = await this.stat({ bigint: true });
-            if (stats.dev !== fileStat.dev || stats.ino !== fileStat.ino)
-              return Reflect.apply(actualRead, this, args);
-            let record = handles.get(this);
-            if (!record) {
-              record = { reads: 0, close: vi.spyOn(this, "close") };
-              handles.set(this, record);
-            }
-            record.reads++;
-            const result = await Reflect.apply(actualRead, this, args);
-            if (handles.size === 1 && record.reads === 1) {
-              enter();
-              await allowRead;
-            }
-            return result;
-          } as typeof probe.read);
+        // Instrument only handles opened by this request's real resolver.
+        f.resolve.mockImplementation((location, expected, requestSignal) =>
+          f.realResolve(location, expected, requestSignal, async (chosen) => {
+            const original = await openOriginal(chosen);
+            const file = original.file;
+            const actualRead = file.read.bind(file);
+            const record = { reads: 0, close: vi.spyOn(file, "close") };
+            handles.set(file, record);
+            vi.spyOn(file, "read").mockImplementation((async (
+              buffer: Buffer,
+              offset: number,
+              length: number,
+              position: number,
+            ) => {
+              record.reads++;
+              const result = await actualRead(buffer, offset, length, position);
+              if (handles.size === 1 && record.reads === 1) {
+                enter();
+                await allowRead;
+              }
+              return result;
+            }) as typeof file.read);
+            return original;
+          }),
+        );
         const controller = new AbortController();
         let client: Promise<Response | unknown> | undefined;
         let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -1439,7 +1436,6 @@ describe("files registered by reference", () => {
           clearTimeout(deadline);
           await client;
           await settlement;
-          read.mockRestore();
           for (const file of handles.keys()) {
             if (file.fd !== -1) await file.close();
           }
