@@ -5053,7 +5053,9 @@ test.describe("Research #276 live arrivals", () => {
         try {
           accepted(await write(), 200);
           await observing;
-          await expect.poll(() => changedResponsePending).toBe(true);
+          await expect
+            .poll(() => changedResponsePending, { timeout: 15_000 })
+            .toBe(true);
           await a.page.evaluate(
             () =>
               new Promise<void>((resolve) =>

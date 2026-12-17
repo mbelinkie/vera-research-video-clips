@@ -2182,11 +2182,11 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/sources", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
     const { known, ...params } = z
       .record(z.string(), z.unknown())
       .parse(request.query);
     const query = SourceListQuerySchema.parse(params);
-    const actor = await authenticate(request);
     if (known === undefined)
       return catalog.library.listSources(actor, projectId, query);
     reply.header("cache-control", "private, no-store");
@@ -2387,11 +2387,11 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/items", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
     const { known, ...params } = z
       .record(z.string(), z.unknown())
       .parse(request.query);
     const query = ItemListQuerySchema.parse(params);
-    const actor = await authenticate(request);
     if (known === undefined)
       return catalog.library.listItems(actor, projectId, query);
     reply.header("cache-control", "private, no-store");
@@ -2405,10 +2405,10 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
     const { known } = z
       .strictObject({ known: CatalogKnownRowsSchema.optional() })
       .parse(request.query);
-    const actor = await authenticate(request);
     if (known === undefined)
       return catalog.library.getItem(actor, projectId, itemId);
     reply.header("cache-control", "private, no-store");
