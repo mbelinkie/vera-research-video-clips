@@ -20,8 +20,7 @@ export type LiftedVeraOnboardingProps = {
   onbErr: unknown;
   onbTitle: ReactNode;
   onbCan: ReactNode;
-  onbBtn: ReactNode;
-  onbGo: ComponentProps<"button">["onClick"];
+  onbActions: ReactNode;
 };
 
 export function LiftedVeraOnboarding({
@@ -34,8 +33,7 @@ export function LiftedVeraOnboarding({
   onbErr,
   onbTitle,
   onbCan,
-  onbBtn,
-  onbGo,
+  onbActions,
 }: LiftedVeraOnboardingProps) {
   return (
     <main
@@ -115,16 +113,7 @@ export function LiftedVeraOnboarding({
             {fill(onbCan)}
           </span>
         </div>
-        <button
-          type="button"
-          data-onb-go="1"
-          onClick={onbGo}
-          style={css(
-            "justify-self:start;height:30px;padding:0 12px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
-          )}
-        >
-          {fill(onbBtn)}
-        </button>
+        {onbActions}
       </div>
     </main>
   );

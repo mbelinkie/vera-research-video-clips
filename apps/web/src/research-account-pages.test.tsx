@@ -1,0 +1,129 @@
+import { act } from "react";
+import { expect, test, vi } from "vitest";
+import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
+import { renderPanel } from "./test-support/render-panel.ts";
+
+function profile(overrides: Partial<Parameters<typeof ProfileSetup>[0]> = {}) {
+  return {
+    name: "",
+    invalid: false,
+    issue: undefined,
+    busy: false,
+    onName: vi.fn(),
+    onSubmit: vi.fn(),
+    onSignOut: vi.fn(),
+    ...overrides,
+  };
+}
+
+test("573 captures the real profile actions within the onboarding main", async () => {
+  const props = profile();
+  const panel = await renderPanel(<ProfileSetup {...props} />);
+  try {
+    const main = panel.find("main[data-onb]");
+    const proceed = panel.find<HTMLButtonElement>("button[data-onb-go]");
+    const logout = panel.button("Sign out");
+    expect(main.contains(proceed)).toBe(true);
+    expect(main.contains(logout)).toBe(true);
+    expect(proceed.getAttribute("type")).toBe("button");
+    expect(logout.getAttribute("type")).toBe("button");
+    expect(panel.host.querySelectorAll("button[data-onb-go]")).toHaveLength(1);
+    expect(panel.host.querySelectorAll("button")).toHaveLength(2);
+    expect(proceed.textContent).toBe("Continue");
+    await act(async () =>
+      panel.type(panel.find<HTMLInputElement>("[data-onb-name]"), "Wren"),
+    );
+    expect(props.onName).toHaveBeenCalledWith("Wren");
+    await act(async () => panel.click(proceed));
+    expect(props.onSubmit).toHaveBeenCalledTimes(1);
+    await act(async () => panel.click(logout));
+    expect(props.onSignOut).toHaveBeenCalledTimes(1);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("573 invalid profile keeps the associated alert and real sign out", async () => {
+  const panel = await renderPanel(
+    <ProfileSetup {...profile({ invalid: true, issue: "Other error" })} />,
+  );
+  try {
+    const input = panel.find<HTMLInputElement>("[data-onb-name]");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe("onb-err");
+    expect(panel.find("#onb-err").getAttribute("role")).toBe("alert");
+    expect(panel.find("#onb-err").textContent).toBe(
+      "Enter the name others will see.",
+    );
+    expect(panel.host.textContent).not.toContain("Other error");
+    expect(panel.find("[data-onb]").contains(panel.button("Sign out"))).toBe(
+      true,
+    );
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("573 busy profile preserves action guards and shows the actual failure inside main", async () => {
+  const props = profile({
+    busy: true,
+    issue: "Unable to create profile. Please retry.",
+  });
+  const panel = await renderPanel(<ProfileSetup {...props} />);
+  try {
+    const proceed = panel.find("button[data-onb-go]");
+    const logout = panel.button("Sign out");
+    expect(proceed.textContent).toBe("Creating profile…");
+    expect(logout.hasAttribute("disabled")).toBe(true);
+    expect(panel.find("main[data-onb] [role=alert]").textContent).toBe(
+      props.issue,
+    );
+    expect(panel.find("[data-onb-name]").hasAttribute("aria-describedby")).toBe(
+      false,
+    );
+    await act(async () => panel.click(proceed));
+    await act(async () => panel.click(logout));
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(props.onSignOut).not.toHaveBeenCalled();
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test.each(["[data-home-empty] button", "[data-newp-btn]"])(
+  "573 no-project card retains truthful copy and opens the dialog from %s",
+  async (trigger) => {
+    const request = vi.fn(async () => []);
+    const onCreate = vi.fn(async () => {});
+    const panel = await renderPanel(
+      <FirstProjectPage
+        name="Wren"
+        busy={false}
+        onSignOut={vi.fn()}
+        onCreate={onCreate}
+        request={request}
+        onRefresh={vi.fn(async () => {})}
+      />,
+    );
+    try {
+      const card = panel.find("[data-home-empty]");
+      expect(card.querySelector("h2")?.textContent).toBe(
+        "You haven’t been added to a project yet",
+      );
+      expect(card.querySelector("p")?.textContent).toBe(
+        "When a Producer adds you to a project, it appears here. You can also start your own.",
+      );
+      expect(card.textContent).toContain(
+        "You can invite people once the project exists.",
+      );
+      expect(card.querySelector("button")?.textContent).toBe("New project");
+      expect(request).toHaveBeenCalledWith("/api/project-invitations");
+      expect(request).toHaveBeenCalledWith("/api/projects/discover");
+      await act(async () => panel.click(panel.find(trigger)));
+      expect(panel.find("[data-np-name]")).toBeTruthy();
+      expect(onCreate).not.toHaveBeenCalled();
+    } finally {
+      await panel.unmount();
+    }
+  },
+);

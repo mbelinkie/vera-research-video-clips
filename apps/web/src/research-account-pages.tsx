@@ -43,20 +43,26 @@ export function ProfileSetup({
         onbErr={invalid}
         onbTitle="Set up your profile"
         onbCan="After you continue, VERA will load the projects you can access."
-        onbBtn={busy ? "Creating profile…" : "Continue"}
-        onbGo={() => {
-          if (!busy) onSubmit();
-        }}
+        onbActions={
+          <div className="onboarding-footer">
+            {issue && !invalid && <p role="alert">{issue}</p>}
+            <div className="onboarding-actions">
+              <button
+                type="button"
+                data-onb-go="1"
+                onClick={() => {
+                  if (!busy) onSubmit();
+                }}
+              >
+                <span>{busy ? "Creating profile…" : "Continue"}</span>
+              </button>
+              <button type="button" disabled={busy} onClick={onSignOut}>
+                Sign out
+              </button>
+            </div>
+          </div>
+        }
       />
-      {issue && !invalid && <p role="alert">{issue}</p>}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onSignOut}
-        style={{ alignSelf: "center", marginBottom: 24 }}
-      >
-        Sign out
-      </button>
     </div>
   );
 }
@@ -157,6 +163,8 @@ export function FirstProjectPage({
         aria-label="Your projects"
         style={{
           flex: "1 1 auto",
+          minHeight: 0,
+          overflow: "auto",
           display: "grid",
           alignContent: "start",
           gap: 14,
@@ -164,8 +172,8 @@ export function FirstProjectPage({
         }}
       >
         <LiftedVeraFirstProject
-          emptyTitle="Start your first project"
-          emptyBody="A project holds its research and its script. It opens in Research, where you log clips, quotes, stills and audio into its Library."
+          emptyTitle="You haven’t been added to a project yet"
+          emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
           openNew={openNew}
         />
         <CollaborationAccessPanel

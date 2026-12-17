@@ -879,7 +879,10 @@
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<main data-onb=\"1\"",
-      "component": "LiftedVeraOnboarding"
+      "component": "LiftedVeraOnboarding",
+      "slots": {
+        "onbActions": "<button type=\"button\" data-onb-go=\"1\""
+      }
     },
     {
       "id": "vera-first-project",

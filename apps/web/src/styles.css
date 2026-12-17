@@ -4409,6 +4409,59 @@ h1 {
   outline-offset: 2px;
 }
 
+/* TL1104 r2 profile setup: keep the genuine account actions inside the
+   captured main, with the design's primary and a secondary sign-out action. */
+.research-frame-page [data-onb] h1 {
+  letter-spacing: normal;
+}
+
+.research-frame-page [data-onb] .onboarding-footer {
+  display: grid;
+  gap: 8px;
+}
+
+.research-frame-page [data-onb] .onboarding-footer > [role="alert"] {
+  margin: 0;
+  font:
+    600 12px/1.45 Inter,
+    sans-serif;
+  color: #f6d4d4;
+  overflow-wrap: anywhere;
+}
+
+.research-frame-page [data-onb] .onboarding-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.research-frame-page [data-onb] .onboarding-actions > button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #c3c8d0;
+  font:
+    600 12.5px/1 Inter,
+    sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.research-frame-page [data-onb] .onboarding-actions > [data-onb-go] {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+  font-weight: 700;
+}
+
+.research-frame-page [data-onb] .onboarding-actions > button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .research-no-access-wait {
   flex: 1 1 auto;
 }

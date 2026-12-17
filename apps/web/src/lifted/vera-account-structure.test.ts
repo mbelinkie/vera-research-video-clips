@@ -34,7 +34,12 @@ for (const [id, component] of [
     const markup = renderToStaticMarkup(
       createElement(
         component as unknown as ComponentType<Record<string, unknown>>,
-        sampleValues(lifted.shape),
+        {
+          ...sampleValues(lifted.shape),
+          ...(id === "vera-onboarding"
+            ? { onbActions: createElement("lift-slot", { name: "onbActions" }) }
+            : {}),
+        },
       ),
     );
     const expected = designStructure(html, region);
