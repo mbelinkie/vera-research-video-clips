@@ -1,20 +1,18 @@
-import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { expect, it, vi } from "vitest";
-import { SharedProjectCatalog } from "@research-video/catalog";
-import {
-  PageCaptureRefSchema,
-  PageLibraryItemSchema,
-} from "@research-video/contracts/page-library";
+import { expect, it } from "vitest";
+import { PageLibraryItemSchema } from "@research-video/contracts/page-library";
 import { refreshConfirmationDigest } from "@research-video/contracts/page-revision";
-import { MemoryTranscriptObjectStore } from "@research-video/storage";
-import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
-import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import {
+  assertPageRaster,
+  assertSavedPageReaders,
+  pageRouteFixture,
+  picture,
+  stageReplacementReadFixture,
+} from "../../../tests/fixtures/page-routes.ts";
 
-const digest = (bytes: Buffer) =>
-  "sha256:" + createHash("sha256").update(bytes).digest("hex");
 const wrongHash = "sha256:" + "0".repeat(64);
+<<<<<<< HEAD
 const actor = () => ({
   userId: randomUUID(),
   externalSubject: "fixture:page-routes:" + randomUUID(),
@@ -238,9 +236,11 @@ async function fixture() {
     throw error;
   }
 }
+=======
+>>>>>>> origin/main
 
 it("round trips every Page route, scoped pagination, immutable revisions and reviewed refresh", async () => {
-  const f = await fixture();
+  const f = await pageRouteFixture();
   try {
     const png = await picture();
     const nextPng = await picture(77);
@@ -248,7 +248,8 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     const s2 = await f.source(f.a);
     const sb = await f.source(f.b, f.foreign);
     expect(await f.ok(f.a, "GET", s.path + "/page")).toBeNull();
-    const { page, command, path } = await f.create(f.a, s, png);
+    const created = await f.create(f.a, s, png);
+    const { page, command, path } = created;
     const second = await f.create(f.a, s2, png);
     await f.create(f.b, sb, nextPng, f.foreign);
     const read = (path: string) =>
@@ -269,48 +270,24 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     expect(
       await read(revisionPath + "?revisionHash=" + page.head.revisionHash),
     ).toEqual(page.revision);
-    const raster = async (revision: number, hash: string, bytes: Buffer) => {
-      const response = await f.request(
-        f.a,
-        "GET",
-        path + "/revisions/" + revision + "/raster?revisionHash=" + hash,
-        undefined,
-        f.viewer,
-      );
-      expect(response.statusCode, response.body).toBe(200);
-      expect(response.headers["content-type"]).toBe("image/png");
-      expect(response.headers["cache-control"]).toBe("private, no-store");
-      expect(response.headers["x-content-type-options"]).toBe("nosniff");
-      expect(response.rawPayload).toEqual(bytes);
-    };
-    await raster(1, page.head.revisionHash, png);
-    const regionId = randomUUID(),
-      groupId = randomUUID();
-    const edit = {
-      expected: page.head,
-      idempotencyKey: randomUUID(),
-      edit: {
-        kind: "add_group",
-        groupId,
-        name: "Synthetic group",
-        region: {
-          id: regionId,
-          kind: "box",
-          shape: "box",
-          box: { x: 2, y: 3, width: 8, height: 9 },
-        },
-      },
-    };
-    const edited = PageLibraryItemSchema.parse(
-      await f.ok(f.a, "POST", path + "/edits", edit),
-    );
+    await assertPageRaster(f, path, page, png);
+    expect(png.equals(nextPng)).toBe(false);
+    const {
+      edited,
+      edit,
+      next,
+      prep,
+      regionId,
+      newBox: box,
+      oldGroups,
+      newGroups,
+    } = await stageReplacementReadFixture(f, s, created, nextPng);
     expect(edited.head.revision).toBe(2);
-    expect(edited.head.revisionHash).not.toBe(page.head.revisionHash);
-    expect(edited.revision.groups).toEqual([
-      { id: groupId, name: "Synthetic group", regions: [edit.edit.region] },
-    ]);
+    expect(edited.revision.groups).toEqual(oldGroups);
+    expect(newGroups).not.toEqual(oldGroups);
     expect(await f.ok(f.a, "POST", path + "/edits", edit)).toEqual(edited);
     expect(await read(revisionPath)).toEqual(page.revision);
+<<<<<<< HEAD
     const next = await f.capture(f.a, s, nextPng);
     const prep = {
       expectedSourceVersion: s.version,
@@ -376,6 +353,11 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     await raster(2, edited.head.revisionHash, png);
     // Legacy actor-bound review cancellation must not discard a pending capture.
     expect(await f.ok(f.a, "POST", pendingPath, prep)).toEqual(firstPending);
+=======
+    const pinned = structuredClone(edited);
+    // Retention alone must not publish a new saved revision.
+    await assertSavedPageReaders(f, s, path, pinned, png, pinned, png);
+>>>>>>> origin/main
     const cancelled = await f.ok(f.a, "POST", path + "/refresh/reviews", prep);
     expect(
       await f.ok(f.a, "POST", path + "/refresh", {
@@ -390,7 +372,18 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
       capture: next,
       regions: [{ regionId, outcome: "missing" }],
     });
-    const box = { x: 3, y: 5, width: 8, height: 9 };
+    // A real review is open, but no replacement has been saved.
+    await assertSavedPageReaders(f, s, path, pinned, png, pinned, png);
+    for (const suffix of ["", "/raster"]) {
+      const response = await f.request(
+        f.a,
+        "GET",
+        path + "/revisions/" + (pinned.head.revision + 1) + suffix,
+        undefined,
+        f.viewer,
+      );
+      expect(response.statusCode, response.body).toBe(404);
+    }
     const decisions = [{ regionId, decision: "redraw" as const, box }];
     const save = {
       action: "save",
@@ -404,25 +397,37 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
       await f.ok(f.a, "POST", path + "/refresh", save),
     );
     expect(refreshed.head.revision).toBe(3);
+    expect(refreshed.head.revisionHash).not.toBe(pinned.head.revisionHash);
+    expect(refreshed.revision.parentHash).toBe(pinned.head.revisionHash);
     expect(refreshed.revision.capture).toEqual(next);
-    expect(refreshed.revision.groups[0]?.regions[0]).toMatchObject({
-      id: regionId,
-      box,
-    });
+    expect(refreshed.revision.groups).toEqual(newGroups);
+    expect(pinned.revision.groups).toEqual(oldGroups);
     expect(await f.ok(f.a, "POST", path + "/refresh", save)).toEqual(refreshed);
-    expect(await read(s.path + "/page")).toEqual(refreshed);
-    expect(await read(path)).toEqual(refreshed);
-    expect(await read(path + "/revisions/2")).toEqual(edited.revision);
-    await raster(1, page.head.revisionHash, png);
-    await raster(2, edited.head.revisionHash, png);
-    await raster(3, refreshed.head.revisionHash, nextPng);
+    // Latest follows the explicit save; the historical pin must not.
+    await assertSavedPageReaders(f, s, path, pinned, png, refreshed, nextPng);
+    await assertPageRaster(f, path, page, png);
+    for (const suffix of ["", "/raster"]) {
+      const response = await f.request(
+        f.a,
+        "GET",
+        path +
+          "/revisions/" +
+          pinned.head.revision +
+          suffix +
+          "?revisionHash=" +
+          encodeURIComponent(refreshed.head.revisionHash),
+        undefined,
+        f.viewer,
+      );
+      expect(response.statusCode, response.body).toBe(404);
+    }
   } finally {
     await f.close();
   }
 }, 120_000);
 
 it("rejects invalid and cross-project Page requests without publishing or consuming state", async () => {
-  const f = await fixture();
+  const f = await pageRouteFixture();
   try {
     const png = await picture(),
       nextPng = await picture(88);

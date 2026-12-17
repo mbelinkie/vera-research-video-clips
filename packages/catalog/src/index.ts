@@ -18904,7 +18904,7 @@ export class SharedProjectCatalog {
       item.status === "ready" &&
       catalogVideoId &&
       !trustVerifiedPreflight &&
-      options.sourcePolicy !== "force-generate"
+      (options.sourcePolicy !== "force-generate" || isChromeIntake)
     ) {
       const active = await this.database.query<DbRow>(
         `SELECT active_transcript_version_id
