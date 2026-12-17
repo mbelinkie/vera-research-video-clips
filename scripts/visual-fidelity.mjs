@@ -511,12 +511,42 @@ export const APP_STATES = new Set([
   "library-still",
   "source-article",
   "source-page-workspace",
+  "source-page-workspace-failed",
+  "source-page-workspace-grouped-spotlight",
+  "source-page-workspace-reviewed",
+  "source-page-workspace-changed-since-review",
   "source-failed",
   "source-audio",
   "not-member",
   "new-project",
   "project-settings",
 ]);
+
+const PAGE_WORKSPACE_PRESETS = new Set([
+  "capture-failed",
+  "grouped-spotlight",
+  "reviewed",
+  "changed-since-review",
+]);
+
+// Only the accepted r5 workspace entry has this preview prop interface. A
+// mapping can name a fixture, never supply arbitrary props or executable code.
+export function validatePageWorkspacePreset(
+  label,
+  preset,
+  design,
+  entry,
+  authority,
+) {
+  if (preset === undefined) return;
+  invariant(
+    PAGE_WORKSPACE_PRESETS.has(preset) &&
+      design === "research-pages-r5" &&
+      entry === "page-workspace" &&
+      authority === "research-pages-r5",
+    `${label}: invalid Page workspace preset for ${design}/${entry}`,
+  );
+}
 
 function validateTarget(label, target) {
   invariant(
@@ -625,6 +655,13 @@ export function validateRegionMap(map, references) {
       region.design && typeof region.design === "object",
       `${label}: needs a design side`,
     );
+    validatePageWorkspacePreset(
+      label,
+      region.design.pageWorkspacePreset,
+      reference.id,
+      region.reference.entry,
+      region.authority,
+    );
     // Selector and setup may be given per viewport, as in the state book, for
     // a design that shows each width in its own frame (the r14 review page).
     for (const viewport of region.viewports) {
@@ -655,6 +692,46 @@ export function validateRegionMap(map, references) {
         validSelector(region.app.selector ?? null),
         `${label}: app selector must be a string, a list of strings, or null for the window`,
       );
+      if (region.app.contentViewport !== undefined) {
+        const sizes = region.app.contentViewport;
+        invariant(
+          region.kind === "region" &&
+            region.viewports.every(
+              (viewport) =>
+                typeof regionAt(region, viewport).design.frame === "string",
+            ),
+          `${label}: app contentViewport requires a named design frame region`,
+        );
+        invariant(
+          sizes &&
+            typeof sizes === "object" &&
+            !Array.isArray(sizes) &&
+            Object.keys(sizes).length === region.viewports.length &&
+            region.viewports.every((viewport) =>
+              Object.hasOwn(sizes, viewport),
+            ),
+          `${label}: app contentViewport needs exactly each declared viewport`,
+        );
+        for (const viewport of region.viewports) {
+          const size = sizes[viewport];
+          const nominal = VIEWPORTS[viewport];
+          invariant(
+            size &&
+              typeof size === "object" &&
+              !Array.isArray(size) &&
+              Object.keys(size).length === 2 &&
+              Object.hasOwn(size, "width") &&
+              Object.hasOwn(size, "height") &&
+              Number.isSafeInteger(size.width) &&
+              size.width > 0 &&
+              size.width <= nominal.width &&
+              Number.isSafeInteger(size.height) &&
+              size.height > 0 &&
+              size.height <= nominal.height,
+            `${label} ${viewport}: invalid app contentViewport size`,
+          );
+        }
+      }
       for (const step of region.app.setup ?? [])
         validateStep(`${label} app setup`, step);
     }
@@ -900,6 +977,21 @@ function perViewport(value, viewport) {
   return value;
 }
 
+/** Browser content size, not the review harness or nominal design frame. */
+export function appContentViewport(region, viewport) {
+  const nominal = VIEWPORTS[viewport];
+  invariant(nominal, `unknown viewport ${viewport}`);
+  if (region.app?.contentViewport !== undefined) {
+    const size = region.app.contentViewport[viewport];
+    invariant(
+      size,
+      `region ${region.id}: missing app contentViewport for ${viewport}`,
+    );
+    return { width: size.width, height: size.height };
+  }
+  return { width: nominal.width, height: nominal.height };
+}
+
 /** A region's design side at one viewport (selector and setup resolved). */
 export function regionAt(region, viewport) {
   const design = {
@@ -949,6 +1041,13 @@ export function stateBookRegions(book, references) {
     invariant(
       state.governing === design.id || design.carries.includes(state.governing),
       `${label}: scope of authority: ${design.id} does not own or carry ${state.governing}`,
+    );
+    validatePageWorkspacePreset(
+      label,
+      state.pageWorkspacePreset,
+      design.id,
+      state.entry,
+      state.governing,
     );
     invariant(
       Array.isArray(state.region) &&
@@ -1001,6 +1100,9 @@ export function stateBookRegions(book, references) {
           // Match the named region's pixel grid for opted-in review frames.
           ...(state.alignFrame ? { frame } : {}),
           ...(state.window ? { window: state.window } : {}),
+          ...(state.pageWorkspacePreset !== undefined
+            ? { pageWorkspacePreset: state.pageWorkspacePreset }
+            : {}),
         },
         app: state.app ? { state: state.app, selector: null, setup: [] } : null,
         routes: [],

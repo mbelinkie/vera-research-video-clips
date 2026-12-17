@@ -4,10 +4,12 @@ import { afterAll, expect, it } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import {
   CreateSourceRequestSchema,
+  type CatalogKnownRows,
   CreateItemRequestSchema,
   CreateClipCandidateRequestSchema,
   SourceListQuerySchema,
   ItemListQuerySchema,
+  ItemSnapshotQuerySchema,
 } from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
@@ -292,6 +294,94 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(await items({ q: "%_literal" }))).toEqual([still.id, q1.id]);
   expect(ids(await items({ q: "A NOTE" }))).toEqual(sorted(q1.id, q2.id));
   expect(await items({ q: "Foreign same ID" })).toEqual([]);
+  const snapshot = await lib.sourceSnapshot(owner, a.id);
+  expect(ids(snapshot)).toEqual(sourceIds);
+  expect(snapshot.find((row) => row.id === recent.id)).toMatchObject({
+    projectId: a.id,
+    hidden: true,
+  });
+  expect(
+    snapshot.every((row) => !("bibliography" in row) && !("details" in row)),
+  ).toBe(true);
+  await expect(lib.sourceSnapshot(colleague, b.id)).rejects.toThrow();
+  await expect(lib.itemSnapshot(colleague, b.id, {})).rejects.toThrow();
+  const allIdentities = await lib.itemSnapshot(owner, a.id, {});
+  expect(ids(allIdentities)).toEqual(itemIds);
+  expect(
+    allIdentities.every((row) => !("content" in row) && !("notes" in row)),
+  ).toBe(true);
+  for (const q of [
+    { hidden: "only" },
+    { hidden: "exclude" },
+    { topic: "archive", kind: "quote", q: "NEEDLE" },
+    { sourceId: recent.id, logger: colleague.userId },
+    { q: "Foreign same ID" },
+    { q: "%_literal" },
+  ]) {
+    expect(
+      ids(
+        await lib.itemSnapshot(owner, a.id, ItemSnapshotQuerySchema.parse(q)),
+      ),
+    ).toEqual(ids(await items(q)));
+  }
+  const known = (rows: { revision: string }[]): CatalogKnownRows =>
+    rows.map(({ revision }) => revision);
+  const sourceQuery = SourceListQuerySchema.parse({
+    sort: "recent",
+    includeLoggedCounts: "true",
+  });
+  const sourcePage = await lib.sourceChanges(owner, a.id, sourceQuery, []);
+  expect(sourcePage.map((entry) => entry.row)).toEqual(counted);
+  const unchangedSources = await lib.sourceChanges(
+    owner,
+    a.id,
+    sourceQuery,
+    known(sourcePage),
+  );
+  expect(ids(unchangedSources)).toEqual(ids(sourcePage));
+  expect(unchangedSources.every((entry) => !entry.row)).toBe(true);
+
+  const itemQuery = ItemListQuerySchema.parse({});
+  const itemPage = await lib.itemChanges(owner, a.id, itemQuery, []);
+  expect(itemPage.map((entry) => entry.row)).toEqual(await items());
+  const unchangedItems = await lib.itemChanges(
+    owner,
+    a.id,
+    itemQuery,
+    known(itemPage),
+  );
+  expect(ids(unchangedItems)).toEqual(ids(itemPage));
+  expect(unchangedItems.every((entry) => !entry.row)).toBe(true);
+
+  await lib.setItemHidden(owner, a.id, q1.id, false);
+  expect(
+    (await lib.itemSnapshot(owner, a.id, {})).find((row) => row.id === q1.id),
+  ).toMatchObject({ hidden: false, version: q1.version });
+  const visibilityChanges = await lib.itemChanges(
+    owner,
+    a.id,
+    itemQuery,
+    known(itemPage),
+  );
+  expect(
+    visibilityChanges.flatMap((entry) => (entry.row ? [entry.row] : [])),
+  ).toMatchObject([
+    { id: q1.id, version: q1.version, hidden: false, hiddenAt: null },
+  ]);
+  const [selected] = await lib.itemChanges(
+    owner,
+    a.id,
+    itemQuery,
+    known(visibilityChanges),
+    q1.id,
+  );
+  expect(selected).toMatchObject({ id: q1.id });
+  expect(selected?.row).toBeUndefined();
+  await expect(
+    lib.itemChanges(colleague, b.id, itemQuery, known(itemPage)),
+  ).rejects.toThrow();
+
+  await lib.setItemHidden(owner, a.id, q1.id, true);
   const hidden = await readLibraryItemRow(db, a.id, q1.id);
   expect(hidden).toMatchObject({
     legacy: false,
@@ -308,6 +398,22 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     legacy: false,
     item: { hidden: false, hiddenAt: null },
   });
+  await lib.deleteQuote(owner, a.id, q2.id, q2.version);
+  const sourceChanges = await lib.sourceChanges(
+    owner,
+    a.id,
+    sourceQuery,
+    known(sourcePage),
+  );
+  expect(
+    sourceChanges.flatMap((entry) => (entry.row ? [entry.row] : [])),
+  ).toMatchObject([{ id: recent.id, loggedCounts: [] }]);
+  expect(ids(await lib.itemSnapshot(owner, a.id, {}))).toEqual(
+    itemIds.filter((id) => id !== q2.id),
+  );
+  expect(ids(await lib.itemSnapshot(owner, b.id, {}))).toEqual(
+    expect.arrayContaining([qb.id, sharedIdForeignItem.id]),
+  );
   for (const id of [qb.id, sharedIdForeignItem.id, pageId, randomUUID()]) {
     await expect(readLibraryItemRow(db, a.id, id)).rejects.toBeInstanceOf(
       CatalogNotFoundError,

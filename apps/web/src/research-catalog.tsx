@@ -62,7 +62,7 @@ import {
   observeArrivals,
   scrollAnchorCandidates,
   scrollAnchorDelta,
-  selectedCatalogItem,
+  selectedSnapshotItem,
   type ScrollRow,
   type ArrivalState,
 } from "./research-arrivals.ts";
@@ -85,11 +85,10 @@ import {
 import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
-  getResearchItem,
-  listAllItems,
-  listAllSources,
-  listItems,
-  listCountedSources,
+  catalogDetailReader,
+  readItemSnapshot,
+  readSourceSnapshot,
+  catalogPageReader,
   readSourceCounts,
   type CountedSource,
   projectPath,
@@ -239,9 +238,56 @@ export function ResearchCatalog({
     if (restoreFocus) setFocusTarget('[data-f="addsrc"]');
   }
   const viewRef = useRef<HTMLDivElement>(null);
+  const sourcesFrameRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const wide = useWide();
   const compact = useCompact();
+
+  // Both shells have controls before and tools after the project.
+  // Measure the actual start of the Sources frame, rather than giving the
+  // whole shell a fixed height (which would squeeze those other controls).
+  useLayoutEffect(() => {
+    const frame = sourcesFrameRef.current;
+    if (!sources || !visible || !frame?.closest(".shell")) return;
+    const update = () => {
+      const top = `${frame.getBoundingClientRect().top + window.scrollY}px`;
+      if (frame.style.getPropertyValue("--research-sources-top") !== top)
+        frame.style.setProperty("--research-sources-top", top);
+    };
+    update();
+    let pending = 0;
+    const schedule = () => {
+      if (pending) return;
+      pending = window.requestAnimationFrame(() => {
+        pending = 0;
+        update();
+      });
+    };
+    const observer = new ResizeObserver(schedule);
+    // Watch the controls above the frame and their containers, not the rows.
+    // This also catches header wrapping, banners and text-size changes.
+    for (
+      let element: Element | null = frame;
+      element;
+      element = element.parentElement
+    ) {
+      for (
+        let sibling = element.previousElementSibling;
+        sibling;
+        sibling = sibling.previousElementSibling
+      )
+        observer.observe(sibling);
+      if (element.parentElement) observer.observe(element.parentElement);
+      if (element.classList.contains("shell")) break;
+    }
+    window.addEventListener("resize", schedule);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.cancelAnimationFrame(pending);
+      frame.style.removeProperty("--research-sources-top");
+    };
+  }, [sources, visible]);
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -290,17 +336,9 @@ export function ResearchCatalog({
   if (filters.logger) params.set("logger", filters.logger);
   const filterKey = params.toString();
 
-  const load = useCallback(
-    (signal: AbortSignal): Promise<CountedSource[] | LibraryItem[]> =>
-      sources
-        ? listCountedSources(
-            request,
-            projectId,
-            new URLSearchParams(filterKey),
-            signal,
-          )
-        : listItems(request, projectId, new URLSearchParams(filterKey), signal),
-    [filterKey, projectId, request, sources],
+  const load = useMemo(
+    () => catalogPageReader(request, projectId, filterKey, sources),
+    [filterKey, projectId, request, sources, active],
   );
   const { data, error, refused } = useResearchRead(
     load,
@@ -357,7 +395,7 @@ export function ResearchCatalog({
   // Reuse the complete Library identity read for both visible/hidden totals.
   // Never compare a filtered/paginated display page with the preceding page.
   const loadSnapshot = useCallback(
-    (signal: AbortSignal) => listAllItems(request, projectId, signal),
+    (signal: AbortSignal) => readItemSnapshot(request, projectId, signal),
     [projectId, request],
   );
   const snapshotRead = useResearchRead(
@@ -368,7 +406,7 @@ export function ResearchCatalog({
   );
   const snapshot = snapshotRead.data;
   const loadSourceSnapshot = useCallback(
-    (signal: AbortSignal) => listAllSources(request, projectId, signal),
+    (signal: AbortSignal) => readSourceSnapshot(request, projectId, signal),
     [projectId, request],
   );
   const sourceSnapshotRead = useResearchRead(
@@ -381,11 +419,11 @@ export function ResearchCatalog({
   const loadMatched = useCallback(
     async (signal: AbortSignal) =>
       (
-        await listAllItems(
+        await readItemSnapshot(
           request,
           projectId,
           signal,
-          Object.fromEntries(new URLSearchParams(itemFilterKey)),
+          new URLSearchParams(itemFilterKey),
         )
       ).length,
     [itemFilterKey, projectId, request],
@@ -646,10 +684,12 @@ export function ResearchCatalog({
     setFocusTarget(fromChip ? '[data-f="search"]' : "");
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
-  const loadSelected = useCallback(
-    (signal: AbortSignal) =>
-      getResearchItem(request, projectId, selectedItemId, signal),
-    [request, projectId, selectedItemId],
+  const loadSelected = useMemo(
+    () => catalogDetailReader(request, projectId, selectedItemId),
+    [request, projectId, selectedItemId, active, arrivalScope],
+  );
+  const lastSelected = useRef<{ load: typeof loadSelected; item: LibraryItem }>(
+    undefined,
   );
   const selectedRead = useResearchRead(
     loadSelected,
@@ -666,12 +706,21 @@ export function ResearchCatalog({
     refused ||
     selectedRead.refused
       ? undefined
-      : selectedCatalogItem(
+      : selectedSnapshotItem(
           itemRows,
           snapshot,
           selectedItemId,
           selectedRead.data,
+          lastSelected.current?.load === loadSelected
+            ? lastSelected.current.item
+            : undefined,
         );
+
+  useLayoutEffect(() => {
+    lastSelected.current = selectedItem
+      ? { load: loadSelected, item: selectedItem }
+      : undefined;
+  }, [loadSelected, selectedItem]);
 
   useEffect(() => {
     if (selectedRead.refused || snapshotRead.refused || refused) {
@@ -861,7 +910,7 @@ export function ResearchCatalog({
         </div>
       )}
       {sources && (
-        <div className="research-sources-frame">
+        <div className="research-sources-frame" ref={sourcesFrameRef}>
           <div
             ref={viewRef}
             className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}

@@ -3371,11 +3371,9 @@ h1 {
   overflow: hidden;
 }
 
-/* r14 exposes its light backing outside the rounded Sources frame.
-   Its frame starts at the page margin and has a full-width content box
-   plus two 1px borders. Keep that content width, not an inset frame. */
+/* The full-width r14 review exposes its canvas behind the note corners. */
 .research-sources-view:has(> :first-child > :last-child > [role="status"]) {
-  background: #fff;
+  background: #dfe3e8;
   margin-inline-end: -2px;
 }
 
@@ -3385,6 +3383,63 @@ h1 {
   border-radius: 0 0 10px 10px;
   background: #0f1116;
   overflow: hidden;
+}
+
+/* The Sources catalog fills the viewport remainder below the real
+   controls. Leave the document scrollable for the other Research tools, and
+   leave the generated grid's list (not the frame) responsible for row scroll.
+   A minimum keeps a usable list even when legacy controls fill a short screen. */
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame {
+  margin-inline: -8px;
+  block-size: max(12rem, calc(100dvh - var(--research-sources-top, 0px)));
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+/* At the viewport edges the old side borders would steal two pixels from
+   the list, or overflow the page. Retain the top/bottom edges and clipping. */
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 0;
+  min-inline-size: 0;
+  margin-inline: 0;
+  border-inline-width: 0;
+}
+
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view
+  > :first-child {
+  min-inline-size: 0;
+}
+
+/* Keep the note's rounded border outside the full-width content box. */
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view:has(> :first-child > :last-child > [role="status"]) {
+  overflow-x: clip;
+}
+
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view
+  > :first-child:has(> :last-child > [role="status"]) {
+  margin-inline: -1px;
 }
 
 /* The list is the design's: the old frame's control styles
@@ -4365,17 +4420,33 @@ h1 {
   max-width: calc((1520px - 16px) / 2);
 }
 
-/* Keep the mounted Page view in the source's actual body viewport.
-   Legacy quote/crop and source records stay reachable below it. */
+/* The Page picture is its own viewport-sized section, not a video body
+   squeezed into the remainder of the source frame. Keep the real source
+   header, Article views, Text and legacy records in the outer scroll flow. */
+.research-project
+  > .research-source-workspace--video:has(> .research-article--page) {
+  margin-inline: 0;
+  height: auto;
+}
+.research-source-workspace--video > .research-article--page {
+  flex: 0 0 auto;
+  overflow: visible;
+}
 .research-article--page > .research-web-page-records {
   display: contents;
 }
 .research-article--page .research-page-view {
   order: -1;
-  flex: 0 0 100%;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
+}
+/* Text retains a bounded internal scroll pane below the picture section. */
+.research-article--page:has(> .research-web-page-records) > .web-page-body {
+  flex: 0 0 auto;
+  block-size: max(20rem, calc(100dvh - 5rem));
 }
 .research-article--page .research-page-view > :not(.research-page-workspace),
 .research-article--page .research-web-page-records > :not(.research-page-view) {
@@ -4391,6 +4462,17 @@ h1 {
     400 16px/normal Inter,
     system-ui,
     sans-serif;
+}
+
+/* One shared viewport chrome allowance at both desktop sizes. The picture
+   and rail scroll internally; the surrounding source remains reachable. */
+.research-article--page .research-page-workspace {
+  flex: 0 0 auto;
+  block-size: max(20rem, calc(100dvh - 5rem));
+}
+.research-page-workspace :is([data-f="pane"], [data-f="prail"]) {
+  overscroll-behavior: contain;
+  min-width: 0;
 }
 
 /* The lifted page size describes native picture pixels, excluding its border.
