@@ -2122,7 +2122,7 @@ function App() {
             });
           }}
         >
-          Clip queue and CSV export
+          Clip queue
         </button>
       )}
       <form

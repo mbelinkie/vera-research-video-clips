@@ -1,4 +1,3 @@
-import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -11,19 +10,15 @@ import {
 type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 
 type ClipQueueProps = {
-  authorization: string;
   projectId: string;
   request: CloudRequest;
-  onAuthUnavailable?: UnavailableHandler | undefined;
   onOpenVideo(canonicalUrl: string): void;
   onOpenSource?: ((sourceId: string) => void) | undefined;
 };
 
 export function ClipQueue({
-  authorization,
   projectId,
   request,
-  onAuthUnavailable,
   onOpenVideo,
   onOpenSource,
 }: ClipQueueProps) {
@@ -167,34 +162,6 @@ export function ClipQueue({
     }
   }
 
-  async function downloadCsv() {
-    setBusy(true);
-    try {
-      const response = await cloudFetch(
-        `/cloud-api/api/projects/${projectId}/clips.csv`,
-        { headers: {} },
-        { authorization, onUnavailable: onAuthUnavailable },
-      );
-      if (!response.ok) throw new Error("Unable to export the project CSV.");
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = objectUrl;
-      link.download = `project-clips-${projectId}.csv`;
-      link.click();
-      URL.revokeObjectURL(objectUrl);
-      setMessage("Downloaded the project clip log as CSV.");
-    } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Unable to export the project CSV.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <article
       className="queue-card clip-queue"
@@ -206,13 +173,6 @@ export function ClipQueue({
           <h3 id="clip-queue-title">Clip queue</h3>
         </div>
         <div className="clip-queue-actions">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void downloadCsv()}
-          >
-            Export CSV
-          </button>
           <button type="button" disabled={busy} onClick={() => void reload()}>
             Refresh
           </button>

@@ -1110,10 +1110,8 @@ export function BatchWorkspace({
           </article>
           <ClipQueue
             key={JSON.stringify([projectId, authorization])}
-            authorization={authorization}
             projectId={projectId}
             request={request}
-            onAuthUnavailable={onAuthUnavailable}
             onOpenVideo={onOpenVideo}
             onOpenSource={onOpenSource}
           />

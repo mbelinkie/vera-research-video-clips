@@ -2274,12 +2274,6 @@ test("maps transcript text selection to stable source and export bounds", async 
         json: ["Opening", "Person: Ada", "Theme: Institutions"],
       });
     }
-    if (path === `/cloud-api/api/projects/${createdProjectId}/clips.csv`) {
-      return route.fulfill({
-        contentType: "text/csv",
-        body: '"project_id","clip_id"\r\n"019fbb95-cd76-7920-93fa-e23ba755ee41","019fbb95-cd76-7920-93fa-e23ba755ee42"\r\n',
-      });
-    }
     if (
       path ===
       `/cloud-api/api/projects/${createdProjectId}/clips/019fbb95-cd76-7920-93fa-e23ba755ee42`
@@ -2456,10 +2450,9 @@ test("maps transcript text selection to stable source and export bounds", async 
   await expect(clipQueue).toContainText("Use this in the revised opening.");
   await clipQueue.getByLabel("Search clips").fill("institutions");
   await expect(clipQueue).toContainText("YouTube IFrame API demo");
-  await clipQueue.getByRole("button", { name: "Export CSV" }).click();
-  await expect(clipQueue).toContainText(
-    "Downloaded the project clip log as CSV.",
-  );
+  await expect(
+    clipQueue.getByRole("button", { name: "Export CSV", exact: true }),
+  ).toHaveCount(0);
 
   await page.getByText("Export settings — Editing MP4").click();
   await expect(
