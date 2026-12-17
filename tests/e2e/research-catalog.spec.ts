@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test, type Page, type Locator } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type Locator,
+} from "@playwright/test";
 import sharp from "sharp";
 import {
   LibraryItemSchema,
@@ -4293,6 +4300,76 @@ async function expectPagePictureGeometry(
   expect(layout.railScroll.overscroll).toBe("contain");
   return layout;
 }
+
+// The capture module is JavaScript; describe only the test's used boundary.
+type GroupedCaptureHost = {
+  origin: string;
+  code: string;
+  stop(): Promise<void>;
+};
+type GroupedCaptureTools = {
+  startAppHost(mode: "grouped"): Promise<GroupedCaptureHost>;
+  newAppContext(
+    browser: Browser,
+    app: GroupedCaptureHost,
+  ): Promise<BrowserContext>;
+  APP_STATE_OPENERS: {
+    "source-page-workspace-grouped-spotlight": (
+      page: Page,
+      app: GroupedCaptureHost,
+    ) => Promise<void>;
+  };
+};
+
+test("Research #574 grouped Spotlight exact hint matches rendered DOM", async ({
+  browser,
+}) => {
+  // The existing synthetic host serves dist/web (built before CI browser tests).
+  // Allow its bounded 120s startup and the opener's normal locator waits.
+  test.setTimeout(180_000);
+  const modulePath = "../../scripts/visual-fidelity-capture.mjs";
+  const capture = (await import(modulePath)) as GroupedCaptureTools;
+  const app = await capture.startAppHost("grouped");
+  let context: BrowserContext | undefined;
+  try {
+    context = await capture.newAppContext(browser, app);
+    const page = await context.newPage();
+    await capture.APP_STATE_OPENERS["source-page-workspace-grouped-spotlight"](
+      page,
+      app,
+    );
+    const workspace = page
+      .getByRole("region", { name: "Source workspace" })
+      .locator('.research-page-workspace [data-f="picwrap"]');
+    const hint = workspace.locator('[data-f="toolhint"]');
+    await expect(hint).toHaveCount(1);
+    await expect(hint).toBeVisible();
+    const actual = await hint.textContent();
+    const shortened =
+      "Spotlight preview of Revenue figures: what the video will show.";
+    expect(actual).toBe(
+      shortened + " Click elsewhere or press Escape to return to outlines.",
+    );
+    if (actual === null) throw new Error("Missing rendered Spotlight hint");
+    const fullMatch = workspace.getByText(actual, { exact: true });
+    await expect(fullMatch).toHaveCount(1);
+    await expect(fullMatch).toBeVisible();
+    await expect(workspace.getByText(shortened, { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(workspace.locator('[data-f="spot"]')).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(workspace.locator("svg mask")).toHaveCount(1);
+  } finally {
+    try {
+      await context?.close();
+    } finally {
+      await app.stop();
+    }
+  }
+});
 
 for (const viewport of [
   { width: 1280, height: 800 },
