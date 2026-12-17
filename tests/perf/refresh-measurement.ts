@@ -13,7 +13,7 @@ export const REFRESH_VIEWS = [
 export const REFRESH_STAGES = ["baseline", "idle", "changed"] as const;
 export type RefreshView = (typeof REFRESH_VIEWS)[number];
 export type RefreshStage = (typeof REFRESH_STAGES)[number];
-type RowKind = "full" | "compact" | "other";
+type RowKind = "full" | "compact" | "delta" | "other";
 
 export type RefreshRequest = {
   url: string;
@@ -66,14 +66,19 @@ export function refreshRequest(input: {
   if (input.rowKind !== "other" && !Array.isArray(payload) && !singleton)
     throw new Error("Expected rows or a scoped full detail row");
   const rows = Array.isArray(payload) ? payload.length : singleton ? 1 : 0;
+  const changed =
+    input.rowKind === "delta" && Array.isArray(payload)
+      ? payload.filter((entry) => entry.row !== undefined).length
+      : 0;
   return {
     url: url.pathname + url.search,
     startedMs: input.startedMs,
     settledMs: input.settledMs,
     status: input.status,
     jsonBytes: Buffer.byteLength(input.body, "utf8"),
-    fullRows: input.rowKind === "full" ? rows : 0,
-    compactRows: input.rowKind === "compact" ? rows : 0,
+    fullRows: input.rowKind === "full" ? rows : changed,
+    compactRows:
+      input.rowKind === "compact" || input.rowKind === "delta" ? rows : 0,
   };
 }
 

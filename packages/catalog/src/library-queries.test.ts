@@ -4,6 +4,7 @@ import { afterAll, expect, it } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import {
   CreateSourceRequestSchema,
+  type CatalogKnownRows,
   CreateItemRequestSchema,
   CreateClipCandidateRequestSchema,
   SourceListQuerySchema,
@@ -323,10 +324,63 @@ it("queries real scoped library rows, including hidden, legacy, and page records
       ),
     ).toEqual(ids(await items(q)));
   }
+  const known = (rows: { revision: string }[]): CatalogKnownRows =>
+    rows.map(({ revision }) => revision);
+  const sourceQuery = SourceListQuerySchema.parse({
+    sort: "recent",
+    includeLoggedCounts: "true",
+  });
+  const sourcePage = await lib.sourceChanges(owner, a.id, sourceQuery, []);
+  expect(sourcePage.map((entry) => entry.row)).toEqual(counted);
+  const unchangedSources = await lib.sourceChanges(
+    owner,
+    a.id,
+    sourceQuery,
+    known(sourcePage),
+  );
+  expect(ids(unchangedSources)).toEqual(ids(sourcePage));
+  expect(unchangedSources.every((entry) => !entry.row)).toBe(true);
+
+  const itemQuery = ItemListQuerySchema.parse({});
+  const itemPage = await lib.itemChanges(owner, a.id, itemQuery, []);
+  expect(itemPage.map((entry) => entry.row)).toEqual(await items());
+  const unchangedItems = await lib.itemChanges(
+    owner,
+    a.id,
+    itemQuery,
+    known(itemPage),
+  );
+  expect(ids(unchangedItems)).toEqual(ids(itemPage));
+  expect(unchangedItems.every((entry) => !entry.row)).toBe(true);
+
   await lib.setItemHidden(owner, a.id, q1.id, false);
   expect(
     (await lib.itemSnapshot(owner, a.id, {})).find((row) => row.id === q1.id),
   ).toMatchObject({ hidden: false, version: q1.version });
+  const visibilityChanges = await lib.itemChanges(
+    owner,
+    a.id,
+    itemQuery,
+    known(itemPage),
+  );
+  expect(
+    visibilityChanges.flatMap((entry) => (entry.row ? [entry.row] : [])),
+  ).toMatchObject([
+    { id: q1.id, version: q1.version, hidden: false, hiddenAt: null },
+  ]);
+  const [selected] = await lib.itemChanges(
+    owner,
+    a.id,
+    itemQuery,
+    known(visibilityChanges),
+    q1.id,
+  );
+  expect(selected).toMatchObject({ id: q1.id });
+  expect(selected?.row).toBeUndefined();
+  await expect(
+    lib.itemChanges(colleague, b.id, itemQuery, known(itemPage)),
+  ).rejects.toThrow();
+
   await lib.setItemHidden(owner, a.id, q1.id, true);
   const hidden = await readLibraryItemRow(db, a.id, q1.id);
   expect(hidden).toMatchObject({
@@ -345,6 +399,15 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     item: { hidden: false, hiddenAt: null },
   });
   await lib.deleteQuote(owner, a.id, q2.id, q2.version);
+  const sourceChanges = await lib.sourceChanges(
+    owner,
+    a.id,
+    sourceQuery,
+    known(sourcePage),
+  );
+  expect(
+    sourceChanges.flatMap((entry) => (entry.row ? [entry.row] : [])),
+  ).toMatchObject([{ id: recent.id, loggedCounts: [] }]);
   expect(ids(await lib.itemSnapshot(owner, a.id, {}))).toEqual(
     itemIds.filter((id) => id !== q2.id),
   );

@@ -177,11 +177,13 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                     body,
                     rowKind: url.pathname.endsWith("/snapshot")
                       ? "compact"
-                      : /^\/(sources|items)(\/[^/]+)?$/.test(
-                            url.pathname.slice(scope.length),
-                          )
-                        ? "full"
-                        : "other",
+                      : url.searchParams.has("known")
+                        ? "delta"
+                        : /^\/(sources|items)(\/[^/]+)?$/.test(
+                              url.pathname.slice(scope.length),
+                            )
+                          ? "full"
+                          : "other",
                   }),
                 );
             } finally {
@@ -327,6 +329,17 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
               }),
               "passive snapshot must not fetch full catalog bodies",
             ).toEqual([]);
+            const pageReads = requests
+              .slice(cursor, end)
+              .filter(
+                (request) =>
+                  new URL(request.url, PERF_ORIGIN).pathname ===
+                  scope + resource,
+              );
+            expect(
+              pageReads.reduce((total, request) => total + request.fullRows, 0),
+              "warm display page reads return only new or changed bodies",
+            ).toBe(changed ? 1 : 0);
             const sample = refreshSample({
               view,
               stage,

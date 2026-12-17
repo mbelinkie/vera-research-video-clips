@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ApiErrorSchema,
+  CatalogRevisionSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   SourceSnapshotRowSchema,
@@ -232,25 +233,143 @@ export async function readItemSnapshot(
   return rows;
 }
 
+/** One cache per enabled reader and query. The server returns the current page
+ * in order and sends a body only for a revision this reader doesn't have. */
+function catalogChanges<T extends { id: string; projectId: string }>(
+  request: ResearchRequest,
+  projectId: string,
+  path: string,
+  query: URLSearchParams,
+  schema: z.ZodType<T>,
+  verify: (row: T) => T,
+) {
+  let cached = new Map<string, { revision: string; row: T }>();
+  const change = z.strictObject({
+    id: z.uuid(),
+    projectId: z.uuid(),
+    revision: CatalogRevisionSchema,
+    row: schema.optional(),
+  });
+  return async (signal: AbortSignal): Promise<T[]> => {
+    const params = new URLSearchParams(query);
+    params.set("known", "");
+    const endpoint = `${projectPath(projectId)}${path}`;
+    // Keep the encoded URL within the desktop bridge's existing path limit.
+    // A very long search can leave fewer slots for saved revisions.
+    const slots = Math.floor(
+      (2048 - endpoint.length - params.toString().length) / 33,
+    );
+    params.set(
+      "known",
+      [...cached.values()]
+        .slice(0, Math.max(0, slots))
+        .map(({ revision }) => revision)
+        .join("."),
+    );
+    try {
+      const response = await readResearch(
+        request,
+        `${endpoint}?${params}`,
+        z.union([change.array(), schema.array(), schema]),
+        { signal },
+      );
+      // Existing desktop fixtures and browser mocks can return bare rows.
+      if (!Array.isArray(response)) return [verify(response)];
+      const next = new Map<string, { revision: string; row: T }>();
+      const rows = verifySnapshot<T | z.output<typeof change>>(
+        response,
+        projectId,
+      ).map((entry) => {
+        if (!("revision" in entry)) return verify(entry);
+        const { id, revision, row: body } = change.parse(entry);
+        const existing = cached.get(id);
+        const row =
+          body ??
+          (existing && existing.revision === revision
+            ? existing.row
+            : undefined);
+        if (!row || row.id !== id)
+          throw new ResearchScopeError("Invalid catalog row revision.");
+        const verified = verify(row);
+        next.set(id, { revision, row: verified });
+        return verified;
+      });
+      cached = next;
+      return rows;
+    } catch (error) {
+      if (!signal.aborted) cached.clear();
+      throw error;
+    }
+  };
+}
+
+export function catalogPageReader(
+  request: ResearchRequest,
+  projectId: string,
+  filterKey: string,
+  sources: boolean,
+): (signal: AbortSignal) => Promise<CountedSource[] | LibraryItem[]> {
+  const query = new URLSearchParams(filterKey);
+  if (sources) {
+    query.set("includeLoggedCounts", "true");
+    const read = catalogChanges(
+      request,
+      projectId,
+      "/sources",
+      query,
+      LibrarySourceSchema,
+      (source) => verifySource(source, projectId),
+    );
+    return async (signal) => (await read(signal)).map(withLoggedCounts);
+  }
+  return catalogChanges(
+    request,
+    projectId,
+    "/items",
+    query,
+    LibraryItemSchema,
+    (item) => verifyItem(item, projectId),
+  );
+}
+
+export function catalogDetailReader(
+  request: ResearchRequest,
+  projectId: string,
+  id: string,
+) {
+  const read = catalogChanges(
+    request,
+    projectId,
+    `/items/${encodeURIComponent(id)}`,
+    new URLSearchParams(),
+    LibraryItemSchema,
+    (item) => {
+      if (item.id !== id)
+        throw new ResearchScopeError(
+          "Item does not belong to the selected record.",
+        );
+      return verifyItem(item, projectId);
+    },
+  );
+  return async (signal: AbortSignal) => {
+    const [item] = await read(signal);
+    if (!item)
+      throw new ResearchScopeError(
+        "Item does not belong to the selected record.",
+      );
+    return item;
+  };
+}
+
 /** Sources list rows must carry the requested server aggregate, including []. */
 export type CountedSource = LibrarySource & {
   loggedCounts: SourceLoggedCounts;
 };
 
-export async function listCountedSources(
-  request: ResearchRequest,
-  projectId: string,
-  query: URLSearchParams,
-  signal: AbortSignal,
-): Promise<CountedSource[]> {
-  const params = new URLSearchParams(query);
-  params.set("includeLoggedCounts", "true");
-  const rows = await listSources(request, projectId, params, signal);
-  return rows.map((row) => {
-    if (row.loggedCounts === undefined)
-      throw new Error("Logged counts were missing from the Sources response.");
-    return { ...row, loggedCounts: row.loggedCounts };
-  });
+function withLoggedCounts(row: LibrarySource): CountedSource {
+  if (row.loggedCounts === undefined)
+    throw new Error("Logged counts were missing from the Sources response.");
+  return { ...row, loggedCounts: row.loggedCounts };
 }
 
 export function readItemCount(
@@ -359,28 +478,6 @@ export async function setItemHidden(
     jsonWrite("PUT", { hidden, ...(undoHiddenAt ? { undoHiddenAt } : {}) }),
   );
   return verifyItem(saved, item.projectId);
-}
-
-export async function getResearchItem(
-  request: ResearchRequest,
-  projectId: string,
-  itemId: string,
-  signal: AbortSignal,
-) {
-  const item = verifyItem(
-    await readResearch(
-      request,
-      `${projectPath(projectId)}/items/${encodeURIComponent(itemId)}`,
-      LibraryItemSchema,
-      { signal },
-    ),
-    projectId,
-  );
-  if (item.id !== itemId)
-    throw new ResearchScopeError(
-      "Item does not belong to the selected record.",
-    );
-  return item;
 }
 
 export async function getResearchSource(

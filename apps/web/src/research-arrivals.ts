@@ -155,9 +155,8 @@ export function selectedCatalogItem<T extends { id: string; version: number }>(
   );
 }
 
-/** A compact snapshot carries authoritative existence/visibility, never a
- * detail body. Keep a page or independently read detail only while its
- * identity is present; prefer matching visibility at equal version. */
+/** Snapshot membership is authoritative. While a newer body is in flight,
+ * keep the last verified detail mounted. */
 export function selectedSnapshotItem<
   T extends { id: string; version: number; hidden?: boolean | undefined },
 >(
@@ -165,23 +164,23 @@ export function selectedSnapshotItem<
   snapshot:
     readonly { id: string; version: number; hidden: boolean }[] | undefined,
   id: string,
-  pinned?: T,
+  detail?: T,
+  lastShown?: T,
 ): T | undefined {
   const identity = snapshot?.find((row) => row.id === id);
   if (snapshot && !identity) return undefined;
-  const candidates = [
-    page?.find((row) => row.id === id),
-    pinned?.id === id ? pinned : undefined,
-  ];
-  if (!identity) return selectedCatalogItem(page, undefined, id, pinned);
-  return candidates.reduce<T | undefined>(
-    (best, row) =>
-      row &&
-      row.version >= identity.version &&
-      (row.version > identity.version || !!row.hidden === identity.hidden) &&
-      (!best || row.version > best.version)
-        ? row
-        : best,
-    undefined,
-  );
+  const candidates = [detail, page?.find((row) => row.id === id), lastShown];
+  return candidates.reduce<T | undefined>((best, row) => {
+    if (!row || row.id !== id) return best;
+    if (!best || row.version > best.version) return row;
+    if (
+      row.version === best.version &&
+      identity &&
+      row.version === identity.version &&
+      !!row.hidden === identity.hidden &&
+      !!best.hidden !== identity.hidden
+    )
+      return row;
+    return best;
+  }, undefined);
 }

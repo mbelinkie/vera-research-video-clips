@@ -6,12 +6,12 @@ import {
 import {
   createResearchSource,
   jsonWrite,
-  listCountedSources,
+  catalogPageReader,
   listAllItems,
   listAllSources,
   readSourceSnapshot,
   readItemSnapshot,
-  getResearchItem,
+  catalogDetailReader,
   ResearchScopeError,
   listSources,
   readItemCount,
@@ -36,42 +36,47 @@ describe("Sources list reads", () => {
       { kind: "still", count: 101 },
       { kind: "clip", count: 1 },
     ];
-    const request = vi.fn(async () =>
-      Response.json([{ ...source, loggedCounts }]),
-    );
-    const query = new URLSearchParams({
-      offset: "30",
-      hidden: "only",
-      topic: "Evidence",
-    });
-    expect(await listCountedSources(request, projectId, query, signal)).toEqual(
-      [{ ...source, loggedCounts }],
-    );
-    expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/sources?offset=30&hidden=only&topic=Evidence&includeLoggedCounts=true`,
+    const revision = "a".repeat(32);
+    const row = { ...source, loggedCounts };
+    const identity = { id: row.id, projectId, revision };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([{ ...identity, row }]))
+      .mockResolvedValueOnce(Response.json([identity]))
+      .mockResolvedValueOnce(Response.json(null, { status: 403 }))
+      .mockResolvedValueOnce(Response.json([identity]));
+    const filter = "offset=30&hidden=only&topic=Evidence";
+    const read = catalogPageReader(request, projectId, filter, true);
+    expect(await read(signal)).toEqual([row]);
+    expect(await read(signal)).toEqual([row]);
+    const endpoint = `/api/projects/${projectId}/sources?${filter}&includeLoggedCounts=true&known=`;
+    expect(request).toHaveBeenNthCalledWith(1, endpoint, { signal }, undefined);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      endpoint + revision,
       { signal },
       undefined,
     );
-    expect(query.has("includeLoggedCounts")).toBe(false);
+    await expect(read(signal)).rejects.toMatchObject({ status: 403 });
+    await expect(read(signal)).rejects.toBeInstanceOf(ResearchScopeError);
+    expect(request).toHaveBeenNthCalledWith(4, endpoint, { signal }, undefined);
   });
 
   it("rejects omitted counts on opt-in but accepts empty counts and ordinary old responses", async () => {
-    const query = new URLSearchParams();
     const missing = async () => Response.json([source]);
     await expect(
-      listCountedSources(missing, projectId, query, signal),
+      catalogPageReader(missing, projectId, "", true)(signal),
     ).rejects.toThrow("Logged counts were missing");
-    expect(await listSources(missing, projectId, query, signal)).toEqual([
-      source,
-    ]);
     expect(
-      await listCountedSources(
-        async () => Response.json([{ ...source, loggedCounts: [] }]),
-        projectId,
-        query,
-        signal,
-      ),
-    ).toEqual([{ ...source, loggedCounts: [] }]);
+      await listSources(missing, projectId, new URLSearchParams(), signal),
+    ).toEqual([source]);
+    const read = catalogPageReader(
+      async () => Response.json([{ ...source, loggedCounts: [] }]),
+      projectId,
+      "",
+      true,
+    );
+    expect(await read(signal)).toEqual([{ ...source, loggedCounts: [] }]);
   });
 
   it("scans all source identities including hidden ones without a mutable sort or count payload", async () => {
@@ -228,24 +233,23 @@ describe("scoped paginated reads", () => {
   it("pins detail only to the exact project and record requested", async () => {
     const item = makeItem(1);
     const request = vi.fn(async () => Response.json(item));
-    expect(await getResearchItem(request, projectId, item.id, signal)).toEqual(
-      item,
-    );
+    expect(
+      await catalogDetailReader(request, projectId, item.id)(signal),
+    ).toEqual(item);
     expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/items/${item.id}`,
+      `/api/projects/${projectId}/items/${item.id}?known=`,
       { signal },
       undefined,
     );
     await expect(
-      getResearchItem(request, projectId, makeItem(2).id, signal),
+      catalogDetailReader(request, projectId, makeItem(2).id)(signal),
     ).rejects.toBeInstanceOf(ResearchScopeError);
     await expect(
-      getResearchItem(
+      catalogDetailReader(
         request,
         "019fbd01-1c70-72ea-8dbc-000000000009",
         item.id,
-        signal,
-      ),
+      )(signal),
     ).rejects.toBeInstanceOf(ResearchScopeError);
   });
 

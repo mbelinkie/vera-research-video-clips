@@ -176,7 +176,16 @@ it("uses complete snapshot membership and same-version visibility for pinned det
   ).toBe(hidden);
   expect(
     selectedSnapshotItem([page], [{ ...visibleIdentity, hidden: true }], "a"),
-  ).toBeUndefined();
+  ).toBe(page);
+  expect(
+    selectedSnapshotItem(
+      [],
+      [{ ...visibleIdentity, version: 2 }],
+      "a",
+      undefined,
+      page,
+    ),
+  ).toBe(page);
   expect(selectedSnapshotItem([page], [], "a", hidden)).toBeUndefined();
   expect(
     selectedSnapshotItem([page], [{ ...visibleIdentity, version: 2 }], "a", {

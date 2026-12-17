@@ -4998,6 +4998,100 @@ test.describe("Research #276 live arrivals", () => {
       await expect(detail).toContainText("Oldest library arrival fixture");
       await expect(row(arrived.id)).toContainText("New");
 
+      const detailPath = p.root + "/items/" + first.id;
+      const samePanel = await detail.elementHandle();
+      expect(samePanel).toBeTruthy();
+      // Hold the changed detail response until the compact snapshot has painted.
+      // Since the item fell off the page, the snapshot and pinned read are the
+      // only data sources for it during these changes.
+      const whileDetailPending = async (
+        write: () => Promise<Reply>,
+        matches: (row: SharedItem & { hidden: boolean }) => boolean,
+      ) => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let changedResponsePending = false;
+        const detailUrl = (url: URL) => url.pathname === detailPath;
+        const routeChangedDetail = async (
+          route: import("@playwright/test").Route,
+        ) => {
+          const response = await route.fetch();
+          const [entry] = (await response.json()) as {
+            row?: SharedItem & { hidden: boolean };
+          }[];
+          if (entry?.row && matches(entry.row)) {
+            changedResponsePending = true;
+            await held;
+          }
+          // The visible reader may cancel an in-flight GET before fulfilment.
+          await route.fulfill({ response }).catch((error: Error) => {
+            if (
+              !/Route is already handled|Target page, context or browser has been closed/.test(
+                error.message,
+              )
+            )
+              throw error;
+          });
+        };
+        await a.page.route(detailUrl, routeChangedDetail);
+        const observing = a.page.waitForResponse(async (response) => {
+          if (
+            new URL(response.url()).pathname !== p.root + "/items/snapshot" ||
+            new URL(response.url()).search ||
+            !response.ok()
+          )
+            return false;
+          const rows = (await response.json()) as (SharedItem & {
+            hidden: boolean;
+          })[];
+          return rows.some(
+            (candidate) => candidate.id === first.id && matches(candidate),
+          );
+        });
+        try {
+          accepted(await write(), 200);
+          await observing;
+          await expect.poll(() => changedResponsePending).toBe(true);
+          await a.page.evaluate(
+            () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => resolve()),
+                ),
+              ),
+          );
+          await expect(detail).toBeVisible();
+          expect(
+            await samePanel!.evaluate((element) => element.isConnected),
+          ).toBe(true);
+        } finally {
+          release();
+          if (!a.page.isClosed())
+            await a.page.unroute(detailUrl, routeChangedDetail);
+        }
+      };
+      await whileDetailPending(
+        () => browserWrite(b, detailPath + "/hidden", "PUT", { hidden: true }),
+        (item) => item.hidden,
+      );
+      await expect(detail).toContainText(
+        "Hidden from the default Library view",
+      );
+      await whileDetailPending(
+        () =>
+          browserWrite(b, detailPath, "PATCH", {
+            expectedVersion: first.version,
+            notes: "Bob edited the open quote",
+          }),
+        (item) => item.version > first.version,
+      );
+      await expect(detail).toContainText("Bob edited the open quote");
+      expect(await samePanel!.evaluate((element) => element.isConnected)).toBe(
+        true,
+      );
+
       // Compact Show closes the existing detail and reveals the exact row.
       await a.page.setViewportSize({ width: 1024, height: 768 });
       await expect(detail).toBeVisible();

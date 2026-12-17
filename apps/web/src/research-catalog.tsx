@@ -85,11 +85,10 @@ import {
 import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
-  getResearchItem,
+  catalogDetailReader,
   readItemSnapshot,
   readSourceSnapshot,
-  listItems,
-  listCountedSources,
+  catalogPageReader,
   readSourceCounts,
   type CountedSource,
   projectPath,
@@ -290,17 +289,9 @@ export function ResearchCatalog({
   if (filters.logger) params.set("logger", filters.logger);
   const filterKey = params.toString();
 
-  const load = useCallback(
-    (signal: AbortSignal): Promise<CountedSource[] | LibraryItem[]> =>
-      sources
-        ? listCountedSources(
-            request,
-            projectId,
-            new URLSearchParams(filterKey),
-            signal,
-          )
-        : listItems(request, projectId, new URLSearchParams(filterKey), signal),
-    [filterKey, projectId, request, sources],
+  const load = useMemo(
+    () => catalogPageReader(request, projectId, filterKey, sources),
+    [filterKey, projectId, request, sources, active],
   );
   const { data, error, refused } = useResearchRead(
     load,
@@ -646,10 +637,12 @@ export function ResearchCatalog({
     setFocusTarget(fromChip ? '[data-f="search"]' : "");
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
-  const loadSelected = useCallback(
-    (signal: AbortSignal) =>
-      getResearchItem(request, projectId, selectedItemId, signal),
-    [request, projectId, selectedItemId],
+  const loadSelected = useMemo(
+    () => catalogDetailReader(request, projectId, selectedItemId),
+    [request, projectId, selectedItemId, active, arrivalScope],
+  );
+  const lastSelected = useRef<{ load: typeof loadSelected; item: LibraryItem }>(
+    undefined,
   );
   const selectedRead = useResearchRead(
     loadSelected,
@@ -671,7 +664,16 @@ export function ResearchCatalog({
           snapshot,
           selectedItemId,
           selectedRead.data,
+          lastSelected.current?.load === loadSelected
+            ? lastSelected.current.item
+            : undefined,
         );
+
+  useLayoutEffect(() => {
+    lastSelected.current = selectedItem
+      ? { load: loadSelected, item: selectedItem }
+      : undefined;
+  }, [loadSelected, selectedItem]);
 
   useEffect(() => {
     if (selectedRead.refused || snapshotRead.refused || refused) {
