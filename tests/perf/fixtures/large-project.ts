@@ -215,18 +215,28 @@ export function sourcePage(fixture: LargeProject, query: URLSearchParams) {
 }
 
 export function itemPage(fixture: LargeProject, query: URLSearchParams) {
-  const { q, offset, limit, kind, topic, hidden, sourceId, logger } =
-    ItemListQuerySchema.parse(uniqueQuery(query));
-  return fixture.quotes
-    .filter(
-      (item) =>
-        hidden !== "only" &&
-        (!kind || kind === item.kind) &&
-        (!sourceId || sourceId === item.sourceId) &&
-        (!logger || logger === item.createdBy) &&
-        (!topic || item.topics.includes(topic)) &&
-        (!q ||
-          JSON.stringify(item.content).toLowerCase().includes(q.toLowerCase())),
-    )
-    .slice(offset, offset + limit);
+  const { offset, limit, ...filter } = ItemListQuerySchema.parse(
+    uniqueQuery(query),
+  );
+  return matchingItems(fixture, filter).slice(offset, offset + limit);
+}
+
+export function matchingItems(
+  fixture: LargeProject,
+  filter: Omit<
+    ReturnType<typeof ItemListQuerySchema.parse>,
+    "offset" | "limit"
+  >,
+) {
+  const { q, kind, topic, hidden, sourceId, logger } = filter;
+  return fixture.quotes.filter(
+    (item) =>
+      hidden !== "only" &&
+      (!kind || kind === item.kind) &&
+      (!sourceId || sourceId === item.sourceId) &&
+      (!logger || logger === item.createdBy) &&
+      (!topic || item.topics.includes(topic)) &&
+      (!q ||
+        JSON.stringify(item.content).toLowerCase().includes(q.toLowerCase())),
+  );
 }
