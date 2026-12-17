@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
@@ -54,10 +54,7 @@ async function highlightsCoverText(page: Locator) {
   });
 }
 
-test("adds a file in Sources, logs an exact multiline selection at zoom, and reopens the retained page", async ({
-  page,
-}) => {
-  test.setTimeout(120_000);
+async function pdfWorkspaceScenario(page: Page, boundaryRegression: boolean) {
   const database = await createMigratedCloudTestDatabase();
   const cloud = createCloudApi({
     catalog: new SharedProjectCatalog(
@@ -93,6 +90,7 @@ test("adds a file in Sources, logs an exact multiline selection at zoom, and reo
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
     const savedQuotes: unknown[] = [];
+    let quotePosts = 0;
     let denyDocument = false;
     let denyCapture = false;
     let pauseDocument = false;
@@ -105,6 +103,7 @@ test("adds a file in Sources, logs an exact multiline selection at zoom, and reo
       const request = route.request();
       const target = new URL(request.url());
       const url = target.pathname.slice("/cloud-api".length) + target.search;
+      if (url.endsWith("/quotes") && request.method() === "POST") quotePosts++;
       if (
         url.endsWith("/quotes") &&
         request.method() === "POST" &&
@@ -180,6 +179,133 @@ test("adds a file in Sources, logs an exact multiline selection at zoom, and reo
       .evaluateAll((marks) =>
         marks.map((mark) => (mark as HTMLElement).style.top),
       );
+    if (boundaryRegression) {
+      const hint = "Select text within a single PDF page to log a quote.";
+      const status = workspace.getByRole("status").filter({ hasText: hint });
+      const log = workspace.getByRole("button", { name: "Log selected text" });
+      const form = workspace.getByRole("form", { name: "Log PDF quote" });
+      const marks = page1.locator(".pdf-highlight");
+      const exact = `${firstPdfLine}\n${secondPdfLine}`;
+      const rectangles = () =>
+        marks.evaluateAll((elements) =>
+          elements.map((element) => {
+            const { left, top, width, height } = (element as HTMLElement).style;
+            return {
+              x: parseFloat(left) / 100,
+              y: parseFloat(top) / 100,
+              width: parseFloat(width) / 100,
+              height: parseFloat(height) / 100,
+            };
+          }),
+        );
+      const original = await rectangles();
+      const rejected = async () => {
+        await expect(status).toBeVisible();
+        await expect(log).toBeDisabled();
+        await expect(marks).toHaveCount(0);
+        await expect(form).toHaveCount(0);
+        expect(quotePosts).toBe(0);
+        expect(savedQuotes).toHaveLength(0);
+      };
+      const recovered = async () => {
+        expect(await selectText(page1)).toBe(exact);
+        await expect(status).toHaveCount(0);
+        await expect(log).toBeEnabled();
+        await expect(marks).toHaveCount(2);
+        const actual = await rectangles();
+        actual.forEach((rect, i) => {
+          for (const key of ["x", "y", "width", "height"] as const)
+            expect(rect[key]).toBeCloseTo(original[i]![key], 4);
+        });
+      };
+      const crossBoundary = (reverse: boolean) =>
+        page1.evaluate((element, reverse) => {
+          const inside = element.querySelector(
+            ".pdf-text-layer span",
+          )!.firstChild!;
+          const outside = element
+            .closest(".pdf-workspace")!
+            .querySelector("h3")!.firstChild!;
+          const selection = window.getSelection()!;
+          if (reverse) selection.setBaseAndExtent(outside, 3, inside, 0);
+          else selection.setBaseAndExtent(inside, 0, outside, 3);
+        }, reverse);
+      await expect(status).toHaveCount(0);
+      await crossBoundary(false);
+      await rejected();
+      await recovered();
+      await crossBoundary(true);
+      await rejected();
+      await recovered();
+
+      // Native mouse selection, in addition to both deterministic endpoint orders.
+      const span = page1.locator(".pdf-text-layer span").first();
+      const heading = workspace.locator("h3").first();
+      await span.scrollIntoViewIfNeeded();
+      await heading.scrollIntoViewIfNeeded();
+      const from = (await span.boundingBox())!;
+      const to = (await heading.boundingBox())!;
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(
+        to.x + Math.min(30, to.width / 2),
+        to.y + to.height / 2,
+        { steps: 15 },
+      );
+      await page.mouse.up();
+      const shape = await page1.evaluate((element) => {
+        const layer = element.querySelector(".pdf-text-layer")!;
+        const selection = window.getSelection()!;
+        return {
+          collapsed: selection.isCollapsed,
+          count: selection.rangeCount,
+          anchor: layer.contains(selection.anchorNode),
+          focus: layer.contains(selection.focusNode),
+        };
+      });
+      expect(shape).toEqual({
+        collapsed: false,
+        count: 1,
+        anchor: true,
+        focus: false,
+      });
+      await rejected();
+      await workspace.getByRole("button", { name: "Next page" }).click();
+      const page2 = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(page2.locator(".pdf-text-layer span").first()).toHaveText(
+        "Rotated finding.",
+      );
+      await expect(status).toHaveCount(0);
+      await expect(log).toBeDisabled();
+      await workspace.getByRole("button", { name: "Previous page" }).click();
+      await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+        firstPdfLine,
+      );
+      await expect(status).toHaveCount(0);
+      await recovered();
+      await log.click();
+      await expect(form.locator("blockquote")).toHaveJSProperty(
+        "textContent",
+        exact,
+      );
+      await form.getByRole("button", { name: "Save quote" }).click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(quotePosts).toBe(1);
+      expect(savedQuotes).toMatchObject([
+        { content: { text: exact, highlight: { page: 1 } } },
+      ]);
+      const saved = savedQuotes[0] as {
+        content: { highlight: { rectangles: typeof original } };
+      };
+      expect(saved.content.highlight.rectangles).toHaveLength(original.length);
+      saved.content.highlight.rectangles.forEach((rect, i) => {
+        for (const key of ["x", "y", "width", "height"] as const)
+          expect(rect[key]).toBeCloseTo(original[i]![key], 4);
+      });
+      return;
+    }
     await page1.evaluate((element) => {
       const start = element.querySelector(".pdf-text-layer span")!.firstChild!;
       const end = element
@@ -346,4 +472,18 @@ test("adds a file in Sources, logs an exact multiline selection at zoom, and reo
     await cloud.close();
     await database.close();
   }
+}
+
+test("rejects PDF boundary selections with accessible feedback and saves exact recovery", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(page, true);
+});
+
+test("adds a file in Sources, logs an exact multiline selection at zoom, and reopens the retained page", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(page, false);
 });
