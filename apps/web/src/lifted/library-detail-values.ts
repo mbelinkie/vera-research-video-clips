@@ -66,6 +66,8 @@ export type LibraryDetailState = {
   onStep(direction: 1 | -1): void;
   onOpenSource(): void;
   onCopy(text: string): void;
+  onCopyRefused?(message: string): void;
+  onEditPerson?: (() => void) | undefined;
   onPlay(startMs: number, endMs: number): void;
   onPause(): void;
   /** The ⋯ menu; without it (or the right to hide) the menu is inert. */
@@ -83,10 +85,10 @@ export type ItemMenuState = {
 };
 
 /** Detail controls that look as designed but are not wired yet. */
-export function detailNotAvailable(canHide: boolean) {
+export function detailNotAvailable(canHide: boolean, canEditPerson = false) {
   return [
     canHide ? '[data-f="mi-delete"]' : '[data-f="item-menu"]',
-    '[data-f="qp-edit"]',
+    ...(canEditPerson ? [] : ['[data-f="qp-edit"]']),
   ];
 }
 
@@ -294,7 +296,9 @@ export function liftedLibraryDetailValues(
       qpText: who || "None recorded",
       qpStyle: code.qpStyle({ who: speaker }),
       qpEditLabel: speaker ? "Edit" : "Add quoted person",
-      qpEdit: () => {},
+      qpEdit: () => {
+        if (quote) state.onEditPerson?.();
+      },
       // The source view cannot start at a time yet, so this never promises
       // "Open source at 1:14.6".
       openLabel: "Open source",
@@ -305,7 +309,27 @@ export function liftedLibraryDetailValues(
         item.kind === "quote"
           ? "Copy quote + citation"
           : "Copy excerpt + citation",
-      copy: () => state.onCopy(`${textShown}\n${citation}`),
+      copy: () => {
+        if (
+          !source ||
+          source.id !== item.sourceId ||
+          source.projectId !== item.projectId ||
+          !textShown.trim() ||
+          !(
+            quote?.citationOverride?.trim() ||
+            source.bibliography.title?.value?.trim() ||
+            source.bibliography.url?.value?.trim() ||
+            source.sourceIdentity?.canonicalUrl?.trim()
+          ) ||
+          !citation.trim()
+        ) {
+          state.onCopyRefused?.(
+            "Cannot copy without the current source and citation.",
+          );
+          return;
+        }
+        state.onCopy(`${textShown}\n${citation}`);
+      },
     },
   };
 }

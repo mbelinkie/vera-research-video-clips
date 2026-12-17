@@ -45,6 +45,7 @@ import {
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
+import type { LibraryQuoteTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
@@ -95,6 +96,7 @@ export function ResearchProject({
   sourceId,
   onOpenSource,
   onCloseSource,
+  onOpenLibrary,
   onAddYouTube,
   onBulkAdd,
   onSearchCandidatesSelected,
@@ -114,6 +116,7 @@ export function ResearchProject({
   sourceId: string | undefined;
   onOpenSource(id: string): void;
   onCloseSource(): void;
+  onOpenLibrary(): void;
   onAddYouTube(url?: string): void;
   onBulkAdd(): void;
   onSearchCandidatesSelected(urls: string[]): void;
@@ -130,6 +133,16 @@ export function ResearchProject({
     [authorization, csrfToken, onUnavailable, userId],
   );
   const [refresh, setRefresh] = useState(0);
+  const [libraryTarget, setLibraryTarget] = useState<LibraryQuoteTarget>();
+  const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
+  useEffect(() => {
+    if (
+      tab !== "library" ||
+      libraryTarget?.request !== request ||
+      libraryTarget.item.projectId !== project.id
+    )
+      clearLibraryTarget();
+  }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
   const [textSize, setTextSize] = useState("standard");
   const [intake, setIntake] = useState<
     | "pdf"
@@ -591,6 +604,27 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            libraryTarget={
+              libraryTarget?.request === request &&
+              libraryTarget.item.projectId === projectId
+                ? libraryTarget
+                : undefined
+            }
+            onLibraryTargetHandled={clearLibraryTarget}
+            renderQuotePersonEditor={(quote, quoteSource, close) => (
+              <TypedQuotesWorkspace
+                {...sharedIntake}
+                initialOpen
+                personOnly
+                initialSource={quoteSource}
+                initialQuote={quote}
+                onSaved={() => {
+                  bump();
+                  close();
+                }}
+                onClose={close}
+              />
+            )}
             active
             canWrite={canWrite}
             canHide={canHide}
@@ -908,6 +942,17 @@ export function ResearchProject({
               receipt={activeOfflineReceipt}
               onReceiptRead={retireOfflineReceipt}
               onSourceChange={sourceChanged}
+              onLibrary={(item) => {
+                if (
+                  tab !== "sources" ||
+                  item.projectId !== projectId ||
+                  item.sourceId !== source.id ||
+                  item.kind !== "quote"
+                )
+                  return;
+                setLibraryTarget({ request, item });
+                onOpenLibrary();
+              }}
               onManualQuote={(quote) => {
                 // A new quote uses r14's panel; editing keeps the versioned
                 // quote editor.

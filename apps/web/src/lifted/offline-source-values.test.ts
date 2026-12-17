@@ -9,6 +9,10 @@ import {
   offlineReceiptRead,
   loadOfflineQuotes,
 } from "../offline-source-workspace.tsx";
+import {
+  locateLibraryQuote,
+  matchesLibraryQuote,
+} from "../library-quote-navigation.ts";
 import type { ResearchRequest } from "../research-library-data.ts";
 import type { QuoteItem } from "../typed-quote-model.ts";
 import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx";
@@ -189,6 +193,71 @@ describe("offline source lifts", () => {
     expect(props.other.logged[0]?.meta).toBe(expectedDay(instant));
     expect(item.createdAt).toBe(instant);
   });
+  it("allows viewers to navigate to the exact quote but not edit it", () => {
+    const item = quote();
+    const onLibrary = vi.fn();
+    const onEdit = vi.fn();
+    const row = offlineSourceQuoteValues(
+      source,
+      [item, quote({ sourceId: crypto.randomUUID() })],
+      {
+        canWrite: false,
+        onLibrary,
+        onEdit,
+      },
+    ).other.logged[0]!;
+    row.lib?.(undefined as never);
+    expect(onLibrary).toHaveBeenCalledExactlyOnceWith(item);
+    expect(row.edit).toBeUndefined();
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it("locates the exact hidden quote on the second page, not a duplicate excerpt", async () => {
+    const item = quote({ hidden: true });
+    const unrelated = Array.from({ length: 35 }, () =>
+      quote({ id: crypto.randomUUID(), hidden: true }),
+    );
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(item))
+      .mockResolvedValueOnce(Response.json([...unrelated, item]));
+    const result = await locateLibraryQuote(
+      { request, item },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({ item, hidden: true, page: 1 });
+    expect(request.mock.calls[0]?.[0]).toContain(`/items/${item.id}`);
+    expect(request.mock.calls[1]?.[0]).toContain("hidden=only");
+  });
+
+  it("rejects a foreign, stale or missing exact navigation receipt", async () => {
+    const item = quote({ version: 2 });
+    for (const wrong of [
+      quote(),
+      quote({ sourceId: crypto.randomUUID(), version: 2 }),
+      quote({ projectId: crypto.randomUUID(), version: 2 }),
+      quote({ id: crypto.randomUUID(), version: 2 }),
+    ]) {
+      expect(matchesLibraryQuote(item, wrong)).toBe(false);
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValueOnce(Response.json(wrong));
+      await expect(
+        locateLibraryQuote({ request, item }, new AbortController().signal),
+      ).rejects.toThrow();
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json(item))
+      .mockResolvedValueOnce(
+        Response.json([quote({ id: crypto.randomUUID(), version: 2 })]),
+      );
+    await expect(
+      locateLibraryQuote({ request, item }, new AbortController().signal),
+    ).rejects.toThrow("not in the current Library list");
+  });
+
   it("does not invent missing fields or grant write callbacks", () => {
     const props = offlineSourceQuoteValues(source, [quote()], {
       canWrite: false,

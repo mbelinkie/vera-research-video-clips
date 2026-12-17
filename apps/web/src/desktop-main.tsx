@@ -2829,6 +2829,10 @@ function App() {
               setDestination("videos");
             }}
             onCloseSource={() => setResearchSource(undefined)}
+            onOpenLibrary={() => {
+              setResearchSource(undefined);
+              setDestination("clips");
+            }}
             onAddYouTube={(nextUrl) => {
               if (nextUrl) void loadVideoUrl(nextUrl);
             }}

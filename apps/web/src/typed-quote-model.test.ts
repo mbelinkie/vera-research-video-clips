@@ -13,6 +13,8 @@ import {
   emptyTypedQuoteDraft,
   typedQuoteDraftFromItem,
   updateTypedQuoteRequest,
+  updateTypedQuotePersonRequest,
+  verifyTypedQuoteUpdate,
   type OfflineSourceDraft,
   type QuoteItem,
   type TypedQuoteDraft,
@@ -77,6 +79,40 @@ function savedExtensionQuote(): QuoteItem {
   if (parsed.kind !== "quote") throw new Error("Expected quote fixture");
   return parsed;
 }
+
+describe("Library person correction", () => {
+  it("only changes person fields under the original compare-and-swap version", () => {
+    const item = savedExtensionQuote();
+    const { speaker, speakerTitle, latestDisplayText, ...untouched } =
+      item.content;
+    expect(
+      updateTypedQuotePersonRequest(item, {
+        speaker: "  New speaker ",
+        speakerTitle: "",
+      }),
+    ).toEqual({
+      expectedVersion: item.version,
+      content: { ...untouched, speaker: "New speaker" },
+    });
+    expect(item.content.speaker).toBe(speaker);
+    expect(item.content.speakerTitle).toBe(speakerTitle);
+    expect(item.content.latestDisplayText).toBe(latestDisplayText);
+  });
+
+  it("publishes only the exact newer version, never a stale or different receipt", () => {
+    const item = savedExtensionQuote();
+    const saved = { ...item, version: item.version + 1 };
+    expect(verifyTypedQuoteUpdate(item, saved)).toEqual(saved);
+    for (const wrong of [
+      item,
+      { ...saved, id: crypto.randomUUID() },
+      { ...saved, sourceId: crypto.randomUUID() },
+      { ...saved, projectId: crypto.randomUUID() },
+    ]) {
+      expect(() => verifyTypedQuoteUpdate(item, wrong)).toThrow();
+    }
+  });
+});
 
 describe("typed quote offline source payload", () => {
   it("uses an explicit offline subtype, title and confirmed bibliographic fields", () => {

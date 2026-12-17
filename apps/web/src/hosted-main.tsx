@@ -2099,6 +2099,11 @@ function App() {
           sourceId={activeReceipt?.sourceId}
           onOpenSource={(id) => openSourceReceipt(projectId, id)}
           onCloseSource={closeSourceReceipt}
+          onOpenLibrary={() => {
+            if (!accountScope.current(generation)) return;
+            closeSourceReceipt();
+            setResearchTab("library");
+          }}
           onAddYouTube={(nextUrl) => {
             if (nextUrl) loadVideoUrl(nextUrl);
           }}

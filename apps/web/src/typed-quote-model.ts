@@ -171,3 +171,46 @@ export function updateTypedQuoteRequest(
     notes: draft.note,
   });
 }
+
+/** A person correction is not a rewrite of the captured quote or its metadata. */
+export function updateTypedQuotePersonRequest(
+  item: QuoteItem,
+  draft: Pick<TypedQuoteDraft, "speaker" | "speakerTitle">,
+): UpdateItemRequest {
+  const {
+    speaker: _speaker,
+    speakerTitle: _title,
+    latestDisplayText: _display,
+    ...content
+  } = item.content;
+  return UpdateItemRequestSchema.parse({
+    expectedVersion: item.version,
+    content: {
+      ...content,
+      ...(optionalText(draft.speaker)
+        ? { speaker: optionalText(draft.speaker) }
+        : {}),
+      ...(optionalText(draft.speakerTitle)
+        ? { speakerTitle: optionalText(draft.speakerTitle) }
+        : {}),
+    },
+  });
+}
+
+/** Do not publish a different item or an unchanged/stale version after a PATCH. */
+export function verifyTypedQuoteUpdate(
+  previous: QuoteItem,
+  saved: LibraryItem,
+): QuoteItem {
+  if (
+    saved.kind !== "quote" ||
+    saved.id !== previous.id ||
+    saved.projectId !== previous.projectId ||
+    saved.sourceId !== previous.sourceId ||
+    saved.version <= previous.version
+  )
+    throw new Error(
+      "Updated quote did not match the edited record and version.",
+    );
+  return saved;
+}

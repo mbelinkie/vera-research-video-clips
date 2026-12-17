@@ -95,6 +95,37 @@ function state(patch: Partial<LibraryDetailState> = {}): LibraryDetailState {
 const click = undefined as never;
 
 describe("Library detail values (r14 detail panel)", () => {
+  it("wires person editing only when supplied for the quote", () => {
+    const onEditPerson = vi.fn();
+    liftedLibraryDetailValues(state({ item: quote, onEditPerson })).d.qpEdit?.(
+      click,
+    );
+    expect(onEditPerson).toHaveBeenCalledTimes(1);
+    liftedLibraryDetailValues(state({ item: clip, onEditPerson })).d.qpEdit?.(
+      click,
+    );
+    liftedLibraryDetailValues(state({ item: quote })).d.qpEdit?.(click);
+    expect(onEditPerson).toHaveBeenCalledTimes(1);
+    expect(detailNotAvailable(true, true)).not.toContain('[data-f="qp-edit"]');
+  });
+
+  it("refuses copy without a verified source and citation", () => {
+    const onCopy = vi.fn();
+    const onCopyRefused = vi.fn();
+    for (const source of [
+      undefined,
+      { ...video, id: "other" },
+      { ...video, projectId: "other" },
+      { ...video, bibliography: {}, sourceIdentity: undefined },
+    ]) {
+      liftedLibraryDetailValues(
+        state({ item: quote, source, onCopy, onCopyRefused }),
+      ).d.copy?.(click);
+    }
+    expect(onCopy).not.toHaveBeenCalled();
+    expect(onCopyRefused).toHaveBeenCalledTimes(4);
+  });
+
   it("fills a clip's header, range fields and source card", () => {
     const values = liftedLibraryDetailValues(state());
     expect(values).toMatchObject({

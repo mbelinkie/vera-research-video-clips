@@ -568,12 +568,22 @@ async function research(
         if (method === "GET") return route.fulfill({ json: item });
         if (method === "PATCH") {
           const body = req.postDataJSON();
-          expect(body.expectedVersion).toBe(item.version);
+          if (body.expectedVersion !== item.version)
+            return route.fulfill({
+              status: 409,
+              json: {
+                error: {
+                  code: "conflict",
+                  message: "The saved quote has changed.",
+                  retryable: false,
+                },
+              },
+            });
           const updated = LibraryItemSchema.parse({
             ...item,
             content: body.content,
-            topics: body.topics,
-            notes: body.notes,
+            topics: body.topics ?? item.topics,
+            notes: body.notes ?? item.notes,
             version: item.version + 1,
           });
           items[items.indexOf(item)] = updated;
@@ -3695,15 +3705,6 @@ for (const viewport of [
     const newest = workspace.locator(`[data-lq="${id(351)}"]`);
     await expect(newest).toBeFocused();
     await expect(newest.getByText("A newest exact quote")).toBeVisible();
-    // View in Library is not wired yet: it looks as designed and says so only
-    // while hovered or focused.
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    const library = newest.getByRole("button", { name: "View in Library" });
-    await expect(library).toHaveAttribute("aria-disabled", "true");
-    await library.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await page.mouse.move(0, 0);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
     // Editing a logged quote keeps the existing versioned editor.
     await newest.getByRole("button", { name: "Add quoted person" }).click();
     const editor = workspace.getByRole("region", { name: "Typed quotes" });
@@ -3712,6 +3713,69 @@ for (const viewport of [
     await expect(newest).toBeFocused();
     await expect(newest.getByText("— Corrected witness")).toBeVisible();
     expect(items.find((item) => item.id === id(351))?.version).toBe(2);
+    const libraryLink = newest.getByRole("button", { name: "View in Library" });
+    await expect(libraryLink).toBeEnabled();
+    await libraryLink.focus();
+    await page.keyboard.press("Enter");
+    const catalog = page.getByRole("region", { name: "Research library" });
+    const detail = catalog.getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText("A newest exact quote");
+    const selected = catalog.locator(`[data-row="${id(351)}"]`);
+    await expect(selected).toHaveAttribute("aria-selected", "true");
+    if (viewport.width > 1024) await expect(selected).toBeFocused();
+    else await expect(detail.locator('[data-f="title"]')).toBeFocused();
+
+    const edit = detail.getByRole("button", { name: "Edit" });
+    await edit.click();
+    const personEditor = detail.getByRole("region", { name: "Typed quotes" });
+    const speaker = personEditor.getByLabel("Speaker name");
+    await expect(speaker).toBeFocused();
+    await speaker.fill("Library correction");
+    await personEditor.getByRole("button", { name: "Save changes" }).click();
+    await expect(personEditor).toHaveCount(0);
+    await expect(detail).toContainText("Library correction");
+    await expect(edit).toBeFocused();
+    expect(items.find((item) => item.id === id(351))?.version).toBe(3);
+
+    await edit.click();
+    await speaker.fill("My unsaved correction");
+    const current = items.find((item) => item.id === id(351))!;
+    expect(current.kind).toBe("quote");
+    items[items.indexOf(current)] = LibraryItemSchema.parse({
+      ...current,
+      version: 4,
+      content: { ...current.content, speaker: "Another editor" },
+    });
+    await personEditor.getByRole("button", { name: "Save changes" }).click();
+    await expect(personEditor.getByRole("alert")).toBeVisible();
+    await expect(speaker).toHaveValue("My unsaved correction");
+    await expect(
+      personEditor.getByRole("button", { name: "Save changes" }),
+    ).toBeDisabled();
+    await personEditor
+      .getByRole("button", { name: "Reload latest quote" })
+      .click();
+    await expect(
+      personEditor.getByText("Another editor", { exact: true }),
+    ).toBeVisible();
+    await personEditor.getByRole("button", { name: "Cancel edit" }).click();
+    await expect(edit).toBeFocused();
+    expect(items.find((item) => item.id === id(351))?.version).toBe(4);
+
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new Error("Clipboard refused");
+          },
+        },
+      });
+    });
+    await detail.getByRole("button", { name: "Copy quote + citation" }).click();
+    await expect(
+      detail.getByText("Unable to copy to the clipboard. Try again."),
+    ).toBeVisible();
   });
 }
 
@@ -3738,15 +3802,42 @@ test("offline source quote read failures are visible and retryable", async ({
 test("offline source viewers see the status without a write action", async ({
   page,
 }) => {
-  await research(page, { reader: true });
+  const { items } = await research(page, { reader: true });
+  const fixture = items[0]!;
+  const quote = LibraryItemSchema.parse({
+    ...fixture,
+    id: id(894),
+    sourceId: id(14),
+    kind: "quote",
+    content: { text: "Viewer's exact quote", speaker: "Witness" },
+  });
+  items.push(quote);
   await page
     .getByRole("button", { name: "Fixture offline", exact: true })
     .click();
   const workspace = page.getByRole("region", { name: "Source workspace" });
   await expect(workspace.getByText("Typed · no media")).toBeVisible();
-  await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
+  await expect(workspace.getByText("Viewer's exact quote")).toBeVisible();
   await expect(
     workspace.getByRole("button", { name: "Type a quote" }),
+  ).toHaveCount(0);
+  const row = workspace.locator(`[data-lq="${quote.id}"]`);
+  const link = row.getByRole("button", { name: "View in Library" });
+  await expect(link).toBeEnabled();
+  await link.click();
+  const catalog = page.getByRole("region", { name: "Research library" });
+  const detail = catalog.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("Viewer's exact quote");
+  await expect(catalog.locator(`[data-row="${quote.id}"]`)).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const edit = detail.getByRole("button", { name: "Edit" });
+  await expect(edit).toHaveAttribute("aria-disabled", "true");
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    detail.getByRole("region", { name: "Typed quotes" }),
   ).toHaveCount(0);
 });
 
@@ -6040,7 +6131,8 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(tooltip).toHaveCount(0);
   await fresh.hover();
   await expect(tooltip).toHaveText("Not available yet");
-  await fresh.click();
+  await expect(fresh).toHaveAttribute("aria-disabled", "true");
+  await fresh.press("Enter");
   await expect(fresh).toHaveAttribute("aria-pressed", "false");
   await expect(all).toHaveAttribute("aria-pressed", "true");
   await expect(rows).toHaveCount(3);
@@ -6048,12 +6140,14 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(tooltip).toHaveCount(0);
   await mine.focus();
   await expect(tooltip).toHaveText("Not available yet");
-  await mine.click();
+  await expect(mine).toHaveAttribute("aria-disabled", "true");
+  await mine.press("Enter");
   await expect(mine).toHaveAttribute("aria-pressed", "false");
   await expect(shown).toHaveText("All 3 items");
   await sort.focus();
   await expect(tooltip).toHaveText("Not available yet");
-  await sort.selectOption("src");
+  await expect(sort).toHaveAttribute("aria-disabled", "true");
+  await sort.press("ArrowDown");
   await expect(sort).toHaveValue("new");
   await search.focus();
   await expect(tooltip).toHaveCount(0);
@@ -6122,7 +6216,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(remove).toBeFocused();
   // Delete is not wired yet: the hint, and a click does nothing.
   await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
-  await remove.click();
+  await expect(remove).toHaveAttribute("aria-disabled", "true");
+  await remove.press("Enter");
   await expect(menu).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
@@ -6200,7 +6295,8 @@ test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", a
   const more = detail.locator('[data-f="item-menu"]');
   await more.focus();
   await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
-  await more.click();
+  await expect(more).toHaveAttribute("aria-disabled", "true");
+  await more.press("Enter");
   await expect(detail.getByRole("menu")).toHaveCount(0);
   await expect(more).toHaveAttribute("aria-expanded", "false");
   await library.getByRole("button", { name: "Show hidden (1)" }).click();
@@ -6814,7 +6910,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Audio");
     await expect(rows.nth(1)).toBeFocused();
 
-    // A quote: its text, location and quoted person; Edit is not wired yet.
+    // A quote: its text, location and quoted person; Edit opens the scoped editor.
     await page.keyboard.press("End");
     await expect(
       detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
@@ -6826,12 +6922,13 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       "Quoted personMarisol Vega, organizer",
     );
     const edit = detail.getByRole("button", { name: "Edit" });
-    await edit.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
     await edit.click();
-    await expect(
-      detail.getByRole("group", { name: "Quoted person" }),
-    ).toHaveCount(0);
+    const editor = detail.getByRole("region", { name: "Typed quotes" });
+    await expect(editor.getByLabel("Speaker name")).toBeFocused();
+    await expect(editor.getByLabel("Speaker name")).toHaveValue("Marisol Vega");
+    await editor.getByRole("button", { name: "Cancel edit" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(edit).toBeFocused();
     await detail.getByRole("button", { name: "Close detail" }).click();
     await expect(rows.last()).toBeFocused();
   });
