@@ -780,16 +780,23 @@ describe("local agent", () => {
       decision: "confirmation_required" as const,
       items: [],
     } as never;
-    const prepareClipLibraryExport = vi.fn(async () => preflight);
-    const submitClipLibraryExport = vi.fn(async () => ({
-      kind: "individual" as const,
-      request: { id: clipId },
-    })) as never;
-    const prepareAuthoringExport = vi.fn(async () => preflight);
-    const submitAuthoringExport = vi.fn(async () => ({
-      kind: "individual" as const,
-      request: { id: clipId },
-    })) as never;
+    type Deps = NonNullable<Parameters<typeof createLocalAgent>[0]>;
+    const prepare = async (
+      input: Parameters<NonNullable<Deps["prepareClipLibraryExport"]>>[0],
+    ) => {
+      expect(input.signal.aborted).toBe(false);
+      return preflight;
+    };
+    const submit = async (
+      input: Parameters<NonNullable<Deps["submitClipLibraryExport"]>>[0],
+    ) => {
+      expect(input.signal.aborted).toBe(false);
+      return { kind: "individual", request: { id: clipId } } as never;
+    };
+    const prepareClipLibraryExport = vi.fn(prepare);
+    const submitClipLibraryExport = vi.fn(submit);
+    const prepareAuthoringExport = vi.fn(prepare);
+    const submitAuthoringExport = vi.fn(submit);
     const app = createLocalAgent({
       prepareClipLibraryExport,
       submitClipLibraryExport,
@@ -846,6 +853,7 @@ describe("local agent", () => {
       projectId,
       authorization: "Bearer project-session",
       request,
+      signal: expect.any(AbortSignal),
     });
     expect(
       (
@@ -902,7 +910,21 @@ describe("local agent", () => {
       projectId,
       authorization: "Bearer project-session",
       request,
+      signal: expect.any(AbortSignal),
     });
+    const signals = [
+      prepareClipLibraryExport,
+      submitClipLibraryExport,
+      prepareAuthoringExport,
+      submitAuthoringExport,
+    ].map((dependency) => {
+      expect(dependency).toHaveBeenCalledTimes(1);
+      const signal = dependency.mock.calls[0]![0].signal;
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      return signal;
+    });
+    expect(new Set(signals).size).toBe(4);
   });
 
   it("keeps root paths local and resolves verification evidence through authorization", async () => {

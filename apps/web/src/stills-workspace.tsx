@@ -1,3 +1,4 @@
+import type { UnavailableHandler } from "./browser-api.ts";
 import {
   useCallback,
   useEffect,
@@ -70,7 +71,7 @@ type StillsWorkspaceProps = {
   authorization: string;
   browserSession?: boolean;
   csrfToken?: string | undefined;
-  onAuthUnavailable: (() => void) | undefined;
+  onAuthUnavailable: UnavailableHandler | undefined;
   projectId: string;
   projects: readonly Project[];
   initialMode?: ImportMode;
@@ -226,7 +227,7 @@ function StillThumbnail({
   browserSession: boolean;
   csrfToken: string | undefined;
   item: LibraryItem;
-  onAuthUnavailable: (() => void) | undefined;
+  onAuthUnavailable: UnavailableHandler | undefined;
   projectId: string;
 }) {
   const [thumbnailUrl, setThumbnailUrl] = useState<string>();

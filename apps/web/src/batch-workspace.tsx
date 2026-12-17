@@ -50,7 +50,7 @@ import { ClipQueue } from "./clip-queue.tsx";
 import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
 import { cancelBatchItem } from "./batch-item-cancel.ts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
-import { cloudFetch } from "./browser-api.ts";
+import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ProjectMembersPanel } from "./project-members-panel.tsx";
@@ -66,11 +66,14 @@ type BatchWorkspaceProps = {
   bulkAddRequest: number;
   externalInputsRequest?: BatchInputsRequest;
   hideProjectPicker?: boolean;
+  membersInHeader?: boolean;
   authorization: string;
   browserSession?: boolean;
   autoConnect?: boolean;
+  initialInputs?: string;
+  onDraftChange?: (text: string) => void;
   csrfToken?: string | undefined;
-  onAuthUnavailable?: () => void;
+  onAuthUnavailable?: UnavailableHandler;
   onAuthorizationChange(value: string): void;
   onOpenSource?: (sourceId: string) => void;
   onOpenVideo(canonicalUrl: string): void;
@@ -102,9 +105,12 @@ export function BatchWorkspace({
   bulkAddRequest,
   externalInputsRequest,
   hideProjectPicker,
+  membersInHeader = false,
   authorization,
   browserSession = false,
   autoConnect = true,
+  initialInputs = "",
+  onDraftChange,
   csrfToken,
   onAuthUnavailable,
   onAuthorizationChange,
@@ -119,7 +125,10 @@ export function BatchWorkspace({
   translationConsent,
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
-  const [inputsText, setInputsText] = useState("");
+  const [inputsText, setInputsText] = useState(initialInputs);
+  useEffect(() => {
+    onDraftChange?.(inputsText);
+  }, [inputsText, onDraftChange]);
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const createBatchInFlight = useRef(false);
   const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
@@ -797,17 +806,19 @@ export function BatchWorkspace({
             </label>
           )}
 
-          <ProjectMembersPanel
-            key={`${projectId}:${authorization}:${csrfToken ?? ""}`}
-            authorization={authorization}
-            csrfToken={csrfToken}
-            onAuthUnavailable={onAuthUnavailable}
-            projectId={projectId}
-            projectName={
-              projects.find((project) => project.id === projectId)?.name ??
-              "Selected project"
-            }
-          />
+          {!membersInHeader && (
+            <ProjectMembersPanel
+              key={`${projectId}:${authorization}:${csrfToken ?? ""}`}
+              authorization={authorization}
+              csrfToken={csrfToken}
+              onAuthUnavailable={onAuthUnavailable}
+              projectId={projectId}
+              projectName={
+                projects.find((project) => project.id === projectId)?.name ??
+                "Selected project"
+              }
+            />
+          )}
 
           <div className="batch-grid">
             <article className="queue-card batch-create-card">

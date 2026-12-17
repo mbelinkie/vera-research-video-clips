@@ -868,6 +868,27 @@
       ]
     },
     {
+      "id": "vera-signin",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<main data-signin=\"1\"",
+      "component": "LiftedVeraSignin"
+    },
+    {
+      "id": "vera-onboarding",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<main data-onb=\"1\"",
+      "component": "LiftedVeraOnboarding"
+    },
+    {
+      "id": "vera-first-project",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<div data-home-empty=\"1\"",
+      "component": "LiftedVeraFirstProject"
+    },
+    {
       "id": "vera-no-access",
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
@@ -886,7 +907,10 @@
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div id=\"tl-settings\" role=\"dialog\"",
-      "component": "LiftedVeraProjectSettings"
+      "component": "LiftedVeraProjectSettings",
+      "fills": {
+        "They get an email and show here as pending until they accept.": "{{ inviteHelp }}"
+      }
     },
     {
       "id": "page-workspace",

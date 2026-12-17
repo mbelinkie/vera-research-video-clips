@@ -91,8 +91,8 @@ export function useProjectAccess(
           },
           {
             ...auth,
-            onUnavailable: () => {
-              if (active()) auth.onUnavailable?.();
+            onUnavailable: (reason) => {
+              if (active()) auth.onUnavailable?.(reason);
             },
           },
         );

@@ -4,13 +4,16 @@
  * lines 643–680 and 720–777). The design's sample people are replaced by the
  * project's real members, read from the server.
  *
- * Wired: Close, Escape, the three sections, Find a member, Show all. Not
- * wired yet, so they look as designed and do nothing (the header shows "Not
- * available yet" on hover and focus): Invite, the role selects, the row
- * menus, handing ownership on and Open to join. All members may read the scoped roster; only Producers see verified email.
+ * The adapter builds versioned commands; the controller executes them against
+ * the real catalog. All members may read the roster; only Producers see verified email.
  */
-import type { ProjectRole } from "@research-video/contracts";
+import type {
+  ProjectRole,
+  ProjectInvitation,
+  AssignableProjectRole,
+} from "@research-video/contracts";
 
+import type { MemberCommand } from "../project-settings-command.ts";
 import { initials } from "./vera-header-values.ts";
 import type { LiftedVeraProjectSettingsProps } from "./vera-project-settings.generated.tsx";
 
@@ -23,6 +26,12 @@ const KEY: Record<ProjectRole, Key> = {
   editor: "E",
   researcher: "R",
   viewer: "V",
+};
+const ASSIGN: Record<Key, AssignableProjectRole> = {
+  P: "administrator",
+  E: "editor",
+  R: "researcher",
+  V: "viewer",
 };
 const ROLE: Record<Key, string> = {
   P: "Producer",
@@ -52,6 +61,7 @@ export type SettingsSection = (typeof NAV)[number][0];
 
 export type SettingsMember = {
   userId: string;
+  version: number;
   role: ProjectRole;
   displayName: string;
   verifiedEmail?: string | null | undefined;
@@ -65,6 +75,8 @@ export type ProjectSettingsUi = {
   invEmail: string;
   invRole: string;
   ownPick: string;
+  menu?: string | undefined;
+  confirm?: { command: MemberCommand; text: string; label: string } | undefined;
 };
 
 export const SETTINGS_UI: ProjectSettingsUi = {
@@ -82,6 +94,13 @@ export type ProjectSettingsInput = {
   members: readonly SettingsMember[];
   openToJoin: boolean;
   ui: ProjectSettingsUi;
+  invitations?: readonly ProjectInvitation[];
+  projectVersion?: number | undefined;
+  busy?: boolean;
+  status?: string | undefined;
+  failure?: string | undefined;
+  inviteError?: string | undefined;
+  onCommand?(command: MemberCommand): void;
   onUi(next: Partial<ProjectSettingsUi>): void;
   onClose(): void;
   onKeyDown: LiftedVeraProjectSettingsProps["setKey"];
@@ -95,6 +114,22 @@ export function projectSettingsValues(
   input: ProjectSettingsInput,
 ): LiftedVeraProjectSettingsProps {
   const { ui, members } = input;
+  const action = (command: MemberCommand) => {
+    if (!input.busy && canManage) input.onCommand?.(command);
+  };
+  const confirm = (command: MemberCommand, text: string, label: string) =>
+    input.onUi({ menu: undefined, confirm: { command, text, label } });
+  const cancel = () => input.onUi({ confirm: undefined });
+  const accept = () => {
+    if (ui.confirm && !input.busy && canManage) {
+      action(ui.confirm.command);
+      cancel();
+    }
+  };
+  const invite = () => {
+    const role = ASSIGN[ui.invRole as Key];
+    if (role) action({ kind: "invite", email: ui.invEmail, role });
+  };
   const nm = (m: SettingsMember) => m.displayName;
   const owner = members.find((m) => m.role === "owner");
   const me = members.find((m) => m.userId === input.selfUserId);
@@ -127,15 +162,30 @@ export function projectSettingsValues(
         k: "remove",
         label: "Remove from project…",
         sub: "They lose access at once.",
-        go: noop,
+        go: () =>
+          confirm(
+            { kind: "remove", userId: x.userId, version: x.version },
+            `Remove ${n} from “${input.projectName}”? They lose access at once.`,
+            "Remove",
+          ),
       });
-    if (self && !own)
+    if (canManage && self && !own)
       items.push({
         k: "leave",
         label: "Leave project…",
         sub: "You lose access at once.",
-        go: noop,
+        go: () =>
+          confirm(
+            { kind: "remove", userId: x.userId, version: x.version },
+            `Leave “${input.projectName}”? You lose access at once.`,
+            "Leave",
+          ),
       });
+    const rowConfirm =
+      ui.confirm &&
+      "userId" in ui.confirm.command &&
+      ui.confirm.command.kind !== "transfer" &&
+      ui.confirm.command.userId === x.userId;
     return {
       k: x.userId,
       i: initials(n),
@@ -150,29 +200,78 @@ export function projectSettingsValues(
       ctl: canManage && !own,
       roleAria: "Role for " + n,
       roleDesc: undefined,
-      setRole: noop,
+      setRole: (event: { target: { value: string } }) => {
+        const role = ASSIGN[event.target.value as Key];
+        if (!canManage || own || !role || role === x.role || input.busy) return;
+        const command = {
+          kind: "role",
+          userId: x.userId,
+          version: x.version,
+          role,
+        } as const;
+        if (role === "administrator" || self)
+          confirm(
+            command,
+            self
+              ? "Change your own role? You may lose member-management access."
+              : `Make ${n} a Producer? They can manage project settings and members.`,
+            self ? "Change my role" : "Make Producer",
+          );
+        else action(command);
+      },
       hasMenu: items.length > 0,
       items,
-      menuOpen: false,
-      menuExp: "false" as const,
+      menuOpen: items.length > 0 && ui.menu === x.userId,
+      menuExp: ui.menu === x.userId ? ("true" as const) : ("false" as const),
       menuAria: "More actions for " + n,
-      toggleMenu: noop,
+      toggleMenu: () =>
+        input.onUi({ menu: ui.menu === x.userId ? undefined : x.userId }),
       withdrawOn: false,
       withdrawAria: "",
       withdraw: noop,
-      confirmOn: false,
-      confirmText: "",
-      confirmLabel: "",
-      confirmOk: noop,
-      confirmStyle: "",
-      confirmCancel: noop,
+      confirmOn: canManage && !own && rowConfirm,
+      confirmText: rowConfirm ? ui.confirm?.text : "",
+      confirmLabel: rowConfirm ? ui.confirm?.label : "",
+      confirmOk: accept,
+      confirmStyle:
+        "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;cursor:pointer",
+      confirmCancel: cancel,
     };
   };
 
   let bandW = false;
   let bandR = false;
   const memGroups = (["P", "E", "R", "V"] as const).flatMap((r) => {
-    let list = by[r].map((x) => mk(x, r));
+    const pending = canManage
+      ? (input.invitations ?? []).filter(
+          (i) => i.state === "pending" && KEY[i.role] === r,
+        )
+      : [];
+    let list = [
+      ...by[r].map((x) => mk(x, r)),
+      ...pending.map((i) => ({
+        ...mk(
+          {
+            userId: i.id,
+            version: i.version,
+            role: i.role,
+            displayName: "@" + i.invitee.handle,
+          },
+          r,
+        ),
+        e: "",
+        pending: true,
+        plain: true,
+        ctl: false,
+        hasMenu: false,
+        menuOpen: false,
+        confirmOn: false,
+        withdrawOn: true,
+        withdrawAria: "Withdraw invitation for @" + i.invitee.handle,
+        withdraw: () =>
+          action({ kind: "withdraw", id: i.id, version: i.version }),
+      })),
+    ];
     if (mq)
       list = list.filter((m) => (m.n + " " + m.e).toLowerCase().includes(mq));
     if (!list.length) return [];
@@ -192,7 +291,11 @@ export function projectSettingsValues(
         k: r,
         hasBand: Boolean(band),
         band,
-        title: PL[r] + " · " + by[r].length,
+        title:
+          PL[r] +
+          " · " +
+          by[r].length +
+          (pending.length ? " · " + pending.length + " pending" : ""),
         can: CAN[r],
         rows: lim ? list.slice(0, 6) : list,
         hasMore: lim,
@@ -228,31 +331,39 @@ export function projectSettingsValues(
     secOther: ui.section !== "members",
     secOtherTitle: current[1],
     memSummary:
-      memTotal === 1
-        ? "Only you so far." + (canManage ? " Invite someone by email." : "")
-        : memTotal +
-          " member" +
-          (memTotal === 1 ? "" : "s") +
-          " · " +
-          writersN +
-          " can write the script" +
-          (myRole === "P" ? "" : ". Only Producers manage members."),
+      memTotal === 0
+        ? "Membership unavailable."
+        : memTotal === 1
+          ? "Only you so far." + (canManage ? " Invite someone by email." : "")
+          : memTotal +
+            " member" +
+            (memTotal === 1 ? "" : "s") +
+            " · " +
+            writersN +
+            " can write the script" +
+            (myRole === "P" ? "" : ". Only Producers manage members."),
     canManage,
     invEmail: ui.invEmail,
     setInvEmail: (event) =>
       input.onUi({ invEmail: (event.target as HTMLInputElement).value }),
-    invKey: noop,
-    invInvalid: "false",
-    invDesc: undefined,
+    invKey: (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        invite();
+      }
+    },
+    invInvalid: input.inviteError ? "true" : "false",
+    invDesc: input.inviteError ? "inv-err" : undefined,
     invRole: ui.invRole,
     setInvRole: (event) => input.onUi({ invRole: event.target.value }),
-    invite: noop,
-    invErrOn: false,
-    invErrText: "",
-    memStatusOn: false,
-    memStatus: "",
-    memConflictOn: false,
-    conflictText: "",
+    invite,
+    inviteHelp: "They show here as pending until they accept.",
+    invErrOn: Boolean(input.inviteError),
+    invErrText: input.inviteError,
+    memStatusOn: Boolean(input.status || input.busy),
+    memStatus: input.busy ? "Saving…" : input.status,
+    memConflictOn: Boolean(input.failure),
+    conflictText: input.failure,
     showFind: memTotal >= 13,
     memQ: ui.memQ,
     setMemQ: (event) =>
@@ -270,24 +381,51 @@ export function projectSettingsValues(
       : [{ v: "", l: "No other Producers" }],
     ownPick,
     setOwnPick: (event) => input.onUi({ ownPick: event.target.value }),
-    ownNoProd: !prods.length,
-    ownGo: noop,
-    ownConfirmOn: false,
-    ownConfirmText: "",
-    ownOk: noop,
-    ownCancel: noop,
+    ownNoProd: !prods.length || Boolean(input.busy),
+    ownGo: () => {
+      const target = prods.find((m) => m.userId === ownPick);
+      if (isOwner && owner && target)
+        confirm(
+          {
+            kind: "transfer",
+            userId: target.userId,
+            version: target.version,
+            ownerVersion: owner.version,
+          },
+          `Hand ownership of “${input.projectName}” to ${nm(target)}? You remain a Producer.`,
+          "Hand ownership on",
+        );
+    },
+    ownConfirmOn: isOwner && ui.confirm?.command.kind === "transfer",
+    ownConfirmText: ui.confirm?.text,
+    ownOk: accept,
+    ownCancel: cancel,
     otjOn: input.openToJoin,
-    otjRO: !isOwner && !(canManage && input.openToJoin),
-    otjToggle: noop,
+    otjRO:
+      Boolean(input.busy) || (!isOwner && !(canManage && input.openToJoin)),
+    otjToggle: () => {
+      if (input.projectVersion && (isOwner || (canManage && input.openToJoin)))
+        confirm(
+          {
+            kind: "visibility",
+            version: input.projectVersion,
+            open: !input.openToJoin,
+          },
+          input.openToJoin
+            ? "Close this project to new members?"
+            : "Anyone with a VERA account can join as a Researcher. Open this project?",
+          "Confirm",
+        );
+    },
     otjText: isOwner
       ? input.openToJoin
         ? "On. Anyone with a VERA account can join as a Researcher."
         : "Off. When it’s on, anyone with a VERA account can join as a Researcher."
       : (input.openToJoin ? "On" : "Off") + ". Only the owner can enable this.",
-    otjConfirmOn: false,
-    otjConfirmText: "",
-    otjOk: noop,
-    otjCancel: noop,
+    otjConfirmOn: canManage && ui.confirm?.command.kind === "visibility",
+    otjConfirmText: ui.confirm?.text,
+    otjOk: accept,
+    otjCancel: cancel,
     setAria: "Project settings · " + input.projectName,
     setKey: input.onKeyDown,
   };

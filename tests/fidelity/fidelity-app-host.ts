@@ -29,7 +29,18 @@ import type {
   IdentityProvider,
   VerifiedTokens,
 } from "../../apps/cloud-api/src/browser-auth/provider.ts";
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
+import type { AssignableProjectRole } from "@research-video/contracts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
+import {
+  PAGE_FIXTURE_MODES,
+  seedPageFixture,
+  type PageFixtureMode,
+} from "./page-fixture.ts";
+
+const mode = process.argv[2];
+if (mode !== undefined && !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode))
+  throw new Error("Unknown isolated Page fixture mode: " + mode);
 
 const webRoot = resolve("dist/web");
 if (!existsSync(join(webRoot, "index.html")))
@@ -89,12 +100,16 @@ const code = "researcher";
 const subject =
   "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#fidelity-researcher";
 const email = "alex.rivera@example.test";
-const tokens = (): VerifiedTokens => ({
-  subject,
+const fixtureIdentity = (code: string) => ({
+  subject: subject.replace(/fidelity-researcher$/, "fidelity-" + code),
+  email: code + "@example.test",
+});
+const tokens = (identity = { subject, email }): VerifiedTokens => ({
+  subject: identity.subject,
   accessToken: "synthetic-fidelity-access",
   refreshToken: "synthetic-fidelity-refresh",
   expiresAtMs: Date.now() + 3600_000,
-  verifiedEmail: email,
+  verifiedEmail: identity.email,
 });
 const provider: IdentityProvider = {
   authorizeUrl({ state, nonce, challenge }) {
@@ -111,11 +126,28 @@ const provider: IdentityProvider = {
   },
   logoutUrl: () => `${publicOrigin}/`,
   async exchange(received) {
-    if (received !== code) throw Error("Unknown fake code");
-    return tokens();
+    if (received === code) return tokens();
+    if (
+      ![
+        "shell-owner",
+        "shell-long-owner",
+        "shell-producer",
+        "shell-editor",
+        "shell-researcher",
+        "shell-viewer",
+        "shell-new",
+        "shell-no-project",
+        "shell-invitee",
+      ].includes(received)
+    )
+      throw Error("Unknown fake code");
+    return tokens(fixtureIdentity(received));
   },
-  async refresh() {
-    return tokens();
+  async refresh(_refresh, expectedSubject) {
+    if (expectedSubject === subject) return tokens();
+    const code = expectedSubject.split("#fidelity-")[1];
+    if (!code) throw Error("Unknown fake subject");
+    return tokens(fixtureIdentity(code));
   },
   async revoke() {},
 };
@@ -125,10 +157,99 @@ const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
   observedAt: new Date(FIXED_TIME),
 });
 const actor = { userId: user.id, externalSubject: user.externalSubject };
-const project = await seedSampleProject(catalog, actor, pinClock, database);
+const { project, pageSourceId } = await seedSampleProject(
+  catalog,
+  actor,
+  pinClock,
+  database,
+);
 await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
   createHash("sha256").update(bytes).digest("hex"),
 );
+
+const pageFixture =
+  mode === undefined
+    ? undefined
+    : await seedPageFixture(
+        catalog,
+        store,
+        actor,
+        project.id,
+        pageSourceId,
+        mode as PageFixtureMode,
+      );
+// Separate TL1104 membership fixture: no changes to the existing sample project.
+async function registerShell(code: string, name: string) {
+  const identity = fixtureIdentity(code);
+  const account = await catalog.registerVerifiedSubject(
+    identity.subject,
+    name,
+    {
+      email: identity.email,
+      observedAt: catalogNow(),
+    },
+  );
+  return { userId: account.id, externalSubject: account.externalSubject };
+}
+const shellOwner = await registerShell("shell-owner", "Alex Rivera");
+const shellProject = await catalog.createProject(shellOwner, {
+  name: "Harbor Lights Explainer",
+  kind: "shared",
+});
+for (const [code, name, role] of [
+  ["shell-producer", "Mira Chen", "administrator"],
+  ["shell-editor", "Jonah Lee", "editor"],
+  ["shell-researcher", "Wren Ortiz", "researcher"],
+  ["shell-viewer", "Dana Reyes", "viewer"],
+] as const satisfies readonly (readonly [
+  string,
+  string,
+  AssignableProjectRole,
+])[]) {
+  const member = await registerShell(code, name);
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    shellOwner,
+    shellProject.id,
+    member.userId,
+    role,
+  );
+}
+await registerShell("shell-no-project", "Wren Okafor");
+await registerShell("shell-invitee", "Noor Haddad");
+const firstProject = await catalog.createProject(shellOwner, {
+  name: "Salt & Light",
+  kind: "shared",
+});
+const longOwner = await registerShell(
+  "shell-long-owner",
+  "Alexandria Catherine Montgomery-Wellington",
+);
+const largeProject = await catalog.createProject(longOwner, {
+  name: "Harbor Lights Explainer · expanded",
+  kind: "shared",
+});
+for (let index = 0; index < 19; index++) {
+  const member = await registerShell(
+    "shell-large-" + index,
+    index === 0
+      ? "Alexandria Catherine Montgomery-Wellington"
+      : "Member " + String(index).padStart(2, "0"),
+  );
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    longOwner,
+    largeProject.id,
+    member.userId,
+    index < 2
+      ? "administrator"
+      : index < 4
+        ? "editor"
+        : index < 13
+          ? "researcher"
+          : "viewer",
+  );
+}
 
 const auth = createBrowserAuth({
   publicOrigin,
@@ -184,5 +305,5 @@ process.once("SIGINT", shutdown);
 process.stdin.on("end", shutdown);
 process.stdin.resume();
 process.stdout.write(
-  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code })}\n`,
+  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, pageFixture, shellProject: shellProject.id, firstProject: firstProject.id, largeProject: largeProject.id })}\n`,
 );
