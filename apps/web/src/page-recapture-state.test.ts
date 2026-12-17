@@ -60,21 +60,23 @@ describe("Page recapture state", () => {
     );
   });
 
-  it("prioritizes the newer saved head even with a pending recapture", () => {
-    const opened = saved();
-    const latest = saved(3, "b");
-    for (const pending of [
-      undefined,
-      null,
-      pendingFor(opened),
-      pendingFor(latest),
-      { ...pendingFor(latest), sourceId: otherId },
-    ]) {
-      expect(selectPageRecaptureState(opened, latest, pending)).toBe(
+  it.each([
+    ["absent", undefined],
+    ["null", null],
+    ["opened base", pendingFor(saved())],
+    ["latest base", pendingFor(saved(3, "b"))],
+    ["wrong scope", { ...pendingFor(saved(3, "b")), sourceId: otherId }],
+  ] as const)(
+    "prioritizes the newer saved head with %s pending metadata",
+    (_, pending) => {
+      expect(selectPageRecaptureState(saved(), saved(3, "b"), pending)).toBe(
         "view-latest-saved-revision",
       );
-    }
-    expect(selectPageRecaptureState(opened, saved(5, "d"))).toBe(
+    },
+  );
+
+  it("recognizes a newer saved head across skipped revisions", () => {
+    expect(selectPageRecaptureState(saved(), saved(5, "d"))).toBe(
       "view-latest-saved-revision",
     );
   });
