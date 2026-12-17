@@ -65,15 +65,82 @@
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
-        "entry": "app"
+        "entry": "review"
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+        "selector": {
+          "1280x800": "#F1280 > :last-child [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
+          "1024x768": "#F1024 > :last-child [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+        },
+        "frame": {
+          "1280x800": "#F1280 > :last-child",
+          "1024x768": "#F1024 > :last-child"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "#F1280 > :last-child [role=\"listitem\"]:has([title=\"Shade: A Civic History\"]) + [role=\"listitem\"] [data-f=\"hide\"]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "#F1024 > :last-child [role=\"listitem\"]:has([title=\"Shade: A Civic History\"]) + [role=\"listitem\"] [data-f=\"hide\"]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            }
+          ]
+        }
       },
       "app": {
         "state": "sources",
-        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"])",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"]) + [role=\"listitem\"] [data-f=\"hide\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+            }
+          }
+        ]
       }
     },
     {
@@ -83,30 +150,82 @@
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
-        "entry": "app"
+        "entry": "review"
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "div:has(> [role=\"list\"][aria-label=\"Sources\"])",
-        "setup": [
-          {
-            "action": "press",
-            "key": "b",
-            "target": {
-              "selector": "[data-f=\"skind\"]"
+        "selector": {
+          "1280x800": [
+            "#F1280 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :first-child",
+            "#F1280 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :nth-child(2)",
+            "#F1280 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > [role=\"list\"] > [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+          ],
+          "1024x768": [
+            "#F1024 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :first-child",
+            "#F1024 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :nth-child(2)",
+            "#F1024 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > [role=\"list\"] > [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+          ]
+        },
+        "frame": {
+          "1280x800": "#F1280 > :last-child",
+          "1024x768": "#F1024 > :last-child"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"tab-sources\"]"
+              }
             }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-f=\"tab-sources\"]"
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "focus",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"tab-sources\"]"
+              }
             }
-          }
-        ]
+          ]
+        }
       },
       "app": {
         "state": "sources",
-        "selector": "div:has(> [role=\"list\"][aria-label=\"Sources\"])",
+        "selector": [
+          "div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :first-child",
+          "div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :nth-child(2)",
+          "div:has(> [role=\"list\"][aria-label=\"Sources\"]) > [role=\"list\"] > [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+        ],
         "setup": [
           {
             "action": "press",
@@ -1768,26 +1887,66 @@
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
-        "entry": "app"
+        "entry": "review"
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "div:has(> [role=\"status\"] > [data-f=\"undohide\"])",
-        "setup": [
-          {
-            "action": "press",
-            "key": "b",
-            "target": {
-              "selector": "[data-f=\"skind\"]"
+        "selector": {
+          "1280x800": "#F1280 > :last-child div:has(> [role=\"status\"] > [data-f=\"undohide\"])",
+          "1024x768": "#F1024 > :last-child div:has(> [role=\"status\"] > [data-f=\"undohide\"])"
+        },
+        "frame": {
+          "1280x800": "#F1280 > :last-child",
+          "1024x768": "#F1024 > :last-child"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
             }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "press",
+              "key": "b",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"skind\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
             }
-          }
-        ]
+          ]
+        }
       },
       "app": {
         "state": "sources",
@@ -1816,31 +1975,76 @@
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
-        "entry": "app"
+        "entry": "review"
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "[role=\"listitem\"]:has([title=\"Shade: A Civic History\"]):has([data-f=\"hide\"][aria-label=\"Show in Sources: Shade: A Civic History\"])",
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+        "selector": {
+          "1280x800": "#F1280 > :last-child [role=\"listitem\"]:has([title=\"Shade: A Civic History\"]):has([data-f=\"hide\"][aria-label=\"Show in Sources: Shade: A Civic History\"])",
+          "1024x768": "#F1024 > :last-child [role=\"listitem\"]:has([title=\"Shade: A Civic History\"]):has([data-f=\"hide\"][aria-label=\"Show in Sources: Shade: A Civic History\"])"
+        },
+        "frame": {
+          "1280x800": "#F1280 > :last-child",
+          "1024x768": "#F1024 > :last-child"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Interview, Dr. Lena Ortiz (raw).m4a\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 > :last-child [data-f=\"showhidden\"]"
+              }
             }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-f=\"hide\"][aria-label=\"Hide source: Interview, Dr. Lena Ortiz (raw).m4a\"]"
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: sources\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Shade: A Civic History\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"hide\"][aria-label=\"Hide source: Interview, Dr. Lena Ortiz (raw).m4a\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 > :last-child [data-f=\"showhidden\"]"
+              }
             }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-f=\"showhidden\"]"
-            }
-          }
-        ]
+          ]
+        }
       },
       "app": {
         "state": "sources",

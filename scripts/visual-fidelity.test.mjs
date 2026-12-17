@@ -294,7 +294,7 @@ test("a region may take its design selector and setup per viewport", () => {
   );
   // A region given once for every viewport resolves unchanged.
   const row = regions.regions.find(
-    (region) => region.id === "research.sources.row",
+    (region) => region.id === "research.sources.hide-status.content",
   );
   assert.deepEqual(regionAt(row, "1024x768").design, {
     ...row.design,
