@@ -3,6 +3,11 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page, type Locator } from "@playwright/test";
 import sharp from "sharp";
 import {
+  processingItem,
+  processingWorklistItem,
+  processingBatch,
+} from "../fixtures/batches/source-processing.ts";
+import {
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
@@ -8704,3 +8709,64 @@ test("desktop retains live interim panels without dropped navigation, CSV or pau
     queue.getByRole("button", { name: "Refresh", exact: true }),
   ).toBeVisible();
 });
+
+for (const reader of [false, true]) {
+  test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({
+    page,
+  }) => {
+    await research(page, { reader });
+    const batchId = id(960);
+    const itemId = id(961);
+    let item = processingItem(videoId, itemId, "transcribing", 3, batchId);
+    const cancelWrites: unknown[] = [];
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+      route.fulfill({
+        json: { items: [processingWorklistItem(projectId, item)], total: 1 },
+      }),
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => route.fulfill({ json: processingBatch(projectId, [item]) }),
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}/items/${itemId}/cancel`,
+      (route) => {
+        cancelWrites.push(route.request().postDataJSON());
+        item = { ...item, state: "canceling", version: 4 };
+        return route.fulfill({
+          json: {
+            projectId,
+            batchId,
+            item,
+            outcome: "canceling",
+            jobCancellationRequested: true,
+          },
+        });
+      },
+    );
+    const row = page
+      .getByRole("region", { name: "Research sources" })
+      .locator(`[data-srow="${videoId}"]`);
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
+    const cancel = row.getByRole("button", {
+      name: "Cancel transcription for A fixture video",
+    });
+    if (reader) {
+      await expect(cancel).toHaveCount(0);
+      expect(cancelWrites).toEqual([]);
+    } else {
+      await cancel.click();
+      await expect(row.getByText("Canceling…", { exact: true })).toBeVisible();
+      await expect(cancel).toHaveCount(0);
+      expect(cancelWrites).toEqual([
+        expect.objectContaining({
+          expectedVersion: 3,
+          idempotencyKey: expect.any(String),
+        }),
+      ]);
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+    }
+  });
+}

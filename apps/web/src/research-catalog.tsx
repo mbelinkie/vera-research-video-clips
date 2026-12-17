@@ -93,6 +93,11 @@ import {
 } from "./lifted/sources-list-values.ts";
 import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
+  readSourceProcessing,
+  processingStatus,
+} from "./source-row-processing.ts";
+import { SourceRowProcessingControls } from "./source-row-processing-controls.tsx";
+import {
   getResearchSource,
   getResearchItem,
   listAllItems,
@@ -603,6 +608,31 @@ export function ResearchCatalog({
         matchesKind(source, sk),
       )
     : undefined;
+  const processingIds = JSON.stringify(
+    (sourceRows ?? [])
+      .filter(
+        (source) =>
+          source.kind === "youtube" || source.kind === "provider_video",
+      )
+      .map((source) => source.id),
+  );
+  const [processingRefresh, setProcessingRefresh] = useState(0);
+  const loadProcessing = useCallback(
+    (signal: AbortSignal) =>
+      readSourceProcessing(
+        request,
+        projectId,
+        JSON.parse(processingIds) as string[],
+        signal,
+      ),
+    [request, projectId, processingIds, userId],
+  );
+  const processing = useResearchRead(
+    loadProcessing,
+    active && visible && sources && processingIds !== "[]",
+    refresh + processingRefresh,
+    true,
+  );
   // After Hide, Undo takes focus; after Show in Sources, Show hidden does
   // while sources stay hidden, otherwise "+ Add source" (as the design does).
   useEffect(() => {
@@ -1103,12 +1133,40 @@ export function ResearchCatalog({
                       source.loggedCounts,
                       sourceCreatorName(source, userId, memberList),
                     );
+                    const item = processing.error
+                      ? undefined
+                      : processing.data?.get(source.id);
+                    if (item) row.status = processingStatus(item);
                     const options = {
                       wide,
                       fresh: arrivalIds?.has(source.id) ?? false,
                       hidden: source.hidden === true,
                       onOpen: () => onOpenSource(source.id),
                       onToggleHidden: () => void toggleHidden(source),
+                      ...(item
+                        ? {
+                            processingControls: (
+                              <>
+                                {row.sub}
+                                <SourceRowProcessingControls
+                                  key={JSON.stringify([
+                                    item.id,
+                                    item.version,
+                                    canWrite,
+                                  ])}
+                                  title={row.title}
+                                  item={item}
+                                  request={request}
+                                  projectId={projectId}
+                                  canWrite={canWrite && active && visible}
+                                  refresh={() =>
+                                    setProcessingRefresh((value) => value + 1)
+                                  }
+                                />
+                              </>
+                            ),
+                          }
+                        : {}),
                     };
                     return (
                       <LiftedSourceRow

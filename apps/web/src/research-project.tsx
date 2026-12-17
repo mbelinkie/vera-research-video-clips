@@ -451,6 +451,7 @@ export function ResearchProject({
         request={request}
         projectId={projectId}
         tab="sources"
+        canWrite={canWrite}
         userId={userId}
         canHide={canHide}
         refresh={refresh}
