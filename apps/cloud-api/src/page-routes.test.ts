@@ -87,14 +87,14 @@ async function fixture() {
       method: "GET" | "POST",
       path: string,
       payload?: object,
-      who = owner,
+      who: ReturnType<typeof actor> | null = owner,
     ) =>
       app.inject({
         method,
         url: "/api/projects/" + projectId + path,
-        headers: {
-          authorization: `Bearer ${who.userId}|${who.externalSubject}`,
-        },
+        headers: who
+          ? { authorization: `Bearer ${who.userId}|${who.externalSubject}` }
+          : {},
         ...(payload === undefined ? {} : { payload }),
       });
     const ok = async (
@@ -192,6 +192,7 @@ async function fixture() {
         "library_page_revisions",
         "library_page_receipts",
         "library_page_reviews",
+        "library_page_pending_captures",
       ])
         rows.push(
           (
@@ -202,7 +203,20 @@ async function fixture() {
         );
       return { rows, keys: await store.list(""), puts: puts.mock.calls.length };
     };
+    const capturedAt = async (
+      projectId: string,
+      sourceId: string,
+      captureId: string,
+    ) => {
+      const result = await db.query<{ confirmed_at: Date | string }>(
+        "SELECT confirmed_at FROM library_page_captures WHERE project_id=$1 AND source_id=$2 AND capture_id=$3",
+        [projectId, sourceId, captureId],
+      );
+      expect(result.rows).toHaveLength(1);
+      return new Date(result.rows[0]!.confirmed_at).toISOString();
+    };
     return {
+      capturedAt,
       a: a.id,
       b: b.id,
       owner,
@@ -303,6 +317,65 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
       expected: edited.head,
       capture: next,
     };
+    const pendingPath = path + "/pending-capture";
+    const replacement = await f.capture(f.a, s, await picture(99), f.writer);
+    const baseline = await f.snapshot();
+    const pendingItem = async (capture: typeof next) => ({
+      ...edited,
+      pendingCapture: {
+        capture,
+        capturedAt: await f.capturedAt(f.a, s.id, capture.captureId),
+        baseHead: edited.head,
+        sourceVersion: s.version,
+      },
+    });
+    const firstPending = await pendingItem(next);
+    expect(await f.ok(f.a, "POST", pendingPath, prep)).toEqual(firstPending);
+    expect(await read(path)).toEqual(firstPending);
+    expect(await read(s.path + "/page")).toEqual(firstPending);
+    expect(await read("/pages?sourceId=" + s.id)).toEqual([firstPending]);
+    expect(await read(path + "/revisions/2")).toEqual(edited.revision);
+    expect(await f.ok(f.a, "POST", path + "/edits", edit)).toEqual(edited);
+    await raster(2, edited.head.revisionHash, png);
+    const replaced = await pendingItem(replacement);
+    expect(
+      await f.ok(
+        f.a,
+        "POST",
+        pendingPath,
+        { ...prep, capture: replacement },
+        200,
+        f.writer,
+      ),
+    ).toEqual(replaced);
+    expect(await read(path)).toEqual(replaced);
+    const during = await f.snapshot();
+    expect(during.rows.at(-1)).toHaveLength(1);
+    expect({ ...during, rows: during.rows.slice(0, -1) }).toEqual({
+      ...baseline,
+      rows: baseline.rows.slice(0, -1),
+    });
+    const keep = { expected: edited.head, captureId: replacement.captureId };
+    const stale = await f.request(f.a, "POST", pendingPath + "/discard", {
+      ...keep,
+      captureId: next.captureId,
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(await read(path)).toEqual(replaced);
+    expect(
+      await f.ok(f.a, "POST", pendingPath + "/discard", keep, 200, f.writer),
+    ).toEqual(edited);
+    expect(await f.ok(f.a, "POST", pendingPath + "/discard", keep)).toEqual(
+      edited,
+    );
+    expect(await f.snapshot()).toEqual(baseline);
+    expect(await read(path)).toEqual(edited);
+    expect(await read(s.path + "/page")).toEqual(edited);
+    expect(await read("/pages?sourceId=" + s.id)).toEqual([edited]);
+    expect(await read(path + "/revisions/2")).toEqual(edited.revision);
+    await raster(2, edited.head.revisionHash, png);
+    // Legacy actor-bound review cancellation must not discard a pending capture.
+    expect(await f.ok(f.a, "POST", pendingPath, prep)).toEqual(firstPending);
     const cancelled = await f.ok(f.a, "POST", path + "/refresh/reviews", prep);
     expect(
       await f.ok(f.a, "POST", path + "/refresh", {
@@ -310,7 +383,7 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
         reviewId: cancelled.reviewId,
       }),
     ).toEqual({ cancelled: true });
-    expect(await read(path)).toEqual(edited);
+    expect(await read(path)).toEqual(firstPending);
     const review = await f.ok(f.a, "POST", path + "/refresh/reviews", prep);
     expect(review.review).toMatchObject({
       baseHead: edited.head,
@@ -360,6 +433,7 @@ it("rejects invalid and cross-project Page requests without publishing or consum
     const foreign = await f.create(f.b, sb, png, f.foreign);
     const next = await f.capture(f.a, s, nextPng);
     const foreignNext = await f.capture(f.b, sb, nextPng, f.foreign);
+    const otherSourceCapture = await f.capture(f.a, empty, nextPng);
     const prep = {
       expectedSourceVersion: s.version,
       expected: local.page.head,
@@ -412,22 +486,27 @@ it("rejects invalid and cross-project Page requests without publishing or consum
     };
     const upload = f.upload(s.version, png);
     const create = { ...local.command, idempotencyKey: randomUUID() };
+    const pendingPath = local.path + "/pending-capture";
+    const keep = { expected: local.page.head, captureId: next.captureId };
+    const pending = await f.ok(f.a, "POST", pendingPath, prep);
     const baseline = await f.snapshot();
     const deny = async (
-      status: 400 | 403 | 404 | 409,
+      status: 400 | 401 | 403 | 404 | 409,
       method: "GET" | "POST",
       path: string,
       body?: object,
-      who = f.owner,
+      who: ReturnType<typeof actor> | null = f.owner,
     ) => {
       const response = await f.request(f.a, method, path, body, who);
       expect(
         response.statusCode,
         method + " " + path + ": " + response.body,
       ).toBe(status);
+      if (path.includes("/pending-capture"))
+        expect(response.headers["cache-control"]).toBe("private, no-store");
       expect(response.json().error).toMatchObject({
         retryable: false,
-        ...(status === 403
+        ...(status === 403 || status === 401
           ? {}
           : {
               code: {
@@ -464,10 +543,51 @@ it("rejects invalid and cross-project Page requests without publishing or consum
         ...edit,
         expected: foreign.page.head,
       });
+      await deny(404, "POST", path + "/pending-capture", foreignPrep);
+      await deny(404, "POST", path + "/pending-capture/discard", {
+        expected: foreign.page.head,
+        captureId: foreignNext.captureId,
+      });
       await deny(404, "POST", path + "/refresh/reviews", foreignPrep);
       await deny(404, "POST", path + "/refresh", foreignCancel);
       await deny(404, "POST", path + "/refresh", foreignSave);
     }
+    for (const capture of [foreignNext, otherSourceCapture])
+      await deny(404, "POST", pendingPath, { ...prep, capture });
+    for (const expected of [
+      { ...local.page.head, revisionHash: wrongHash },
+      { ...local.page.head, revision: local.page.head.revision + 1 },
+    ]) {
+      await deny(409, "POST", pendingPath, { ...prep, expected });
+      await deny(409, "POST", pendingPath + "/discard", { ...keep, expected });
+    }
+    await deny(409, "POST", pendingPath, {
+      ...prep,
+      expectedSourceVersion: s.version + 1,
+    });
+    await deny(409, "POST", pendingPath, {
+      ...prep,
+      capture: { ...next, rasterDigest: wrongHash },
+    });
+    await deny(409, "POST", pendingPath, {
+      ...prep,
+      capture: local.page.revision.capture,
+    });
+    await deny(409, "POST", pendingPath + "/discard", {
+      ...keep,
+      captureId: randomUUID(),
+    });
+    await deny(400, "POST", pendingPath, {
+      ...prep,
+      capturedAt: new Date().toISOString(),
+    });
+    await deny(400, "POST", pendingPath + "/discard", {
+      expected: keep.expected,
+    });
+    await deny(400, "POST", "/pages/not-a-uuid/pending-capture", prep);
+    await deny(400, "POST", "/pages/not-a-uuid/pending-capture/discard", keep);
+    await deny(401, "POST", pendingPath, prep, null);
+    await deny(401, "POST", pendingPath + "/discard", keep, null);
     await deny(404, "POST", local.path + "/refresh/reviews", {
       ...prep,
       capture: foreignNext,
@@ -512,6 +632,8 @@ it("rejects invalid and cross-project Page requests without publishing or consum
       [s.path + "/page-captures", upload],
       [s.path + "/page", create],
       [local.path + "/edits", edit],
+      [pendingPath, prep],
+      [pendingPath + "/discard", keep],
       [local.path + "/refresh/reviews", prep],
       [local.path + "/refresh", cancel],
       [local.path + "/refresh", save],
@@ -552,7 +674,7 @@ it("rejects invalid and cross-project Page requests without publishing or consum
       confirmationDigest: wrongHash,
     });
     expect(await f.snapshot()).toEqual(baseline);
-    expect(await f.ok(f.a, "GET", "/pages")).toEqual([local.page]);
+    expect(await f.ok(f.a, "GET", "/pages")).toEqual([pending]);
     expect(await f.ok(f.b, "GET", "/pages", undefined, 200, f.foreign)).toEqual(
       [foreign.page],
     );
