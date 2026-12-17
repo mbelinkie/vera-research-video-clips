@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useReducer,
   useState,
   type FormEvent,
 } from "react";
@@ -22,6 +23,7 @@ import {
 } from "@research-video/contracts";
 import { isDesktopRuntime } from "./api-client.ts";
 import { PdfHighlights, PdfPage } from "./pdf-page.tsx";
+import { initialPdfSelection, updatePdfSelection } from "./pdf-selection.ts";
 import {
   researchError,
   useResearchMutation,
@@ -120,7 +122,10 @@ export function PdfWorkspace({
   const [retry, setRetry] = useState(0);
   const [page, setPage] = useState(1);
   const [zoom, setZoom] = useState(1);
-  const [selected, setSelected] = useState<PdfQuoteRequest["content"]>();
+  const [{ content: selected, outside }, dispatchSelection] = useReducer(
+    updatePdfSelection,
+    initialPdfSelection,
+  );
   const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
@@ -129,8 +134,10 @@ export function PdfWorkspace({
     if (
       recentQuote?.sourceId === sourceId &&
       recentQuote.projectId === projectId
-    )
+    ) {
+      dispatchSelection({ kind: "reset" });
       setSaved(recentQuote);
+    }
   }, [recentQuote, projectId, sourceId]);
 
   useEffect(() => {
@@ -240,7 +247,7 @@ export function PdfWorkspace({
 
   function openPage(next: number) {
     setPage(next);
-    setSelected(undefined);
+    dispatchSelection({ kind: "reset" });
     setSaved(undefined);
   }
 
@@ -252,7 +259,7 @@ export function PdfWorkspace({
           <button
             type="button"
             onClick={() => {
-              setSelected(undefined);
+              dispatchSelection({ kind: "reset" });
               setPending(undefined);
               setSaved(undefined);
               setRetry((value) => value + 1);
@@ -310,7 +317,7 @@ export function PdfWorkspace({
                   value={zoom}
                   disabled={Boolean(pending)}
                   onChange={(event) => {
-                    setSelected(undefined);
+                    dispatchSelection({ kind: "reset" });
                     setZoom(Number(event.target.value));
                   }}
                 >
@@ -332,13 +339,21 @@ export function PdfWorkspace({
                 </button>
               )}
             </div>
+            {canWrite && !pending && (
+              <div role="status">
+                {outside &&
+                  "Select text within a single PDF page to log a quote."}
+              </div>
+            )}
             <PdfPage
               key={`${page}:${zoom}`}
               pdf={pdf}
               page={page}
               zoom={zoom}
               highlight={(pending ?? selected)?.highlight}
-              {...(canWrite && !pending ? { onSelection: setSelected } : {})}
+              {...(canWrite && !pending
+                ? { onSelection: dispatchSelection }
+                : {})}
             />
           </>
         )
@@ -353,12 +368,12 @@ export function PdfWorkspace({
           onClose={() => {
             document.getSelection()?.removeAllRanges();
             setPending(undefined);
-            setSelected(undefined);
+            dispatchSelection({ kind: "reset" });
           }}
           onSaved={(quote) => {
             document.getSelection()?.removeAllRanges();
             setPending(undefined);
-            setSelected(undefined);
+            dispatchSelection({ kind: "reset" });
             setSaved(quote);
             setQuotePage(0);
             onLogged();
@@ -396,7 +411,7 @@ export function PdfWorkspace({
                       aria-pressed={saved?.id === item.id}
                       onClick={() => {
                         setSaved(item);
-                        setSelected(undefined);
+                        dispatchSelection({ kind: "reset" });
                       }}
                     >
                       {item.content.text}

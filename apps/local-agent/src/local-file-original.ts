@@ -10,10 +10,16 @@ import type { FileLocation } from "@research-video/db-local";
 
 const maxVerifiedOriginals = 256;
 const verifiedOriginals = new Map<string, LocalFileIdentity>();
-const activeVerifications = new Map<
-  string,
-  { identity: Promise<LocalFileIdentity>; signal: AbortSignal | undefined }
->();
+type ActiveVerification = {
+  identity: Promise<LocalFileIdentity>;
+  signal: AbortSignal | undefined;
+};
+const activeVerifications = new Map<string, ActiveVerification>();
+
+function releaseVerification(statKey: string, entry: ActiveVerification) {
+  if (activeVerifications.get(statKey) === entry)
+    activeVerifications.delete(statKey);
+}
 
 export class OriginalUnavailable extends Error {
   readonly statusCode = 409;
@@ -201,6 +207,11 @@ async function waitForVerification(
 export async function hashOriginal(
   original: OpenOriginal,
   signal?: AbortSignal,
+  // Invocation-local scheduling hooks for deterministic cancellation tests.
+  hooks?: {
+    afterOwnerVerification?: () => void;
+    beforeOwnerCleanup?: () => Promise<void>;
+  },
 ) {
   const { statKey } = original;
   while (true) {
@@ -224,22 +235,28 @@ export async function hashOriginal(
       // A disconnected request can hand verification off to a waiting request.
       if (!active.signal?.aborted || error !== active.signal.reason)
         throw error;
+      releaseVerification(statKey, active);
     }
   }
 
   const identity = readOriginalIdentity(original, signal);
-  activeVerifications.set(statKey, { identity, signal });
+  const entry = { identity, signal };
+  activeVerifications.set(statKey, entry);
   try {
     const verified = await identity;
-    signal?.throwIfAborted();
+    hooks?.afterOwnerVerification?.();
+    // A fulfilled digest has passed the final stat check even if its caller
+    // disconnects before consuming it. Keep the work, not the caller result.
     verifiedOriginals.set(statKey, verified);
     if (verifiedOriginals.size > maxVerifiedOriginals) {
       const oldest = verifiedOriginals.keys().next();
       if (!oldest.done) verifiedOriginals.delete(oldest.value);
     }
+    signal?.throwIfAborted();
     return verified;
   } finally {
-    activeVerifications.delete(statKey);
+    if (hooks?.beforeOwnerCleanup) await hooks.beforeOwnerCleanup();
+    releaseVerification(statKey, entry);
   }
 }
 
@@ -247,10 +264,11 @@ export async function resolveOriginal(
   location: FileLocation | undefined,
   expected: LocalFileIdentity,
   signal?: AbortSignal,
+  openForVerification: typeof openOriginal = openOriginal,
 ) {
   signal?.throwIfAborted();
   if (!location) throw new OriginalUnavailable();
-  const original = await openOriginal(location);
+  const original = await openForVerification(location);
   try {
     signal?.throwIfAborted();
     if (original.byteSize !== expected.byteSize)
