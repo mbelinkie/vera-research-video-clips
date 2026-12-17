@@ -2339,3 +2339,64 @@ test("538 confirmation capture reads design and sets only the settings scroll pa
     /expected 27, got 10/,
   );
 });
+
+test("538 delivery report rejects unmeasured pending states, missing scroll, and unrecorded exact members locks", async () => {
+  const { inspectMembersFidelity, MEMBERS_FIDELITY_REGIONS } =
+    await import("./verify-members-fidelity.mjs");
+  assert.equal(MEMBERS_FIDELITY_REGIONS.length, 23);
+  const confirmations = new Set(
+    [
+      "remove",
+      "hand-ownership",
+      "conflict",
+      "open-to-join",
+      "invite-sent",
+      "leave",
+      "self-demote",
+    ].map((state) => "research.account.members-" + state),
+  );
+  const results = MEMBERS_FIDELITY_REGIONS.flatMap((region) =>
+    ["1280x800", "1024x768"].map((viewport) => ({
+      region,
+      viewport,
+      status: "pending",
+      selfCheck: { pass: true },
+      app: {
+        measured: true,
+        pass: false,
+        structure: { differenceCount: 123 },
+        ...(confirmations.has(region)
+          ? { membersScroll: { app: 27, design: [27, 27, 27] } }
+          : {}),
+      },
+    })),
+  );
+  const inspect = () => inspectMembersFidelity({ results });
+  assert.equal(inspect().rows.length, 46);
+  assert.deepEqual(inspect().failures, []);
+  const conflict = results.find((r) => r.region.endsWith("members-conflict"));
+  conflict.app.membersScroll.app = 0;
+  assert.match(
+    inspect().failures.join("\n"),
+    /confirmation scroll not evidenced/,
+  );
+  conflict.app.membersScroll.app = 27;
+  conflict.app.measured = false;
+  assert.match(inspect().failures.join("\n"), /missing or failed measurement/);
+  conflict.app.measured = true;
+  for (const result of results.filter((r) =>
+    r.region.endsWith("members-owner"),
+  )) {
+    result.app.pass = true;
+  }
+  assert.match(
+    inspect().failures.join("\n"),
+    /exact at both viewports; review and lock/,
+  );
+  for (const result of results.filter((r) =>
+    r.region.endsWith("members-owner"),
+  )) {
+    result.status = "locked";
+  }
+  assert.deepEqual(inspect().failures, []);
+});
