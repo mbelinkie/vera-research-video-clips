@@ -391,6 +391,25 @@ it("stops after the first cold read and lets a live waiter hash every chunk", as
   }
 });
 
+it("does not cache a cold digest when final verification rejects", async () => {
+  const { location, expected } = await coldFile();
+  const first = await openOriginal(location);
+  const second = await openOriginal(location);
+  const failure = new OriginalUnavailable();
+  const firstRead = vi.spyOn(first.file, "read");
+  const secondRead = vi.spyOn(second.file, "read");
+  const check = vi.spyOn(first, "check").mockRejectedValueOnce(failure);
+  try {
+    await expect(hashOriginal(first)).rejects.toBe(failure);
+    expect(firstRead).toHaveBeenCalledTimes(4);
+    expect(check).toHaveBeenCalledOnce();
+    expect(await hashOriginal(second)).toEqual(expected);
+    expect(secondRead).toHaveBeenCalledTimes(4);
+  } finally {
+    await Promise.all([first.file.close(), second.file.close()]);
+  }
+});
+
 it("does not cancel the cold owner when a waiting caller disconnects", async () => {
   const { location, expected } = await coldFile();
   const first = await openOriginal(location);
