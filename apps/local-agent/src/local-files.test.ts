@@ -1057,7 +1057,7 @@ describe("files registered by reference", () => {
   describe("clip original classification and ownership", () => {
     afterEach(() => vi.restoreAllMocks());
 
-    function fixture() {
+    function fixture(bytes = Buffer.from("verified clip original fixture")) {
       const projectId = randomUUID();
       const clipId = randomUUID();
       const sourceId = randomUUID();
@@ -1075,7 +1075,6 @@ describe("files registered by reference", () => {
         notes: "",
         topics: [],
       });
-      const bytes = Buffer.from("verified clip original fixture");
       const identity = {
         sha256: digest(bytes),
         byteSize: bytes.length,
@@ -1165,6 +1164,7 @@ describe("files registered by reference", () => {
         projectId: f.input.projectId,
         clipId: f.input.clipId,
         authorization: f.dependencies.authorization,
+        signal: f.input.signal,
       };
       const classify = createLocalClipOriginalChecker(f.dependencies);
       const path = join(root, `profile-${input.clipId}.mp4`);
@@ -1201,6 +1201,255 @@ describe("files registered by reference", () => {
       f.expectReads(["/api/session/profile", f.itemPath, f.sourcePath]);
     });
 
+    it("propagates caller cancellation during the authenticated profile read", async () => {
+      const f = fixture();
+      const reason = new Error("profile caller disconnected");
+      f.fetch.mockImplementationOnce(async (_url, init) => {
+        expect(init?.signal?.aborted).toBe(false);
+        f.controller.abort(reason);
+        expect(init?.signal?.reason).toBe(reason);
+        // Even a transport that ignores cancellation must not start catalog work.
+        return Response.json({ id: viewer });
+      });
+      await expect(
+        createLocalClipOriginalChecker(f.dependencies)({
+          projectId: f.input.projectId,
+          clipId: f.input.clipId,
+          authorization: f.dependencies.authorization,
+          signal: f.input.signal,
+        }),
+      ).rejects.toBe(reason);
+      f.expectNoOriginal(["/api/session/profile"]);
+    });
+
+    it.each(["clip_library", "authoring_build"] as const)(
+      "#499 stops a cold original read on real socket disconnect in %s preflight",
+      async (requestOrigin) => {
+        const f = fixture(Buffer.alloc(4 * 1024 * 1024 + 7, 0x69));
+        const path = join(root, `socket-${f.item.id}.mp4`);
+        await writeFile(path, f.bytes);
+        const location = await pickedLocation(path);
+        expect(
+          f.locations.save(
+            {
+              userId: viewer,
+              projectId: f.input.projectId,
+              sourceId: f.item.sourceId,
+            },
+            location,
+          ),
+        ).toBe(true);
+        f.resolve.mockImplementation(f.realResolve);
+        const classify = createLocalClipOriginalChecker(f.dependencies);
+        const checker = vi.fn(classify);
+        const preview = vi.fn(async () =>
+          resolveExportSettings({
+            context: "logged",
+            sourceLanguageClass: "unknown",
+            useApplicationDefault: true,
+            resolvedAt: new Date().toISOString(),
+          }),
+        );
+        const capacity = {
+          availableBytes: vi.fn(async () => Number.MAX_SAFE_INTEGER),
+          activeCheckpointReserveBytes: vi.fn(async () => 0),
+        };
+        const unexpectedSubmit = vi.fn(async (): Promise<never> => {
+          throw new Error("unexpected submission");
+        });
+        const candidateError = Object.assign(new Error("candidate not found"), {
+          statusCode: 404,
+        });
+        const service = new ClipLibraryExportOperationService({
+          getClip: async () => {
+            throw candidateError;
+          },
+          checkLocalClipOriginal: checker,
+          previewSettings: preview,
+          capacity,
+          createIndividual: unexpectedSubmit,
+          createBatch: unexpectedSubmit,
+        });
+        let signal: AbortSignal | undefined;
+        let settlement: Promise<unknown> | undefined;
+        type PrepareInput = Parameters<typeof service.prepare>[0];
+        const prepare = (input: PrepareInput) => {
+          signal = input.signal;
+          const result = service.prepare({ ...input, requestOrigin });
+          settlement = result.then(
+            (value) => value,
+            (error) => error,
+          );
+          return result;
+        };
+        const server = createLocalAgent({
+          prepareClipLibraryExport: prepare,
+          prepareAuthoringExport: prepare,
+        });
+        let disconnect!: () => void;
+        const disconnected = new Promise<void>((resolve) => {
+          disconnect = resolve;
+        });
+        server.addHook("onRequest", (_request, reply, done) => {
+          reply.raw.once("close", disconnect);
+          done();
+        });
+        let enter!: () => void;
+        let release!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          enter = resolve;
+        });
+        const allowRead = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const probe = await open(path, "r");
+        const prototype = Object.getPrototypeOf(probe) as typeof probe;
+        const actualRead = probe.read;
+        await probe.close();
+        const handles = new Map<
+          typeof probe,
+          { reads: number; close: ReturnType<typeof vi.spyOn> }
+        >();
+        const fileStat = await stat(path, { bigint: true });
+        // Instrument only this fixture's descriptor, never replace the resolver.
+        const read = vi
+          .spyOn(prototype, "read")
+          .mockImplementation(async function (
+            this: typeof probe,
+            ...args: unknown[]
+          ) {
+            const stats = await this.stat({ bigint: true });
+            if (stats.dev !== fileStat.dev || stats.ino !== fileStat.ino)
+              return Reflect.apply(actualRead, this, args);
+            let record = handles.get(this);
+            if (!record) {
+              record = { reads: 0, close: vi.spyOn(this, "close") };
+              handles.set(this, record);
+            }
+            record.reads++;
+            const result = await Reflect.apply(actualRead, this, args);
+            if (handles.size === 1 && record.reads === 1) {
+              enter();
+              await allowRead;
+            }
+            return result;
+          } as typeof probe.read);
+        const controller = new AbortController();
+        let client: Promise<Response | unknown> | undefined;
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        const timeLimit = new Promise<never>((_, reject) => {
+          deadline = setTimeout(
+            () => reject(new Error("socket regression deadline")),
+            15_000,
+          );
+        });
+        // The deadline is raced at each awaited stage and cleared on exit.
+        void timeLimit.catch(() => undefined);
+        const bounded = <T>(promise: Promise<T>) =>
+          Promise.race([promise, timeLimit]);
+        const queueCloud = () => {
+          f.reply({ id: viewer });
+          f.reply(f.item);
+          f.reply(f.source);
+        };
+        try {
+          const address = await server.listen({ host: "127.0.0.1", port: 0 });
+          const url =
+            address +
+            (requestOrigin === "clip_library"
+              ? `/api/projects/${f.input.projectId}/clip-library/export-preflight`
+              : `/api/authoring/projects/${f.input.projectId}/export-preflight`);
+          const options = {
+            method: "POST",
+            headers: { ...auth(viewer), "content-type": "application/json" },
+            body: JSON.stringify({
+              clipIds: [f.input.clipId],
+              settingsSelection: { base: "application_default", overrides: {} },
+            }),
+          };
+          queueCloud();
+          client = fetch(url, { ...options, signal: controller.signal }).catch(
+            (error) => error,
+          );
+          await bounded(
+            Promise.race([
+              entered,
+              client.then(() => {
+                throw new Error("client completed before first file read");
+              }),
+            ]),
+          );
+          expect(signal?.aborted).toBe(false);
+          const [file, record] = [...handles.entries()][0]!;
+          expect(file.fd).toBeGreaterThanOrEqual(0);
+          expect(record.reads).toBe(1);
+          expect(checker.mock.calls[0]![0].signal).toBe(signal);
+          expect(f.resolve.mock.calls[0]![2]).toBe(signal);
+          controller.abort();
+          await bounded(disconnected);
+          // Capture cancellation while the real read is still gated.
+          const abortedWhileReading = signal?.aborted;
+          expect(record.close).not.toHaveBeenCalled();
+          release();
+          const outcome = await bounded(settlement!);
+          expect(abortedWhileReading).toBe(true);
+          expect(outcome).toBe(signal?.reason);
+          expect(outcome).not.toBeInstanceOf(originals.OriginalUnavailable);
+          expect(record.reads).toBe(1);
+          expect(record.close).toHaveBeenCalledTimes(1);
+          expect(file.fd).toBe(-1);
+          expect(preview).not.toHaveBeenCalled();
+          expect(capacity.availableBytes).not.toHaveBeenCalled();
+          expect(capacity.activeCheckpointReserveBytes).not.toHaveBeenCalled();
+          expect(unexpectedSubmit).not.toHaveBeenCalled();
+          expect(await bounded(client)).toMatchObject({ name: "AbortError" });
+
+          // Retry the same stat identity: a partial digest must never be cached.
+          queueCloud();
+          const retry = await bounded(fetch(url, options));
+          expect(retry.status).toBe(
+            requestOrigin === "authoring_build" ? 200 : 404,
+          );
+          if (requestOrigin === "authoring_build")
+            expect(await retry.json()).toMatchObject({
+              decision: "ready",
+              items: [{ clipId: f.item.id, sourceLanguageClass: "unknown" }],
+            });
+          else await retry.arrayBuffer();
+          expect(handles.size).toBe(2);
+          const [retryFile, retryRecord] = [...handles.entries()][1]!;
+          expect(retryRecord.reads).toBe(5);
+          expect(retryRecord.close).toHaveBeenCalledTimes(1);
+          expect(retryFile.fd).toBe(-1);
+          expect(checker.mock.calls[1]![0].signal).not.toBe(
+            checker.mock.calls[0]![0].signal,
+          );
+          expect(unexpectedSubmit).not.toHaveBeenCalled();
+          f.expectReads([
+            "/api/session/profile",
+            f.itemPath,
+            f.sourcePath,
+            "/api/session/profile",
+            f.itemPath,
+            f.sourcePath,
+          ]);
+        } finally {
+          controller.abort();
+          release();
+          clearTimeout(deadline);
+          await client;
+          await settlement;
+          read.mockRestore();
+          for (const file of handles.keys()) {
+            if (file.fd !== -1) await file.close();
+          }
+          await server.close();
+          await rm(path, { force: true });
+        }
+      },
+      30_000,
+    );
+
     it("maps a catalog item 404 to not_local after profile authentication", async () => {
       const f = fixture();
       f.reply({ id: viewer });
@@ -1210,6 +1459,7 @@ describe("files registered by reference", () => {
           projectId: f.input.projectId,
           clipId: f.input.clipId,
           authorization: f.dependencies.authorization,
+          signal: f.input.signal,
         }),
       ).toEqual({ kind: "not_local" });
       f.expectNoOriginal(["/api/session/profile", f.itemPath]);
@@ -1225,6 +1475,7 @@ describe("files registered by reference", () => {
             projectId: f.input.projectId,
             clipId: f.input.clipId,
             authorization: f.dependencies.authorization,
+            signal: f.input.signal,
           }),
         ).rejects.toMatchObject({ statusCode: status });
         f.expectNoOriginal(["/api/session/profile"]);
@@ -1241,6 +1492,7 @@ describe("files registered by reference", () => {
             projectId: f.input.projectId,
             clipId: f.input.clipId,
             authorization: f.dependencies.authorization,
+            signal: f.input.signal,
           }),
         ).rejects.toMatchObject({ name: "ZodError" });
         f.expectNoOriginal(["/api/session/profile"]);
@@ -1254,6 +1506,7 @@ describe("files registered by reference", () => {
           projectId: f.input.projectId,
           clipId: f.input.clipId,
           authorization: "",
+          signal: f.input.signal,
         }),
       ).rejects.toMatchObject({ statusCode: 401 });
       f.expectNoOriginal([]);

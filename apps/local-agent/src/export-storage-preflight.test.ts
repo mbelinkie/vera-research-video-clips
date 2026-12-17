@@ -470,7 +470,9 @@ describe("local original classification on candidate lookup failure", () => {
     candidate.id = "00000000-0000-4000-8000-000000000002";
     const authorization = "Bearer test";
     const lookup = { projectId, clipId: candidate.id, authorization };
+    const controller = new AbortController();
     const input = {
+      signal: controller.signal,
       projectId,
       authorization,
       request: {
@@ -490,7 +492,9 @@ describe("local original classification on candidate lookup failure", () => {
       },
     );
     const checkLocalClipOriginal = vi.fn(
-      async (_lookup: typeof lookup): Promise<LocalClipOriginalResult> => ({
+      async (
+        _lookup: typeof lookup & { signal: AbortSignal },
+      ): Promise<LocalClipOriginalResult> => ({
         kind: "relink_required",
       }),
     );
@@ -527,6 +531,7 @@ describe("local original classification on candidate lookup failure", () => {
     }
     return {
       candidate,
+      controller,
       input,
       lookup,
       error,
@@ -545,7 +550,10 @@ describe("local original classification on candidate lookup failure", () => {
       ClipLibraryExportOperationError,
     );
     await expect(result).rejects.toMatchObject(expectedError);
-    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith({
+      ...f.lookup,
+      signal: f.input.signal,
+    });
     f.expectNoLaterWork();
   });
 
@@ -553,10 +561,19 @@ describe("local original classification on candidate lookup failure", () => {
     "preserves the fixed relink error through the %s preflight route without leaking provider text",
     async (operation) => {
       const f = fixture();
+      let routeSignal: AbortSignal | undefined;
       const app = createLocalAgent({
-        prepareClipLibraryExport: (input) => f.service.prepare(input),
-        prepareAuthoringExport: (input) =>
-          f.service.prepare({ ...input, requestOrigin: "authoring_build" }),
+        prepareClipLibraryExport: (input) => {
+          routeSignal = input.signal;
+          return f.service.prepare(input);
+        },
+        prepareAuthoringExport: (input) => {
+          routeSignal = input.signal;
+          return f.service.prepare({
+            ...input,
+            requestOrigin: "authoring_build",
+          });
+        },
       });
       const url =
         operation === "clip_library"
@@ -589,9 +606,11 @@ describe("local original classification on candidate lookup failure", () => {
           },
         });
         expect(f.getClip).toHaveBeenCalledExactlyOnceWith(f.lookup);
-        expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(
-          f.lookup,
-        );
+        expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith({
+          ...f.lookup,
+          signal: routeSignal,
+        });
+        expect(routeSignal).toBeInstanceOf(AbortSignal);
 
         const privateText = "Bearer secret /private/original.mp4";
         f.checkLocalClipOriginal.mockRejectedValueOnce(
@@ -698,7 +717,10 @@ describe("local original classification on candidate lookup failure", () => {
       uniqueSourceCount: 2,
       unknownSourceCount: 1,
     });
-    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith({
+      ...f.lookup,
+      signal: f.input.signal,
+    });
     expect(f.deps.estimateSourceBytes).toHaveBeenCalledExactlyOnceWith(
       candidate,
     );
@@ -712,9 +734,10 @@ describe("local original classification on candidate lookup failure", () => {
         classification === "available" ? verified(f) : { kind: classification },
       );
       await expect(f.service.prepare(f.input)).rejects.toBe(f.error);
-      expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(
-        f.lookup,
-      );
+      expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith({
+        ...f.lookup,
+        signal: f.input.signal,
+      });
       f.expectNoLaterWork();
     },
   );
@@ -777,7 +800,10 @@ describe("local original classification on candidate lookup failure", () => {
       [{ ...f.lookup, clipId: valid.id }],
       [f.lookup],
     ]);
-    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith({
+      ...f.lookup,
+      signal: f.input.signal,
+    });
     f.expectNoLaterWork();
   });
 
@@ -797,7 +823,55 @@ describe("local original classification on candidate lookup failure", () => {
         },
       }),
     ).rejects.toMatchObject(expectedError);
-    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith(f.lookup);
+    expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith({
+      ...f.lookup,
+      signal: f.input.signal,
+    });
+    f.expectNoLaterWork();
+  });
+  it.each(["clip_library", "authoring_build"] as const)(
+    "passes the same cancellation signal through %s prepare and submit rebuild",
+    async (requestOrigin) => {
+      for (const operation of ["prepare", "submit"] as const) {
+        const f = fixture();
+        const reason = new Error("caller disconnected");
+        f.checkLocalClipOriginal.mockImplementation(async ({ signal }) => {
+          expect(signal).toBe(f.input.signal);
+          f.controller.abort(reason);
+          return verified(f);
+        });
+        const input = { ...f.input, requestOrigin };
+        const pending =
+          operation === "prepare"
+            ? f.service.prepare(input)
+            : f.service.submit({
+                ...input,
+                request: {
+                  ...input.request,
+                  expectedPreflightFingerprint: "a".repeat(64),
+                  confirmUnknownSourceSizes: true,
+                  sourceRights: rightsFor([f.candidate]),
+                },
+              });
+        await expect(pending).rejects.toBe(reason);
+        expect(f.checkLocalClipOriginal).toHaveBeenCalledExactlyOnceWith({
+          ...f.lookup,
+          signal: f.input.signal,
+        });
+        f.expectNoLaterWork();
+      }
+    },
+  );
+
+  it("does not start a local check when the candidate lookup outlives the caller", async () => {
+    const f = fixture();
+    const reason = new Error("caller disconnected before candidate lookup");
+    f.getClip.mockImplementation(async () => {
+      f.controller.abort(reason);
+      throw f.error;
+    });
+    await expect(f.service.prepare(f.input)).rejects.toBe(reason);
+    expect(f.checkLocalClipOriginal).not.toHaveBeenCalled();
     f.expectNoLaterWork();
   });
 });

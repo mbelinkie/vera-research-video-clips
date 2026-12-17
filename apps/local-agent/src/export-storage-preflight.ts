@@ -86,6 +86,7 @@ export class ClipLibraryExportOperationService {
         projectId: string;
         clipId: string;
         authorization: string;
+        signal: AbortSignal;
       }): Promise<LocalClipOriginalResult>;
       previewSettings(input: {
         projectId: string;
@@ -121,6 +122,7 @@ export class ClipLibraryExportOperationService {
     projectId: string;
     authorization: string;
     request: PrepareClipLibraryExportRequest;
+    signal?: AbortSignal;
     requestOrigin?: Extract<
       ExportRequestOrigin,
       "clip_library" | "authoring_build"
@@ -138,6 +140,7 @@ export class ClipLibraryExportOperationService {
     projectId: string;
     authorization: string;
     request: SubmitClipLibraryExportRequest;
+    signal?: AbortSignal;
     requestOrigin?: Extract<
       ExportRequestOrigin,
       "clip_library" | "authoring_build"
@@ -158,9 +161,11 @@ export class ClipLibraryExportOperationService {
             : {}),
         },
         requestOrigin: input.requestOrigin ?? "clip_library",
+        ...(input.signal && { signal: input.signal }),
       },
       false,
     );
+    input.signal?.throwIfAborted();
     if (
       prepared.preflight.preflightFingerprint !==
       request.expectedPreflightFingerprint
@@ -264,6 +269,7 @@ export class ClipLibraryExportOperationService {
       projectId: string;
       authorization: string;
       request: PrepareClipLibraryExportRequest;
+      signal?: AbortSignal;
       requestOrigin: Extract<
         ExportRequestOrigin,
         "clip_library" | "authoring_build"
@@ -271,6 +277,8 @@ export class ClipLibraryExportOperationService {
     },
     requireEligible: boolean,
   ): Promise<PreparedOperation> {
+    const signal = input.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
     const request = PrepareClipLibraryExportRequestSchema.parse(input.request);
     const clipIds = request.clipIds.toSorted();
     const clips = await Promise.all(
@@ -280,10 +288,12 @@ export class ClipLibraryExportOperationService {
           clipId,
           authorization: input.authorization,
         };
+        signal.throwIfAborted();
         let candidate: ClipCandidate;
         try {
           candidate = await this.dependencies.getClip(lookup);
         } catch (error) {
+          signal.throwIfAborted();
           if (
             typeof error === "object" &&
             error !== null &&
@@ -291,8 +301,11 @@ export class ClipLibraryExportOperationService {
             error.statusCode === 404 &&
             this.dependencies.checkLocalClipOriginal
           ) {
-            const result =
-              await this.dependencies.checkLocalClipOriginal(lookup);
+            const result = await this.dependencies.checkLocalClipOriginal({
+              ...lookup,
+              signal,
+            });
+            signal.throwIfAborted();
             if (result.kind === "relink_required") {
               throw new ClipLibraryExportOperationError(
                 LocalOriginalRelinkMessage,
@@ -312,9 +325,11 @@ export class ClipLibraryExportOperationService {
           }
           throw error;
         }
+        signal.throwIfAborted();
         return ClipCandidateSchema.parse(candidate);
       }),
     );
+    signal.throwIfAborted();
     if (clips.some((clip) => clip.projectId !== input.projectId)) {
       throw new ClipLibraryExportOperationError(
         "One selected clip does not belong to this project.",
@@ -430,6 +445,7 @@ export class ClipLibraryExportOperationService {
       }),
     );
 
+    signal.throwIfAborted();
     const localSources = new Set<string>();
     const uniqueSources = new Map<string, ClipCandidate>();
     for (const item of items) {
@@ -456,6 +472,7 @@ export class ClipLibraryExportOperationService {
     let knownSourceBytes = 0;
     let unknownSourceCount = 0;
     for (const clip of uniqueSources.values()) {
+      signal.throwIfAborted();
       const estimate = await this.dependencies.estimateSourceBytes?.(clip);
       if (estimate === undefined) unknownSourceCount += 1;
       else knownSourceBytes = addBytes(knownSourceBytes, estimate);
@@ -464,10 +481,12 @@ export class ClipLibraryExportOperationService {
       (sum, item) => addBytes(sum, item.outputEstimatedBytes),
       0,
     );
+    signal.throwIfAborted();
     const [availableBytes, activeCheckpointReserveBytes] = await Promise.all([
       this.dependencies.capacity.availableBytes(),
       this.dependencies.capacity.activeCheckpointReserveBytes(),
     ]);
+    signal.throwIfAborted();
     const knownRequiredBytes = [
       knownSourceBytes,
       outputEstimatedBytes,
