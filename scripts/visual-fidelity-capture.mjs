@@ -204,11 +204,20 @@ function repositoryUrl(baseUrl, file) {
 }
 
 /** Start the app host; resolves once it prints its origin and sign-in code. */
-async function startAppHost() {
-  const child = spawn(process.execPath, ["--import", "tsx", APP_HOST], {
-    cwd: REPOSITORY_ROOT,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+export async function startAppHost(pageFixtureMode) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      APP_HOST,
+      ...(pageFixtureMode ? [pageFixtureMode] : []),
+    ],
+    {
+      cwd: REPOSITORY_ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
   const stderr = [];
   child.stderr.on("data", (chunk) => stderr.push(chunk.toString()));
   const lines = createInterface({ input: child.stdout });
@@ -833,7 +842,7 @@ export async function openDesign(
   return { context, page, log };
 }
 
-async function newAppContext(browser, app, code = app.code) {
+export async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
     ignoreHTTPSErrors: true,
@@ -899,6 +908,73 @@ async function openWebPage(page, app, title, { selector }) {
     .getByRole("region", { name: "Source workspace" })
     .locator(selector)
     .waitFor(APP_WAIT);
+}
+
+// The canonical state-book reference is the direct, ungrouped picture.
+// The app has no persisted unsaved full-Page capture view: open a real empty
+// saved Page instead and report the remaining mismatch, never substitute the
+// grouped design state. Supplemental modes use separate isolated hosts.
+export function pageFixtureModeForState(state) {
+  return state === "source-page-workspace" ? "empty" : undefined;
+}
+
+export async function openPageWorkspace(page, app, mode = "empty") {
+  await openWebPage(page, app, /^The block where the shade came back/, {
+    selector: '[data-text="1"]',
+  });
+  const source = page.getByRole("region", { name: "Source workspace" });
+  await source
+    .getByRole("button", { name: "Page picture", exact: true })
+    .click();
+  const workspace = source.locator(
+    '.research-page-workspace [data-f="picwrap"]',
+  );
+  await workspace.waitFor(APP_WAIT);
+  if (mode === "failed") {
+    await workspace
+      .getByRole("button", { name: "Try picture again" })
+      .waitFor(APP_WAIT);
+  } else {
+    // The app renders this img only after decoding and checking native dimensions.
+    await workspace
+      .getByRole("img", { name: "Saved page picture" })
+      .waitFor(APP_WAIT);
+    if (mode === "grouped" || mode === "newer")
+      await workspace
+        .getByRole("button", { name: /Revenue figures/ })
+        .waitFor(APP_WAIT);
+  }
+  if (mode === "newer") {
+    // A second real authenticated API operation advances the saved head while
+    // the mounted reader remains pinned. No route interception or app stubs.
+    const fixture = app.pageFixture;
+    invariant(fixture, "newer Page evidence requires the grouped fixture host");
+    const session = await page.request.get(
+      app.origin + "/cloud-api/api/session",
+    );
+    invariant(session.ok(), "fixture session unavailable");
+    const { csrfToken } = await session.json();
+    invariant(typeof csrfToken === "string", "fixture CSRF unavailable");
+    const result = await page.request.post(
+      `${app.origin}/cloud-api/api/projects/${fixture.projectId}/pages/${fixture.pageId}/edits`,
+      {
+        headers: { origin: app.origin, "x-vera-csrf": csrfToken },
+        data: {
+          expected: fixture.head,
+          edit: {
+            kind: "rename_group",
+            groupId: fixture.groupId,
+            name: "Updated revenue figures",
+          },
+          idempotencyKey: "fidelity-page-newer-head",
+        },
+      },
+    );
+    invariant(result.ok(), `fixture Page edit failed (${result.status()})`);
+    await workspace
+      .getByRole("button", { name: "View latest saved revision" })
+      .waitFor(APP_WAIT);
+  }
 }
 
 const NOT_A_MEMBER_PROJECT = "00000000-0000-4000-8000-00000000f253";
@@ -1252,6 +1328,7 @@ export const APP_STATE_OPENERS = {
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
       .waitFor(APP_WAIT);
   },
+  "source-page-workspace": (page, app) => openPageWorkspace(page, app),
   // The design's web page article (r14 s4, jump article): its clean text.
   "source-article": (page, app) =>
     openWebPage(page, app, /^The block where the shade came back/, {
@@ -1699,6 +1776,7 @@ export async function runGate({
   let app;
   let appContext;
   let appChanged = false;
+  let appFixtureMode;
   const results = [];
   try {
     const font = await fontCheck(browser);
@@ -1768,8 +1846,9 @@ export async function runGate({
     await server.close();
   }
 
-  async function startApp() {
-    app = await startAppHost();
+  async function startApp(mode) {
+    app = await startAppHost(mode);
+    appFixtureMode = mode;
     appContext = await newAppContext(browser, app);
     appChanged = false;
     appContext.on("request", (request) => {
@@ -1779,13 +1858,14 @@ export async function runGate({
   }
 
   /** A capture changed the sample records (e.g. hid a source): replace the host. */
-  async function freshApp() {
-    if (!appChanged) return;
+  async function freshApp(state) {
+    const mode = pageFixtureModeForState(state);
+    if (!appChanged && mode === appFixtureMode) return;
     await appContext?.close();
     await app?.stop();
     appContext = undefined;
     app = undefined;
-    await startApp();
+    await startApp(mode);
   }
 
   /** Render the design DESIGN_RENDERS times, compare each repeat with the first, then measure the app. */
@@ -1920,7 +2000,7 @@ export async function runGate({
         let opened;
         let appCapture;
         try {
-          await freshApp();
+          await freshApp(region.app.state);
           opened = await openApp(appContext, app, region, viewportName);
           appCapture = await captureSide(
             opened.page,

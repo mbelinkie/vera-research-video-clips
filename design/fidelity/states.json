@@ -1250,7 +1250,7 @@
       "viewports": ["1280x800", "1024x768"],
       "frame": null,
       "setup": [],
-      "app": null,
+      "app": "source-page-workspace",
       "region": ["RS-DF-23"]
     },
     {

@@ -32,6 +32,15 @@ import type {
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import type { AssignableProjectRole } from "@research-video/contracts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
+import {
+  PAGE_FIXTURE_MODES,
+  seedPageFixture,
+  type PageFixtureMode,
+} from "./page-fixture.ts";
+
+const mode = process.argv[2];
+if (mode !== undefined && !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode))
+  throw new Error("Unknown isolated Page fixture mode: " + mode);
 
 const webRoot = resolve("dist/web");
 if (!existsSync(join(webRoot, "index.html")))
@@ -148,11 +157,27 @@ const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
   observedAt: new Date(FIXED_TIME),
 });
 const actor = { userId: user.id, externalSubject: user.externalSubject };
-const project = await seedSampleProject(catalog, actor, pinClock, database);
+const { project, pageSourceId } = await seedSampleProject(
+  catalog,
+  actor,
+  pinClock,
+  database,
+);
 await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
   createHash("sha256").update(bytes).digest("hex"),
 );
 
+const pageFixture =
+  mode === undefined
+    ? undefined
+    : await seedPageFixture(
+        catalog,
+        store,
+        actor,
+        project.id,
+        pageSourceId,
+        mode as PageFixtureMode,
+      );
 // Separate TL1104 membership fixture: no changes to the existing sample project.
 async function registerShell(code: string, name: string) {
   const identity = fixtureIdentity(code);
@@ -280,5 +305,5 @@ process.once("SIGINT", shutdown);
 process.stdin.on("end", shutdown);
 process.stdin.resume();
 process.stdout.write(
-  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, shellProject: shellProject.id, firstProject: firstProject.id, largeProject: largeProject.id })}\n`,
+  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, pageFixture, shellProject: shellProject.id, firstProject: firstProject.id, largeProject: largeProject.id })}\n`,
 );

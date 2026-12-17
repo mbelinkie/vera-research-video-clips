@@ -3262,7 +3262,10 @@
         "selector": "[data-f=\"picwrap\"]",
         "setup": []
       },
-      "app": null,
+      "app": {
+        "state": "source-page-workspace",
+        "selector": ".research-page-workspace [data-f=\"picwrap\"]"
+      },
       "routes": []
     },
     {

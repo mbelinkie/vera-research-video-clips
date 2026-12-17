@@ -1773,6 +1773,89 @@ test("the audio card is measured in the app's source-audio state", () => {
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
 });
 
+test("RS-DF-23 opens the real Page picture and isolates its seed without locking the region", async () => {
+  const { APP_STATE_OPENERS, openPageWorkspace, pageFixtureModeForState } =
+    await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.page.workspace",
+  );
+  assert.equal(region.status, "pending");
+  assert.equal(region.design.selector, '[data-f="picwrap"]');
+  assert.deepEqual(region.app, {
+    state: "source-page-workspace",
+    selector: '.research-page-workspace [data-f="picwrap"]',
+  });
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const state = book.states.find(
+    (entry) => entry.id === "research-r5-workspace.default",
+  );
+  assert.equal(state.app, region.app.state);
+  assert.equal(state.entry, "page-workspace");
+  assert.deepEqual(state.setup, []);
+  assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+  assert.equal(pageFixtureModeForState(state.app), "empty");
+  assert.equal(pageFixtureModeForState("source-article"), undefined);
+  assert.equal(pageFixtureModeForState("library"), undefined);
+  const app = { origin: "https://127.0.0.1:1" };
+  const page = recordingPage();
+  await APP_STATE_OPENERS[state.app](page, app);
+  assert.match(page.actions.at(-1), /Page picture/);
+  assert.match(page.waited.at(-1), /Saved page picture/);
+  const grouped = recordingPage();
+  await openPageWorkspace(grouped, app, "grouped");
+  assert.match(grouped.waited.at(-1), /role=button/);
+  const failed = recordingPage();
+  await openPageWorkspace(failed, app, "failed");
+  assert.match(failed.waited.at(-1), /Try picture again/);
+  assert.ok(
+    failed.waited.every((entry) => !entry.includes("Saved page picture")),
+  );
+});
+
+test("RS-DF-23 newer-head evidence makes an authenticated exact-head edit after mounting", async () => {
+  const { openPageWorkspace } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  const app = {
+    origin: "https://127.0.0.1:1",
+    pageFixture: {
+      projectId: "p",
+      pageId: "page",
+      groupId: "g",
+      head: { revision: 5, revisionHash: "hash" },
+    },
+  };
+  page.request = {
+    get: async (url) => {
+      assert.equal(url, app.origin + "/cloud-api/api/session");
+      assert.match(page.waited.at(-1), /role=button/);
+      return {
+        ok: () => true,
+        json: async () => ({ csrfToken: "fixture-token" }),
+      };
+    },
+    post: async (url, options) => {
+      assert.equal(
+        url,
+        app.origin + "/cloud-api/api/projects/p/pages/page/edits",
+      );
+      assert.deepEqual(options.headers, {
+        origin: app.origin,
+        "x-vera-csrf": "fixture-token",
+      });
+      assert.deepEqual(options.data.expected, app.pageFixture.head);
+      assert.equal(options.data.edit.groupId, "g");
+      return { ok: () => true, status: () => 200 };
+    },
+  };
+  await openPageWorkspace(page, app, "newer");
+  assert.match(page.waited.at(-1), /View latest saved revision/);
+});
+
 test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and real app region registrations", async () => {
   const { regions } = await loadFidelityInputs();
   const book = JSON.parse(
