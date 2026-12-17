@@ -264,15 +264,18 @@ async function pdfWorkspaceScenario(page: Page, boundaryRegression: boolean) {
       await expect(status).toHaveCount(0);
       // Native mouse selection, in addition to both deterministic endpoint orders.
       const span = page1.locator(".pdf-text-layer span").first();
-      const heading = workspace.locator("h3").first();
+      // The page control is immediately above the scroll pane, unlike the
+      // saved-quotes heading below the full page. Both drag endpoints can be
+      // visible together at the default test viewport.
+      const outside = workspace.locator(".research-toolbar label").first();
       await span.scrollIntoViewIfNeeded();
-      await heading.scrollIntoViewIfNeeded();
+      await outside.scrollIntoViewIfNeeded();
       const from = (await span.boundingBox())!;
-      const to = (await heading.boundingBox())!;
+      const to = (await outside.boundingBox())!;
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
       await page.mouse.down();
       await page.mouse.move(
-        to.x + Math.min(30, to.width / 2),
+        to.x + Math.min(12, to.width / 2),
         to.y + to.height / 2,
         { steps: 15 },
       );
