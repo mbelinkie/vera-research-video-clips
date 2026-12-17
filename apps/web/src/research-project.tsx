@@ -585,6 +585,7 @@ export function ResearchProject({
             memberId={userId}
             initialMode={intake === "image" ? "url" : "file"}
             initialUrl={intake === "image" ? intakeUrl : ""}
+            onSaved={bump}
             onClose={closeIntake}
           />
         )}

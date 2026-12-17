@@ -2918,24 +2918,26 @@ function App() {
           membersInHeader={Boolean(frameHeader)}
         />
       )}
-      <StillsWorkspace
-        canWrite={Boolean(activeProject && frameRole !== "viewer")}
-        hidden={hideResearchTools}
-        key={JSON.stringify([
-          "stills",
-          projectId,
-          authorization,
-          session?.authenticated ? session.user?.id : null,
-        ])}
-        authorization={authorization}
-        browserSession={browserMode || managedResearch}
-        csrfToken={csrfToken}
-        onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
-        }
-        projectId={projectId}
-        projects={projects}
-      />
+      {!frameHeader && (
+        <StillsWorkspace
+          canWrite={Boolean(activeProject && frameRole !== "viewer")}
+          hidden={hideResearchTools}
+          key={JSON.stringify([
+            "stills",
+            projectId,
+            authorization,
+            session?.authenticated ? session.user?.id : null,
+          ])}
+          authorization={authorization}
+          browserSession={browserMode || managedResearch}
+          csrfToken={csrfToken}
+          onAuthUnavailable={
+            managedResearch ? loseManagedConnection : loseSession
+          }
+          projectId={projectId}
+          projects={projects}
+        />
+      )}
       <TypedQuotesWorkspace
         hidden={hideResearchTools}
         key={JSON.stringify([

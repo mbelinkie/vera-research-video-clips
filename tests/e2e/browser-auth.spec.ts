@@ -5452,6 +5452,14 @@ test.describe("Research #276 live arrivals", () => {
         await publishStill274(a, p.root, "Live still", randomUUID()),
         201,
       );
+      await a.page.getByLabel("Target project").selectOption(p.id);
+      await a.page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="sources"], button:text-is("Sources")')
+        .click();
+      await expect(
+        a.page.getByRole("region", { name: "Stills", exact: true }),
+      ).toHaveCount(0);
       await openSource(a, p.id, "Live still");
       const workspace = a.page.getByRole("region", { name: "Stills" });
       await expect(workspace).toBeVisible();
