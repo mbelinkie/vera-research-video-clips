@@ -4401,13 +4401,34 @@ for (const viewport of [
     const last = rail.getByRole("button", { name: /^Saved group 30:/ });
     await expect(last).toBeInViewport();
     await last.click();
-    await panel.locator('[data-f="spot"]').click();
+    const spotlight = panel.locator('[data-f="spot"]');
+    const mask = panel.locator("svg mask");
+    const pagePictureTab = views.getByRole("button", {
+      name: "Page picture",
+      exact: true,
+    });
+    await spotlight.click();
     await expect(hint).toHaveText(
       `Spotlight preview of ${groups[29]!.name}: what the video will show. Click elsewhere or press Escape to return to outlines.`,
     );
     await page.keyboard.press("Escape");
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
-    await expect(panel.locator("svg mask")).toHaveCount(0);
+    await expect(mask).toHaveCount(0);
+
+    await spotlight.click();
+    await expect(mask).toHaveCount(1);
+    await pagePictureTab.click();
+    await expect(pagePictureTab).toHaveAttribute("aria-pressed", "true");
+    await expect(mask).toHaveCount(0);
+
+    await spotlight.click();
+    await expect(mask).toHaveCount(1);
+    await pagePictureTab.focus();
+    await expect(pagePictureTab).toBeFocused();
+    await expect(mask).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(mask).toHaveCount(0);
+    await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
 
     await panel.getByRole("button", { name: "100%", exact: true }).click();
     await expect
