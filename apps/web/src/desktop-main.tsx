@@ -2084,13 +2084,6 @@ function App() {
     );
   }
 
-  function navigateBack() {
-    const snapshot = navigationBackStack.at(-1);
-    if (!snapshot) return;
-    setNavigationBackStack((current) => current.slice(0, -1));
-    restoreNavigationSnapshot(snapshot);
-  }
-
   function selectProject(nextProjectId: string) {
     if (nextProjectId !== projectId) {
       setResearchSource(undefined);
@@ -2808,10 +2801,6 @@ function App() {
               workspaceTarget.title ?? workspaceTarget.youtubeVideoId,
           }
         : {})}
-      navigationHistory={navigationBackStack.map((entry, index) => ({
-        id: String(index),
-        label: entry.title ?? entry.youtubeVideoId,
-      }))}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {
         setResearchSource(undefined);
@@ -2849,11 +2838,6 @@ function App() {
           />
         )
       }
-      onBack={navigateBack}
-      onNavigationHistorySelect={(id) => {
-        const snapshot = navigationBackStack[Number(id)];
-        if (snapshot) restoreNavigationSnapshot(snapshot, true);
-      }}
       onSignOut={signOutFromShell}
       setup={
         <DesktopSetup

@@ -59,11 +59,8 @@ type WorkspaceShellProps = Readonly<{
   user?: User;
   unreadCount: number;
   navigationTitle?: string;
-  navigationHistory: readonly { id: string; label: string }[];
   onProjectChange(projectId: string): void;
   onDestinationChange(destination: ProjectDestination): void;
-  onBack(): void;
-  onNavigationHistorySelect(id: string): void;
   onSignOut(): void;
 }>;
 
@@ -81,11 +78,8 @@ export function WorkspaceShell({
   user,
   unreadCount,
   navigationTitle,
-  navigationHistory,
   onProjectChange,
   onDestinationChange,
-  onBack,
-  onNavigationHistorySelect,
   onSignOut,
 }: WorkspaceShellProps) {
   const [transcriptWidth, setTranscriptWidth] = useState(() =>
@@ -257,36 +251,10 @@ export function WorkspaceShell({
           aria-label="Source navigation"
           hidden={destination !== "workbench"}
         >
-          <button
-            type="button"
-            disabled={!navigationHistory.length}
-            onClick={onBack}
-          >
-            Back
-          </button>
           <span aria-label="Current source">
             {activeProject?.name ?? "No project"} /{" "}
             {navigationTitle ?? "No source"}
           </span>
-          <label>
-            Recent sources
-            <select
-              aria-label="Recent sources"
-              value=""
-              disabled={!navigationHistory.length}
-              onChange={(event) => {
-                if (event.target.value)
-                  onNavigationHistorySelect(event.target.value);
-              }}
-            >
-              <option value="">Choose history</option>
-              {navigationHistory.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.label}
-                </option>
-              ))}
-            </select>
-          </label>
         </div>
       </nav>
 
