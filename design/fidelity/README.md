@@ -191,7 +191,8 @@ in Show hidden, with "Show in Sources" (Owner and Producers only). It is
 `locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
-note after Hide with Undo. The whole note is `locked` at both sizes: the
+note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558): 15 to 19 px
+differ in CI. The
 Sources-only radius-10 frame
 uses the complete 1px border and r14's content-box origin. Measured raw pairs
 at 1264×47 and 1008×47 have zero structure differences and zero differing

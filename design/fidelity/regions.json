@@ -1883,7 +1883,7 @@
     {
       "id": "research.sources.hide-status",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
