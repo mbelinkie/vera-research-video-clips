@@ -757,6 +757,11 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   await workspace
     .getByRole("button", { name: /Edit quote:.*Exact extension/ })
     .click();
+  // Wait for the editor to load the saved text so fill() cannot race it.
+  await expect(workspace.getByLabel("Quote text")).toHaveValue(
+    "  Exact extension capture.  ",
+  );
+  await expect(workspace.getByLabel("Quote text")).toBeFocused();
   await workspace.getByLabel("Quote text").fill("My unsaved correction");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   // The notice carries the server's conflict message, then tells the person

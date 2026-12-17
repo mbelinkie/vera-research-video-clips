@@ -1089,7 +1089,10 @@
       "kind": "region",
       "status": "pending",
       "authority": "research-r14",
-      "reference": { "design": "research-r14", "entry": "app" },
+      "reference": {
+        "design": "research-r14",
+        "entry": "app"
+      },
       "viewports": ["1280x800", "1024x768"],
       "design": {
         "selector": [
@@ -1099,7 +1102,9 @@
         "setup": [
           {
             "action": "click",
-            "design": { "selector": "button[data-f=\"tab-library\"]" }
+            "design": {
+              "selector": "button[data-f=\"tab-library\"]"
+            }
           }
         ]
       },
@@ -1116,8 +1121,12 @@
           "steps": [
             {
               "action": "focus",
-              "design": { "selector": "[data-f=\"search\"]" },
-              "app": { "selector": "[data-f=\"search\"]" }
+              "design": {
+                "selector": "[data-f=\"search\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"search\"]"
+              }
             }
           ]
         },
@@ -1127,8 +1136,12 @@
             {
               "action": "press",
               "key": "s",
-              "design": { "selector": "[data-f=\"kind\"]" },
-              "app": { "selector": "[data-f=\"kind\"]" }
+              "design": {
+                "selector": "[data-f=\"kind\"]"
+              },
+              "app": {
+                "selector": "[data-f=\"kind\"]"
+              }
             }
           ]
         }
@@ -1592,7 +1605,10 @@
           "1280x800": "#F1280 [data-f=\"add-file-web\"]",
           "1024x768": "#F1024 [data-f=\"add-file-web\"]"
         },
-        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -2502,7 +2518,10 @@
           "1280x800": "#F1280 div:has(> [data-f=\"other-pill\"])",
           "1024x768": "#F1024 div:has(> [data-f=\"other-pill\"])"
         },
-        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -2572,21 +2591,29 @@
         "setup": [
           {
             "action": "click",
-            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
           },
           {
             "action": "press",
             "key": "A",
-            "target": { "selector": "[data-f=\"addt-title\"]" }
+            "target": {
+              "selector": "[data-f=\"addt-title\"]"
+            }
           },
           {
             "action": "press",
             "key": "Q",
-            "target": { "selector": "[data-f=\"addt-text\"]" }
+            "target": {
+              "selector": "[data-f=\"addt-text\"]"
+            }
           },
           {
             "action": "click",
-            "target": { "selector": "[data-f=\"addgo\"]" }
+            "target": {
+              "selector": "[data-f=\"addgo\"]"
+            }
           }
         ]
       }
@@ -2606,7 +2633,10 @@
           "1280x800": "#F1280 [data-f=\"other-logged\"]",
           "1024x768": "#F1024 [data-f=\"other-logged\"]"
         },
-        "frame": { "1280x800": "#F1280", "1024x768": "#F1024" },
+        "frame": {
+          "1280x800": "#F1280",
+          "1024x768": "#F1024"
+        },
         "window": {
           "width": 1600,
           "height": 1000
@@ -2676,21 +2706,29 @@
         "setup": [
           {
             "action": "click",
-            "target": { "selector": "[data-f=\"addkind-typed\"]" }
+            "target": {
+              "selector": "[data-f=\"addkind-typed\"]"
+            }
           },
           {
             "action": "press",
             "key": "A",
-            "target": { "selector": "[data-f=\"addt-title\"]" }
+            "target": {
+              "selector": "[data-f=\"addt-title\"]"
+            }
           },
           {
             "action": "press",
             "key": "Q",
-            "target": { "selector": "[data-f=\"addt-text\"]" }
+            "target": {
+              "selector": "[data-f=\"addt-text\"]"
+            }
           },
           {
             "action": "click",
-            "target": { "selector": "[data-f=\"addgo\"]" }
+            "target": {
+              "selector": "[data-f=\"addgo\"]"
+            }
           }
         ]
       }
@@ -3226,6 +3264,2019 @@
       },
       "app": null,
       "routes": []
+    },
+    {
+      "id": "research.account.signin-welcome",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-signin]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-welcome",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-welcome",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "signin-welcome",
+        "selector": "[data-signin]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+    },
+    {
+      "id": "research.account.signin-returning",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-signin]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-returning",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-returning",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "signin-returning",
+        "selector": "[data-signin]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+    },
+    {
+      "id": "research.account.signin-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-signin]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "signin-failed",
+        "selector": "[data-signin]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+    },
+    {
+      "id": "research.account.signin-session-expired",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-notice=\"expired\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-session-expired",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-session-expired",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "signin-session-expired",
+        "selector": "[data-signin]"
+      },
+      "routes": [],
+      "note": "Local Chromium 156 at both sizes measured a 560×230 expiry notice over the TL1104 project. Research hides the workspace and shows a full signed-out page (1280×800 or 1024×768). Visual differences and locking are tracked in #516 per #265, criterion 5."
+    },
+    {
+      "id": "research.account.signin-unavailable",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-signin]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-unavailable",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Sign-in",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "signin-unavailable",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "signin-unavailable",
+        "selector": "[data-signin]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
+    },
+    {
+      "id": "research.account.onb-new-account",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-onb]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Onboarding",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "onb-new-account",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Onboarding",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "onb-new-account",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "onb-new-account",
+        "selector": "[data-onb]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
+    },
+    {
+      "id": "research.account.onb-empty-name",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-onb]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Onboarding",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "onb-empty-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Onboarding",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "onb-empty-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "onb-empty-name",
+        "selector": "[data-onb]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
+    },
+    {
+      "id": "research.account.onb-no-project",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-home-empty]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Onboarding",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "onb-no-project",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-onb-go]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Onboarding",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "onb-no-project",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "[data-onb-go]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "onb-no-project",
+        "selector": "[data-home-empty]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 8827 px changed (11.941288%), 5 structure differences; 1024x768: 8827 px changed (11.941288%), 5 structure differences."
+    },
+    {
+      "id": "research.account.members-owner",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-owner",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-owner",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-owner",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1783 structure differences; 1024x768: 10111 px changed (3.009226%), 1783 structure differences."
+    },
+    {
+      "id": "research.account.members-producer-view",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-producer-view",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-producer-view",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-producer-view",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
+    },
+    {
+      "id": "research.account.members-editor-view",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-editor-view",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-editor-view",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-editor-view",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 23647 px changed (7.037798%), 751 structure differences; 1024x768: 23642 px changed (7.03631%), 751 structure differences."
+    },
+    {
+      "id": "research.account.members-researcher-view",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-researcher-view",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-researcher-view",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-researcher-view",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 37627 px changed (11.198512%), 536 structure differences; 1024x768: 22702 px changed (6.756548%), 536 structure differences."
+    },
+    {
+      "id": "research.account.members-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-viewer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-viewer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-viewer",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 22776 px changed (6.778571%), 325 structure differences; 1024x768: 22702 px changed (6.756548%), 325 structure differences."
+    },
+    {
+      "id": "research.account.members-20",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-20",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-20",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-20",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39049 px changed (11.621726%), 4702 structure differences; 1024x768: 27362 px changed (8.143452%), 4702 structure differences."
+    },
+    {
+      "id": "research.account.members-long",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-long",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-long",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-long",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 20273 px changed (6.033631%), 4955 structure differences; 1024x768: 20283 px changed (6.036607%), 4955 structure differences."
+    },
+    {
+      "id": "research.account.members-owner-long",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-owner-long",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-owner-long",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-owner-long",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 19720 px changed (5.869048%), 4694 structure differences; 1024x768: 19730 px changed (5.872024%), 4694 structure differences."
+    },
+    {
+      "id": "research.account.members-pending",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-pending",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-pending",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-pending",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 11425 px changed (3.400298%), 2115 structure differences; 1024x768: 11505 px changed (3.424107%), 2115 structure differences."
+    },
+    {
+      "id": "research.account.members-invite-sent",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-invite-sent",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-invite-sent",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-invite-sent",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 43368 px changed (12.907143%), 2264 structure differences; 1024x768: 43383 px changed (12.911607%), 2264 structure differences."
+    },
+    {
+      "id": "research.account.members-no-account-admin",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-no-account-admin",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-no-account-admin",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-no-account-admin",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 38975 px changed (11.599702%), 1896 structure differences; 1024x768: 39026 px changed (11.614881%), 1896 structure differences."
+    },
+    {
+      "id": "research.account.members-no-account-producer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-no-account-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-no-account-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-no-account-producer",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39369 px changed (11.716964%), 1777 structure differences; 1024x768: 39371 px changed (11.71756%), 1777 structure differences."
+    },
+    {
+      "id": "research.account.members-make-producer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-make-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-make-producer",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-make-producer",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1953 structure differences; 1024x768: 10111 px changed (3.009226%), 1953 structure differences."
+    },
+    {
+      "id": "research.account.members-remove",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-remove",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-remove",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-remove",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 74924 px changed (22.29881%), 2068 structure differences; 1024x768: 75006 px changed (22.323214%), 2068 structure differences."
+    },
+    {
+      "id": "research.account.members-self-demote",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-self-demote",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-self-demote",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-self-demote",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 24051 px changed (7.158036%), 1843 structure differences; 1024x768: 24070 px changed (7.16369%), 1843 structure differences."
+    },
+    {
+      "id": "research.account.members-leave",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-leave",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-leave",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-leave",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 33964 px changed (10.108333%), 1925 structure differences; 1024x768: 34003 px changed (10.11994%), 1925 structure differences."
+    },
+    {
+      "id": "research.account.members-owner-protected",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-owner-protected",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-owner-protected",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-owner-protected",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
+    },
+    {
+      "id": "research.account.members-hand-ownership",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-hand-ownership",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-hand-ownership",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-hand-ownership",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 80227 px changed (23.877083%), 1936 structure differences; 1024x768: 80274 px changed (23.891071%), 1936 structure differences."
+    },
+    {
+      "id": "research.account.members-conflict",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-conflict",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-conflict",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-conflict",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 61599 px changed (18.333036%), 1822 structure differences; 1024x768: 61647 px changed (18.347321%), 1822 structure differences."
+    },
+    {
+      "id": "research.account.members-first-invite",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-first-invite",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-first-invite",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-first-invite",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 6538 px changed (1.945833%), 552 structure differences; 1024x768: 6577 px changed (1.95744%), 552 structure differences."
+    },
+    {
+      "id": "research.account.members-open-to-join",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"settings\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-open-to-join",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Members",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "members-open-to-join",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "members-open-to-join",
+        "selector": "[data-pop=\"settings\"]"
+      },
+      "routes": [],
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 62918 px changed (18.725595%), 1947 structure differences; 1024x768: 62990 px changed (18.747024%), 1947 structure differences."
     }
   ]
 }

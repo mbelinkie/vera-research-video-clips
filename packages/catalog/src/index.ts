@@ -147,6 +147,7 @@ import {
   ProjectInvitationSchema,
   CreateProjectInvitationByEmailRequestSchema,
   ProjectMemberSummarySchema,
+  ProjectMemberRosterEntrySchema,
   OpenProjectDiscoverySchema,
   ProjectGovernanceEventSchema,
   ProjectVideoOwnFlagResponseSchema,
@@ -345,6 +346,7 @@ import {
   type ProjectSummary,
   type ProjectInvitation,
   type ProjectMemberSummary,
+  type ProjectMemberRosterEntry,
   type OpenProjectDiscovery,
   type ProjectGovernanceEvent,
   type CreateProjectInvitationRequest,
@@ -7100,14 +7102,7 @@ export class SharedProjectCatalog {
   async listProjectMembers(
     actor: AuthenticatedActor,
     projectId: string,
-  ): Promise<
-    Array<
-      ProjectMemberSummary & {
-        displayName?: string;
-        verifiedEmail?: string | null;
-      }
-    >
-  > {
+  ): Promise<ProjectMemberRosterEntry[]> {
     // Bind the roster and contact disclosure to the same live membership query.
     const result = await this.database.query<DbRow>(
       `SELECT pm.project_id, pm.user_id, pm.role, pm.version,
@@ -7132,15 +7127,17 @@ export class SharedProjectCatalog {
     );
     if (!result.rows.length)
       throw new AuthorizationError("You do not have access to this project.");
-    return result.rows.map((row) => ({
-      ...mapProjectMemberSummary(row),
-      displayName: String(row.display_name),
-      // Only Producers receive contact details; other roles get no key at all.
-      ...(row.requester_role === "owner" ||
-      row.requester_role === "administrator"
-        ? { verifiedEmail: row.email ? String(row.email) : null }
-        : {}),
-    }));
+    return result.rows.map((row) =>
+      ProjectMemberRosterEntrySchema.parse({
+        ...mapProjectMemberSummary(row),
+        displayName: String(row.display_name),
+        // Only Producers receive contact details; other roles get no key at all.
+        ...(row.requester_role === "owner" ||
+        row.requester_role === "administrator"
+          ? { verifiedEmail: row.email ? String(row.email) : null }
+          : {}),
+      }),
+    );
   }
 
   async listGovernanceEvents(
@@ -7767,6 +7764,7 @@ export class SharedProjectCatalog {
               targetId,
               action.expectedMemberVersion,
               now,
+              { operation: "remove" },
             );
             event = "member_removed";
           } else {
@@ -7777,7 +7775,7 @@ export class SharedProjectCatalog {
               targetId,
               action.expectedMemberVersion,
               now,
-              action.role,
+              { operation: "change_role", role: action.role },
             );
             event = "member_role_changed";
           }
@@ -7908,7 +7906,7 @@ export class SharedProjectCatalog {
           userId,
           expectedVersion,
           now,
-          role,
+          { operation: "change_role", role },
         )
       )
         await this.advanceMemberGovernance(
@@ -7937,6 +7935,7 @@ export class SharedProjectCatalog {
         userId,
         expectedVersion,
         now,
+        { operation: "remove" },
       );
       await this.advanceMemberGovernance(
         tx,
@@ -7956,13 +7955,15 @@ export class SharedProjectCatalog {
     userId: string,
     expectedVersion: number,
     now: string,
-    role?: AssignableProjectRole,
+    command:
+      | { operation: "remove" }
+      | { operation: "change_role"; role: AssignableProjectRole },
   ): Promise<boolean> {
     requireProjectDecision({ operation: "manage_project", actorRole });
     await tx.query("SELECT id FROM users WHERE id = $1 FOR SHARE", [userId]);
     const member = await this.lockedMember(tx, projectId, userId);
     if (!member) throw new CatalogNotFoundError("Member not found.");
-    if (role === undefined)
+    if (command.operation === "remove")
       requireProjectDecision({
         operation: "remove",
         actorRole,
@@ -7973,18 +7974,18 @@ export class SharedProjectCatalog {
         operation: "change_role",
         actorRole,
         targetRole: member.role,
-        proposedRole: role,
+        proposedRole: command.role,
       });
     if (Number(member.version) !== expectedVersion)
       throw new CatalogConflictError("Member version has changed.");
-    if (role === undefined) {
+    if (command.operation === "remove") {
       await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
     } else {
-      if (member.role === role) return false;
+      if (member.role === command.role) return false;
       const updated = await tx.query(
         `UPDATE project_members SET role = $1, version = version + 1, updated_at = $2
          WHERE project_id = $3 AND user_id = $4 AND version = $5 RETURNING user_id`,
-        [role, now, projectId, userId, expectedVersion],
+        [command.role, now, projectId, userId, expectedVersion],
       );
       if (!updated.rows.length)
         throw new CatalogConflictError("Member version has changed.");
@@ -10389,7 +10390,7 @@ export class SharedProjectCatalog {
           !["owner", "administrator"].includes(role)
         ) {
           throw new AuthorizationError(
-            "Only the creator or a project administrator may change bookmark state.",
+            "Only the creator or a Producer may change bookmark state.",
           );
         }
         if (row.state === state)
@@ -20297,7 +20298,7 @@ export class SharedProjectCatalog {
       result.rows[0]?.role !== "administrator"
     ) {
       throw new AuthorizationError(
-        "Only project Owners and Administrators may moderate clip comments.",
+        "Only Producers may moderate clip comments.",
       );
     }
   }
