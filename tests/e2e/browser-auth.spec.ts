@@ -367,7 +367,28 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
   );
   await page.reload();
   await page.getByLabel("Target project").selectOption(project.id);
-  const links = page.getByLabel("YouTube URLs or video IDs, one per line");
+  const queue = page.getByRole("region", { name: "Transcription queue" });
+  await expect(
+    queue.getByRole("heading", { name: "Batches", exact: true }),
+  ).toBeVisible();
+  await expect(
+    queue.getByRole("heading", { name: "Create a transcription batch" }),
+  ).toHaveCount(0);
+  const openBulk = async () => {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: "Add a source", exact: true })
+      .getByRole("button", { name: "Bulk add", exact: true })
+      .click();
+  };
+  const bulk = page.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  await openBulk();
+  const links = bulk.getByLabel("YouTube URLs or video IDs, one per line");
   const draft = "abcdefghijk\nlmnopqrstuv";
   await links.fill(draft);
   // Closing the second tab can focus the first before close() resolves.
@@ -379,7 +400,12 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await refreshed;
   await expect(page.getByLabel("Target project")).toHaveValue(project.id);
+  await expect(bulk).toHaveCount(0);
+  await openBulk();
   await expect(links).toHaveValue(draft);
+  await expect(
+    bulk.getByRole("button", { name: "Create batch", exact: true }),
+  ).toBeDisabled();
 });
 
 test("owner session ended removes the authenticated workspace on focus", async ({

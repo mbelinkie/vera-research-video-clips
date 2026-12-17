@@ -63,6 +63,8 @@ import {
 
 type BatchWorkspaceProps = {
   hidden?: boolean;
+  /** The signed-in Research frame owns source intake; keep queue operations here. */
+  allowLegacyIntake?: boolean;
   batchScope: BatchScope;
   bulkAddRequest: number;
   externalInputsRequest?: BatchInputsRequest;
@@ -102,6 +104,7 @@ type LanguageDecisionDraft = {
 
 export function BatchWorkspace({
   hidden,
+  allowLegacyIntake = true,
   batchScope,
   bulkAddRequest,
   externalInputsRequest,
@@ -128,8 +131,8 @@ export function BatchWorkspace({
   const [batchName, setBatchName] = useState("Research batch");
   const [inputsText, setInputsText] = useState(initialInputs);
   useEffect(() => {
-    onDraftChange?.(inputsText);
-  }, [inputsText, onDraftChange]);
+    if (allowLegacyIntake) onDraftChange?.(inputsText);
+  }, [allowLegacyIntake, inputsText, onDraftChange]);
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const createBatchInFlight = useRef(false);
   const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
@@ -188,10 +191,10 @@ export function BatchWorkspace({
   }, [projectId, authorization]);
 
   useEffect(() => {
-    if (!bulkAddRequest) return;
+    if (!allowLegacyIntake || !bulkAddRequest) return;
     bulkInputsRef.current?.scrollIntoView({ block: "center" });
     bulkInputsRef.current?.focus();
-  }, [bulkAddRequest]);
+  }, [allowLegacyIntake, bulkAddRequest]);
 
   const visibleReviewItems = reviewProjectId === projectId ? reviewItems : [];
   const visibleBatches =
@@ -210,6 +213,7 @@ export function BatchWorkspace({
     ),
   );
   useEffect(() => {
+    if (!allowLegacyIntake) return;
     if (
       externalDraftScope.current &&
       externalDraftScope.current !== batchScope
@@ -240,7 +244,7 @@ export function BatchWorkspace({
       bulkInputsRef.current?.focus();
     });
     return () => window.clearTimeout(timer);
-  }, [externalInputsRequest, batchScope, canWriteBatch]);
+  }, [allowLegacyIntake, externalInputsRequest, batchScope, canWriteBatch]);
 
   const inputs = useMemo(
     () =>
@@ -484,6 +488,7 @@ export function BatchWorkspace({
 
   async function runPreflight() {
     if (
+      !allowLegacyIntake ||
       !canWriteBatch ||
       busy ||
       pendingExternal ||
@@ -558,6 +563,7 @@ export function BatchWorkspace({
 
   async function createBatch() {
     if (
+      !allowLegacyIntake ||
       createBatchInFlight.current ||
       busy ||
       !canWriteBatch ||
@@ -860,144 +866,146 @@ export function BatchWorkspace({
             />
           )}
 
-          <div className="batch-grid">
-            <article className="queue-card batch-create-card">
-              <h3>Create a transcription batch</h3>
-              <label>
-                Batch name
-                <input
-                  value={batchName}
-                  onChange={(event) => setBatchName(event.target.value)}
-                />
-              </label>
-              <label>
-                YouTube URLs or video IDs, one per line
-                <textarea
-                  ref={bulkInputsRef}
-                  value={inputsText}
-                  onChange={(event) => {
-                    setInputsText(event.target.value);
-                    setPreflight(undefined);
-                  }}
-                  rows={6}
-                />
-              </label>
-              <div className="csv-import-panel">
-                <label htmlFor="batch-csv">Import CSV</label>
-                <input
-                  id="batch-csv"
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={(event) => {
-                    const input = event.currentTarget;
-                    void loadCsv(input.files?.[0]).finally(() => {
-                      input.value = "";
-                    });
-                  }}
-                />
-                {csvDocument ? (
-                  <div className="csv-column-row">
-                    <label htmlFor="csv-url-column">YouTube URL column</label>
-                    <select
-                      id="csv-url-column"
-                      value={csvColumnIndex}
-                      onChange={(event) =>
-                        setCsvColumnIndex(event.target.value)
-                      }
-                    >
-                      <option value="">Choose a column</option>
-                      {csvDocument.columns.map((column, index) => (
-                        <option key={`${column}-${index}`} value={index}>
-                          {column}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={csvColumnIndex === ""}
-                      onClick={applyCsv}
-                    >
-                      Use CSV values
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-              <div className="option-grid">
+          <div className={allowLegacyIntake ? "batch-grid" : undefined}>
+            {allowLegacyIntake && (
+              <article className="queue-card batch-create-card">
+                <h3>Create a transcription batch</h3>
                 <label>
-                  Source policy
-                  <select
-                    value={sourcePolicy}
+                  Batch name
+                  <input
+                    value={batchName}
+                    onChange={(event) => setBatchName(event.target.value)}
+                  />
+                </label>
+                <label>
+                  YouTube URLs or video IDs, one per line
+                  <textarea
+                    ref={bulkInputsRef}
+                    value={inputsText}
                     onChange={(event) => {
-                      setSourcePolicy(event.target.value);
+                      setInputsText(event.target.value);
                       setPreflight(undefined);
                     }}
-                  >
-                    <option value="prefer-existing">Prefer existing</option>
-                    <option value="captions-then-generate">
-                      Captions, then generate
-                    </option>
-                    <option value="force-generate">Force generation</option>
-                  </select>
+                    rows={6}
+                  />
                 </label>
-                {batchProviderSelector ? (
-                  batchProviderSelector
-                ) : (
+                <div className="csv-import-panel">
+                  <label htmlFor="batch-csv">Import CSV</label>
+                  <input
+                    id="batch-csv"
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={(event) => {
+                      const input = event.currentTarget;
+                      void loadCsv(input.files?.[0]).finally(() => {
+                        input.value = "";
+                      });
+                    }}
+                  />
+                  {csvDocument ? (
+                    <div className="csv-column-row">
+                      <label htmlFor="csv-url-column">YouTube URL column</label>
+                      <select
+                        id="csv-url-column"
+                        value={csvColumnIndex}
+                        onChange={(event) =>
+                          setCsvColumnIndex(event.target.value)
+                        }
+                      >
+                        <option value="">Choose a column</option>
+                        {csvDocument.columns.map((column, index) => (
+                          <option key={`${column}-${index}`} value={index}>
+                            {column}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={csvColumnIndex === ""}
+                        onClick={applyCsv}
+                      >
+                        Use CSV values
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                <div className="option-grid">
                   <label>
-                    Worker
+                    Source policy
                     <select
-                      value={executionLocation}
+                      value={sourcePolicy}
                       onChange={(event) => {
-                        setExecutionLocation(event.target.value);
+                        setSourcePolicy(event.target.value);
                         setPreflight(undefined);
                       }}
                     >
-                      <option value="local">Local</option>
-                      <option value="hosted">Hosted</option>
+                      <option value="prefer-existing">Prefer existing</option>
+                      <option value="captions-then-generate">
+                        Captions, then generate
+                      </option>
+                      <option value="force-generate">Force generation</option>
                     </select>
                   </label>
-                )}
-                <label>
-                  Priority
-                  <select
-                    value={priority}
-                    onChange={(event) => {
-                      setPriority(event.target.value);
-                      setPreflight(undefined);
-                    }}
+                  {batchProviderSelector ? (
+                    batchProviderSelector
+                  ) : (
+                    <label>
+                      Worker
+                      <select
+                        value={executionLocation}
+                        onChange={(event) => {
+                          setExecutionLocation(event.target.value);
+                          setPreflight(undefined);
+                        }}
+                      >
+                        <option value="local">Local</option>
+                        <option value="hosted">Hosted</option>
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    Priority
+                    <select
+                      value={priority}
+                      onChange={(event) => {
+                        setPriority(event.target.value);
+                        setPreflight(undefined);
+                      }}
+                    >
+                      <option value="low">Low</option>
+                      <option value="normal">Normal</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="action-row">
+                  <button
+                    type="button"
+                    disabled={
+                      !canWriteBatch ||
+                      busy ||
+                      pendingExternal ||
+                      staleExternal ||
+                      inputs.length === 0
+                    }
+                    onClick={runPreflight}
                   >
-                    <option value="low">Low</option>
-                    <option value="normal">Normal</option>
-                    <option value="high">High</option>
-                  </select>
-                </label>
-              </div>
-              <div className="action-row">
-                <button
-                  type="button"
-                  disabled={
-                    !canWriteBatch ||
-                    busy ||
-                    pendingExternal ||
-                    staleExternal ||
-                    inputs.length === 0
-                  }
-                  onClick={runPreflight}
-                >
-                  Preflight {inputs.length || ""}
-                </button>
-                <button
-                  type="button"
-                  className="primary-action"
-                  disabled={
-                    !canWriteBatch || busy || !preflight || !batchName.trim()
-                  }
-                  onClick={createBatch}
-                >
-                  Create batch
-                </button>
-              </div>
-              {preflight ? <PreflightTable preflight={preflight} /> : null}
-            </article>
+                    Preflight {inputs.length || ""}
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-action"
+                    disabled={
+                      !canWriteBatch || busy || !preflight || !batchName.trim()
+                    }
+                    onClick={createBatch}
+                  >
+                    Create batch
+                  </button>
+                </div>
+                {preflight ? <PreflightTable preflight={preflight} /> : null}
+              </article>
+            )}
 
             <article className="queue-card">
               <h3>Batches</h3>

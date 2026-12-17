@@ -31,9 +31,11 @@ export async function locateLibraryQuote(
   signal: AbortSignal,
 ) {
   const { request, item } = target;
-  const receipt = await catalogDetailReader(request, item.projectId, item.id)(
-    signal,
-  );
+  const receipt = await catalogDetailReader(
+    request,
+    item.projectId,
+    item.id,
+  )(signal);
   if (!matchesLibraryQuote(item, receipt))
     throw new ResearchScopeError(
       "The Library quote did not match this source or version.",
