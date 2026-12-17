@@ -3371,11 +3371,9 @@ h1 {
   overflow: hidden;
 }
 
-/* r14 exposes its light backing outside the rounded Sources frame.
-   Its frame starts at the page margin and has a full-width content box
-   plus two 1px borders. Keep that content width, not an inset frame. */
+/* The full-width r14 review exposes its canvas behind the note corners. */
 .research-sources-view:has(> :first-child > :last-child > [role="status"]) {
-  background: #fff;
+  background: #dfe3e8;
   margin-inline-end: -2px;
 }
 
@@ -3387,11 +3385,11 @@ h1 {
   overflow: hidden;
 }
 
-/* The hosted Sources catalog fills the viewport remainder below the real
+/* The Sources catalog fills the viewport remainder below the real
    controls. Leave the document scrollable for the other Research tools, and
    leave the generated grid's list (not the frame) responsible for row scroll.
    A minimum keeps a usable list even when legacy controls fill a short screen. */
-.shell:not(.vera-shell)
+.shell
   > .research-project
   > .research-catalog:not([hidden])
   > .research-sources-frame {
@@ -3404,7 +3402,7 @@ h1 {
 
 /* At the viewport edges the old side borders would steal two pixels from
    the list, or overflow the page. Retain the top/bottom edges and clipping. */
-.shell:not(.vera-shell)
+.shell
   > .research-project
   > .research-catalog:not([hidden])
   > .research-sources-frame
@@ -3417,14 +3415,31 @@ h1 {
   border-inline-width: 0;
 }
 
-.shell:not(.vera-shell)
+.shell
   > .research-project
   > .research-catalog:not([hidden])
   > .research-sources-frame
   > .research-sources-view
   > :first-child {
   min-inline-size: 0;
-  border-inline-width: 0;
+}
+
+/* Keep the note's rounded border outside the full-width content box. */
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view:has(> :first-child > :last-child > [role="status"]) {
+  overflow-x: clip;
+}
+
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-sources-frame
+  > .research-sources-view
+  > :first-child:has(> :last-child > [role="status"]) {
+  margin-inline: -1px;
 }
 
 /* The list is the design's: the old frame's control styles

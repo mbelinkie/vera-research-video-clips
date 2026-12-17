@@ -143,7 +143,7 @@
     {
       "id": "research.sources.list",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -152,8 +152,16 @@
       "viewports": ["1280x800", "1024x768"],
       "design": {
         "selector": {
-          "1280x800": "#F1280 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"])",
-          "1024x768": "#F1024 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"])"
+          "1280x800": [
+            "#F1280 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :first-child",
+            "#F1280 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :nth-child(2)",
+            "#F1280 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > [role=\"list\"] > [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+          ],
+          "1024x768": [
+            "#F1024 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :first-child",
+            "#F1024 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :nth-child(2)",
+            "#F1024 > :last-child div:has(> [role=\"list\"][aria-label=\"Sources\"]) > [role=\"list\"] > [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+          ]
         },
         "frame": {
           "1280x800": "#F1280 > :last-child",
@@ -210,7 +218,11 @@
       },
       "app": {
         "state": "sources",
-        "selector": "div:has(> [role=\"list\"][aria-label=\"Sources\"])",
+        "selector": [
+          "div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :first-child",
+          "div:has(> [role=\"list\"][aria-label=\"Sources\"]) > :nth-child(2)",
+          "div:has(> [role=\"list\"][aria-label=\"Sources\"]) > [role=\"list\"] > [role=\"listitem\"]:has([title=\"Shade: A Civic History\"])"
+        ],
         "setup": [
           {
             "action": "press",
@@ -1868,7 +1880,7 @@
     {
       "id": "research.sources.hide-status",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",

@@ -63,20 +63,14 @@ and carry nothing. An `overview` region shows a whole window for the contact
 sheet; it spans several parts of the screen, so it can never be locked.
 `validateRegionMap` enforces this and the tests prove it.
 
-Two Sources checks use the r14 `app` entry. `research.sources.row` checks
-"Shade: A Civic History" in the unfiltered list on both sides (#251).
-`research.sources.list` locks the whole list after choosing Book (#325),
-including the toolbar, header, single row and frame corners.
-
-Since #519 (Producer decision rs519-sources-geometry, 2026-12-17) the app's
-Sources list has no outer gutters and scrolls inside itself, so these Sources
-regions compare against the r14 `review` frames (`#F1280`, `#F1024`), which
-are full width like the app. `research.sources.row` focuses the next row's
-Hide, then Shade's, so the row scrolls into view on both sides; it and
-`research.sources.hidden-row` stay `locked`. `research.sources.list` (715 /
-685 px review height vs 439 / 409 px below the real controls) and
-`research.sources.hide-status` (page colour behind its rounded corners) are
-`pending` until the Producer decides how to lock them.
+The full-width Sources locks use the r14 `review` frames (`#F1280` and
+`#F1024`) under Producer decision rs519-sources-geometry (#519).
+`research.sources.row` checks "Shade: A Civic History" in the unfiltered list
+(#251). It focuses the next row's Hide, then Shade's, to scroll the row into
+view on both sides. `research.sources.list` locks the Book-filtered toolbar,
+headings and row (#325). Playwright checks the full list height below the
+live controls. `research.sources.hide-status` locks the full Undo notice,
+including the r14 canvas behind its rounded corners.
 
 For the default list, `research.sources.list.desktop` and
 `research.sources.list.web` measure the list inside the state book's r14

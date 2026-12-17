@@ -244,13 +244,12 @@ export function ResearchCatalog({
   const wide = useWide();
   const compact = useCompact();
 
-  // The hosted page still has controls before and tools after the project.
+  // Both shells have controls before and tools after the project.
   // Measure the actual start of the Sources frame, rather than giving the
   // whole shell a fixed height (which would squeeze those other controls).
   useLayoutEffect(() => {
     const frame = sourcesFrameRef.current;
-    if (!sources || !visible || !frame?.closest(".shell:not(.vera-shell)"))
-      return;
+    if (!sources || !visible || !frame?.closest(".shell")) return;
     const update = () => {
       const top = `${frame.getBoundingClientRect().top + window.scrollY}px`;
       if (frame.style.getPropertyValue("--research-sources-top") !== top)

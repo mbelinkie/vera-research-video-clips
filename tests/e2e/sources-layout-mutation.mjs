@@ -18,7 +18,7 @@ if (
 const css = "apps/web/src/styles.css";
 const original = readFileSync(css);
 const source = original.toString("utf8");
-const start = source.indexOf("/* The hosted Sources catalog fills");
+const start = source.indexOf("/* The Sources catalog fills");
 const end = source.indexOf("/* The list is the design's:", start);
 if (start < 0 || end <= start) throw new Error("Missing #519 layout rules");
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -31,8 +31,7 @@ try {
       "node_modules/@playwright/test/cli.js",
       "test",
       "tests/e2e/research-catalog.spec.ts",
-      "--config=playwright.attribution.config.ts",
-      "--grep=Sources owns scrolling at 1280x800 \\(owner\\)",
+      "--grep=Sources owns scrolling at 1280x800 \\(Desktop, owner\\)",
       "--workers=1",
       "--reporter=list",
     ],
