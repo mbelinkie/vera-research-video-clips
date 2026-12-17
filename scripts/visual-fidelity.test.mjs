@@ -1956,11 +1956,9 @@ test("537 only the six full account roots opt into the content canvas", () => {
     for (const viewport of region.viewports) {
       assert.deepEqual(
         appContentViewport(regionAt(region, viewport), viewport),
-        (state
-          ? state.startsWith("onb-")
-            ? onboarding
-            : expected
-          : nominal)[viewport],
+        (state ? (state.startsWith("onb-") ? onboarding : expected) : nominal)[
+          viewport
+        ],
         region.id + " " + viewport,
       );
     }
