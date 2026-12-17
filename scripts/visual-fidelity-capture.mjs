@@ -790,6 +790,11 @@ export async function applyPageWorkspacePreset(page, region) {
       // The component's own sample() provides the locked groups and regions.
       // Model the embedding parent's save callback, as the reference app does:
       // the real Use as revision action supplies the new snapshot and revision.
+      // The save callback makes the component use its embedded 100% height.
+      // Supply the preview runtime's own dc-import host sizing prop, not a
+      // DOM/style patch to the locked component. Standalone direct previews
+      // already use 100vh, while an unsized embedded host collapses to its strip.
+      props.__hostStyle = { height: "100vh" };
       props.title = "The block where the shade came back";
       props.page = { id: "P-0412", pg: { rev: 1, snap: null } };
       props.onSavePage = ({ snap, sum, rev, layout, supplied }) => {
@@ -885,7 +890,13 @@ export async function openDesign(
     `${repositoryUrl(server.baseUrl, path.join(REPOSITORY_ROOT, design.source.root, entry))}${region.design.query ?? ""}`,
     { waitUntil: "load" },
   );
-  await applyPageWorkspacePreset(page, region);
+  if (region.design.pageWorkspacePreset !== undefined) {
+    // The preview bridge boots asynchronously after its React dependencies.
+    await page
+      .locator('[data-ws="page"]')
+      .waitFor({ state: "visible", timeout: 30_000 });
+    await applyPageWorkspacePreset(page, region);
+  }
   const shell = design.id === "tl1104-shell-r2";
   if (shell) {
     // The review controls above the frame can end on a fractional row.

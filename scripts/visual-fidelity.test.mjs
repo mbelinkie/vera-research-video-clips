@@ -2390,7 +2390,9 @@ test("#536 preview bridge uses only fixed reference props and real save callback
     if (suffix === "capture-failed") {
       assert.equal(props.page, undefined);
       assert.equal(props.onSavePage, undefined);
+      assert.equal(props.__hostStyle, undefined);
     } else {
+      assert.equal(props.__hostStyle.height, "100vh");
       assert.equal(props.page.id, "P-0412");
       assert.equal(props.page.pg.rev, 1);
       assert.equal(props.page.pg.snap, null);
@@ -2418,4 +2420,65 @@ test("#536 preview bridge uses only fixed reference props and real save callback
     }),
     /Page workspace preset/,
   );
+});
+
+test("#536 acceptance rejects green pending reports without real measurements and repeat evidence", async () => {
+  const { pageFidelityRows, verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  const rows = pageFidelityRows();
+  assert.equal(rows.length, 18);
+  assert.equal(pageFidelityRows(true).length, 10);
+  const report = {
+    pass: true,
+    designRenders: 3,
+    results: rows.map((r) => ({
+      ...r,
+      status: "pending",
+      selfCheck: {
+        pass: true,
+        renders: 3,
+        repeats: [{ pass: true }, { pass: true }],
+      },
+      app: {
+        measured: true,
+        stable: true,
+        pass: false,
+        pixels: { geometryMatch: false },
+        structure: { differenceCount: 3 },
+      },
+    })),
+  };
+  assert.equal(verifyPageFidelityRows(report).length, 18);
+  for (const [change, message] of [
+    [(r) => r.results.pop(), /expected one result/],
+    [(r) => r.results.push(r.results[0]), /expected one result/],
+    [
+      (r) => {
+        r.results[0].app.measured = false;
+      },
+      /not measured/,
+    ],
+    [
+      (r) => {
+        r.results[0].selfCheck.repeats.pop();
+      },
+      /incomplete repeats/,
+    ],
+    [
+      (r) => {
+        r.results[0].app.stable = false;
+      },
+      /did not settle/,
+    ],
+    [
+      (r) => {
+        r.results[0].status = "locked";
+      },
+      /not pending/,
+    ],
+  ]) {
+    const mutant = clone(report);
+    change(mutant);
+    assert.throws(() => verifyPageFidelityRows(mutant), message);
+  }
 });
