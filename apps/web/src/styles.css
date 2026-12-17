@@ -4255,6 +4255,26 @@ h1 {
   letter-spacing: normal;
 }
 
+.research-project-switcher {
+  position: absolute;
+  z-index: 71;
+  visibility: hidden;
+}
+
+.research-frame-header .research-project-switcher select {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  color-scheme: dark;
+}
+
+.research-project-switcher:has(select:focus-visible) {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* The header spans the window from its top edge: it undoes the shell's
    padding (32px above, 8px at the sides beside Research content). */
 .shell > .research-frame-header {

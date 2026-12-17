@@ -4,7 +4,13 @@
  * account) and row 2 (Sources | Library), lifted from TL1104 VERA shell r2
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
-import { useEffect, useRef, useState, type SyntheticEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from "react";
 
 import type { ProjectRole } from "@research-video/contracts";
 
@@ -34,6 +40,11 @@ export type ResearchFrameHeaderProps = Readonly<{
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
+  projectSwitcher?: {
+    currentId: string;
+    projects: readonly { id: string; name: string }[];
+    onChange(id: string): void;
+  };
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -52,6 +63,34 @@ export type ResearchFrameHeaderProps = Readonly<{
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const compact = useCompact();
   const root = useRef<HTMLDivElement>(null);
+  const projectControl = useRef<HTMLDivElement>(null);
+  const hasProjectSwitcher = Boolean(props.projectSwitcher && !props.home);
+  // The approved switcher uses the existing title as its visible label. Keep
+  // the locked lifted heading and its truncation unchanged; position the
+  // native select over it rather than changing the generated markup.
+  useLayoutEffect(() => {
+    const frame = root.current;
+    const control = projectControl.current;
+    const heading = frame?.querySelector<HTMLElement>("[data-toptitle]");
+    if (!frame || !control || !heading) return;
+    const place = () => {
+      const bounds = heading.getBoundingClientRect();
+      const origin = frame.getBoundingClientRect();
+      Object.assign(control.style, {
+        left: `${bounds.left - origin.left}px`,
+        top: `${bounds.top - origin.top}px`,
+        width: `${bounds.width}px`,
+        height: `${bounds.height}px`,
+        visibility: "visible",
+      });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(frame);
+    observer.observe(heading);
+    if (heading.parentElement) observer.observe(heading.parentElement);
+    return () => observer.disconnect();
+  }, [hasProjectSwitcher, compact, props.projectName]);
   const [ui, setUiState] = useState<VeraHeaderUi>({
     open: null,
     naTip: false,
@@ -168,6 +207,33 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
+      {hasProjectSwitcher && props.projectSwitcher && (
+        <div ref={projectControl} className="research-project-switcher">
+          <select
+            aria-label="Target project"
+            value={props.projectSwitcher.currentId}
+            onFocus={() => setUi({ open: null })}
+            onChange={(event) => {
+              const id = event.currentTarget.value;
+              const switcher = props.projectSwitcher;
+              if (
+                switcher &&
+                id !== switcher.currentId &&
+                switcher.projects.some((project) => project.id === id)
+              ) {
+                setUi({ open: null });
+                switcher.onChange(id);
+              }
+            }}
+          >
+            {props.projectSwitcher.projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       {tip && (
         <span
           role="tooltip"

@@ -1717,6 +1717,43 @@ function App() {
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
         projectName={activeProject.name}
+        projectSwitcher={{
+          currentId: activeProject.id,
+          projects,
+          onChange: (nextProjectId) => {
+            if (
+              !accountScope.current(generation) ||
+              currentSettingsProject.current !== activeProject.id ||
+              !projects.some((project) => project.id === nextProjectId)
+            )
+              return;
+            if (sourceReceipt || linkedProjectId) closeSourceReceipt();
+            // A header switch opens another project's workspace, not the old
+            // transcript URL in that project. Never rehydrate a private
+            // legacy selection or issue an implicit source request there.
+            currentSettingsProject.current = nextProjectId;
+            latestTranscriptScope.current = "";
+            latestActionScope.current = "";
+            selectedScope.current = undefined;
+            playerRef.current?.pause();
+            setLoadRequest(undefined);
+            setResolvedTranscript(undefined);
+            setVideoId(undefined);
+            setUrl("");
+            setQuery("");
+            setTranscriptStatus("");
+            setReloadNotice(undefined);
+            setReusedImmediateSource(undefined);
+            pendingTranscriptSeek.current = undefined;
+            setLastSeekMs(undefined);
+            setSeekNotApplied(false);
+            setSelection(undefined);
+            setError(undefined);
+            setConfirmedSourceRights(undefined);
+            setExportOnlyRequestId(undefined);
+            setProjectId(nextProjectId);
+          },
+        }}
         role={frameRole}
         // All registered project members may read the scoped roster.
         settings={{
@@ -2046,7 +2083,7 @@ function App() {
         </div>
       )}
 
-      {projects.length > 0 && (
+      {!frameHeader && projects.length > 0 && (
         <label className="project-picker" htmlFor="batch-project">
           <span>Target project</span>
           <select

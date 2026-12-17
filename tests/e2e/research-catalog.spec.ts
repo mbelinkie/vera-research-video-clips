@@ -2701,6 +2701,31 @@ for (const viewport of [
         },
       });
       const catalog = page.getByRole("region", { name: "Research sources" });
+      if (browserSession) {
+        const title = page.locator("[data-toptitle]");
+        const picker = page.getByLabel("Target project", { exact: true });
+        await expect(picker).toHaveCount(1);
+        await expect(title).toHaveText("Research fixture");
+        await expect(picker).toHaveValue(projectId);
+        await expect(page.locator(".project-picker")).toHaveCount(0);
+        // The title itself is the pointer target, not a separate off-header
+        // selector. The select retains its native keyboard interaction.
+        await expect
+          .poll(async () => {
+            const bounds = await title.boundingBox();
+            if (!bounds) return false;
+            return picker.evaluate((select, box) => {
+              const hit = document.elementFromPoint(
+                box.x + box.width / 2,
+                box.y + box.height / 2,
+              );
+              return hit === select;
+            }, bounds);
+          })
+          .toBe(true);
+        await picker.focus();
+        await expect(picker).toBeFocused();
+      }
       const row = (name: string) =>
         catalog
           .getByRole("listitem")
@@ -2772,6 +2797,14 @@ for (const viewport of [
       ).toBeVisible({ timeout: 8000 });
       // Same source/creator UUID in another project must never reuse its old roster.
       await page.getByLabel("Target project").selectOption(otherProjectId);
+      if (browserSession) {
+        await expect(page.locator("[data-toptitle]")).toHaveText(
+          "Other fixture",
+        );
+        await expect(page.getByLabel("Target project")).toHaveValue(
+          otherProjectId,
+        );
+      }
       const other = row("Other project article");
       await expect(
         other.getByText("example.org", { exact: true }),
