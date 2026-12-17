@@ -33,7 +33,7 @@ const tests = {
   http: "authorizes Page commands",
   contract: "creates an empty Page",
 };
-const cases = [
+const legacyCases = [
   [
     "source identity",
     storage,
@@ -131,6 +131,90 @@ const cases = [
     tests.catalog,
   ],
 ];
+const pending = "packages/catalog/src/library-pages.test.ts";
+const pendingRefusals =
+  "refuses wrong head number/hash, source version, capture identity and role without mutating pending state";
+const pendingReplacement =
+  "keeps current regions and exact history while attaching, replacing and discarding a pending capture";
+const pendingCases = [
+  [
+    "pending writer role",
+    "packages/catalog/src/project-library.ts",
+    'requirePermission(role, "write");',
+    'requirePermission(role, "read");',
+    pending,
+    pendingRefusals,
+  ],
+  [
+    "pending head number",
+    storage,
+    "base.revision !== expected.revision ||",
+    "false ||",
+    pending,
+    pendingRefusals,
+  ],
+  [
+    "pending head hash",
+    storage,
+    "base.revisionHash !== expected.revisionHash",
+    "false",
+    pending,
+    pendingRefusals,
+  ],
+  [
+    "pending discard ID",
+    storage,
+    `    if (pending.capture_id !== request.captureId)
+      conflict("Pending Page capture changed.");
+    const removed = await tx.query(
+      \`DELETE FROM library_page_pending_captures
+        WHERE project_id=$1 AND page_id=$2 AND capture_id=$3 RETURNING capture_id\`,
+      [projectId, pageId, request.captureId],`,
+    `    const removed = await tx.query(
+      \`DELETE FROM library_page_pending_captures
+        WHERE project_id=$1 AND page_id=$2 AND capture_id=$3 RETURNING capture_id\`,
+      [projectId, pageId, pending.capture_id],`,
+    pending,
+    pendingReplacement,
+  ],
+  [
+    "pending source identity",
+    storage,
+    "AND source_id=$2 AND capture_id=$3",
+    "AND $2::uuid IS NOT NULL AND capture_id=$3",
+    pending,
+    pendingRefusals,
+  ],
+  [
+    "pending missing pinned object",
+    storage,
+    `    request.capture,
+    request.expectedSourceVersion,
+  );
+  await tx.query(
+    \`INSERT INTO library_page_pending_captures`,
+    `    request.capture,
+    request.expectedSourceVersion,
+  ).catch((error) => {
+    if (error.message !== "Pinned Page raster unavailable.") throw error;
+  });
+  await tx.query(
+    \`INSERT INTO library_page_pending_captures`,
+    pending,
+    pendingRefusals,
+  ],
+  [
+    "pending one-row replacement",
+    storage,
+    `ON CONFLICT (project_id,page_id) DO UPDATE SET
+        capture_id=EXCLUDED.capture_id,base_revision=EXCLUDED.base_revision,base_hash=EXCLUDED.base_hash`,
+    "ON CONFLICT (project_id,page_id) DO NOTHING",
+    pending,
+    pendingReplacement,
+  ],
+];
+const pendingOnly = process.argv.includes("--pending-only");
+const cases = pendingOnly ? pendingCases : [...legacyCases, ...pendingCases];
 const scratch = mkdtempSync(join(tmpdir(), "vera245-mutations-"));
 const report = join(scratch, "report.json");
 const run = (suites, name) => {
@@ -160,7 +244,9 @@ const isAssertionFailure = (message) =>
     message,
   );
 try {
-  const suites = [catalog, region, http, contract];
+  const suites = pendingOnly
+    ? [pending]
+    : [catalog, region, http, contract, pending];
   if (run(suites).code !== 0) throw Error("Baseline acceptance failed");
   for (const [label, file, before, after, suite, name] of cases) {
     const original = readFileSync(file, "utf8");
@@ -182,6 +268,10 @@ try {
         throw Error("Mutation not rejected by an assertion: " + label);
       }
       console.log("REJECTED: " + label);
+      for (const test of assertions(json).filter(
+        (test) => test.status === "failed" && test.fullName.includes(name),
+      ))
+        console.log(test.fullName + "\n" + test.failureMessages.join("\n"));
     } finally {
       writeFileSync(file, original);
     }
