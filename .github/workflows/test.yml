@@ -48,6 +48,8 @@ jobs:
         run: npm run check
       - name: Install locked Playwright Chromium
         run: npx --no-install playwright install --with-deps chromium
+      - name: Concurrent contributor adds and source navigation (#275)
+        run: npm run test:source-dedup:browser
       - name: Workspace browser tests
         run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium
         env:
