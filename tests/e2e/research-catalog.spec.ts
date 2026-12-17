@@ -4416,33 +4416,40 @@ for (const viewport of [
         },
       ],
     }));
-    await page.route(`**${prefix}/sources/${articleId}/page`, (route) => {
-      expect(route.request().method()).toBe("GET");
-      return route.fulfill({
-        json: {
-          kind: "page",
-          id: pageId,
-          projectId,
-          sourceId: articleId,
-          head: { revision: 1, revisionHash },
-          revision: {
-            schema: "vera.page-revision.v1",
-            pageId,
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => {
+        expect(route.request().method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            kind: "page",
+            id: pageId,
+            projectId,
             sourceId: articleId,
-            revision: 1,
-            revisionHash,
-            capture: {
+            head: { revision: 1, revisionHash },
+            captureMetadata: {
               captureId: id(902),
-              rasterDigest:
-                "sha256:" + createHash("sha256").update(raster).digest("hex"),
-              width: 1200,
-              height: 2400,
+              confirmedAt: "2026-11-20T14:05:00.000Z",
             },
-            groups,
+            revision: {
+              schema: "vera.page-revision.v1",
+              pageId,
+              sourceId: articleId,
+              revision: 1,
+              revisionHash,
+              capture: {
+                captureId: id(902),
+                rasterDigest:
+                  "sha256:" + createHash("sha256").update(raster).digest("hex"),
+                width: 1200,
+                height: 2400,
+              },
+              groups,
+            },
           },
-        },
-      });
-    });
+        });
+      },
+    );
     await page.route(
       `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
       (route) => {
@@ -4467,6 +4474,9 @@ for (const viewport of [
     const rail = panel.locator('[data-f="prail"]');
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
+    await expect(panel.locator('[data-f="picline"]')).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
     await expect(views).toBeInViewport();
@@ -4576,8 +4586,16 @@ for (const viewport of [
     else expect(resizedFit.width).toBeGreaterThan(fitWidth);
     expect(resizedFit.height / resizedFit.width).toBeCloseTo(2, 1);
 
-    await panel.locator('[data-f="pback"]').click();
+    // Sources is the workspace back action; Text is still an independent tab.
+    const back = panel.locator('[data-f="pback"]');
+    await expect(back).toHaveText(/Sources$/);
+    await back.click();
     await expect(panel).toHaveCount(0);
+    const source = page.getByRole("button", { name: title, exact: true });
+    await expect(source).toBeVisible();
+    expect(new URL(page.url()).searchParams.has("sourceId")).toBe(false);
+    await source.click();
+    await views.getByRole("button", { name: "Text", exact: true }).click();
     await expect(
       views.getByRole("button", { name: "Text", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
