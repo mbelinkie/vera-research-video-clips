@@ -39,7 +39,8 @@ export async function pageRouteFixture() {
   const db = await createMigratedCloudTestDatabase();
   const store = new MemoryTranscriptObjectStore();
   const puts = vi.spyOn(store, "put");
-  const catalog = new SharedProjectCatalog(db, store);
+  let now = new Date("2026-11-20T14:05:00.000Z");
+  const catalog = new SharedProjectCatalog(db, store, () => now);
   const app = createCloudApi({ catalog, authenticate: authenticateDevBearer });
   const close = async () => {
     try {
@@ -205,6 +206,9 @@ export async function pageRouteFixture() {
       return { rows, keys: await store.list(""), puts: puts.mock.calls.length };
     };
     return {
+      setNow: (value: string) => {
+        now = new Date(value);
+      },
       a: a.id,
       b: b.id,
       owner,

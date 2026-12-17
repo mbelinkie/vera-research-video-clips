@@ -45,6 +45,12 @@ export const DisplayPageSchema = z
     projectId: id,
     sourceId: id,
     head,
+    captureMetadata: z
+      .object({
+        captureId: id,
+        confirmedAt: z.iso.datetime(),
+      })
+      .optional(),
     revision: z.object({
       schema: z.literal("vera.page-revision.v1"),
       pageId: id,
@@ -69,6 +75,8 @@ export const DisplayPageSchema = z
       ...group.regions.map((item) => item.id),
     ]);
     return (
+      (!p.captureMetadata ||
+        p.captureMetadata.captureId === r.capture.captureId) &&
       p.id === r.pageId &&
       p.sourceId === r.sourceId &&
       p.head.revision === r.revision &&
@@ -138,7 +146,7 @@ export async function readSourcePage(
     projectPath(projectId) +
       "/sources/" +
       encodeURIComponent(sourceId) +
-      "/page",
+      "/page?includeCaptureMetadata=1",
     DisplayPageSchema.nullable(),
     { signal },
   );
