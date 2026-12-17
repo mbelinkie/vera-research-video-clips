@@ -30,7 +30,7 @@ import {
   type CaptureLogContext,
 } from "./capture-frame-tools.tsx";
 import { useCompact } from "./video-source-head.tsx";
-import type { RailClip } from "./lifted/video-rail-list-values.ts";
+import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
 import { transcriptText } from "./lifted/video-transcript-values.ts";
 import {
   readResearch,
@@ -153,6 +153,7 @@ export type CaptureDraft = {
   inText: string;
   outText: string;
   selection?: TranscriptSelection | undefined;
+  momentId?: string;
 };
 
 export const emptyCaptureDraft: CaptureDraft = {
@@ -175,6 +176,28 @@ export function draftFromSelection(
   };
 }
 
+/** A fresh moment draft never inherits an Out or transcript selection. */
+export function draftFromMoment(
+  moment: Pick<RailMoment, "id" | "timecodeMs">,
+  durationMs: number | undefined,
+): CaptureDraft | undefined {
+  const ms = moment.timecodeMs;
+  if (
+    !Number.isSafeInteger(ms) ||
+    ms < 0 ||
+    durationMs === undefined ||
+    !Number.isSafeInteger(durationMs) ||
+    ms >= durationMs
+  )
+    return undefined;
+  return {
+    marks: { inMs: ms },
+    inText: formatCaptureTime(ms),
+    outText: "",
+    momentId: moment.id,
+  };
+}
+
 /** Changing a source mark creates a manual range, not rewritten transcript evidence. */
 export function draftWithMark(
   draft: CaptureDraft,
@@ -182,8 +205,12 @@ export function draftWithMark(
   ms: number,
 ): CaptureDraft {
   const key = bound === "in" ? "inMs" : "outMs";
+  const { momentId, ...rest } = draft;
   return {
-    ...draft,
+    ...rest,
+    ...(momentId && (bound !== "in" || draft.marks.inMs === ms)
+      ? { momentId }
+      : {}),
     marks: { ...draft.marks, [key]: ms },
     [bound === "in" ? "inText" : "outText"]: formatCaptureTime(ms),
     selection: draft.marks[key] === ms ? draft.selection : undefined,
@@ -284,6 +311,7 @@ function ScopedYouTubeSourceView({
   const compact = useCompact();
   const sourceViewRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState<CaptureDraft>(emptyCaptureDraft);
+  const [momentDraftRevision, setMomentDraftRevision] = useState(0);
   const [actualDuration, setActualDuration] = useState<number | undefined>(
     durationMs,
   );
@@ -339,6 +367,26 @@ function ScopedYouTubeSourceView({
     );
     setDraft((current) => draftWithMark(current, bound, ms));
   };
+  const startMoment = (moment: RailMoment): boolean => {
+    if (captureLocked.current) {
+      setCaptureNotice("Retry the unchanged clip before starting another.");
+      return false;
+    }
+    const next = draftFromMoment(moment, actualDuration);
+    if (!next) {
+      setCaptureNotice(
+        "Choose a moment before the end of the known video duration.",
+      );
+      return false;
+    }
+    previewRef.current?.();
+    setCaptureNotice("");
+    setDraft(next);
+    // A new moment also starts fresh speech/context state, even if the
+    // researcher later chooses the same Out as a previous draft.
+    setMomentDraftRevision((revision) => revision + 1);
+    return true;
+  };
   const selectCapture = (selection: TranscriptSelection) => {
     if (captureLocked.current) return;
     if (
@@ -386,7 +434,7 @@ function ScopedYouTubeSourceView({
   const captureTools = transcript ? (
     <>
       <CaptureFrameTools
-        key={publication}
+        key={JSON.stringify([publication, momentDraftRevision])}
         projectName={projectName}
         context={captureLog}
         onLock={setCaptureLocked}
@@ -594,6 +642,8 @@ function ScopedYouTubeSourceView({
                 transcript
                   ? {
                       marks,
+                      activeMomentId: draft.momentId,
+                      startMoment,
                       mark: setMark,
                       duration: setActualDuration,
                       previewing: setPreviewing,

@@ -7,6 +7,7 @@ import {
   parseYouTubeSourceReceipt,
   draftFromSelection,
   draftWithMark,
+  draftFromMoment,
   emptyCaptureDraft,
   sourceReceiptReturnTo,
   verifyVideoDetails,
@@ -71,6 +72,30 @@ describe("source capture draft", () => {
     expect(draftWithMark(draft, "out", 2000).selection).toBe(selection);
     expect(draftWithMark(draft, "out", 1900).selection).toBeUndefined();
     expect(draft.selection).toBe(selection);
+    const started = draftFromMoment({ id: "moment", timecodeMs: 1000 }, 5000);
+    expect(started).toEqual({
+      marks: { inMs: 1000 },
+      inText: "0:01.0",
+      outText: "",
+      momentId: "moment",
+    });
+    expect(draftWithMark(started!, "out", 2500).momentId).toBe("moment");
+    expect(draftWithMark(started!, "in", 1001).momentId).toBeUndefined();
+    expect(
+      draftFromMoment({ id: "moment", timecodeMs: 1001 }, 5000)?.marks.inMs,
+    ).toBe(1001);
+  });
+  it("refuses invalid or unknown duration moment starts", () => {
+    for (const ms of [-1, 0.5, 5000, 5001, NaN])
+      expect(
+        draftFromMoment({ id: "m", timecodeMs: ms }, 5000),
+      ).toBeUndefined();
+    expect(
+      draftFromMoment({ id: "m", timecodeMs: 0 }, undefined),
+    ).toBeUndefined();
+    expect(draftFromMoment({ id: "m", timecodeMs: 0 }, 5000)?.marks).toEqual({
+      inMs: 0,
+    });
   });
 });
 

@@ -6549,15 +6549,25 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     ).toBeVisible();
     await expect(mine).toBeFocused();
 
-    // Start clip here sets In (RS#257): as designed, with a hint.
+    // Starting a moment replaces the prior draft, cues paused and leaves Out empty.
     const start = rail.getByRole("button", { name: /^Start a clip at 1:43/ });
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await start.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await page.mouse.move(0, 0);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await start.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await start.press("Enter");
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "1:43.0",
+    );
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "",
+    );
+    await expect(scrub).toHaveAttribute("aria-valuetext", "1:43.0 of 10:00");
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    expect((await seekCalls()).at(-1)).toBe(103);
+    await expect(start).toBeFocused();
     expect(await focusOnBody()).toBe(false);
   });
 
