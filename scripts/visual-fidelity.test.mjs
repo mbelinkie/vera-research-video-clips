@@ -272,6 +272,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
   const lockedNoApp = clone(regions);
   lockedNoApp.regions[2].kind = "region";
   lockedNoApp.regions[2].status = "locked";
+  lockedNoApp.regions[2].app = null;
   assert.throws(
     () => validateRegionMap(lockedNoApp, references),
     /must have an app side/,
@@ -1995,4 +1996,229 @@ test("423 diagnostic captures bounded paint evidence and exact screenshot hashes
     { stage: "settled", message: "closed page" },
   ]);
   assert.equal(screenshot.toString(), "original screenshot");
+});
+
+test("#536 registers each Page preset at both sizes, without locking the overview", async () => {
+  const { APP_STATES } = await import("./visual-fidelity.mjs");
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const variants = [
+    "capture-failed",
+    "grouped-spotlight",
+    "reviewed",
+    "changed-since-review",
+  ];
+  for (const suffix of variants) {
+    const id = "research-r5-workspace." + suffix;
+    const app =
+      "source-page-workspace-" +
+      (suffix === "capture-failed" ? "failed" : suffix);
+    const state = book.states.find((s) => s.id === id);
+    assert.ok(state, id);
+    assert.ok(APP_STATES.has(app), app);
+    assert.equal(state.app, app);
+    assert.equal(state.governing, "research-pages-r5");
+    assert.equal(state.pageWorkspacePreset, suffix);
+    assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+    const region = inputs.regions.regions.find(
+      (r) => r.id === "research.page.workspace." + suffix,
+    );
+    assert.ok(region, suffix);
+    assert.equal(region.kind, "region");
+    assert.equal(region.status, "pending");
+    assert.equal(region.app.state, app);
+    assert.equal(region.authority, "research-pages-r5");
+    assert.deepEqual(region.reference, {
+      design: "research-pages-r5",
+      entry: "page-workspace",
+    });
+    assert.equal(region.design.pageWorkspacePreset, suffix);
+    assert.deepEqual(region.viewports, state.viewports);
+    assert.deepEqual(region.design.setup, state.setup);
+    for (const vp of state.viewports) {
+      const expanded = inputs.regions.regions.find(
+        (r) => r.id === "state." + id + "." + vp,
+      );
+      assert.ok(expanded, vp);
+      assert.equal(expanded.app.state, app);
+      assert.equal(expanded.kind, "overview");
+      assert.equal(expanded.status, "pending");
+      assert.deepEqual(expanded.reference, region.reference);
+      assert.equal(regionAt(expanded, vp).design.pageWorkspacePreset, suffix);
+      assert.deepEqual(
+        regionAt(expanded, vp).design.setup,
+        region.design.setup,
+      );
+    }
+  }
+  const overview = inputs.regions.regions.find(
+    (r) => r.id === "research.pages.page-workspace",
+  );
+  assert.equal(overview.kind, "overview");
+  assert.equal(overview.status, "pending");
+  assert.deepEqual(overview.app, {
+    state: "source-page-workspace",
+    selector: null,
+  });
+  assert.equal(overview.design.pageWorkspacePreset, undefined);
+  const defaultState = book.states.find(
+    (s) => s.id === "research-r5-workspace.default",
+  );
+  assert.equal(defaultState.pageWorkspacePreset, undefined);
+  assert.equal(defaultState.app, "source-page-workspace");
+});
+
+test("#536 Page preview presets reject unknown values and other reference entries", async () => {
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const baseState = book.states.find(
+    (s) => s.id === "research-r5-workspace.default",
+  );
+  const baseRegion = inputs.regions.regions.find(
+    (r) => r.id === "research.page.workspace",
+  );
+  for (const preset of ["arbitrary", null, { scenario: "recap" }]) {
+    assert.throws(
+      () =>
+        stateBookRegions(
+          {
+            schemaVersion: 1,
+            states: [{ ...baseState, pageWorkspacePreset: preset }],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+    assert.throws(
+      () =>
+        validateRegionMap(
+          {
+            schemaVersion: 1,
+            regions: [
+              {
+                ...baseRegion,
+                design: { ...baseRegion.design, pageWorkspacePreset: preset },
+              },
+            ],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+  }
+  for (const candidate of [
+    { ...baseState, entry: "default" },
+    book.states.find((s) => s.design !== "research-pages-r5"),
+  ]) {
+    assert.throws(
+      () =>
+        stateBookRegions(
+          {
+            schemaVersion: 1,
+            states: [{ ...candidate, pageWorkspacePreset: "reviewed" }],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+  }
+  for (const candidate of [
+    { ...baseRegion, reference: { ...baseRegion.reference, entry: "default" } },
+    inputs.regions.regions.find(
+      (r) => r.reference.design !== "research-pages-r5",
+    ),
+  ]) {
+    assert.throws(
+      () =>
+        validateRegionMap(
+          {
+            schemaVersion: 1,
+            regions: [
+              {
+                ...candidate,
+                design: {
+                  ...candidate.design,
+                  pageWorkspacePreset: "reviewed",
+                },
+              },
+            ],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+  }
+});
+
+test("#536 preview bridge uses only fixed reference props and real save callback", async () => {
+  const { applyPageWorkspacePreset } =
+    await import("./visual-fidelity-capture.mjs");
+  const captures = [];
+  const fakePage = {
+    async evaluate(fn, preset) {
+      runInNewContext(`(${fn.toString()})(preset)`, {
+        preset,
+        window: {
+          __dcRootName: () => "PageWorkspace",
+          __dcSetProps: (root, props) => captures.push({ root, ...props }),
+        },
+      });
+    },
+  };
+  const region = (suffix) =>
+    inputs.regions.regions.find(
+      (r) => r.id === "research.page.workspace" + (suffix ? "." + suffix : ""),
+    );
+  await applyPageWorkspacePreset(fakePage, region());
+  assert.equal(captures.length, 0);
+  for (const [suffix, scenario] of [
+    ["capture-failed", "nocap"],
+    ["grouped-spotlight", "ok"],
+    ["changed-since-review", "recap"],
+    ["reviewed", "recap"],
+  ]) {
+    await applyPageWorkspacePreset(fakePage, region(suffix));
+    const props = captures.at(-1);
+    assert.equal(props.root, "PageWorkspace");
+    assert.equal(props.scenario, scenario);
+    assert.equal(props.startView, "pic");
+    if (suffix === "capture-failed") {
+      assert.equal(props.page, undefined);
+      assert.equal(props.onSavePage, undefined);
+    } else {
+      assert.equal(props.page.id, "P-0412");
+      assert.equal(props.page.pg.rev, 1);
+      assert.equal(props.page.pg.snap, null);
+    }
+  }
+  const before = captures.at(-1);
+  const snap = { regions: [], groups: [] };
+  before.onSavePage({
+    snap,
+    sum: { n: 0 },
+    rev: 2,
+    layout: "r2",
+    supplied: false,
+  });
+  const after = captures.at(-1);
+  assert.equal(after.page.pg.rev, 2);
+  assert.equal(after.page.pg.snap, snap);
+  assert.equal(after.scenario, before.scenario);
+  assert.equal(after.startN, before.startN);
+  assert.equal(before.page.pg.rev, 1);
+  await assert.rejects(
+    applyPageWorkspacePreset(fakePage, {
+      ...region("reviewed"),
+      authority: "research-r14",
+    }),
+    /Page workspace preset/,
+  );
 });

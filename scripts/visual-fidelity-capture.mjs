@@ -32,6 +32,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   regionAt,
+  validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
 
@@ -764,6 +765,84 @@ async function captureSide(page, region, side, viewport, diagnostics) {
   return { base, routes };
 }
 
+// Use the locked design's documented preview prop bridge. The only inputs
+// from the map are enumerated fixture names, not arbitrary props or scripts.
+export async function applyPageWorkspacePreset(page, region) {
+  const preset = region.design.pageWorkspacePreset;
+  if (preset === undefined) return;
+  validatePageWorkspacePreset(
+    region.id,
+    preset,
+    region.reference.design,
+    region.reference.entry,
+    region.authority,
+  );
+  await page.evaluate((name) => {
+    const root = window.__dcRootName();
+    const scenario =
+      name === "capture-failed"
+        ? "nocap"
+        : name === "grouped-spotlight"
+          ? "ok"
+          : "recap";
+    const props = { scenario, startView: "pic", startN: 1 };
+    if (name !== "capture-failed") {
+      // The component's own sample() provides the locked groups and regions.
+      // Model the embedding parent's save callback, as the reference app does:
+      // the real Use as revision action supplies the new snapshot and revision.
+      props.title = "The block where the shade came back";
+      props.page = { id: "P-0412", pg: { rev: 1, snap: null } };
+      props.onSavePage = ({ snap, sum, rev, layout, supplied }) => {
+        props.page = {
+          ...props.page,
+          pg: { ...props.page.pg, snap, sum, rev, layout, supplied },
+        };
+        window.__dcSetProps(root, props);
+      };
+    }
+    window.__dcSetProps(root, props);
+  }, preset);
+}
+
+// Do not silently capture a default preview if a named preset failed to mount
+// or its actual design controls did not reach the requested state.
+async function assertPageWorkspacePreset(page, preset) {
+  const visible = { state: "visible", timeout: 30_000 };
+  const hidden = { ...visible, state: "hidden" };
+  switch (preset) {
+    case "capture-failed":
+      await page.locator('[data-f="nopic"]').waitFor(visible);
+      await page.locator('[data-f="page"]').waitFor(hidden);
+      break;
+    case "grouped-spotlight":
+      await page.locator('[data-cardbtn="g1"]').waitFor(visible);
+      await page.locator('[data-cardbtn="g2"]').waitFor(visible);
+      await page
+        .locator('[data-f="spot"][aria-pressed="true"]')
+        .waitFor(visible);
+      await page.locator('[data-f="mask"]').waitFor(visible);
+      break;
+    case "changed-since-review":
+      await page.locator('[data-f="recapbanner"]').waitFor(visible);
+      await page.locator('[data-f="review"]').waitFor(visible);
+      await page
+        .locator('[data-f="savestate"]')
+        .filter({ hasText: "revision 1" })
+        .waitFor(visible);
+      break;
+    case "reviewed":
+      await page.locator('[data-f="recapbanner"]').waitFor(hidden);
+      await page.locator('[data-f="reviewlist"]').waitFor(hidden);
+      await page
+        .locator('[data-f="savestate"]')
+        .filter({ hasText: "revision 2" })
+        .waitFor(visible);
+      await page.locator('[data-cardbtn="g1"]').waitFor(visible);
+      await page.locator('[data-cardbtn="g2"]').waitFor(hidden);
+      break;
+  }
+}
+
 /**
  * Open a design in a fresh context. The clock is paused before the design
  * loads, so none of its start-up timers fire on the real clock; its own
@@ -806,6 +885,7 @@ export async function openDesign(
     `${repositoryUrl(server.baseUrl, path.join(REPOSITORY_ROOT, design.source.root, entry))}${region.design.query ?? ""}`,
     { waitUntil: "load" },
   );
+  await applyPageWorkspacePreset(page, region);
   const shell = design.id === "tl1104-shell-r2";
   if (shell) {
     // The review controls above the frame can end on a fractional row.
@@ -836,6 +916,7 @@ export async function openDesign(
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
+  await assertPageWorkspacePreset(page, region.design.pageWorkspacePreset);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");

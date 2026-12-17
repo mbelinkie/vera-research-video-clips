@@ -511,12 +511,42 @@ export const APP_STATES = new Set([
   "library-still",
   "source-article",
   "source-page-workspace",
+  "source-page-workspace-failed",
+  "source-page-workspace-grouped-spotlight",
+  "source-page-workspace-reviewed",
+  "source-page-workspace-changed-since-review",
   "source-failed",
   "source-audio",
   "not-member",
   "new-project",
   "project-settings",
 ]);
+
+const PAGE_WORKSPACE_PRESETS = new Set([
+  "capture-failed",
+  "grouped-spotlight",
+  "reviewed",
+  "changed-since-review",
+]);
+
+// Only the accepted r5 workspace entry has this preview prop interface. A
+// mapping can name a fixture, never supply arbitrary props or executable code.
+export function validatePageWorkspacePreset(
+  label,
+  preset,
+  design,
+  entry,
+  authority,
+) {
+  if (preset === undefined) return;
+  invariant(
+    PAGE_WORKSPACE_PRESETS.has(preset) &&
+      design === "research-pages-r5" &&
+      entry === "page-workspace" &&
+      authority === "research-pages-r5",
+    `${label}: invalid Page workspace preset for ${design}/${entry}`,
+  );
+}
 
 function validateTarget(label, target) {
   invariant(
@@ -624,6 +654,13 @@ export function validateRegionMap(map, references) {
     invariant(
       region.design && typeof region.design === "object",
       `${label}: needs a design side`,
+    );
+    validatePageWorkspacePreset(
+      label,
+      region.design.pageWorkspacePreset,
+      reference.id,
+      region.reference.entry,
+      region.authority,
     );
     // Selector and setup may be given per viewport, as in the state book, for
     // a design that shows each width in its own frame (the r14 review page).
@@ -950,6 +987,13 @@ export function stateBookRegions(book, references) {
       state.governing === design.id || design.carries.includes(state.governing),
       `${label}: scope of authority: ${design.id} does not own or carry ${state.governing}`,
     );
+    validatePageWorkspacePreset(
+      label,
+      state.pageWorkspacePreset,
+      design.id,
+      state.entry,
+      state.governing,
+    );
     invariant(
       Array.isArray(state.region) &&
         state.region.length > 0 &&
@@ -1001,6 +1045,9 @@ export function stateBookRegions(book, references) {
           // Match the named region's pixel grid for opted-in review frames.
           ...(state.alignFrame ? { frame } : {}),
           ...(state.window ? { window: state.window } : {}),
+          ...(state.pageWorkspacePreset !== undefined
+            ? { pageWorkspacePreset: state.pageWorkspacePreset }
+            : {}),
         },
         app: state.app ? { state: state.app, selector: null, setup: [] } : null,
         routes: [],
