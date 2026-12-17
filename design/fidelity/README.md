@@ -323,9 +323,11 @@ A nominal viewport key names the design's outer frame, not necessarily its
 content box or the review harness window. TL1104 r2 draws a 1 px border on
 each edge and a 30 px titlebar (including its bottom border). Its 1280 × 800
 and 1024 × 768 frames therefore contain 1278 × 768 and 1022 × 736 of app
-content respectively; the profile onboarding frames are shorter (1280 × 750
-and 1024 × 718), so they contain 1278 × 718 and 1022 × 686. The 1600 × 1000
-review harness is unchanged.
+content respectively. The two onboarding regions use the same content size:
+their design root is 1278 × 768 / 1022 × 736, while the app's `[data-onb]`
+root is 50 px shorter because the real Sign out button and its margin sit
+below it. That height difference is a recorded product difference, not a
+capture setting. The 1600 × 1000 review harness is unchanged.
 
 A named region with a design frame may specify `app.contentViewport`, an
 object with exactly one positive integer `{ width, height }` pair per declared
