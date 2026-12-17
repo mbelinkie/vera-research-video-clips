@@ -1,3 +1,7 @@
+import {
+  sourceSnapshotRows,
+  itemSnapshotRows,
+} from "../fixtures/catalog-snapshot.ts";
 import { expect, test, type Page } from "@playwright/test";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
@@ -224,6 +228,16 @@ async function fixture(
       return route.fulfill({ json: { total: 0 } });
     if (path === `/api/projects/${projectId}/source-counts` && method === "GET")
       return route.fulfill({ json: { visible: sources.length, hidden: 0 } });
+    if (
+      path === `/api/projects/${projectId}/sources/snapshot` &&
+      method === "GET"
+    )
+      return route.fulfill({ json: sourceSnapshotRows(sources) });
+    if (
+      path === `/api/projects/${projectId}/items/snapshot` &&
+      method === "GET"
+    )
+      return route.fulfill({ json: itemSnapshotRows(quotes) });
     if (path === `/api/projects/${projectId}/sources` && method === "GET") {
       const search = (url.searchParams.get("q") ?? "").toLowerCase();
       const offset = Number(url.searchParams.get("offset") ?? 0);

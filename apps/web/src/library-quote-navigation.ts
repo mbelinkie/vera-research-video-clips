@@ -1,6 +1,6 @@
 import type { LibraryItem } from "@research-video/contracts";
 import {
-  getResearchItem,
+  catalogDetailReader,
   listAllItems,
   researchPageSize,
   ResearchScopeError,
@@ -31,10 +31,7 @@ export async function locateLibraryQuote(
   signal: AbortSignal,
 ) {
   const { request, item } = target;
-  const receipt = await getResearchItem(
-    request,
-    item.projectId,
-    item.id,
+  const receipt = await catalogDetailReader(request, item.projectId, item.id)(
     signal,
   );
   if (!matchesLibraryQuote(item, receipt))

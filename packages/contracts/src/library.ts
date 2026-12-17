@@ -705,6 +705,40 @@ export const ItemListQuerySchema = z.strictObject({
   hidden: z.enum(["exclude", "only"]).optional(),
 });
 
+/** Revisions for up to one display page. An empty string requests the initial page. */
+export const CatalogRevisionSchema = z.string().regex(/^[0-9a-f]{32}$/u);
+export const CatalogKnownRowsSchema = z
+  .string()
+  .max(3300)
+  .transform((value) => (value ? value.split(".") : []))
+  .pipe(z.array(CatalogRevisionSchema).max(100));
+export type CatalogKnownRows = z.output<typeof CatalogKnownRowsSchema>;
+
+/** Complete, body-free catalog identity reads. No offset cursor: one SQL
+ * statement observes ordering, removals and hide state together. */
+export const SourceSnapshotRowSchema = z.strictObject({
+  id: IdSchema,
+  projectId: IdSchema,
+  version: VersionSchema,
+  addedBy: IdSchema.nullable(),
+  addedAt: TimestampSchema.nullable(),
+  hidden: z.boolean(),
+});
+export const ItemSnapshotRowSchema = z.strictObject({
+  id: IdSchema,
+  projectId: IdSchema,
+  sourceId: IdSchema,
+  version: VersionSchema,
+  createdBy: IdSchema,
+  createdAt: TimestampSchema,
+  hidden: z.boolean(),
+});
+export const ItemSnapshotQuerySchema = ItemListQuerySchema.omit({
+  limit: true,
+  offset: true,
+});
+export type ItemSnapshotQuery = z.infer<typeof ItemSnapshotQuerySchema>;
+
 export type SourceIdentityV1 = z.infer<typeof SourceIdentityV1Schema>;
 export type SourceKind = z.infer<typeof SourceKindSchema>;
 export type ItemKind = z.infer<typeof ItemKindSchema>;

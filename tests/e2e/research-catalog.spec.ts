@@ -1,3 +1,7 @@
+import {
+  sourceSnapshotRows,
+  itemSnapshotRows,
+} from "../fixtures/catalog-snapshot.ts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page, type Locator } from "@playwright/test";
@@ -455,6 +459,23 @@ async function research(
         json: { visible: scopedSources.length - hidden, hidden },
       });
     }
+    if (path === "/sources/snapshot" && method === "GET")
+      return route.fulfill({ json: sourceSnapshotRows(scopedSources) });
+    if (path === "/items/snapshot" && method === "GET")
+      return route.fulfill({
+        json: itemSnapshotRows(
+          scopedItems.filter(
+            (item) =>
+              (query.get("hidden") !== "only" || item.hidden === true) &&
+              (query.get("hidden") !== "exclude" || item.hidden !== true) &&
+              (!kind || item.kind === kind) &&
+              (!sourceId || item.sourceId === sourceId) &&
+              (!topic || item.topics.includes(topic)) &&
+              (!logger || item.createdBy === logger) &&
+              (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
+          ),
+        ),
+      });
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
       return route.fulfill({

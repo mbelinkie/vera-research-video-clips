@@ -1,4 +1,11 @@
 import {
+  sourceSnapshotRows,
+  itemSnapshotRows,
+} from "../../fixtures/catalog-snapshot.ts";
+import { createHash } from "node:crypto";
+import {
+  CatalogKnownRowsSchema,
+  ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
@@ -9,6 +16,7 @@ import {
 import {
   type LargeProject,
   itemPage,
+  matchingItems,
   sourcePage,
   now,
   projectId,
@@ -89,6 +97,26 @@ const blocked = (reason: string): RouteDecision => ({
   reason,
 });
 
+function catalogPage<T extends { id: string; projectId: string }>(
+  rows: readonly T[],
+  query: URLSearchParams,
+) {
+  const value = query.get("known");
+  if (value === null) return rows;
+  const known = new Set(CatalogKnownRowsSchema.parse(value));
+  return rows.map((row) => {
+    const revision = createHash("md5")
+      .update(JSON.stringify(row))
+      .digest("hex");
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      revision,
+      ...(known.has(revision) ? {} : { row }),
+    };
+  });
+}
+
 /**
  * Pure request allowlist for the production-preview benchmark.
  * The browser adapter must abort blocked decisions, record them, and only
@@ -139,12 +167,30 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
     const resource = path.slice(scope.length);
     const query = url.searchParams;
     try {
-      if (resource === "/sources") return reply(sourcePage(fixture, query));
+      if (resource === "/sources/snapshot") {
+        if (query.size) return blocked("Unexpected source snapshot query");
+        return reply(sourceSnapshotRows(fixture.sources));
+      }
+      if (resource === "/items/snapshot") {
+        if (new Set(query.keys()).size !== query.size)
+          return blocked("Duplicate snapshot query");
+        const filter = ItemSnapshotQuerySchema.parse(Object.fromEntries(query));
+        if (filter.sourceId && !sources.has(filter.sourceId))
+          return blocked("Unknown source scope");
+        return reply(itemSnapshotRows(matchingItems(fixture, filter)));
+      }
+      if (resource === "/sources") {
+        const filters = new URLSearchParams(query);
+        filters.delete("known");
+        return reply(catalogPage(sourcePage(fixture, filters), query));
+      }
       if (resource === "/items") {
         const sourceId = query.get("sourceId");
         if (sourceId && !sources.has(sourceId))
           return blocked("Unknown source scope");
-        return reply(itemPage(fixture, query));
+        const filters = new URLSearchParams(query);
+        filters.delete("known");
+        return reply(catalogPage(itemPage(fixture, filters), query));
       }
       if (resource === "/source-discussion-counts") {
         const ids = query.get("ids")?.split(",") ?? [];

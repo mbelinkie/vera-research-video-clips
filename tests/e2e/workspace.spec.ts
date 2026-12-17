@@ -288,7 +288,12 @@ test("Add source search hands off real candidate inputs without auto-preflight o
       return route.fulfill({ json: { total: 0 } });
     if (path.endsWith("/source-counts"))
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
-    if (path.endsWith("/sources") || path.endsWith("/items"))
+    if (
+      path.endsWith("/sources") ||
+      path.endsWith("/items") ||
+      path.endsWith("/sources/snapshot") ||
+      path.endsWith("/items/snapshot")
+    )
       return route.fulfill({ json: [] });
     return route.fulfill({ status: 404, json: {} });
   });
