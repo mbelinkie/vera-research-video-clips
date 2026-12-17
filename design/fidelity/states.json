@@ -1254,6 +1254,112 @@
       "region": ["RS-DF-23"]
     },
     {
+      "id": "research-r5-workspace.capture-failed",
+      "design": "research-pages-r5",
+      "entry": "page-workspace",
+      "screen": "Research Pages and Spotlight r5",
+      "name": "Page picture capture failed",
+      "governing": "research-pages-r5",
+      "viewports": ["1280x800", "1024x768"],
+      "frame": null,
+      "setup": [],
+      "app": "source-page-workspace-failed",
+      "region": ["RS-DF-23"],
+      "pageWorkspacePreset": "capture-failed"
+    },
+    {
+      "id": "research-r5-workspace.grouped-spotlight",
+      "design": "research-pages-r5",
+      "entry": "page-workspace",
+      "screen": "Research Pages and Spotlight r5",
+      "name": "Highlight groups and Spotlight preview",
+      "governing": "research-pages-r5",
+      "viewports": ["1280x800", "1024x768"],
+      "frame": null,
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cardbtn=\"g1\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-f=\"spot\"]"
+          }
+        }
+      ],
+      "app": "source-page-workspace-grouped-spotlight",
+      "region": ["RS-DF-23"],
+      "pageWorkspacePreset": "grouped-spotlight"
+    },
+    {
+      "id": "research-r5-workspace.reviewed",
+      "design": "research-pages-r5",
+      "entry": "page-workspace",
+      "screen": "Research Pages and Spotlight r5",
+      "name": "Reviewed revision",
+      "governing": "research-pages-r5",
+      "viewports": ["1280x800", "1024x768"],
+      "frame": null,
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-f=\"review\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-rv=\"r1\"] [data-rvact=\"accept\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-rv=\"r2\"] [data-rvact=\"remove\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-rv=\"r3\"] [data-rvact=\"accept\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-rv=\"r4\"] [data-rvact=\"remove\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-f=\"userev\"]"
+          }
+        }
+      ],
+      "app": "source-page-workspace-reviewed",
+      "region": ["RS-DF-23"],
+      "pageWorkspacePreset": "reviewed"
+    },
+    {
+      "id": "research-r5-workspace.changed-since-review",
+      "design": "research-pages-r5",
+      "entry": "page-workspace",
+      "screen": "Research Pages and Spotlight r5",
+      "name": "Changed since review",
+      "governing": "research-pages-r5",
+      "viewports": ["1280x800", "1024x768"],
+      "frame": null,
+      "setup": [],
+      "app": "source-page-workspace-changed-since-review",
+      "region": ["RS-DF-23"],
+      "pageWorkspacePreset": "changed-since-review"
+    },
+    {
       "id": "tl1104.research-producer",
       "design": "tl1104-shell-r2",
       "entry": "default",

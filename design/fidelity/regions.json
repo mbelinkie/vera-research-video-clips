@@ -53,7 +53,10 @@
         "selector": null,
         "setup": []
       },
-      "app": null
+      "app": {
+        "state": "source-page-workspace",
+        "selector": null
+      }
     },
     {
       "id": "research.sources.row",
@@ -3264,6 +3267,140 @@
       },
       "app": {
         "state": "source-page-workspace",
+        "selector": ".research-page-workspace [data-f=\"picwrap\"]"
+      },
+      "routes": []
+    },
+    {
+      "id": "research.page.workspace.capture-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"picwrap\"]",
+        "setup": [],
+        "pageWorkspacePreset": "capture-failed"
+      },
+      "app": {
+        "state": "source-page-workspace-failed",
+        "selector": ".research-page-workspace [data-f=\"picwrap\"]"
+      },
+      "routes": []
+    },
+    {
+      "id": "research.page.workspace.grouped-spotlight",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"picwrap\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-cardbtn=\"g1\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"spot\"]"
+            }
+          }
+        ],
+        "pageWorkspacePreset": "grouped-spotlight"
+      },
+      "app": {
+        "state": "source-page-workspace-grouped-spotlight",
+        "selector": ".research-page-workspace [data-f=\"picwrap\"]"
+      },
+      "routes": []
+    },
+    {
+      "id": "research.page.workspace.reviewed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"picwrap\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"review\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-rv=\"r1\"] [data-rvact=\"accept\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-rv=\"r2\"] [data-rvact=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-rv=\"r3\"] [data-rvact=\"accept\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-rv=\"r4\"] [data-rvact=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-f=\"userev\"]"
+            }
+          }
+        ],
+        "pageWorkspacePreset": "reviewed"
+      },
+      "app": {
+        "state": "source-page-workspace-reviewed",
+        "selector": ".research-page-workspace [data-f=\"picwrap\"]"
+      },
+      "routes": []
+    },
+    {
+      "id": "research.page.workspace.changed-since-review",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-pages-r5",
+      "reference": {
+        "design": "research-pages-r5",
+        "entry": "page-workspace"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-f=\"picwrap\"]",
+        "setup": [],
+        "pageWorkspacePreset": "changed-since-review"
+      },
+      "app": {
+        "state": "source-page-workspace-changed-since-review",
         "selector": ".research-page-workspace [data-f=\"picwrap\"]"
       },
       "routes": []
