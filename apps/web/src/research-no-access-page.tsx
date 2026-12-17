@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { SessionProfileSchema } from "@research-video/contracts";
 
-import { cloudFetch } from "./browser-api.ts";
+import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { LiftedVeraNewProject } from "./lifted/vera-new-project.generated.tsx";
 import {
   newProjectCheck,
@@ -30,7 +30,7 @@ export type ResearchNoAccessPageProps = Readonly<{
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
-    onUnavailable?: (() => void) | undefined;
+    onUnavailable?: UnavailableHandler | undefined;
   };
   /** Names of the member's own projects, for the design's "taken" check. */
   ownProjectNames: readonly string[];

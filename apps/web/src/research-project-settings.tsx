@@ -8,10 +8,17 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import {
   ApiErrorSchema,
-  ProjectMemberDetailsSchema,
+  ProjectMemberRosterEntrySchema,
+  ProjectInvitationSchema,
+  ProjectSummarySchema,
+  type ProjectInvitation,
 } from "@research-video/contracts";
 
-import { cloudFetch } from "./browser-api.ts";
+import {
+  memberCommandRequest,
+  type MemberCommand,
+} from "./project-settings-command.ts";
+import { cloudFetch, type UnavailableReason } from "./browser-api.ts";
 import {
   projectSettingsValues,
   SETTINGS_UI,
@@ -29,10 +36,13 @@ export type ProjectSettingsSource = Readonly<{
   projectName: string;
   selfUserId: string;
   openToJoin: boolean;
+  projectVersion?: number | undefined;
+  isCurrent?: (() => boolean) | undefined;
+  onChanged?: (() => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
-    onUnavailable?: (() => void) | undefined;
+    onUnavailable?: ((reason?: UnavailableReason) => void) | undefined;
   };
 }>;
 
@@ -44,42 +54,171 @@ export function ResearchProjectSettings(
   const [members, setMembers] = useState<SettingsMember[]>();
   const [failure, setFailure] = useState<string>();
 
+  const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
+  const [status, setStatus] = useState<string>();
+  const [inviteError, setInviteError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [visibility, setVisibility] = useState<{
+    version: number;
+    open: boolean;
+  }>();
+  const operation = useRef(false);
+  const lifetime = useRef<AbortController | null>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  const active = (controller: AbortController) =>
+    lifetime.current === controller &&
+    !controller.signal.aborted &&
+    (latest.current.isCurrent?.() ?? true);
+  async function request(
+    controller: AbortController,
+    path: string,
+    init: RequestInit = {},
+  ) {
+    if (!active(controller)) throw new Error("Settings closed.");
+    const response = await cloudFetch(
+      `/cloud-api/api/projects/${encodeURIComponent(props.projectId)}${path}`,
+      {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          accept: "application/json",
+          ...(init.body ? { "content-type": "application/json" } : {}),
+        },
+      },
+      {
+        ...props.auth,
+        onUnavailable: (reason) => {
+          if (active(controller)) latest.current.auth.onUnavailable?.(reason);
+        },
+      },
+    );
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (!active(controller)) throw new Error("Settings closed.");
+    if (!response.ok) {
+      const parsed = ApiErrorSchema.safeParse(payload);
+      throw Object.assign(
+        new Error(
+          parsed.success
+            ? parsed.data.error.message
+            : "Membership request failed.",
+        ),
+        { status: response.status },
+      );
+    }
+    return payload;
+  }
+  async function load(controller: AbortController) {
+    const roster = ProjectMemberRosterEntrySchema.array().parse(
+      await request(controller, "/members"),
+    );
+    const me = roster.find((m) => m.userId === props.selfUserId);
+    const pending =
+      me?.role === "owner" || me?.role === "administrator"
+        ? ProjectInvitationSchema.array().parse(
+            await request(controller, "/invitations"),
+          )
+        : [];
+    if (!active(controller)) return;
+    if (!me) throw new Error("You no longer have access to this project.");
+    setMembers(roster);
+    setInvitations(pending);
+  }
+  async function refresh(controller: AbortController) {
+    try {
+      await load(controller);
+      return true;
+    } catch (error) {
+      if (!active(controller)) return false;
+      setMembers([]);
+      setInvitations([]);
+      setFailure(
+        (error instanceof Error
+          ? error.message
+          : "Membership request failed.") +
+          " Close and reopen Project settings to retry.",
+      );
+      return false;
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
-    void (async () => {
-      try {
-        const response = await cloudFetch(
-          `/cloud-api/api/projects/${encodeURIComponent(props.projectId)}/members`,
-          {
-            signal: controller.signal,
-            headers: { accept: "application/json" },
-          },
-          props.auth,
-        );
-        const payload = await response.json().catch(() => undefined);
-        if (controller.signal.aborted) return;
-        if (!response.ok) {
-          const parsed = ApiErrorSchema.safeParse(payload);
-          setFailure(
-            parsed.success
-              ? parsed.data.error.message
-              : "Membership request failed.",
-          );
-          setMembers([]);
-          return;
-        }
-        setMembers(ProjectMemberDetailsSchema.array().parse(payload));
-      } catch {
-        if (controller.signal.aborted) return;
-        setFailure("Membership request failed.");
-        setMembers([]);
-      }
-    })();
-    return () => controller.abort();
-    // The project and the session decide the list; callbacks may change.
+    lifetime.current = controller;
+    void refresh(controller);
+    return () => {
+      controller.abort();
+      lifetime.current = null;
+    };
+    // Header keys the lifetime by project, account and CSRF.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.projectId, props.auth.authorization]);
-
+  }, []);
+  async function perform(command: MemberCommand) {
+    const controller = lifetime.current;
+    if (!controller || !active(controller) || operation.current) return;
+    operation.current = true;
+    setBusy(true);
+    setStatus(undefined);
+    setFailure(undefined);
+    setInviteError(undefined);
+    try {
+      const req = memberCommandRequest(command, crypto.randomUUID());
+      const payload = await request(controller, req.path, {
+        method: req.method,
+        body: JSON.stringify(req.body),
+      });
+      if (command.kind === "visibility") {
+        const project = ProjectSummarySchema.parse(payload);
+        setVisibility({
+          version: project.version,
+          open: project.visibility === "open_to_join",
+        });
+      }
+      if (command.kind === "invite") {
+        ProjectInvitationSchema.parse(payload);
+        setUiState((current) => ({ ...current, invEmail: "" }));
+      }
+      if (command.kind === "remove" && command.userId === props.selfUserId) {
+        latest.current.onChanged?.();
+        latest.current.onClose();
+        return;
+      }
+      const refreshed = await refresh(controller);
+      if (!active(controller)) return;
+      if (refreshed)
+        setStatus(
+          command.kind === "invite"
+            ? "Invitation created. Access begins only after acceptance."
+            : "Membership updated.",
+        );
+      latest.current.onChanged?.();
+    } catch (error) {
+      if (!active(controller)) return;
+      if (
+        error &&
+        typeof error === "object" &&
+        "status" in error &&
+        (error.status === 409 || error.status === 403)
+      ) {
+        await refresh(controller);
+        if (active(controller)) {
+          setFailure(
+            "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+          );
+          latest.current.onChanged?.();
+        }
+      } else {
+        const message =
+          error instanceof Error ? error.message : "Membership request failed.";
+        if (command.kind === "invite") setInviteError(message);
+        else setFailure(message);
+      }
+    } finally {
+      if (active(controller)) {
+        operation.current = false;
+        setBusy(false);
+      }
+    }
+  }
   // Opening focuses the panel's first control (the design's toggle), once
   // the members have loaded and the panel is drawn.
   const loaded = members !== undefined;
@@ -124,7 +263,20 @@ export function ResearchProjectSettings(
     projectName: props.projectName,
     selfUserId: props.selfUserId,
     members,
-    openToJoin: props.openToJoin,
+    openToJoin:
+      visibility && visibility.version >= (props.projectVersion ?? 0)
+        ? visibility.open
+        : props.openToJoin,
+    projectVersion: Math.max(
+      visibility?.version ?? 0,
+      props.projectVersion ?? 0,
+    ),
+    invitations,
+    busy,
+    status,
+    failure,
+    inviteError,
+    onCommand: (command) => void perform(command),
     ui,
     onUi: (next) => setUiState((current) => ({ ...current, ...next })),
     onClose: props.onClose,
@@ -132,12 +284,7 @@ export function ResearchProjectSettings(
   });
   return (
     <div ref={panel} style={{ display: "contents" }}>
-      <LiftedVeraProjectSettings
-        {...values}
-        {...(failure
-          ? { memConflictOn: true, conflictText: failure }
-          : undefined)}
-      />
+      <LiftedVeraProjectSettings {...values} />
     </div>
   );
 }

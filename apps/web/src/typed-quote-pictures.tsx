@@ -1,3 +1,4 @@
+import type { UnavailableHandler } from "./browser-api.ts";
 import { useEffect, useState } from "react";
 
 import { researchCloudFetch as cloudFetch } from "./research-library-data.ts";
@@ -7,7 +8,7 @@ export type PictureOwner = "source" | "quote";
 export type PictureAuth = {
   authorization: string;
   csrfToken?: string | undefined;
-  onUnavailable?: (() => void) | undefined;
+  onUnavailable?: UnavailableHandler | undefined;
 };
 
 export function picturePath(projectId: string, kind: PictureOwner, id: string) {

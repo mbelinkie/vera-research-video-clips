@@ -1,4 +1,4 @@
-import { cloudFetch } from "./browser-api.ts";
+import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -14,7 +14,7 @@ type ClipQueueProps = {
   authorization: string;
   projectId: string;
   request: CloudRequest;
-  onAuthUnavailable?: (() => void) | undefined;
+  onAuthUnavailable?: UnavailableHandler | undefined;
   onOpenVideo(canonicalUrl: string): void;
 };
 

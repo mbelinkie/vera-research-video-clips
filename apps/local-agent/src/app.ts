@@ -1,4 +1,8 @@
-import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import { createHash, randomUUID } from "node:crypto";
 import { z, ZodError } from "zod";
 
@@ -343,21 +347,25 @@ export interface LocalAgentDependencies {
     projectId: string;
     authorization: string;
     request: PrepareClipLibraryExportRequest;
+    signal: AbortSignal;
   }): Promise<ExportStoragePreflight>;
   submitClipLibraryExport?(input: {
     projectId: string;
     authorization: string;
     request: SubmitClipLibraryExportRequest;
+    signal: AbortSignal;
   }): Promise<ClipLibraryExportSubmission>;
   prepareAuthoringExport?(input: {
     projectId: string;
     authorization: string;
     request: PrepareClipLibraryExportRequest;
+    signal: AbortSignal;
   }): Promise<ExportStoragePreflight>;
   submitAuthoringExport?(input: {
     projectId: string;
     authorization: string;
     request: SubmitClipLibraryExportRequest;
+    signal: AbortSignal;
   }): Promise<ClipLibraryExportSubmission>;
   resolveArtifactVersion?(input: {
     projectId: string;
@@ -614,6 +622,35 @@ async function withLocalWorkerCapability(
         await provider.discover(),
       )
     : validated;
+}
+
+// A completed POST body is not a disconnect. Observe the response lifetime.
+async function withExportRequestSignal<T>(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => {
+    if (!reply.raw.writableFinished) controller.abort();
+  };
+  reply.raw.once("close", cancel);
+  try {
+    if (
+      request.raw.aborted ||
+      request.raw.socket?.destroyed ||
+      reply.raw.destroyed
+    )
+      cancel();
+    controller.signal.throwIfAborted();
+    return await work(controller.signal);
+  } catch (error) {
+    // A failed parallel preflight can leave sibling checks in flight.
+    controller.abort();
+    throw error;
+  } finally {
+    reply.raw.off("close", cancel);
+  }
 }
 
 export function createLocalAgent(
@@ -1336,7 +1373,7 @@ export function createLocalAgent(
   if (dependencies?.prepareClipLibraryExport) {
     app.post(
       "/api/projects/:projectId/clip-library/export-preflight",
-      async (request) => {
+      async (request, reply) => {
         const { projectId } = LocalProjectParamsSchema.parse(request.params);
         const authorization = request.headers.authorization;
         if (!authorization) {
@@ -1344,11 +1381,17 @@ export function createLocalAgent(
             "Authentication is required to preflight a Clip Library export.",
           );
         }
-        return dependencies.prepareClipLibraryExport!({
-          projectId,
-          authorization,
-          request: PrepareClipLibraryExportRequestSchema.parse(request.body),
-        });
+        const parsed = PrepareClipLibraryExportRequestSchema.parse(
+          request.body,
+        );
+        return withExportRequestSignal(request, reply, (signal) =>
+          dependencies.prepareClipLibraryExport!({
+            projectId,
+            authorization,
+            request: parsed,
+            signal,
+          }),
+        );
       },
     );
   }
@@ -1364,11 +1407,18 @@ export function createLocalAgent(
             "Authentication is required to submit a Clip Library export.",
           );
         }
-        const submitted = await dependencies.submitClipLibraryExport!({
-          projectId,
-          authorization,
-          request: SubmitClipLibraryExportRequestSchema.parse(request.body),
-        });
+        const parsed = SubmitClipLibraryExportRequestSchema.parse(request.body);
+        const submitted = await withExportRequestSignal(
+          request,
+          reply,
+          (signal) =>
+            dependencies.submitClipLibraryExport!({
+              projectId,
+              authorization,
+              request: parsed,
+              signal,
+            }),
+        );
         return reply.status(201).send(submitted);
       },
     );
@@ -1377,7 +1427,7 @@ export function createLocalAgent(
   if (dependencies?.prepareAuthoringExport) {
     app.post(
       "/api/authoring/projects/:projectId/export-preflight",
-      async (request) => {
+      async (request, reply) => {
         const { projectId } = LocalProjectParamsSchema.parse(request.params);
         const authorization = request.headers.authorization;
         if (!authorization) {
@@ -1385,11 +1435,17 @@ export function createLocalAgent(
             "Authentication is required to preflight an authoring export.",
           );
         }
-        return dependencies.prepareAuthoringExport!({
-          projectId,
-          authorization,
-          request: PrepareClipLibraryExportRequestSchema.parse(request.body),
-        });
+        const parsed = PrepareClipLibraryExportRequestSchema.parse(
+          request.body,
+        );
+        return withExportRequestSignal(request, reply, (signal) =>
+          dependencies.prepareAuthoringExport!({
+            projectId,
+            authorization,
+            request: parsed,
+            signal,
+          }),
+        );
       },
     );
   }
@@ -1405,11 +1461,18 @@ export function createLocalAgent(
             "Authentication is required to submit an authoring export.",
           );
         }
-        const submitted = await dependencies.submitAuthoringExport!({
-          projectId,
-          authorization,
-          request: SubmitClipLibraryExportRequestSchema.parse(request.body),
-        });
+        const parsed = SubmitClipLibraryExportRequestSchema.parse(request.body);
+        const submitted = await withExportRequestSignal(
+          request,
+          reply,
+          (signal) =>
+            dependencies.submitAuthoringExport!({
+              projectId,
+              authorization,
+              request: parsed,
+              signal,
+            }),
+        );
         return reply.status(201).send(submitted);
       },
     );

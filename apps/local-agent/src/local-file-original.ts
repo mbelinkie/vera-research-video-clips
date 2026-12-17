@@ -168,10 +168,13 @@ async function readOriginalIdentity(
       Math.min(block.length, original.byteSize - offset),
       offset,
     );
+    // Let the in-flight read settle before observing cancellation or closing.
+    signal?.throwIfAborted();
     if (!bytesRead) throw new OriginalUnavailable();
     hash.update(block.subarray(0, bytesRead));
     offset += bytesRead;
   }
+  signal?.throwIfAborted();
   await original.check();
   signal?.throwIfAborted();
   return { sha256: hash.digest("hex"), byteSize: offset };
@@ -205,15 +208,19 @@ export async function hashOriginal(
     const verified = verifiedOriginals.get(statKey);
     if (verified) {
       await original.check();
+      signal?.throwIfAborted();
       return verified;
     }
     const active = activeVerifications.get(statKey);
     if (!active) break;
     try {
       const identity = await waitForVerification(active.identity, signal);
+      signal?.throwIfAborted();
       await original.check();
+      signal?.throwIfAborted();
       return identity;
     } catch (error) {
+      signal?.throwIfAborted();
       // A disconnected request can hand verification off to a waiting request.
       if (!active.signal?.aborted || error !== active.signal.reason)
         throw error;
@@ -224,6 +231,7 @@ export async function hashOriginal(
   activeVerifications.set(statKey, { identity, signal });
   try {
     const verified = await identity;
+    signal?.throwIfAborted();
     verifiedOriginals.set(statKey, verified);
     if (verifiedOriginals.size > maxVerifiedOriginals) {
       const oldest = verifiedOriginals.keys().next();
@@ -240,17 +248,20 @@ export async function resolveOriginal(
   expected: LocalFileIdentity,
   signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   if (!location) throw new OriginalUnavailable();
   const original = await openOriginal(location);
   try {
-    if (
-      original.byteSize !== expected.byteSize ||
-      !sameLocalFile(await hashOriginal(original, signal), expected)
-    )
+    signal?.throwIfAborted();
+    if (original.byteSize !== expected.byteSize)
       throw new OriginalUnavailable();
+    const actual = await hashOriginal(original, signal);
+    signal?.throwIfAborted();
+    if (!sameLocalFile(actual, expected)) throw new OriginalUnavailable();
     return original;
   } catch (error) {
     await original.file.close();
+    signal?.throwIfAborted();
     throw error;
   }
 }

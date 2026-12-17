@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ApiErrorSchema,
   CreateProjectInvitationByEmailRequestSchema,
-  ProjectMemberDetailsSchema,
+  ProjectMemberRosterEntrySchema,
   ProjectMemberSchema,
   ProjectInvitationSchema,
   type AssignableProjectRole,
@@ -11,14 +11,16 @@ import {
   type ProjectInvitation,
 } from "@research-video/contracts";
 
-import { cloudFetch } from "./browser-api.ts";
+import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 
-type ProjectMemberDetails = ReturnType<typeof ProjectMemberDetailsSchema.parse>;
+type ProjectMemberDetails = ReturnType<
+  typeof ProjectMemberRosterEntrySchema.parse
+>;
 
 type ProjectMembersPanelProps = {
   authorization: string;
   csrfToken?: string | undefined;
-  onAuthUnavailable?: (() => void) | undefined;
+  onAuthUnavailable?: UnavailableHandler | undefined;
   projectId: string;
   projectName: string;
 };
@@ -81,8 +83,8 @@ export function ProjectMembersPanel({
         authorization,
         csrfToken,
         onUnavailable: onAuthUnavailable
-          ? () => {
-              if (mountedRef.current) onAuthUnavailable();
+          ? (reason) => {
+              if (mountedRef.current) onAuthUnavailable(reason);
             }
           : undefined,
       },
@@ -113,6 +115,7 @@ export function ProjectMembersPanel({
         { signal: controller.signal },
       );
       const ownMembership = ProjectMemberSchema.parse(ownPayload.membership);
+      if (controller.signal.aborted) return;
       setMembership(ownMembership);
       const [listed, pending] = await Promise.all([
         request(`/api/projects/${projectId}/members`, {
@@ -125,10 +128,13 @@ export function ProjectMembersPanel({
           : Promise.resolve([]),
       ]);
       if (controller.signal.aborted) return;
-      setMembers(ProjectMemberDetailsSchema.array().parse(listed));
+      setMembers(ProjectMemberRosterEntrySchema.array().parse(listed));
       setInvitations(ProjectInvitationSchema.array().parse(pending));
     } catch (requestError) {
-      if (requestError instanceof Error && requestError.name === "AbortError")
+      if (
+        controller.signal.aborted ||
+        (requestError instanceof Error && requestError.name === "AbortError")
+      )
         return;
       setMembership(undefined);
       setMembers([]);

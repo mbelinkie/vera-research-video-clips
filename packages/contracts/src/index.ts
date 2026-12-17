@@ -1029,6 +1029,15 @@ export const ProjectMemberSummarySchema = ProjectMemberSchema.extend({
     .strict(),
 });
 
+/** Hosted roster rows retain the nested identity and the legacy flat
+ * display name. Verified email is present (possibly null) only for Producers;
+ * the catalog must make that disclosure decision using live membership. */
+export const ProjectMemberRosterEntrySchema = ProjectMemberDetailsSchema.extend(
+  {
+    user: ProjectMemberSummarySchema.shape.user,
+  },
+);
+
 export const ProjectInvitationStateSchema = z.enum([
   "pending",
   "accepted",
@@ -9500,6 +9509,9 @@ export type UpdateSessionProfileRequest = z.infer<
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type ProjectMemberSummary = z.infer<typeof ProjectMemberSummarySchema>;
+export type ProjectMemberRosterEntry = z.infer<
+  typeof ProjectMemberRosterEntrySchema
+>;
 export type ProjectInvitation = z.infer<typeof ProjectInvitationSchema>;
 export type CreateProjectInvitationRequest = z.infer<
   typeof CreateProjectInvitationRequestSchema

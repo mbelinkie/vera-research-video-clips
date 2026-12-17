@@ -288,6 +288,7 @@ export async function requestLocalFileCloud<T>(
 ) {
   if (!authorization)
     throw fileError(401, "Sign in to access the selected project.");
+  signal.throwIfAborted();
   let response: Response;
   try {
     response = await requestCloud(`${dependencies.cloudOrigin}${path}`, {
@@ -304,11 +305,13 @@ export async function requestLocalFileCloud<T>(
       ]),
     });
   } catch {
+    signal.throwIfAborted();
     throw fileError(
       503,
       "The project service could not be reached. Try again.",
     );
   }
+  signal.throwIfAborted();
   if (!response.ok)
     throw fileError(
       response.status,
@@ -316,7 +319,9 @@ export async function requestLocalFileCloud<T>(
         ? "Sign in with access to this project."
         : "The project service could not complete the file request. Try again.",
     );
-  return schema.parse(method === "HEAD" ? undefined : await response.json());
+  const bodyValue = method === "HEAD" ? undefined : await response.json();
+  signal.throwIfAborted();
+  return schema.parse(bodyValue);
 }
 
 function registeredSourceContext(
@@ -372,6 +377,7 @@ export async function checkLocalClipOriginal(
     userId: z.uuid(),
   }).parse(input);
   const { signal } = input;
+  signal.throwIfAborted();
   const requestCloud = dependencies.fetch ?? globalThis.fetch;
   const cloud = <T>(path: string, schema: z.ZodType<T>) =>
     requestLocalFileCloud(
@@ -390,6 +396,7 @@ export async function checkLocalClipOriginal(
       LibraryItemSchema,
     );
   } catch (error) {
+    signal.throwIfAborted();
     if (
       error instanceof Error &&
       "statusCode" in error &&
@@ -398,6 +405,7 @@ export async function checkLocalClipOriginal(
       return { kind: "not_local" };
     throw error;
   }
+  signal.throwIfAborted();
   if (item.projectId !== projectId || item.id !== clipId)
     throw fileError(
       502,
@@ -409,6 +417,7 @@ export async function checkLocalClipOriginal(
     `/api/projects/${projectId}/sources/${item.sourceId}`,
     LibrarySourceSchema,
   );
+  signal.throwIfAborted();
   if (source.projectId !== projectId || source.id !== item.sourceId)
     throw fileError(502, "The project service returned a different source.");
   if (source.kind !== "local_video") return { kind: "not_local" };
@@ -427,11 +436,13 @@ export async function checkLocalClipOriginal(
       signal,
     );
   } catch (error) {
+    signal.throwIfAborted();
     if (error instanceof OriginalUnavailable)
       return { kind: "relink_required" };
     throw error;
   }
   await original.file.close();
+  signal.throwIfAborted();
   return {
     kind: "available",
     id: clipId,
@@ -454,9 +465,10 @@ export function createLocalClipOriginalChecker(
     projectId: string;
     clipId: string;
     authorization: string;
+    signal: AbortSignal;
   }): Promise<LocalClipOriginalResult> => {
-    const { projectId, clipId, authorization } = input;
-    const signal = new AbortController().signal;
+    const { projectId, clipId, authorization, signal } = input;
+    signal.throwIfAborted();
     const requestCloud = dependencies.fetch ?? globalThis.fetch;
     const profile = await requestLocalFileCloud(
       dependencies,
@@ -466,6 +478,7 @@ export function createLocalClipOriginalChecker(
       z.object({ id: z.uuid() }),
       signal,
     );
+    signal.throwIfAborted();
     return checkLocalClipOriginal(
       { projectId, clipId, userId: profile.id, signal },
       { ...dependencies, fetch: requestCloud, authorization },
