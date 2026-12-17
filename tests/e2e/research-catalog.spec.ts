@@ -4258,6 +4258,28 @@ for (const viewport of [
     await expect(panel.getByRole("tooltip")).toHaveText(
       "This Page is already in the Library",
     );
+    // Verify the capture-phase guard itself, not just the absent write handler.
+    // A cancelable synthetic activation must be prevented; Tab remains usable.
+    const activation = await add.evaluate((button) => [
+      button.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      ),
+      ...["Enter", " ", "Tab"].map((key) =>
+        button.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      ),
+    ]);
+    expect(activation, "saved Page activation guard").toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
     await add.press("Enter");
     await add.press("Space");
     await add.click({ force: true });
