@@ -133,8 +133,8 @@ const cases = [
   [
     "source offset at Out",
     values,
-    "offsetMs + media.currentTime * 1000 < endMs",
-    "media.currentTime * 1000 < endMs",
+    "const relative = (endMs - offsetMs) / 1000;",
+    "const relative = endMs / 1000;",
     playerTest,
     "restarts at 31 seconds",
   ],

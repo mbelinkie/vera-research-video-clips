@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { researchReadFailure } from "./research-refresh.ts";
 import {
   StillAssetManifestSchema,
   type LibraryItem,
@@ -87,7 +88,7 @@ describe("saved still provenance", () => {
       },
     });
 
-  it("prefers the captured page and falls back only on a completed read without a page URL", () => {
+  it("prefers the captured page and keeps the safe citation before or without a manifest", () => {
     expect(
       stillProvenanceLink(
         true,
@@ -101,8 +102,46 @@ describe("saved still provenance", () => {
     expect(
       stillProvenanceLink(true, { loaded: true, data: null }, citation),
     ).toBe(citation);
-    expect(stillProvenanceLink(true, {}, citation)).toBeUndefined();
+    expect(stillProvenanceLink(true, {}, citation)).toBe(citation);
+    const failed = researchReadFailure<ReturnType<typeof manifest> | null>(
+      {},
+      new Error("Temporary storage failure"),
+    );
+    expect(stillProvenanceLink(true, failed, citation)).toBe(citation);
+    expect(
+      stillProvenanceLink(true, { data: manifest(captured) }, citation),
+    ).toBe(citation);
     expect(stillProvenanceLink(false, {}, citation)).toBe(citation);
+    expect(
+      stillProvenanceLink(
+        false,
+        { loaded: true, data: manifest(captured) },
+        citation,
+      ),
+    ).toBe(citation);
+  });
+
+  it("never exposes an unsafe or missing citation as the fallback", () => {
+    for (const unsafe of [
+      undefined,
+      "javascript:alert(1)",
+      "https://user:pw@example.org/",
+      "/relative",
+      "not a URL",
+    ]) {
+      expect(stillProvenanceLink(true, {}, unsafe)).toBeUndefined();
+      expect(
+        stillProvenanceLink(true, { loaded: true, data: manifest() }, unsafe),
+      ).toBeUndefined();
+      expect(stillProvenanceLink(false, {}, unsafe)).toBeUndefined();
+      expect(
+        stillProvenanceLink(
+          true,
+          { loaded: true, data: manifest(captured) },
+          unsafe,
+        ),
+      ).toBe(captured);
+    }
   });
 });
 
