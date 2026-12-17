@@ -361,19 +361,19 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     `preflight:${liveProject}`,
     `create:${liveProject}`,
   ];
-  // Typing a YouTube link is read-only; explicit Add starts immediate review.
+  // An unmatched link goes through the same explicit batch preflight.
+  await page.getByLabel("Target project").selectOption(secondProject);
+  await page.getByLabel("Target project").selectOption(liveProject);
+  await expect(inputs).toHaveValue("");
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add a source" });
   await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
   expect(writes).toEqual(batchWrites);
   await dialog.getByRole("button", { name: "Add source", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByLabel("YouTube URL or video ID")).toHaveValue(
-    canonicalUrl,
-  );
-  await expect
-    .poll(() => writes)
-    .toEqual([...batchWrites, `create:${liveProject}`]);
+  await expect(inputs).toHaveValue(canonicalUrl);
+  await expect(create).toBeDisabled();
+  expect(writes).toEqual(batchWrites);
 });
 
 for (const delayed of [false, true]) {
@@ -700,10 +700,9 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page);
-  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a source" });
-  const link = dialog.getByLabel("Link", { exact: true });
-  await link.fill(`https://www.youtube.com/watch?v=${liveVideo}`);
+  await page
+    .getByLabel("YouTube URL or video ID", { exact: true })
+    .fill(`https://www.youtube.com/watch?v=${liveVideo}`);
   expect(submits).toBe(0);
   const load = page.getByRole("button", { name: "Load video" });
   const failure = page
@@ -711,8 +710,7 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
     .getByText(
       "Transcript processing failed; check the local worker and retry.",
     );
-  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
-  await expect(dialog).toBeHidden();
+  await load.click();
   await expect(failure).toBeVisible();
   await load.click();
   await expect.poll(() => submits).toBe(2);
@@ -2436,7 +2434,7 @@ test("maps transcript text selection to stable source and export bounds", async 
   );
   await expect(
     page.getByRole("button", { name: "Library", exact: true }),
-  ).toBeDisabled();
+  ).toBeEnabled();
   expect(clipPostCount).toBe(1);
 
   const clipQueue = page.getByRole("article", { name: /clip queue/i });
