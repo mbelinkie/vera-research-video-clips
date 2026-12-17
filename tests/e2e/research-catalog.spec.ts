@@ -7097,8 +7097,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       }),
     );
     if (withTranscript) {
-      await page.route("**/transcripts/english/M7lc1UVf-VE", (route) =>
-        route.fulfill({ json: fixture }),
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+        route.fulfill({
+          json: {
+            transcriptVersionId: fixture.transcriptVersionId,
+            preferredLanguage: "en",
+            english: fixture.transcript,
+            original: fixture.transcript,
+          },
+        }),
       );
       await page.route(`**/projects/${projectId}/keywords`, (route) =>
         route.fulfill({ json: keywords }),

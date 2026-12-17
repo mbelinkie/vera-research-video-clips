@@ -1,20 +1,23 @@
 /**
  * What the video source view's transcript column reads (RS-DF-13d, #256): the
- * project's published English transcript for the video, and the project's
+ * project's verified publication (preferred display, or English for review), and the project's
  * keywords. Both are existing reads; a 404 means no transcript is published.
  */
 import { useCallback } from "react";
 
 import {
   ProjectKeywordCatalogSchema,
-  PublishedEnglishTranscriptSchema,
+  PublishedClipEvidenceTracksSchema,
+  languagesEquivalent,
 } from "@research-video/contracts";
 
+import { hostedLoggingTracks } from "./clip-request.ts";
 import { useResearchRead } from "./research-catalog.tsx";
 import {
   projectPath,
   readResearch,
   ResearchRequestError,
+  ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import {
@@ -32,18 +35,29 @@ export function useVideoTranscript(
     async (signal: AbortSignal): Promise<TranscriptLoad> => {
       if (!providerMediaId) return { state: "unavailable" };
       try {
-        const { transcript } = await readResearch(
+        const published = await readResearch(
           request,
-          `${projectPath(projectId)}/transcripts/english/${encodeURIComponent(providerMediaId)}`,
-          PublishedEnglishTranscriptSchema,
+          `${projectPath(projectId)}/transcripts/clip-evidence/${encodeURIComponent(providerMediaId)}`,
+          PublishedClipEvidenceTracksSchema,
           { signal },
         );
+        const transcript =
+          hostedLoggingTracks(published)?.display ?? published.english;
         if (
-          transcript.track.videoId !== providerMediaId ||
-          transcript.track.kind !== "english"
+          published.english.track.videoId !== providerMediaId ||
+          published.english.track.kind !== "english" ||
+          !languagesEquivalent(published.english.track.language, "en") ||
+          transcript.track.videoId !== providerMediaId
         )
-          throw new Error("The published transcript is for another video.");
-        return { state: "ready", text: transcriptText(transcript), transcript };
+          throw new ResearchScopeError(
+            "The published transcript is for another video.",
+          );
+        return {
+          state: "ready",
+          text: transcriptText(transcript),
+          transcript,
+          published,
+        };
       } catch (error) {
         if (error instanceof ResearchRequestError && error.status === 404)
           return { state: "unavailable" };

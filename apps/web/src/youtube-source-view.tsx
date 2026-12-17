@@ -13,6 +13,7 @@ import {
   type YouTubeSourceDetails,
   type TranscriptSelection,
   type NormalizedTranscript,
+  type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 
@@ -77,6 +78,7 @@ type YouTubeSourceViewProps = Readonly<{
    * Research's transcript column (RS-DF-13d), left of the rail. It plays from
    * a time through the rail's transport. The records go below the body.
    */
+  capturePublication?: PublishedClipEvidenceTracks | undefined;
   captureTranscript?: NormalizedTranscript | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
@@ -247,6 +249,7 @@ function ScopedYouTubeSourceView({
   toolbar,
   transcript,
   captureTranscript,
+  capturePublication,
   captureLog,
 }: YouTubeSourceViewProps) {
   const [currentMs, setCurrentMs] = useState(0);
@@ -310,7 +313,7 @@ function ScopedYouTubeSourceView({
 
   const compact = useCompact();
   const sourceViewRef = useRef<HTMLElement>(null);
-  const [draft, setDraft] = useState<CaptureDraft>(emptyCaptureDraft);
+  const [storedDraft, setDraft] = useState<CaptureDraft>(emptyCaptureDraft);
   const [momentDraftRevision, setMomentDraftRevision] = useState(0);
   const [actualDuration, setActualDuration] = useState<number | undefined>(
     durationMs,
@@ -329,9 +332,19 @@ function ScopedYouTubeSourceView({
         captureTranscript.track.id,
         captureTranscript.track.version,
         captureTranscript.track.contentSha256,
+        capturePublication?.transcriptVersionId,
+        capturePublication?.preferredTranslationVersionId,
+        capturePublication?.preferredLanguage,
+        capturePublication?.original?.track,
+        capturePublication?.english.track,
+        capturePublication?.preferred?.track,
       ])
     : "";
   const previousPublication = useRef(publication);
+  const draft =
+    previousPublication.current === publication
+      ? storedDraft
+      : emptyCaptureDraft;
   useEffect(() => {
     if (previousPublication.current === publication) return;
     previousPublication.current = publication;
@@ -443,6 +456,7 @@ function ScopedYouTubeSourceView({
           sourceId: receipt.sourceId,
           details,
           transcript: captureTranscript,
+          published: capturePublication,
           marks,
           durationMs: actualDuration,
           inText,

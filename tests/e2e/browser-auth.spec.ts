@@ -18,6 +18,8 @@ import {
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
+  CreateTranscriptClipItemRequestSchema,
+  type CreateTranscriptClipItemRequest,
   type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
@@ -1747,6 +1749,166 @@ test("hosted translated publication logging uses native, English and preferred e
     expect(exports).toEqual([]);
     await page.reload();
     expect(await clips()).toHaveLength(3);
+  } finally {
+    await api(context, "/cloud-api/api/session/profile", "PATCH", {
+      preferredLanguage: "en",
+    }).catch(() => undefined);
+    await context.close();
+  }
+});
+
+test("Capture Frame logs multilingual publications and refuses stale or incomplete evidence", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Multilingual Capture Frame",
+      }),
+    );
+    const root = `/cloud-api/api/projects/${project.id}`;
+    const preference = async (preferredLanguage: string) => {
+      expect(
+        (
+          await api(context, "/cloud-api/api/session/profile", "PATCH", {
+            preferredLanguage,
+          })
+        ).ok(),
+      ).toBe(true);
+    };
+    const publish = (
+      mode: "translated" | "preferred" | "missing-native",
+      version = 1,
+    ) =>
+      api(context, `/__fixture/projects/${project.id}/transcript`, "POST", {
+        mode,
+        version,
+      }).then(
+        json<{
+          sourceId: string;
+          transcriptVersionId: string;
+          preferredTranslationVersionId?: string;
+        }>,
+      );
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const posts: CreateTranscriptClipItemRequest[] = [];
+    const exports: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "POST") return;
+      const path = new URL(request.url()).pathname;
+      if (path === root + "/items")
+        posts.push(
+          CreateTranscriptClipItemRequestSchema.parse(request.postDataJSON()),
+        );
+      if (path.startsWith(root + "/clips/") && path.endsWith("/exports"))
+        exports.push(path);
+    });
+    const text = page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ });
+    const tools = page.locator('[data-f="tools"]');
+    const log = tools.getByRole("button", { name: /Log clip/ });
+    const open = async (sourceId: string, expected: string) => {
+      await page.reload();
+      await page.getByLabel("Target project").selectOption(project.id);
+      await page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="sources"], button:text-is("Sources")')
+        .click();
+      await page.locator(`[data-srow="${sourceId}"] [data-f="stitle"]`).click();
+      await expect(text).toContainText(expected);
+    };
+    const select = async () => {
+      for (let i = 0; i < 16; i++) await text.press("ArrowLeft");
+      for (let i = 0; i < 16; i++) await text.press("Shift+ArrowRight");
+      await expect(tools).toBeVisible();
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:04.0");
+    };
+    const save = async (status: number) => {
+      const pending = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === root + "/items",
+      );
+      await log.click();
+      expect((await pending).status()).toBe(status);
+    };
+    await preference("en");
+    const first = await publish("translated");
+    await open(first.sourceId, "This is a Romanian example.");
+    await select();
+    await save(201);
+    expect(posts[0]).toMatchObject({
+      sourceId: first.sourceId,
+      publication: { transcriptVersionId: first.transcriptVersionId },
+      clip: {
+        video: { sourceLanguage: "ro" },
+        languageEvidence: {
+          native: {
+            language: "ro",
+            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
+          },
+          english: {
+            language: "en",
+            text: "This is a Romanian example. The selection stays linked by time.",
+          },
+        },
+      },
+    });
+    await preference("es-MX");
+    await open(first.sourceId, "This is a Romanian example.");
+    await select();
+    await expect(log).toBeDisabled();
+    expect(posts).toHaveLength(1);
+    const second = await publish("preferred", 2);
+    await open(second.sourceId, "Este es un ejemplo rumano.");
+    await select();
+    await save(201);
+    expect(posts[1]).toMatchObject({
+      publication: {
+        transcriptVersionId: second.transcriptVersionId,
+        preferredTranslationVersionId: second.preferredTranslationVersionId,
+      },
+      clip: {
+        languageEvidence: {
+          native: { language: "ro" },
+          english: { language: "en" },
+          preferred: {
+            language: "es",
+            text: "Este es un ejemplo rumano. La selección permanece vinculada por tiempo.",
+          },
+        },
+      },
+    });
+    await preference("ro-RO");
+    await open(second.sourceId, "Acesta este un exemplu românesc.");
+    await select();
+    const third = await publish("translated", 3);
+    await save(409);
+    await expect(tools).toHaveCount(0);
+    // Reload happens through the same scoped source read, not the old loader.
+    await expect(text).toContainText("Acesta este un exemplu românesc.");
+    await select();
+    await save(201);
+    expect(posts[3]).toMatchObject({
+      publication: { transcriptVersionId: third.transcriptVersionId },
+      clip: { selection: { transcriptVersion: 3 } },
+    });
+    await preference("en");
+    const missing = await publish("missing-native");
+    await open(missing.sourceId, "This is a Romanian example.");
+    await select();
+    await expect(log).toBeDisabled();
+    expect(posts).toHaveLength(4);
+    expect(
+      await api(context, root + "/clips").then(json<unknown[]>),
+    ).toHaveLength(3);
+    expect(exports).toEqual([]);
   } finally {
     await api(context, "/cloud-api/api/session/profile", "PATCH", {
       preferredLanguage: "en",

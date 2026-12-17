@@ -23,6 +23,7 @@ export type CaptureLogContext = {
   providerMediaId: string | undefined;
   actor: CaptureAttestation["actor"] | undefined;
   onSaved(): void;
+  onPublicationStale(): void;
 };
 
 export function CaptureFrameTools({
@@ -184,6 +185,10 @@ export function CaptureFrameTools({
       });
     } else if (result.state === "refused") {
       setNotice({ error: true, text: result.message });
+      if (result.stalePublication) {
+        actions.clear();
+        context.onPublicationStale();
+      }
     }
   }
   // The design advertises C; scope it to the focused source view, never an editor.

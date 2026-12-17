@@ -815,6 +815,11 @@ export function ResearchProject({
                     ? transcript.load.transcript
                     : undefined
                 }
+                capturePublication={
+                  transcript.load.state === "ready"
+                    ? transcript.load.published
+                    : undefined
+                }
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureLog={{
                   request,
@@ -828,6 +833,7 @@ export function ResearchProject({
                     ({ user }) => user.id === userId,
                   )?.user,
                   onSaved: bump,
+                  onPublicationStale: bump,
                 }}
                 transcript={(playback) => (
                   <VideoTranscript

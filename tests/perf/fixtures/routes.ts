@@ -210,6 +210,13 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
           return reply(keywords);
         case `/transcripts/english/${providerMediaId}`:
           return reply(fixture.published);
+        case `/transcripts/clip-evidence/${providerMediaId}`:
+          return reply({
+            transcriptVersionId: fixture.published.transcriptVersionId,
+            preferredLanguage: "en",
+            english: fixture.published.transcript,
+            original: fixture.published.transcript,
+          });
         default:
           return blocked("Unknown fixture route");
       }

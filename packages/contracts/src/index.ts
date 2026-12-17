@@ -3875,6 +3875,9 @@ export const CreateTranscriptClipItemRequestSchema = z.strictObject({
   kind: z.literal("clip"),
   sourceId: IdSchema,
   clip: CreateClipCandidateRequestSchema,
+  publication: CreateHostedClipCandidateRequestSchema.omit({
+    clip: true,
+  }).optional(),
 });
 export const ClipCandidateSchema = z.object({
   id: IdSchema,

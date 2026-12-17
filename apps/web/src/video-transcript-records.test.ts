@@ -29,14 +29,14 @@ const second = "second-video";
 const base = `/api/projects/${project}`;
 const keywordsPath = base + "/keywords";
 const transcriptPath = (mediaId: string) =>
-  base + "/transcripts/english/" + encodeURIComponent(mediaId);
+  base + "/transcripts/clip-evidence/" + encodeURIComponent(mediaId);
 
 function publication(
   videoId: string,
   text: string,
   kind: "english" | "original" = "english",
 ) {
-  return PublishedEnglishTranscriptSchema.parse({
+  const publication = PublishedEnglishTranscriptSchema.parse({
     transcriptVersionId: id(40),
     transcript: {
       track: {
@@ -64,6 +64,19 @@ function publication(
       tokens: [],
     },
   });
+  return {
+    ...publication,
+    preferredLanguage: "en",
+    english: publication.transcript,
+    original: publication.transcript,
+  };
+}
+
+function receipt({
+  transcript: _transcript,
+  ...snapshot
+}: ReturnType<typeof publication>) {
+  return snapshot;
 }
 
 function keyword(n: number, label: string, enabled: boolean) {
@@ -205,7 +218,7 @@ describe("useVideoTranscript", () => {
       expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
       expect(request).toHaveBeenCalledTimes(2);
       expect(request).toHaveBeenCalledWith(
-        base + "/transcripts/english/fixture%2Fa%3Fb",
+        base + "/transcripts/clip-evidence/fixture%2Fa%3Fb",
         { signal: expect.any(AbortSignal) },
         undefined,
       );
@@ -214,10 +227,10 @@ describe("useVideoTranscript", () => {
         { signal: expect.any(AbortSignal) },
         undefined,
       );
-      await act(async () => pending.resolve(Response.json(published)));
+      await act(async () => pending.resolve(Response.json(receipt(published))));
       expectReady(hook.current.load, published, ["Synthetic", "words"]);
     } finally {
-      await act(async () => pending.resolve(Response.json(published)));
+      await act(async () => pending.resolve(Response.json(receipt(published))));
     }
   });
 
@@ -252,7 +265,7 @@ describe("useVideoTranscript", () => {
     },
     {
       name: "wrong video",
-      respond: () => Response.json(publication(second, "Wrong video")),
+      respond: () => Response.json(receipt(publication(second, "Wrong video"))),
       expected: {
         state: "error",
         message: "The published transcript is for another video.",
@@ -261,7 +274,9 @@ describe("useVideoTranscript", () => {
     {
       name: "wrong track kind",
       respond: () =>
-        Response.json(publication(first, "Original words", "original")),
+        Response.json(
+          receipt(publication(first, "Original words", "original")),
+        ),
       expected: {
         state: "error",
         message: "The published transcript is for another video.",
@@ -291,7 +306,8 @@ describe("useVideoTranscript", () => {
           return result === "failure"
             ? apiError(500, "Keywords unavailable")
             : Response.json(catalog([]));
-        if (path === transcriptPath(first)) return Response.json(published);
+        if (path === transcriptPath(first))
+          return Response.json(receipt(published));
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await video(request);
@@ -330,10 +346,13 @@ describe("useVideoTranscript", () => {
         expect(newSignal).not.toBe(oldSignal);
         expect(newSignal?.aborted).toBe(false);
         expect(hook.current.load).toEqual({ state: "loading" });
-        await act(async () => next.resolve(Response.json(newPublication)));
+        await act(async () =>
+          next.resolve(Response.json(receipt(newPublication))),
+        );
         expectReady(hook.current.load, newPublication, ["New", "words"]);
         await act(async () => {
-          if (outcome === "success") old.resolve(Response.json(oldPublication));
+          if (outcome === "success")
+            old.resolve(Response.json(receipt(oldPublication)));
           else old.reject(new Error("Old request failed"));
         });
         expectReady(hook.current.load, newPublication, ["New", "words"]);
@@ -344,8 +363,8 @@ describe("useVideoTranscript", () => {
         expect(request).toHaveBeenCalledTimes(3);
       } finally {
         await act(async () => {
-          old.resolve(Response.json(oldPublication));
-          next.resolve(Response.json(newPublication));
+          old.resolve(Response.json(receipt(oldPublication)));
+          next.resolve(Response.json(receipt(newPublication)));
         });
       }
     },
@@ -361,7 +380,7 @@ describe("useVideoTranscript", () => {
           generation ? catalog([keyword(55, "Updated", true)]) : catalog(),
         );
       if (path === transcriptPath(first))
-        return Response.json(generation ? refreshed : initial);
+        return Response.json(receipt(generation ? refreshed : initial));
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await video(request);

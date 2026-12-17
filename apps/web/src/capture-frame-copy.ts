@@ -3,7 +3,10 @@ import {
   derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
 } from "@research-video/transcript";
-import { hostedNativeEnglishTrack } from "./clip-request.ts";
+import {
+  hostedLoggingTracks,
+  hostedNativeEnglishTrack,
+} from "./clip-request.ts";
 import {
   completeCaptureRange,
   formatCaptureTime,
@@ -69,7 +72,9 @@ export function captureClipboardText(input: CaptureSaveInput): string {
       );
     excerpt = "“" + evidence.text.trim() + "”";
   } else if (input.speech === "speech" && input.attach) {
-    const native = hostedNativeEnglishTrack(input.transcript);
+    const native = input.published
+      ? hostedLoggingTracks(input.published)?.display
+      : hostedNativeEnglishTrack(input.transcript);
     const evidence =
       native &&
       derivePlayerRangeTranscriptAttachment({

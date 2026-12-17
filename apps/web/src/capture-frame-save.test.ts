@@ -3,6 +3,7 @@ import { deriveTranscriptSelection } from "@research-video/transcript";
 import type {
   NormalizedTranscript,
   LibraryItem,
+  PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import {
   CaptureSaveSession,
@@ -112,6 +113,137 @@ describe("capture log command", () => {
         tags: ["trees", "streets", "heat"],
       },
     });
+  });
+  it("pins translated and preferred publications, including attached manual ranges", () => {
+    const original: NormalizedTranscript = {
+      ...transcript,
+      track: {
+        ...transcript.track,
+        id: otherId,
+        kind: "original",
+        language: "ro",
+      },
+      segments: transcript.segments.map((segment) => ({
+        ...segment,
+        trackId: otherId,
+        text: "Cuvinte reale",
+      })),
+    };
+    const english: NormalizedTranscript = {
+      ...transcript,
+      track: { ...transcript.track, sourceTrackId: otherId },
+    };
+    const published: PublishedClipEvidenceTracks = {
+      transcriptVersionId: itemId,
+      preferredLanguage: "en",
+      original,
+      english,
+    };
+    const translated = { ...input, transcript: english, published };
+    const command = captureSaveCommand(translated, "capture:test");
+    expect(command).toMatchObject({
+      publication: { transcriptVersionId: itemId },
+      clip: {
+        video: { sourceLanguage: "ro" },
+        languageEvidence: {
+          native: { trackId: otherId, text: "Cuvinte reale" },
+          english: { trackId, text: "Real fixture words" },
+        },
+      },
+    });
+    expect(
+      captureSaveCommand(
+        { ...translated, selection: undefined, speech: "speech", attach: true },
+        "capture:test",
+      ),
+    ).toMatchObject({
+      publication: { transcriptVersionId: itemId },
+      clip: {
+        selection: {
+          selectionType: "player_time_range",
+          transcriptAttachment: { trackId },
+        },
+        languageEvidence: command.clip.languageEvidence,
+      },
+    });
+    const preferred: NormalizedTranscript = {
+      ...transcript,
+      track: {
+        ...transcript.track,
+        id: sourceId,
+        kind: "translation",
+        language: "es",
+        sourceTrackId: otherId,
+      },
+      segments: transcript.segments.map((segment) => ({
+        ...segment,
+        trackId: sourceId,
+        text: "Palabras reales",
+      })),
+    };
+    const preferredSelection = deriveTranscriptSelection({
+      transcript: preferred,
+      anchor: { segmentId },
+      focus: { segmentId },
+    });
+    const preferredPublication = {
+      ...published,
+      preferredLanguage: "es-MX",
+      preferred,
+      preferredTranslationVersionId: projectId,
+    };
+    expect(
+      captureSaveCommand(
+        {
+          ...translated,
+          transcript: preferred,
+          selection: preferredSelection,
+          published: preferredPublication,
+        },
+        "capture:test",
+      ),
+    ).toMatchObject({
+      publication: {
+        transcriptVersionId: itemId,
+        preferredTranslationVersionId: projectId,
+      },
+      clip: {
+        selection: { trackId: sourceId },
+        languageEvidence: {
+          preferred: { trackId: sourceId, text: "Palabras reales" },
+        },
+      },
+    });
+    expect(() =>
+      captureSaveCommand(
+        { ...translated, published: { ...published, preferredLanguage: "es" } },
+        "capture:test",
+      ),
+    ).toThrow();
+    expect(() =>
+      captureSaveCommand(
+        {
+          ...translated,
+          published: {
+            ...published,
+            original: { ...original, track: { ...original.track, version: 2 } },
+          },
+        },
+        "capture:test",
+      ),
+    ).toThrow();
+    expect(() =>
+      captureSaveCommand(
+        {
+          ...translated,
+          transcript: {
+            ...english,
+            track: { ...english.track, contentSha256: "1".repeat(64) },
+          },
+        },
+        "capture:test",
+      ),
+    ).toThrow();
   });
   it("refuses changed or translated evidence, cross-source data and invalid fields", () => {
     for (const override of [
@@ -288,6 +420,29 @@ describe("capture save session", () => {
     expect(
       JSON.parse(String(request.mock.calls[1]?.[1]?.body)).clip.idempotencyKey,
     ).toBe("capture:2");
+  });
+  it("unlocks and requests reload after an authoritative stale publication refusal", async () => {
+    const published: PublishedClipEvidenceTracks = {
+      transcriptVersionId: itemId,
+      preferredLanguage: "en",
+      original: transcript,
+      english: transcript,
+    };
+    const message =
+      "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.";
+    const session = new CaptureSaveSession(() => "capture:stale");
+    const request = vi.fn<ResearchRequest>(async () =>
+      Response.json(
+        { error: { code: "conflict", message, retryable: false } },
+        { status: 409 },
+      ),
+    );
+    expect(await session.save({ ...input, published }, request)).toEqual({
+      state: "refused",
+      message,
+      stalePublication: true,
+    });
+    expect(session.locked).toBe(false);
   });
   it("ignores a late response when the source scope closes, even if the fake request ignores abort", async () => {
     let finish!: (value: Response) => void;

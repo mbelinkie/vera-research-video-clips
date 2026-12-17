@@ -456,6 +456,7 @@ export class ProjectLibrary {
       projectId: string,
       input: CreateClipCandidateRequest,
       sourceId: string,
+      publication?: CreateTranscriptClipItemRequest["publication"],
     ) => Promise<ClipCandidate>,
   ) {}
 
@@ -1377,6 +1378,7 @@ export class ProjectLibrary {
       projectId,
       input.clip,
       input.sourceId,
+      input.publication,
     );
     return this.getItem(actor, projectId, clip.id);
   }
