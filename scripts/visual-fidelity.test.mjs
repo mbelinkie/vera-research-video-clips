@@ -1921,6 +1921,11 @@ test("537 only the six full account roots opt into the content canvas", () => {
     "1280x800": { width: 1278, height: 768 },
     "1024x768": { width: 1022, height: 736 },
   };
+  // Onboarding frames are 1280x750 / 1024x718 (TL1104 r2), minus border + titlebar.
+  const onboarding = {
+    "1280x800": { width: 1278, height: 718 },
+    "1024x768": { width: 1022, height: 686 },
+  };
   const nominal = {
     "1280x800": { width: 1280, height: 800 },
     "1024x768": { width: 1024, height: 768 },
@@ -1943,12 +1948,19 @@ test("537 only the six full account roots opt into the content canvas", () => {
         state.startsWith("signin-") ? "[data-signin]" : "[data-onb]",
       );
       assert.equal(region.app.selector, region.design.selector);
-      assert.deepEqual(region.app.contentViewport, expected);
+      assert.deepEqual(
+        region.app.contentViewport,
+        state.startsWith("onb-") ? onboarding : expected,
+      );
     }
     for (const viewport of region.viewports) {
       assert.deepEqual(
         appContentViewport(regionAt(region, viewport), viewport),
-        (state ? expected : nominal)[viewport],
+        (state
+          ? state.startsWith("onb-")
+            ? onboarding
+            : expected
+          : nominal)[viewport],
         region.id + " " + viewport,
       );
     }

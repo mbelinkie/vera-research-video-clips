@@ -3695,8 +3695,8 @@
         "state": "onb-new-account",
         "selector": "[data-onb]",
         "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
+          "1280x800": { "width": 1278, "height": 718 },
+          "1024x768": { "width": 1022, "height": 686 }
         }
       },
       "routes": [],
@@ -3768,8 +3768,8 @@
         "state": "onb-empty-name",
         "selector": "[data-onb]",
         "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
+          "1280x800": { "width": 1278, "height": 718 },
+          "1024x768": { "width": 1022, "height": 686 }
         }
       },
       "routes": [],
