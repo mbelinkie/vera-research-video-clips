@@ -288,7 +288,12 @@ test("Add source search hands off real candidate inputs without auto-preflight o
       return route.fulfill({ json: { total: 0 } });
     if (path.endsWith("/source-counts"))
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
-    if (path.endsWith("/sources") || path.endsWith("/items"))
+    if (
+      path.endsWith("/sources") ||
+      path.endsWith("/items") ||
+      path.endsWith("/sources/snapshot") ||
+      path.endsWith("/items/snapshot")
+    )
       return route.fulfill({ json: [] });
     return route.fulfill({ status: 404, json: {} });
   });
@@ -700,14 +705,19 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page);
-  await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await link.fill(`https://www.youtube.com/watch?v=${liveVideo}`);
+  expect(submits).toBe(0);
   const load = page.getByRole("button", { name: "Load video" });
   const failure = page
     .locator(".loader")
     .getByText(
       "Transcript processing failed; check the local worker and retry.",
     );
-  await load.click();
+  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(dialog).toBeHidden();
   await expect(failure).toBeVisible();
   await load.click();
   await expect.poll(() => submits).toBe(2);
@@ -2656,7 +2666,7 @@ test("connects an explicit project, controls a batch, and updates review state",
   await expect(page.getByText(/paused · 1 ready/)).toBeVisible();
 });
 
-test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two finish", async ({
+test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd while it runs; the other two finish", async ({
   page,
 }) => {
   const ids = [
@@ -2665,6 +2675,8 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
     "019fbb95-cd76-7920-93fa-e23ba755ee53",
   ] as const;
   const titles = ["Alpha interview", "Beta interview", "Gamma interview"];
+  const videoIds = [liveVideo, "BetaVideo02", "GammaVid003"];
+  const urls = videoIds.map((id) => `https://www.youtube.com/watch?v=${id}`);
   const base = fakeBatch(liveProject, liveBatch, liveVideo, "transcribing");
   const template = base.items[0]!;
   const items = ids.map((id, index) => ({
@@ -2672,12 +2684,23 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
     id,
     inputIndex: index,
     title: titles[index],
+    input: urls[index],
+    canonicalUrl: urls[index],
+    youtubeVideoId: videoIds[index],
     catalogVideoId: `019fbb95-cd76-7920-93fa-e23ba755ee6${index}`,
     state: index === 2 ? "queued" : "transcribing",
     attempt: index === 2 ? 0 : 1,
   })) as Record<string, unknown>[];
   const cancelBodies: unknown[] = [];
   let controlCalls = 0;
+  const submissions: string[] = [];
+  let created = false;
+  let heldOldList = false;
+  let releaseOldList!: () => void;
+  const oldList = new Promise<void>((resolve) => {
+    releaseOldList = resolve;
+  });
+  let oldListDelivered = false;
   const current = () => {
     const states = items.map((item) => item.state as string);
     const count = (...wanted: string[]) =>
@@ -2697,9 +2720,72 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
       },
     };
   };
-  await page.route("**/cloud-api/api/projects/**", (route) => {
+  await page.route("**/cloud-api/api/projects/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (path.endsWith("/source-capabilities"))
+      return route.fulfill({
+        json: {
+          providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+            (provider) => ({
+              provider,
+              operations: [
+                {
+                  operation: "search",
+                  state: provider === "youtube" ? "available" : "unsupported",
+                  configured: provider === "youtube",
+                },
+              ],
+            }),
+          ),
+        },
+      });
+    if (path.endsWith("/source-search")) {
+      expect(request.method()).toBe("POST");
+      expect(request.postDataJSON().query).toBe("three interviews");
+      submissions.push("search");
+      return route.fulfill({
+        json: {
+          outcomes: [
+            {
+              provider: "youtube",
+              state: "success",
+              candidates: videoIds.map((id, index) => ({
+                sourceIdentity: {
+                  schemaVersion: 1,
+                  provider: "youtube",
+                  providerMediaId: id,
+                  canonicalUrl: urls[index],
+                },
+                title: titles[index],
+                availability: "available",
+                provenance: { provider: "youtube", resultPosition: index },
+              })),
+            },
+          ],
+        },
+      });
+    }
+    if (path.endsWith("/videos/preflight")) {
+      expect(request.method()).toBe("POST");
+      const { inputs, ...options } = request.postDataJSON();
+      expect(inputs).toEqual(urls);
+      submissions.push("preflight");
+      return route.fulfill({
+        json: {
+          projectId: liveProject,
+          options,
+          items: urls.map((input, inputIndex) => ({
+            input,
+            inputIndex,
+            status: "ready",
+            processingNeed: "transcription",
+            title: titles[inputIndex],
+          })),
+          summary: current().summary,
+        },
+      });
+    }
     if (path.endsWith("/review-inbox"))
       return route.fulfill({
         json: {
@@ -2708,12 +2794,29 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
             .map((item) => ({ ...item, batchName: "Immediate review" })),
         },
       });
-    if (path.endsWith("/transcription-batches"))
+    if (path.endsWith("/transcription-batches")) {
+      if (request.method() === "POST") {
+        expect(request.postDataJSON().inputs).toEqual(urls);
+        expect(created).toBe(false);
+        submissions.push("create");
+        created = true;
+        return route.fulfill({ json: current() });
+      }
+      if (!created && !heldOldList) {
+        heldOldList = true;
+        await oldList;
+        await route.fulfill({ json: { batches: [] } });
+        oldListDelivered = true;
+        return;
+      }
       return route.fulfill({
         json: {
-          batches: [{ batch: current().batch, progress: current().progress }],
+          batches: created
+            ? [{ batch: current().batch, progress: current().progress }]
+            : [],
         },
       });
+    }
     if (path.endsWith(`/items/${ids[1]}/cancel`)) {
       expect(request.method()).toBe("POST");
       cancelBodies.push(request.postDataJSON());
@@ -2734,6 +2837,44 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page);
+  await expect.poll(() => heldOldList).toBe(true);
+  const queue = page.getByRole("region", { name: "Transcription queue" });
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await expect(link).toBeFocused();
+  await link.fill("three interviews");
+  expect(submissions).toEqual([]);
+  await link.press("Enter");
+  await expect(dialog.getByLabel("Search videos")).toHaveValue(
+    "three interviews",
+  );
+  expect(submissions).toEqual([]);
+  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(
+    dialog.getByRole("checkbox", { name: "Select", exact: true }),
+  ).toHaveCount(3);
+  for (const checkbox of await dialog
+    .getByRole("checkbox", { name: "Select", exact: true })
+    .all())
+    await checkbox.check();
+  await dialog
+    .getByRole("button", { name: "Add selected to batch (3)" })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    queue.getByLabel("YouTube URLs or video IDs, one per line"),
+  ).toHaveValue(urls.join("\n"));
+  expect(submissions).toEqual(["search"]);
+  const create = queue.getByRole("button", { name: "Create batch" });
+  await expect(create).toBeDisabled();
+  await queue.getByRole("button", { name: "Preflight 3" }).click();
+  await expect(create).toBeEnabled();
+  expect(submissions).toEqual(["search", "preflight"]);
+  await create.click();
+  await expect
+    .poll(() => submissions)
+    .toEqual(["search", "preflight", "create"]);
   const row = (index: number) =>
     page.locator(".batch-detail tbody tr", { hasText: titles[index]! });
   for (const index of [0, 1, 2]) {
@@ -2744,6 +2885,27 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
       index === 2 ? "0" : "1",
     );
   }
+  // A pre-creation poll that returns late must not replace the newly
+  // selected batch with an empty list. Wait for its response before Cancel.
+  // Observe the list until the end of the journey so even a temporary
+  // regression to an empty list is detected (not just the eventual state).
+  await expect(
+    queue.getByRole("button", { name: /^Immediate review/ }),
+  ).toContainText("2 active");
+  await queue.evaluate((element) => {
+    const list = element.querySelector(".batch-list");
+    if (!list) throw new Error("Expected the created batch list");
+    const observer = new MutationObserver(() => {
+      if (!element.contains(list))
+        element.setAttribute("data-lost-batch", "true");
+    });
+    observer.observe(element, { childList: true, subtree: true });
+  });
+  releaseOldList();
+  await expect.poll(() => oldListDelivered).toBe(true);
+  await expect(
+    queue.getByRole("button", { name: /^Immediate review/ }),
+  ).toContainText("2 active");
   // The batch-level control is kept as it is.
   await expect(
     page.getByRole("button", { name: "Cancel unstarted" }),
@@ -2802,6 +2964,7 @@ test("RS-DF-12 hosted batch: cancel the 2nd of 3 while it runs; the other two fi
   await expect(review.filter({ hasText: titles[1]! })).toHaveCount(0);
   expect(cancelBodies).toHaveLength(1);
   expect(controlCalls).toBe(0);
+  await expect(queue).not.toHaveAttribute("data-lost-batch", "true");
 });
 
 test("RS-411 hosted batch: stale Cancel refreshes completed work and failed rows offer no Cancel", async ({
