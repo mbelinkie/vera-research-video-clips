@@ -18,7 +18,7 @@ const evidence = path.resolve(process.argv[2] ?? "out/page-workspace-hosted");
 const results = [];
 const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
 const digest =
-  "8cf51c1d6b6ae24dfd4d5de3b8bde290f71af6fc50c0c06a0d8be0a97fe3a69d";
+  "e41b010eebc206736adc0726493f1f792415134c0e0a205fc0563e84790b1073";
 try {
   for (const [width, height] of [
     [1280, 800],
