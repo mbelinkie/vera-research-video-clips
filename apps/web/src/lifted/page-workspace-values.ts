@@ -56,6 +56,37 @@ export function rasterSize(
 
 export type PagePictureState = "loading" | "ready" | "unavailable";
 
+export function pagePictureSubtitle(
+  page: DisplayPage | null | undefined,
+  state: PagePictureState | undefined,
+): string {
+  if (state === "loading") return "Loading saved page picture…";
+  if (!page) return "No page picture";
+  const revision = page.revision.revision;
+  if (state !== "ready")
+    return "Page picture unavailable · revision " + revision;
+  const fallback = "Page picture · revision " + revision;
+  const metadata = page.captureMetadata;
+  if (!metadata || metadata.captureId !== page.revision.capture.captureId)
+    return fallback;
+  const when = new Date(metadata.confirmedAt);
+  if (!Number.isFinite(when.getTime())) return fallback;
+  const date = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(when);
+  const time = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "UTC",
+  }).format(when);
+  // The retention receipt records confirmation, not acquisition kind or time.
+  return "Page picture · Picture confirmed, " + date + ", " + time + " UTC";
+}
+
 type Data = {
   title: string;
   page?: DisplayPage | null | undefined;
@@ -98,6 +129,8 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     !!data.page &&
     !!data.latestPage &&
     hasConflictingSavedHead(data.page, data.latestPage);
+  const addRegionIdle = canWrite && hasPic;
+  const matchingEmpty = addRegionIdle && groups.length === 0 && !conflict;
   const selected = groups.find((group) => group.id === data.selectedGroup);
   const canSpot = hasPic && !!selected?.regions.length;
   const spot = !!data.spotlight && canSpot;
@@ -173,16 +206,10 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     };
   });
   return {
-    backLabel: "Text",
+    backLabel: "Sources",
     onBack: data.onBack,
     title: data.title,
-    picLine: loading
-      ? "Loading saved page picture…"
-      : revision
-        ? (hasPic ? "Page picture" : "Page picture unavailable") +
-          " · revision " +
-          revision.revision
-        : "No page picture",
+    picLine: pagePictureSubtitle(data.page, data.pictureState),
     fitPressed: fit,
     setFit: () => data.onFit?.(true),
     fitStyle: SEG(fit, false),
@@ -288,10 +315,12 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     confirmStyle: "",
     cancelBtn: undefined,
     idleOn: !!revision,
-    idleHead: "Highlight groups",
+    idleHead: addRegionIdle ? "Add a region" : "Highlight groups",
     idleHeadStyle:
       "margin:0;font:600 10.5px/1.3 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0",
-    idleHint: "Choose a group to see its outlines on the page.",
+    idleHint: addRegionIdle
+      ? "Select words or draw a box on the page picture, then choose a group and confirm. The page stays fully visible."
+      : "Choose a group to see its outlines on the page.",
     addingOn: false,
     stopAdd: undefined,
     listOn: !!revision,
@@ -304,9 +333,9 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     emptyText: "No highlight groups. This Page stays in the Library.",
     cards,
     canEdit: canWrite && hasPic,
-    addPageOn: false,
+    addPageOn: matchingEmpty,
     addPage: undefined,
-    savedOn: !!revision && canWrite,
+    savedOn: !!revision && canWrite && !matchingEmpty,
     saveStateText: revision
       ? "Page · all changes saved · revision " + revision.revision
       : "",

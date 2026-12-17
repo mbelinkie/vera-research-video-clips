@@ -3973,6 +3973,7 @@ for (const viewport of [
     const prefix = `/cloud-api/api/projects/${projectId}`;
     let latest = 2;
     let absent = false;
+    let empty = false;
     let refused = false;
     let badRaster = true;
     let pageReads = 0;
@@ -3987,6 +3988,14 @@ for (const viewport of [
       .png()
       .toBuffer();
     const rasterReads: number[] = [];
+    const pageWrites: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        /\/(?:pages|page-captures|page)(?:\/|\?|$)/.test(request.url())
+      )
+        pageWrites.push(request.method() + " " + request.url());
+    });
     await page.route(
       `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
       (route) => {
@@ -4003,33 +4012,42 @@ for (const viewport of [
                 projectId,
                 sourceId: articleId,
                 head,
+                captureMetadata: {
+                  captureId: id(810 + latest),
+                  confirmedAt:
+                    latest === 2
+                      ? "2026-11-20T14:05:00.000Z"
+                      : "2026-12-17T08:10:00.000Z",
+                },
                 revision: {
                   schema: "vera.page-revision.v1",
                   pageId,
                   sourceId: articleId,
                   ...head,
                   capture: {
-                    captureId: id(803),
+                    captureId: id(810 + latest),
                     rasterDigest:
                       "sha256:" +
                       createHash("sha256").update(raster).digest("hex"),
                     width: 1200,
                     height: 2400,
                   },
-                  groups: [
-                    {
-                      id: id(802),
-                      name: `Saved group ${latest}`,
-                      regions: [
+                  groups: empty
+                    ? []
+                    : [
                         {
-                          id: id(804),
-                          kind: "box",
-                          shape: "box",
-                          box: { x: 10, y: 1600, width: 30, height: 40 },
+                          id: id(802),
+                          name: `Saved group ${latest}`,
+                          regions: [
+                            {
+                              id: id(804),
+                              kind: "box",
+                              shape: "box",
+                              box: { x: 10, y: 1600, width: 30, height: 40 },
+                            },
+                          ],
                         },
                       ],
-                    },
-                  ],
                 },
               },
         });
@@ -4069,6 +4087,16 @@ for (const viewport of [
     await expect(
       panel.getByRole("img", { name: "Saved page picture" }),
     ).toBeVisible();
+    const subtitle = panel.locator('[data-f="picline"]');
+    const back = panel.locator('[data-f="pback"]');
+    await expect(back).toHaveText(/Sources$/);
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
+    await expect(panel.locator('[data-f="idlehead"]')).toHaveText(
+      "Add a region",
+    );
+    await expect(panel.locator('[data-f="addpage"]')).toHaveCount(0);
     const picture = panel.getByRole("img", { name: "Saved page picture" });
     const fitBounds = (await picture.boundingBox())!;
     expect(fitBounds.width).toBeLessThan(1200);
@@ -4135,6 +4163,9 @@ for (const viewport of [
       panel.getByRole("button", { name: /^Saved group 3, 1 region · 1 box/ }),
     ).toHaveCount(0);
     await expect(panel.locator("svg mask")).toHaveCount(1);
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
     badRaster = true;
     const latestButton = panel.getByRole("button", {
       name: "View latest saved revision",
@@ -4150,6 +4181,9 @@ for (const viewport of [
       panel.getByRole("img", { name: "Saved page picture" }),
     ).toBeVisible();
     await expect(panel.locator("svg mask")).toHaveCount(1);
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
     badRaster = false;
     await latestButton.click();
     await expect(
@@ -4162,6 +4196,9 @@ for (const viewport of [
     await expect(panel.locator('[data-f="spot"]')).toHaveAttribute(
       "aria-pressed",
       "false",
+    );
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC",
     );
     // An authoritative access refusal is different from a transient null.
     refused = true;
@@ -4185,6 +4222,55 @@ for (const viewport of [
       panel.getByText("No page picture for this source"),
     ).toBeVisible();
     await expect(panel.getByText(/Picture could not be loaded/)).toBeVisible();
+    // Return to Sources, then reopen a different genuinely empty saved head.
+    await back.click();
+    await expect(panel).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "A fixture article", exact: true }),
+    ).toBeVisible();
+    expect(new URL(page.url()).searchParams.has("sourceId")).toBe(false);
+    absent = false;
+    empty = true;
+    latest = 4;
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toBeVisible();
+    const add = panel.getByRole("button", { name: "Add Page to Library" });
+    await expect(add).toBeDisabled();
+    await expect(add).toHaveAttribute(
+      "aria-description",
+      "This Page is already in the Library",
+    );
+    await expect(
+      panel.getByText(
+        "Logs this picture as one Page, with or without highlights. Confirming a first region also adds it.",
+      ),
+    ).toBeVisible();
+    await expect(panel.locator('[data-f="saveblock"]')).toHaveCount(0);
+    await add.focus();
+    await expect(add).toBeFocused();
+    await expect(panel.getByRole("tooltip")).toHaveText(
+      "This Page is already in the Library",
+    );
+    await add.press("Enter");
+    await add.press("Space");
+    await add.click({ force: true });
+    await expect(add).toBeDisabled();
+    await expect(
+      panel.getByText("No highlight groups. This Page stays in the Library."),
+    ).toBeVisible();
+    await back.click();
+    await expect(panel).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "A fixture article", exact: true }),
+    ).toBeVisible();
+    expect(pageWrites).toEqual([]);
     expect(sent).toEqual([]);
   });
 }

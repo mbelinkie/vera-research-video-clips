@@ -21,8 +21,10 @@ import {
   regionRects,
 } from "./lifted/page-workspace-values.ts";
 
+const alreadySavedReason = "This Page is already in the Library";
+const addPageControl = '[data-f="addpage"]';
 const unavailable =
-  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-move], [data-remove], [data-rename], [data-rmgroup], [data-addto]';
+  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-move], [data-remove], [data-rename], [data-rmgroup], [data-addto], [data-f="addpage"]';
 
 function Raster({
   page,
@@ -143,7 +145,11 @@ export function PagePictureWorkspace({
   const pane = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const [tip, setTip] = useState<{
+    left: number;
+    top: number;
+    reason: string;
+  }>();
 
   useEffect(() => {
     if (!pinned && page && !refused) {
@@ -261,8 +267,14 @@ export function PagePictureWorkspace({
     if (url)
       for (const el of root.current?.querySelectorAll("[data-rpick]") ?? [])
         el.removeAttribute("aria-disabled");
-    for (const el of root.current?.querySelectorAll(unavailableControls) ?? [])
+    for (const el of root.current?.querySelectorAll(unavailableControls) ??
+      []) {
       el.setAttribute("aria-disabled", "true");
+      if (el.matches(addPageControl)) {
+        el.setAttribute("aria-description", alreadySavedReason);
+        el.setAttribute("title", alreadySavedReason);
+      }
+    }
   });
   function pointTo(event: SyntheticEvent) {
     const control = (event.target as Element).closest(unavailableControls);
@@ -272,6 +284,9 @@ export function PagePictureWorkspace({
     setTip({
       left: Math.max(0, Math.min(box.left - frame.left, frame.width - 160)),
       top: box.bottom - frame.top + 6,
+      reason: control.matches(addPageControl)
+        ? alreadySavedReason
+        : "Not available yet",
     });
   }
   const values = pageWorkspaceValues({
@@ -418,8 +433,12 @@ export function PagePictureWorkspace({
         }
       />
       {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Not available yet
+        <span
+          role="tooltip"
+          className="not-available-tip"
+          style={{ left: tip.left, top: tip.top }}
+        >
+          {tip.reason}
         </span>
       )}
     </div>

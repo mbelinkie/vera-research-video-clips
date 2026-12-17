@@ -112,6 +112,7 @@ export function WebPageWorkspace({
   canWrite,
   refresh,
   onSourceChange,
+  onBackToSources,
   onLogged,
   onManualQuote,
   onCaptureCrop,
@@ -125,6 +126,7 @@ export function WebPageWorkspace({
   canWrite: boolean;
   refresh: number;
   onSourceChange(source: LibrarySource): void;
+  onBackToSources(): void;
   onLogged(): void;
   onManualQuote(quote?: Quote): void;
   onCaptureCrop?(target?: CaptureCropTarget): void;
@@ -614,7 +616,7 @@ export function WebPageWorkspace({
                     ? "Picture could not be loaded: " + picture.error
                     : undefined
               }
-              onBack={() => setView("text")}
+              onBack={onBackToSources}
             />
           )}
         </div>
