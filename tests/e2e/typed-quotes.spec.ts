@@ -757,12 +757,11 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   await workspace
     .getByRole("button", { name: /Edit quote:.*Exact extension/ })
     .click();
-  // Wait for the editor to load the saved text so fill() cannot race it.
-  await expect(workspace.getByLabel("Quote text")).toHaveValue(
-    "  Exact extension capture.  ",
-  );
-  await expect(workspace.getByLabel("Quote text")).toBeFocused();
-  await workspace.getByLabel("Quote text").fill("My unsaved correction");
+  // The textarea is already editable while the fresh item is loading.
+  const quoteText = workspace.getByLabel("Quote text");
+  await expect(quoteText).toHaveValue("  Exact extension capture.  ");
+  await expect(quoteText).toBeFocused();
+  await quoteText.fill("My unsaved correction");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   // The notice carries the server's conflict message, then tells the person
   // their draft was not overwritten and that reloading is deliberate.
@@ -771,9 +770,7 @@ test("a version conflict retains the unsaved correction until explicit reload, t
       /Conflict: Version has changed.*Reload its latest version before editing again; your draft has not been overwritten\./,
     ),
   ).toBeVisible();
-  await expect(workspace.getByLabel("Quote text")).toHaveValue(
-    "My unsaved correction",
-  );
+  await expect(quoteText).toHaveValue("My unsaved correction");
   await expect(
     workspace.getByRole("button", { name: "Save changes" }),
   ).toBeDisabled();
@@ -782,16 +779,14 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   await expect(
     workspace.getByText("Saved quote (your draft is unchanged)"),
   ).toBeVisible();
-  await expect(workspace.getByLabel("Quote text")).toHaveValue(
-    "My unsaved correction",
-  );
+  await expect(quoteText).toHaveValue("My unsaved correction");
   await expect(
     workspace.getByRole("button", { name: "Save changes" }),
   ).toBeDisabled();
   await workspace
     .getByRole("button", { name: "Keep my draft and edit reviewed version" })
     .click();
-  await workspace.getByLabel("Quote text").fill("Correction after reload");
+  await quoteText.fill("Correction after reload");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(workspace.getByText("Quote changes saved.")).toBeVisible();
   expect(patches.map((patch) => patch.expectedVersion)).toEqual([1, 2]);
@@ -808,7 +803,9 @@ test("a typed quote can be reopened and edited after its first save", async ({
   await workspace
     .getByRole("button", { name: "Edit quote: First edition" })
     .click();
-  await workspace.getByLabel("Quote text").fill("Revised edition");
+  const quoteText = workspace.getByLabel("Quote text");
+  await expect(quoteText).toHaveValue("First edition");
+  await quoteText.fill("Revised edition");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(
     workspace.getByLabel("Saved quote: Revised edition"),
@@ -830,7 +827,9 @@ test("quotes beyond the first Library page can be edited with the same form", as
   await workspace
     .getByRole("button", { name: "Edit quote: Existing quote 100" })
     .click();
-  await workspace.getByLabel("Quote text").fill("Edited quote on second page");
+  const quoteText = workspace.getByLabel("Quote text");
+  await expect(quoteText).toHaveValue("Existing quote 100");
+  await quoteText.fill("Edited quote on second page");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(workspace.getByText("Quote changes saved.")).toBeVisible();
   expect(patches[0]?.expectedVersion).toBe(1);
