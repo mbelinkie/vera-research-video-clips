@@ -175,14 +175,12 @@ describe("canonical bulk intake", () => {
     expect(request).not.toHaveBeenCalled();
   });
   it("refuses a mismatched batch receipt without automatically retrying", async () => {
-    const request = vi
-      .fn<ResearchRequest>()
-      .mockResolvedValue(
-        Response.json({
-          ...receipt,
-          batch: { ...receipt.batch, projectId: userId },
-        }),
-      );
+    const request = vi.fn<ResearchRequest>().mockResolvedValue(
+      Response.json({
+        ...receipt,
+        batch: { ...receipt.batch, projectId: userId },
+      }),
+    );
     await expect(
       createBulkSources(
         request,
