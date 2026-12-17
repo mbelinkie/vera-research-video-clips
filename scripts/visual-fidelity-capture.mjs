@@ -1100,7 +1100,7 @@ export async function openPageWorkspace(page, app, mode = "empty") {
       .waitFor(APP_WAIT);
     await workspace
       .getByText(
-        "Spotlight preview of Revenue figures: what the video will show.",
+        "Spotlight preview of Revenue figures: what the video will show. Click elsewhere or press Escape to return to outlines.",
         { exact: true },
       )
       .waitFor(APP_WAIT);

@@ -1965,7 +1965,7 @@ test("#536 failed and grouped Spotlight openers await distinct actual UI outcome
     ["visible", '[data-f="spot"][aria-pressed="true"]'],
     [
       "visible",
-      'text=Spotlight preview of Revenue figures: what the video will show. {"exact":true}',
+      'text=Spotlight preview of Revenue figures: what the video will show. Click elsewhere or press Escape to return to outlines. {"exact":true}',
     ],
     ["attached", "svg mask"],
   ]);
