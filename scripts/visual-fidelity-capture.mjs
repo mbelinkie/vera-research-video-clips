@@ -1047,7 +1047,6 @@ export function installDesktopFileCaptureBridge(origin) {
 // RS-DF-22 captures use independent admissions; all ordinary frame captures
 // retain their original account and sample project.
 const SHELL_CODES = {
-  "members-20": "shell-long-owner",
   "members-long": "shell-long-owner",
   "members-owner-long": "shell-long-owner",
   "members-producer-view": "shell-producer",
@@ -1062,45 +1061,60 @@ const SHELL_CODES = {
   "onb-empty-name": "shell-new",
   "onb-no-project": "shell-no-project",
 };
-function shellCode(state) {
+export function shellCode(state) {
   if (state.startsWith("signin-"))
     return state === "signin-session-expired" ? "shell-owner" : null;
   return SHELL_CODES[state] ?? "shell-owner";
 }
+export function shellProjectId(app, state) {
+  const key =
+    {
+      "members-first-invite": "firstProject",
+      "members-20": "largeProject",
+      "members-owner-long": "longProject",
+      "members-long": "longPendingProject",
+      "members-pending": "pendingProject",
+    }[state] ?? "shellProject";
+  invariant(app[key], `missing shell fixture project: ${key}`);
+  return app[key];
+}
 async function openShellMembers(page, app, state) {
   await page.goto(app.origin);
-  const projectId =
-    state === "members-first-invite"
-      ? app.firstProject
-      : ["members-20", "members-long", "members-owner-long"].includes(state)
-        ? app.largeProject
-        : app.shellProject;
+  const projectId = shellProjectId(app, state);
   const picker = page.getByLabel("Target project");
   await picker.waitFor(APP_WAIT);
   await picker.selectOption(projectId);
   await page.locator("[data-gear]").click();
   const panel = page.locator('[data-pop="settings"]');
   await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
-  const invite = async (address) => {
+  const invite = async (address, role) => {
     await panel.getByLabel("Email address to invite").fill(address);
-    await panel.getByLabel("Role for the invitation").selectOption("E");
+    await panel.getByLabel("Role for the invitation").selectOption(role);
     await panel.getByRole("button", { name: "Invite", exact: true }).click();
   };
   switch (state) {
     case "members-long":
+      // The real app collapses the researcher group after six rows and
+      // appends pending invitations. Wait for the group count, not the
+      // hidden invitation row; leave the approved collapsed state intact.
+      await panel
+        .getByRole("list", {
+          name: "Researchers · 11 · 1 pending",
+          exact: true,
+        })
+        .waitFor(APP_WAIT);
+      break;
     case "members-pending":
-    case "members-invite-sent":
-      await invite("shell-invitee@example.test");
       await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      if (state === "members-pending" || state === "members-long") {
-        await panel.locator("[data-set-close]").click();
-        await page.locator("[data-gear]").click();
-        await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      }
+      break;
+    case "members-invite-sent":
+      await invite("noor.haddad@harborlights.org", "E");
+      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      await panel.locator("[data-mem-status]").waitFor(APP_WAIT);
       break;
     case "members-no-account-admin":
     case "members-no-account-producer":
-      await invite("jordan.pike@example.test");
+      await invite("jordan.pike@gmail.com", "R");
       await panel.locator("#inv-err").waitFor(APP_WAIT);
       break;
     case "members-make-producer":
@@ -1117,7 +1131,7 @@ async function openShellMembers(page, app, state) {
         .getByRole("button", {
           name:
             "More actions for " +
-            (state === "members-leave" ? "Mira Chen" : "Wren Ortiz"),
+            (state === "members-leave" ? "Mira Chen" : "Wren Okafor"),
         })
         .click();
       await panel

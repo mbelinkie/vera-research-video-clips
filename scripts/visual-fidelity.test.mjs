@@ -944,6 +944,10 @@ function recordingPage() {
     getByRole: (role, options) =>
       locator([...chain, `role=${role} ${JSON.stringify(options ?? {})}`]),
     locator: (selector) => locator([...chain, selector]),
+    getByLabel: (label) => locator([...chain, `label=${label}`]),
+    fill: async (value) => actions.push([chain.join(" >> "), "fill", value]),
+    selectOption: async (value) =>
+      actions.push([chain.join(" >> "), "selectOption", value]),
     getByText: (text, options) =>
       locator([...chain, `text=${text} ${JSON.stringify(options ?? {})}`]),
     first: () => locator([...chain, "first"]),
@@ -1890,6 +1894,108 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
   )) {
     assert.ok(region.app);
   }
+});
+
+test("538 routes each shell state to its own design roster and persona", async () => {
+  const { shellCode, shellProjectId } =
+    await import("./visual-fidelity-capture.mjs");
+  const app = {
+    shellProject: "ordinary",
+    largeProject: "normal-20",
+    longProject: "long-20",
+    pendingProject: "ordinary-pending",
+    longPendingProject: "long-pending",
+    firstProject: "owner-only",
+  };
+  const cases = [
+    ["members-owner", "shell-owner", "ordinary"],
+    ["members-20", "shell-owner", "normal-20"],
+    ["members-long", "shell-long-owner", "long-pending"],
+    ["members-owner-long", "shell-long-owner", "long-20"],
+    ["members-pending", "shell-owner", "ordinary-pending"],
+    ["members-first-invite", "shell-owner", "owner-only"],
+    ["members-producer-view", "shell-producer", "ordinary"],
+    ["members-editor-view", "shell-editor", "ordinary"],
+    ["members-researcher-view", "shell-researcher", "ordinary"],
+    ["members-viewer", "shell-viewer", "ordinary"],
+    ["members-invite-sent", "shell-owner", "ordinary"],
+    ["members-no-account-admin", "shell-owner", "ordinary"],
+    ["members-no-account-producer", "shell-producer", "ordinary"],
+    ["members-make-producer", "shell-owner", "ordinary"],
+    ["members-remove", "shell-owner", "ordinary"],
+    ["members-self-demote", "shell-producer", "ordinary"],
+    ["members-leave", "shell-producer", "ordinary"],
+    ["members-owner-protected", "shell-producer", "ordinary"],
+    ["members-hand-ownership", "shell-owner", "ordinary"],
+    ["members-conflict", "shell-owner", "ordinary"],
+    ["members-open-to-join", "shell-owner", "ordinary"],
+  ];
+  for (const [state, code, project] of cases) {
+    assert.equal(shellCode(state), code, state);
+    assert.equal(shellProjectId(app, state), project, state);
+  }
+  assert.throws(
+    () => shellProjectId({}, "members-long"),
+    /missing shell fixture project/,
+  );
+  assert.equal(shellCode("onb-empty-name"), "shell-new");
+  assert.equal(shellCode("onb-no-project"), "shell-no-project");
+  assert.equal(shellCode("signin-welcome"), null);
+  assert.equal(shellCode("signin-session-expired"), "shell-owner");
+});
+
+test("538 reaches real pending, invitation and removal states using approved sample targets", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = {
+    origin: "https://127.0.0.1:1",
+    shellProject: "ordinary",
+    longPendingProject: "long-pending",
+    pendingProject: "ordinary-pending",
+  };
+  for (const [state, project, wait] of [
+    ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
+    ["members-pending", "ordinary-pending", /Invitation pending/],
+  ]) {
+    const page = recordingPage();
+    await APP_STATE_OPENERS[state](page, app);
+    assert.deepEqual(page.actions, [
+      "goto",
+      ["label=Target project", "selectOption", project],
+      "[data-gear]",
+    ]);
+    assert.match(page.waited.at(-1), wait);
+  }
+  for (const [state, address, role, wait] of [
+    [
+      "members-invite-sent",
+      "noor.haddad@harborlights.org",
+      "E",
+      "[data-mem-status]",
+    ],
+    ["members-no-account-admin", "jordan.pike@gmail.com", "R", "#inv-err"],
+    ["members-no-account-producer", "jordan.pike@gmail.com", "R", "#inv-err"],
+  ]) {
+    const page = recordingPage();
+    await APP_STATE_OPENERS[state](page, app);
+    assert.deepEqual(page.actions.slice(3), [
+      [
+        '[data-pop="settings"] >> label=Email address to invite',
+        "fill",
+        address,
+      ],
+      [
+        '[data-pop="settings"] >> label=Role for the invitation',
+        "selectOption",
+        role,
+      ],
+      '[data-pop="settings"] >> role=button {"name":"Invite","exact":true}',
+    ]);
+    assert.ok(page.waited.at(-1).endsWith(wait));
+  }
+  const remove = recordingPage();
+  await APP_STATE_OPENERS["members-remove"](remove, app);
+  assert.match(remove.actions[3], /More actions for Wren Okafor/);
+  assert.match(remove.waited.at(-1), /data-mem-confirm/);
 });
 
 test("537 sign-in welcome uses the TL1104 content canvas at both frame sizes", () => {
