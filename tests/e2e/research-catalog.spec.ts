@@ -8855,6 +8855,11 @@ for (const reader of [false, true]) {
     });
     if (reader) {
       await expect(cancel).toHaveCount(0);
+      await expect(
+        row.getByRole("button", {
+          name: "Cancel batch containing A fixture video",
+        }),
+      ).toHaveCount(0);
       expect(cancelWrites).toEqual([]);
     } else {
       await cancel.click();
@@ -8872,3 +8877,76 @@ for (const reader of [false, true]) {
     }
   });
 }
+
+test("Sources confirms the exact manual batch and refreshes server cancellation", async ({
+  page,
+}) => {
+  await research(page);
+  const batchId = id(962);
+  const itemId = id(963);
+  const completed = processingItem(
+    id(964),
+    id(965),
+    "ready_for_review",
+    3,
+    batchId,
+  );
+  let item = processingItem(videoId, itemId, "transcribing", 3, batchId);
+  let detail = processingBatch(projectId, [item, completed]);
+  const writes: unknown[] = [];
+  await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+    route.fulfill({
+      json: { items: [processingWorklistItem(projectId, item)], total: 1 },
+    }),
+  );
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    (route) =>
+      route.fulfill({
+        json: { batches: [{ batch: detail.batch, progress: detail.progress }] },
+      }),
+  );
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+    (route) => route.fulfill({ json: detail }),
+  );
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches/${batchId}/control`,
+    (route) => {
+      writes.push(route.request().postDataJSON());
+      item = { ...item, state: "canceling", version: 4 };
+      detail = {
+        ...detail,
+        batch: { ...detail.batch, dispatchStatus: "canceled", version: 2 },
+        items: [item, completed],
+      };
+      return route.fulfill({ json: detail });
+    },
+  );
+  const row = page
+    .getByRole("region", { name: "Research sources" })
+    .locator(`[data-srow="${videoId}"]`);
+  const cancel = row.getByRole("button", {
+    name: "Cancel batch containing A fixture video",
+  });
+  await expect(cancel).toBeVisible();
+  const prompts: string[] = [];
+  page.once("dialog", async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.dismiss();
+  });
+  await cancel.click();
+  await expect(cancel).toBeEnabled();
+  expect(writes).toEqual([]);
+  page.once("dialog", async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.accept();
+  });
+  await cancel.click();
+  await expect(row.getByText("Canceling…", { exact: true })).toBeVisible();
+  expect(prompts).toEqual([
+    "Cancel incomplete work in batch “Synthetic processing” (1 item)? Completed work will be kept.",
+    "Cancel incomplete work in batch “Synthetic processing” (1 item)? Completed work will be kept.",
+  ]);
+  expect(writes).toEqual([{ action: "cancel_all", expectedVersion: 1 }]);
+});

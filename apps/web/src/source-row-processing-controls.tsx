@@ -7,6 +7,7 @@ import {
   type TranscriptionBatchItem,
 } from "@research-video/contracts";
 import { cancelBatchItem, payloadIdempotencyKey } from "./batch-item-cancel.ts";
+import { cancelSourceBatch } from "./source-batch-cancel.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
 import {
   jsonWrite,
@@ -20,8 +21,8 @@ import {
   suggestedSpokenLanguages,
 } from "./spoken-language-choice.ts";
 
-// A row owns only its exact item/version. No batch-wide side effects or
-// optimistic sibling updates. The parent remounts on scope/item changes.
+// A row owns its exact item/version. Batch-wide cancellation requires a
+// separate explicit confirmation. No optimistic sibling updates.
 export function SourceRowProcessingControls({
   item,
   projectId,
@@ -77,10 +78,10 @@ export function SourceRowProcessingControls({
     gate.state !== "ready" &&
     ["needs_language_confirmation", "blocked"].includes(item.state),
   );
-  async function perform(action: "cancel" | "language") {
+  async function perform(action: "cancel" | "batch" | "language") {
     if (!canWrite || !item.catalogVideoId || operation.current || acknowledged)
       return;
-    if (action === "cancel" && !isTranscriptionItemCancelable(item.state))
+    if (action !== "language" && !isTranscriptionItemCancelable(item.state))
       return;
     if (
       action === "language" &&
@@ -117,6 +118,22 @@ export function SourceRowProcessingControls({
             "Cancellation belongs to another source.",
           );
         if (!controller.signal.aborted) setMessage(result.message);
+      } else if (action === "batch") {
+        const result = await cancelSourceBatch(
+          request,
+          projectId,
+          item,
+          controller.signal,
+          (name, count) =>
+            window.confirm(
+              `Cancel incomplete work in batch “${name}” (${count} ${count === 1 ? "item" : "items"})? Completed work will be kept.`,
+            ),
+        );
+        if (!result) return;
+        if (!controller.signal.aborted)
+          setMessage(
+            "Batch cancellation requested. Refreshing processing status.",
+          );
       } else {
         const payload = {
           expectedDecisionVersion: gate!.decision?.decisionVersion ?? 0,
@@ -161,9 +178,13 @@ export function SourceRowProcessingControls({
           setMessage("Language confirmation recorded.");
       }
       if (!controller.signal.aborted) setAcknowledged(true);
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted)
-        setMessage("Unable to apply the change. Refreshing processing status.");
+        setMessage(
+          error instanceof ResearchScopeError
+            ? error.message
+            : "Unable to apply the change. Refreshing processing status.",
+        );
     } finally {
       if (operation.current === controller) {
         operation.current = undefined;
@@ -231,14 +252,24 @@ export function SourceRowProcessingControls({
         </>
       )}
       {canWrite && isTranscriptionItemCancelable(item.state) && (
-        <button
-          type="button"
-          aria-label={`Cancel transcription for ${title}`}
-          disabled={busy || acknowledged}
-          onClick={() => void perform("cancel")}
-        >
-          Cancel
-        </button>
+        <>
+          <button
+            type="button"
+            aria-label={`Cancel transcription for ${title}`}
+            disabled={busy || acknowledged}
+            onClick={() => void perform("cancel")}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            aria-label={`Cancel batch containing ${title}`}
+            disabled={busy || acknowledged}
+            onClick={() => void perform("batch")}
+          >
+            Cancel batch…
+          </button>
+        </>
       )}
       {message && <span role="status">{message}</span>}
     </span>
