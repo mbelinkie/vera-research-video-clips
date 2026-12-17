@@ -11,7 +11,7 @@ import {
   type ProjectInvitation,
 } from "@research-video/contracts";
 
-import { cloudFetch } from "./browser-api.ts";
+import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 
 type ProjectMemberDetails = ReturnType<
   typeof ProjectMemberRosterEntrySchema.parse
@@ -20,7 +20,7 @@ type ProjectMemberDetails = ReturnType<
 type ProjectMembersPanelProps = {
   authorization: string;
   csrfToken?: string | undefined;
-  onAuthUnavailable?: (() => void) | undefined;
+  onAuthUnavailable?: UnavailableHandler | undefined;
   projectId: string;
   projectName: string;
 };
@@ -83,8 +83,8 @@ export function ProjectMembersPanel({
         authorization,
         csrfToken,
         onUnavailable: onAuthUnavailable
-          ? () => {
-              if (mountedRef.current) onAuthUnavailable();
+          ? (reason) => {
+              if (mountedRef.current) onAuthUnavailable(reason);
             }
           : undefined,
       },

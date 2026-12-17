@@ -31,6 +31,7 @@ export async function managedResearchSession(): Promise<string> {
 }
 export type BrowserSession = AccountSession;
 export type UnavailableReason = AccountFailure;
+export type UnavailableHandler = (reason?: UnavailableReason) => void;
 
 /** Read the server-owned entry marker only from a successful session response. */
 export async function readBrowserSession() {
@@ -70,7 +71,7 @@ export async function cloudFetch(
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
-    onUnavailable?: ((reason?: UnavailableReason) => void) | undefined;
+    onUnavailable?: UnavailableHandler | undefined;
   },
 ): Promise<Response> {
   try {

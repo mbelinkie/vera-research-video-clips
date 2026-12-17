@@ -292,48 +292,55 @@ function App() {
     );
   }
 
-  const clearPrivateState = useCallback((link?: SourceReceipt) => {
-    latestLinkedScope.current = undefined;
-    setResearchTab("sources");
-    setProjects([]);
-    setLinkedProjectId(link?.projectId);
-    setLinkedBootstrapOwned(Boolean(link));
-    setProjectId(link?.projectId ?? "");
-    setSourceReceipt(link);
-    setLoggedClipId(undefined);
-    setLoggedExportRequestId(undefined);
-    setSelection(undefined);
-    pendingTranscriptSeek.current = undefined;
-    setLastSeekMs(undefined);
-    setSeekNotApplied(false);
-    setVideoId(undefined);
-    setLoadRequest(undefined);
-    setResolvedTranscript(undefined);
-    setTranscriptStatus("");
-    setReloadNotice(undefined);
-    setClipActionMessage(undefined);
-    setProjectMessage(undefined);
-    setTabCounts(undefined);
-    setUrl("");
-    setQuery("");
-    setClipNotes("");
-    setClipTags("");
-    setNewProjectName("");
-    setNewProjectDescription("");
-    setCreatingProject(false);
-    setProjectBusy(false);
-    setClipActionBusy(false);
-    setError(undefined);
-    setSelectionError(undefined);
-    setConfirmedSourceRights(undefined);
-    setExportOnlyRequestId(undefined);
-    setDisplayName("");
-    setProfileInvalid(false);
-    setProjectLoad(undefined);
-    projectRead.current++;
-    latestActionScope.current = "";
-    latestTranscriptScope.current = "";
-  }, []);
+  const bulkDraft = useRef<{ projectId: string; text: string } | undefined>(
+    undefined,
+  );
+  const clearPrivateState = useCallback(
+    (link?: SourceReceipt, keepBulkDraft = false) => {
+      if (!keepBulkDraft) bulkDraft.current = undefined;
+      latestLinkedScope.current = undefined;
+      setResearchTab("sources");
+      setProjects([]);
+      setLinkedProjectId(link?.projectId);
+      setLinkedBootstrapOwned(Boolean(link));
+      setProjectId(link?.projectId ?? "");
+      setSourceReceipt(link);
+      setLoggedClipId(undefined);
+      setLoggedExportRequestId(undefined);
+      setSelection(undefined);
+      pendingTranscriptSeek.current = undefined;
+      setLastSeekMs(undefined);
+      setSeekNotApplied(false);
+      setVideoId(undefined);
+      setLoadRequest(undefined);
+      setResolvedTranscript(undefined);
+      setTranscriptStatus("");
+      setReloadNotice(undefined);
+      setClipActionMessage(undefined);
+      setProjectMessage(undefined);
+      setTabCounts(undefined);
+      setUrl("");
+      setQuery("");
+      setClipNotes("");
+      setClipTags("");
+      setNewProjectName("");
+      setNewProjectDescription("");
+      setCreatingProject(false);
+      setProjectBusy(false);
+      setClipActionBusy(false);
+      setError(undefined);
+      setSelectionError(undefined);
+      setConfirmedSourceRights(undefined);
+      setExportOnlyRequestId(undefined);
+      setDisplayName("");
+      setProfileInvalid(false);
+      setProjectLoad(undefined);
+      projectRead.current++;
+      latestActionScope.current = "";
+      latestTranscriptScope.current = "";
+    },
+    [],
+  );
   const failAccount = useCallback(
     (reason: AccountFailure) => {
       if (reason === "expired") {
@@ -358,14 +365,7 @@ function App() {
     },
     [accountScope, clearPrivateState],
   );
-  // Each rendered request receives a callback bound to its account generation.
-  // A late 401 from a prior cookie cannot sign out the replacement account.
-  const loseSession = useCallback(
-    (reason: AccountFailure = "unavailable") => {
-      if (accountScope.current(generation)) failAccount(reason);
-    },
-    [accountScope, generation, failAccount],
-  );
+  const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
     clearPrivateState();
     setManagedCsrf(undefined);
@@ -384,7 +384,7 @@ function App() {
     if (managedResearch) void connectManaged();
   }, []);
   const loadSession = useCallback(
-    async (force = false) => {
+    async (force = false, recovering = false) => {
       if (accountOperation.current && !force) return;
       const read = ++sessionRead.current;
       const active = () => read === sessionRead.current;
@@ -397,13 +397,18 @@ function App() {
         // The owner launcher marks its session replies; a signed-out owner
         // reopens VERA from the launcher instead of the invited sign-in page.
         setOwnerEntry(response.headers.get("x-vera-session-entry") === "owner");
-        if (response.status === 401) {
+        if (response.status === 401 && !recovering) {
           failAccount("expired");
           return;
         }
         if (!response.ok) throw new Error();
         const loaded = BrowserSessionSchema.parse(await response.json());
         if (!active()) return;
+        if (
+          !recovering ||
+          sessionIdentity(loaded) !== attemptedCredential.current
+        )
+          attemptedCredential.current = undefined;
         const previouslyKnown = knownSession.current;
         const previous = previousSession.current;
         if (!loaded.authenticated && previous?.authenticated) {
@@ -444,6 +449,7 @@ function App() {
               link?.projectId === latestLinkedScope.current?.projectId
                 ? link
                 : undefined,
+              sameAccount,
             );
           }
           accountOperation.current = false;
@@ -475,6 +481,27 @@ function App() {
       }
     },
     [accountScope, clearPrivateState, failAccount],
+  );
+  // Retire the generation before rechecking so concurrent failures cannot
+  // start another read. A remount with the same cookie gets only one attempt.
+  const loseSession = useCallback(
+    (reason: AccountFailure = "unavailable") => {
+      if (!accountScope.current(generation)) return;
+      const identity = sessionIdentity(previousSession.current);
+      if (
+        reason !== "expired" ||
+        !identity ||
+        attemptedCredential.current === identity
+      ) {
+        failAccount("unavailable");
+        return;
+      }
+      attemptedCredential.current = identity;
+      failAccount("expired");
+      setAccountScreen("checking");
+      void loadSession(false, true);
+    },
+    [accountScope, generation, failAccount, loadSession],
   );
   useEffect(() => {
     if (!browserMode) return;
@@ -632,11 +659,16 @@ function App() {
         // another project.
         expiredDraft.current = undefined;
       }
-      setProjectId((current) =>
-        loaded.some((project) => project.id === current)
-          ? current
-          : (loaded[0]?.id ?? ""),
-      );
+      // Restore pasted links only after the renewed account regains the project.
+      const draftProject = bulkDraft.current?.text
+        ? bulkDraft.current.projectId
+        : "";
+      setProjectId((current) => {
+        const preferred = current || draftProject;
+        return loaded.some((project) => project.id === preferred)
+          ? preferred
+          : (loaded[0]?.id ?? "");
+      });
       setProjectLoad({ generation, status: "loaded" });
     } catch {
       if (active()) setProjectLoad({ generation, status: "failed" });
@@ -2764,6 +2796,15 @@ function App() {
       </section>
       <BatchWorkspace
         key={generation}
+        initialInputs={
+          bulkDraft.current?.projectId === projectId
+            ? bulkDraft.current.text
+            : ""
+        }
+        onDraftChange={(text) => {
+          if (sessionUserId && accountScope.current(generation))
+            bulkDraft.current = { projectId, text };
+        }}
         hidden={hideResearchTools}
         batchScope={handoff.scope}
         bulkAddRequest={bulkAddRequest}
