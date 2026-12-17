@@ -5,11 +5,11 @@ we compare the same element in each row. The first missing “Why added” note
 shifts subsequent comparisons by four elements. Later notes, moments
 and thumbnail replacements change that offset again.
 
-Measured on Linux at main `77360500adcf976ef85f38b567e38166cd26d84d`
-with the built app, bundled Inter and system Chromium 156.0.8078.79. The
-pinned browser download was unavailable. All three design renders agreed
-at each size. The locked Book control (`research.sources.list`) matched
-exactly at both sizes, with zero pixel and structure differences.
+Measured on Linux against main `81326103f535e8bd91b1a2b24d7813e5dce97781`
+with the built app, bundled Inter and system Chromium 156.0.8078.79. All
+three design renders agreed at each size. The locked Book control
+(`research.sources.list`) matched exactly at both sizes, with zero pixel
+and structure differences.
 
 | Default list, per mode | Design bounds | App bounds | Structure differences | Disappear after matching elements |
 | ---------------------- | ------------- | ---------- | --------------------: | --------------------------------: |
@@ -50,29 +50,41 @@ also differ on the matching element, plus missing elements and the single
 element-count check. A property can have several influences. For example,
 the hearing title gains space when its duration disappears even though the
 page loses 16 px. That change is counted under the missing duration.
+A cell that moves with its row counts as row movement. This includes
+both elements of the Book status cell, which is empty on both sides.
+Eight missing badges contribute differences directly. The ninth badge
+falls beyond the 267 elements compared by index.
 
-| Cause                                                                                        | Example selector                                   |  1280×800 |  1024×768 |
-| -------------------------------------------------------------------------------------------- | -------------------------------------------------- | --------: | --------: |
-| Element count, 283 design vs 267 app                                                         | `div:has(> L)`                                     |         1 |         1 |
-| Document scrolling changes root and list heights                                             | `L`                                                |         2 |         2 |
-| 8 px side gutters narrow the frame, toolbar and header                                       | `div:has(> L) > div:first-child`                   |        11 |        11 |
-| Same 16 px change to row widths, column positions and Hide margins                           | `R1 button[aria-label^="Hide"]`                    |       116 |       116 |
-| Final title wraps differently inside the narrower button                                     | `R10 button:first-child > span`                    |         0 |         1 |
-| Missing “Why added” elements                                                                 | `R1 > div:nth-child(2) > span:nth-child(3)`        |       187 |       188 |
-| Missing moment elements                                                                      | `R3 > div:nth-child(2) > span:nth-child(4)`        |        58 |        58 |
-| Shorter title stacks and rows without notes or moments                                       | `R3 > div:nth-child(2)`                            |         7 |         8 |
-| Later rows and their descendants move up                                                     | `R4`                                               |       152 |       193 |
-| Empty status cells replace nine badges, including their text and styling                     | `R1 > span:nth-child(3)`                           |       346 |       346 |
-| Hearing and thermal map images replaced, including map border and fill                       | `R6 img`                                           |        60 |        60 |
-| Missing hearing duration (2:41:07) and resulting title space                                 | `R3 button:first-child + span`                     |        10 |        11 |
-| Ortiz audio duration (42:10 vs 30:00)                                                        | `R8 button:first-child + span > span`              |         1 |         1 |
-| Missing subscriber label, image dimensions and Spanish captions label, including text widths | `R2 > div:nth-child(2) > span:nth-child(2) > span` |         6 |         6 |
-| Library counts and empty wording, including text widths                                      | `R1 > span:last-child > span`                      |        14 |        14 |
-| Unexplained                                                                                  |                                                    |         0 |         0 |
-| **Subtotal**                                                                                 |                                                    |   **971** | **1,016** |
-| **Total including offset differences**                                                       |                                                    | **4,220** | **4,229** |
+| Cause                                                             | Example selector                                   |  1280×800 |  1024×768 |
+| ----------------------------------------------------------------- | -------------------------------------------------- | --------: | --------: |
+| Element count, 283 design vs 267 app                              | `div:has(> L)`                                     |         1 |         1 |
+| Document scrolling changes root and list heights                  | `L`                                                |         2 |         2 |
+| 8 px side gutters narrow the frame, toolbar and header            | `div:has(> L) > div:first-child`                   |        11 |        11 |
+| Same 16 px change to row widths, column and Hide button positions | `R1 button[aria-label^="Hide"]`                    |       116 |       116 |
+| Final title wraps differently inside the narrower button          | `R10 button:first-child > span`                    |         0 |         1 |
+| Missing “Why added” elements                                      | `R1 > div:nth-child(2) > span:nth-child(3)`        |       187 |       188 |
+| Missing moment elements                                           | `R3 > div:nth-child(2) > span:nth-child(4)`        |        58 |        58 |
+| Shorter title stacks and rows without notes or moments            | `R3 > div:nth-child(2)`                            |         7 |         8 |
+| Later rows and their descendants move up                          | `R4`                                               |       153 |       194 |
+| Missing status badges, including text, styling and size           | `R1 > span:nth-child(3)`                           |       345 |       345 |
+| Hearing poster replaced by an icon                                | `R3 img`                                           |        19 |        19 |
+| Thermal map replaced by an icon, including border and fill        | `R6 img`                                           |        41 |        41 |
+| Missing hearing duration (2:41:07) and resulting title space      | `R3 button:first-child + span`                     |        10 |        11 |
+| Ortiz audio duration (42:10 vs 30:00)                             | `R8 button:first-child + span > span`              |         1 |         1 |
+| Missing subscriber-only label and resulting text width            | `R2 > div:nth-child(2) > span:nth-child(2) > span` |         2 |         2 |
+| Missing image dimensions and resulting text width                 | `R6 > div:nth-child(2) > span:nth-child(2) > span` |         2 |         2 |
+| Missing Spanish captions label and resulting text width           | `R9 > div:nth-child(2) > span:nth-child(2) > span` |         2 |         2 |
+| “Nothing in Library yet” vs “None yet” and resulting text widths  | `R1 > span:last-child > span`                      |         4 |         4 |
+| Different Library totals and resulting text widths                | `R3 > span:last-child > span`                      |        10 |        10 |
+| Unexplained                                                       |                                                    |         0 |         0 |
+| **Subtotal**                                                      |                                                    |   **971** | **1,016** |
+| **Total including offset differences**                            |                                                    | **4,220** | **4,229** |
 
 ## Follow-ups before locking the default list
+
+[Issue #504](https://github.com/mbelinkie/vera-research-video-clips/issues/504)
+tracks the remaining default-view work. The Producer has kept these
+differences open for correction.
 
 - **Page gutters and scroll ownership.** The r14 review frame scrolls
   within a 633.06 or 603.06 px list. The app list expands to 881.88 px
