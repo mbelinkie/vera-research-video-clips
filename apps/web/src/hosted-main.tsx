@@ -1713,6 +1713,39 @@ function App() {
       "currentUserRole" in activeProject &&
       ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
     "owner";
+  function openFreshProject(nextProjectId: string) {
+    if (sourceReceipt || linkedProjectId) closeSourceReceipt();
+    // A header switch opens another project's workspace, not the old
+    // transcript URL in that project. Never rehydrate a private
+    // legacy selection or issue an implicit source request there.
+    currentSettingsProject.current = nextProjectId;
+    latestTranscriptScope.current = "";
+    latestActionScope.current = "";
+    selectedScope.current = undefined;
+    playerRef.current?.pause();
+    setLoadRequest(undefined);
+    setResolvedTranscript(undefined);
+    setVideoId(undefined);
+    setUrl("");
+    setQuery("");
+    setTranscriptStatus("");
+    setReloadNotice(undefined);
+    setReusedImmediateSource(undefined);
+    pendingTranscriptSeek.current = undefined;
+    setLastSeekMs(undefined);
+    setSeekNotApplied(false);
+    setSelection(undefined);
+    setError(undefined);
+    setConfirmedSourceRights(undefined);
+    setExportOnlyRequestId(undefined);
+    setProjectId(nextProjectId);
+  }
+  const projectActionScope = useMemo(
+    () => ({ generation, projectId }),
+    [generation, projectId],
+  );
+  const activeProjectActionScope = useRef(projectActionScope);
+  activeProjectActionScope.current = projectActionScope;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
@@ -1727,31 +1760,19 @@ function App() {
               !projects.some((project) => project.id === nextProjectId)
             )
               return;
-            if (sourceReceipt || linkedProjectId) closeSourceReceipt();
-            // A header switch opens another project's workspace, not the old
-            // transcript URL in that project. Never rehydrate a private
-            // legacy selection or issue an implicit source request there.
-            currentSettingsProject.current = nextProjectId;
-            latestTranscriptScope.current = "";
-            latestActionScope.current = "";
-            selectedScope.current = undefined;
-            playerRef.current?.pause();
-            setLoadRequest(undefined);
-            setResolvedTranscript(undefined);
-            setVideoId(undefined);
-            setUrl("");
-            setQuery("");
-            setTranscriptStatus("");
-            setReloadNotice(undefined);
-            setReusedImmediateSource(undefined);
-            pendingTranscriptSeek.current = undefined;
-            setLastSeekMs(undefined);
-            setSeekNotApplied(false);
-            setSelection(undefined);
-            setError(undefined);
-            setConfirmedSourceRights(undefined);
-            setExportOnlyRequestId(undefined);
-            setProjectId(nextProjectId);
+            openFreshProject(nextProjectId);
+          },
+          actions: {
+            scopeKey: JSON.stringify([generation, activeProject.id]),
+            onCreate: (command) =>
+              createProjectFromHeader(
+                command,
+                () =>
+                  activeProjectActionScope.current === projectActionScope &&
+                  currentSettingsProject.current === activeProject.id,
+              ),
+            request: accountRequest,
+            onRefresh: refreshAccountProjects,
           },
         }}
         role={frameRole}
@@ -1783,13 +1804,15 @@ function App() {
       />
     ) : null;
 
-  async function createProjectFromHeader(command: {
-    name: string;
-    description: string;
-  }) {
+  async function createProjectFromHeader(
+    command: { name: string; description: string },
+    currentProjectScope: () => boolean = () => true,
+  ) {
     const scope = linkedScope;
     const active = () =>
-      accountScope.current(generation) && latestLinkedScope.current === scope;
+      accountScope.current(generation) &&
+      latestLinkedScope.current === scope &&
+      currentProjectScope();
     if (!active()) throw new Error("Account or project changed.");
     const parsed = CreateProjectRequestSchema.parse(command);
     const response = await cloudFetch(
@@ -1820,16 +1843,16 @@ function App() {
     projectRead.current++;
     setProjectLoad({ generation, status: "loaded" });
     // The design opens the new project in Research.
-    closeSourceReceipt();
     setResearchTab("sources");
     setProjects((current) => [
       ...current.filter(
         (candidate) =>
-          candidate.id !== project.id && candidate.id !== scope?.projectId,
+          candidate.id !== project.id &&
+          !(projectAccess === "denied" && candidate.id === scope?.projectId),
       ),
       project,
     ]);
-    setProjectId(project.id);
+    openFreshProject(project.id);
   }
 
   if (browserMode && !session?.authenticated) {

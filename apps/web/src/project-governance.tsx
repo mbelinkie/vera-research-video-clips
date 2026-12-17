@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   OpenProjectDiscoverySchema,
@@ -26,13 +26,18 @@ type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 export function CollaborationAccessPanel({
   request,
   onProjectsChanged,
+  showEmpty = false,
 }: {
   request: CloudRequest;
   onProjectsChanged(): Promise<void>;
+  showEmpty?: boolean;
 }) {
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [openProjects, setOpenProjects] = useState<OpenProjectDiscovery[]>([]);
   const [message, setMessage] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const operation = useRef(false);
 
   async function load() {
     const [nextInvitations, nextOpen] = await Promise.all([
@@ -41,49 +46,83 @@ export function CollaborationAccessPanel({
     ]);
     setInvitations(ProjectInvitationSchema.array().parse(nextInvitations));
     setOpenProjects(OpenProjectDiscoverySchema.array().parse(nextOpen));
+    setLoaded(true);
   }
 
   useEffect(() => {
-    void load().catch(() => undefined);
-  }, [request]);
+    void load().catch(() => {
+      if (showEmpty) setMessage("Unable to load project access.");
+    });
+  }, [request, showEmpty]);
 
+  async function changeAccess(write: () => Promise<unknown>, success: string) {
+    if (operation.current) return;
+    operation.current = true;
+    setBusy(true);
+    setMessage("");
+    try {
+      await write();
+      await onProjectsChanged();
+      await load();
+      setMessage(success);
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to update project access.",
+      );
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
+  }
   async function decide(
     invitation: ProjectInvitation,
     decision: "accept" | "reject",
   ) {
-    await request(`/api/project-invitations/${invitation.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        idempotencyKey: `vera-invitation:${invitation.id}:${decision}`,
-        expectedVersion: invitation.version,
-        decision,
-      }),
-    });
-    await onProjectsChanged();
-    await load();
-    setMessage(
+    await changeAccess(
+      () =>
+        request(`/api/project-invitations/${invitation.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            idempotencyKey: `vera-invitation:${invitation.id}:${decision}`,
+            expectedVersion: invitation.version,
+            decision,
+          }),
+        }),
       decision === "accept" ? "Invitation accepted." : "Invitation rejected.",
     );
   }
 
   async function join(project: OpenProjectDiscovery) {
-    await request(`/api/projects/${project.id}/join`, {
-      method: "POST",
-      body: JSON.stringify({ idempotencyKey: `vera-open-join:${project.id}` }),
-    });
-    await onProjectsChanged();
-    await load();
-    setMessage(`Joined ${project.name} as Researcher.`);
+    await changeAccess(
+      () =>
+        request(`/api/projects/${project.id}/join`, {
+          method: "POST",
+          body: JSON.stringify({
+            idempotencyKey: `vera-open-join:${project.id}`,
+          }),
+        }),
+      `Joined ${project.name} as Researcher.`,
+    );
   }
 
   if (
+    !showEmpty &&
     !invitations.some((invitation) => invitation.state === "pending") &&
     !openProjects.length
   )
     return null;
   return (
     <article className="queue-card" aria-label="Project access">
-      <h3>Project access</h3>
+      {!showEmpty && <h3>Project access</h3>}
+      {showEmpty && !message && !loaded && (
+        <p role="status">Loading project access…</p>
+      )}
+      {showEmpty &&
+        loaded &&
+        !invitations.some((invitation) => invitation.state === "pending") &&
+        !openProjects.length && <p>No pending invitations or open projects.</p>}
       {message ? <p role="status">{message}</p> : null}
       {invitations
         .filter((invitation) => invitation.state === "pending")
@@ -95,12 +134,14 @@ export function CollaborationAccessPanel({
             </span>
             <button
               type="button"
+              disabled={busy}
               onClick={() => void decide(invitation, "accept")}
             >
               Accept
             </button>
             <button
               type="button"
+              disabled={busy}
               onClick={() => void decide(invitation, "reject")}
             >
               Reject
@@ -112,7 +153,11 @@ export function CollaborationAccessPanel({
           <span>
             {project.name} · {project.memberCount} members
           </span>
-          <button type="button" onClick={() => void join(project)}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void join(project)}
+          >
             Join as Researcher
           </button>
         </div>

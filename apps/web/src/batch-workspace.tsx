@@ -788,37 +788,39 @@ export function BatchWorkspace({
         )}
       </div>
 
-      <div className="session-panel">
-        {!browserSession && (
-          <label htmlFor="development-authorization">
-            Development session credential
-          </label>
-        )}
-        <div className="loader-row">
+      {allowLegacyBatchUI && (
+        <div className="session-panel">
           {!browserSession && (
-            <input
-              id="development-authorization"
-              type="password"
-              autoComplete="off"
-              value={authorization}
-              onChange={(event) => onAuthorizationChange(event.target.value)}
-              placeholder="Bearer user-uuid|external-subject"
-            />
+            <label htmlFor="development-authorization">
+              Development session credential
+            </label>
           )}
-          <button
-            type="button"
-            disabled={busy || !authorization}
-            onClick={connect}
-          >
-            {browserSession ? "Refresh projects" : "Connect"}
-          </button>
+          <div className="loader-row">
+            {!browserSession && (
+              <input
+                id="development-authorization"
+                type="password"
+                autoComplete="off"
+                value={authorization}
+                onChange={(event) => onAuthorizationChange(event.target.value)}
+                placeholder="Bearer user-uuid|external-subject"
+              />
+            )}
+            <button
+              type="button"
+              disabled={busy || !authorization}
+              onClick={connect}
+            >
+              {browserSession ? "Refresh projects" : "Connect"}
+            </button>
+          </div>
+          <p className="form-message" role="status">
+            {message}
+          </p>
         </div>
-        <p className="form-message" role="status">
-          {message}
-        </p>
-      </div>
+      )}
 
-      {browserSession && (
+      {allowLegacyBatchUI && browserSession && (
         <div className="session-panel">
           <label htmlFor="create-browser-project">Create a project</label>
           <div className="loader-row">
@@ -839,7 +841,7 @@ export function BatchWorkspace({
           </div>
         </div>
       )}
-      {authorization && browserSession ? (
+      {allowLegacyBatchUI && authorization && browserSession ? (
         <CollaborationAccessPanel
           key={authorization}
           request={request}
@@ -1148,6 +1150,7 @@ export function BatchWorkspace({
             key={JSON.stringify([projectId, authorization])}
             projectId={projectId}
             request={request}
+            allowMetadataEdit={allowLegacyBatchUI}
             onOpenVideo={onOpenVideo}
             onOpenSource={onOpenSource}
           />

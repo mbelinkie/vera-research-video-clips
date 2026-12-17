@@ -25,6 +25,13 @@ import {
   ResearchProjectSettings,
   type ProjectSettingsSource,
 } from "./research-project-settings.tsx";
+import {
+  HeaderProjectAction,
+  NEW_PROJECT_OPTION,
+  PROJECT_ACCESS_OPTION,
+  REFRESH_PROJECTS_OPTION,
+  type ProjectActions,
+} from "./research-project-actions.tsx";
 import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
@@ -44,6 +51,7 @@ export type ResearchFrameHeaderProps = Readonly<{
     currentId: string;
     projects: readonly { id: string; name: string }[];
     onChange(id: string): void;
+    actions?: ProjectActions;
   };
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
@@ -96,6 +104,24 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     naTip: false,
     gearTip: false,
   });
+  const [projectAction, setProjectAction] = useState<{
+    scopeKey: string;
+    kind: "new" | "access";
+  }>();
+  const actions = props.projectSwitcher?.actions;
+  const currentProjectAction =
+    actions && projectAction?.scopeKey === actions.scopeKey
+      ? projectAction.kind
+      : undefined;
+  const closeProjectAction = () => {
+    setProjectAction(undefined);
+    requestAnimationFrame(() =>
+      projectControl.current?.querySelector("select")?.focus(),
+    );
+  };
+  useEffect(() => {
+    setProjectAction(undefined);
+  }, [actions?.scopeKey]);
   const [tip, setTip] = useState<{ left: number; top: number }>();
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
@@ -216,6 +242,21 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
             onChange={(event) => {
               const id = event.currentTarget.value;
               const switcher = props.projectSwitcher;
+              if (switcher?.actions) {
+                if (id === NEW_PROJECT_OPTION || id === PROJECT_ACCESS_OPTION) {
+                  setUi({ open: null });
+                  setProjectAction({
+                    scopeKey: switcher.actions.scopeKey,
+                    kind: id === NEW_PROJECT_OPTION ? "new" : "access",
+                  });
+                  return;
+                }
+                if (id === REFRESH_PROJECTS_OPTION) {
+                  setUi({ open: null });
+                  void switcher.actions.onRefresh();
+                  return;
+                }
+              }
               if (
                 switcher &&
                 id !== switcher.currentId &&
@@ -231,8 +272,28 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 {project.name}
               </option>
             ))}
+            {actions && (
+              <optgroup label="Project actions">
+                <option value={NEW_PROJECT_OPTION}>New project…</option>
+                <option value={PROJECT_ACCESS_OPTION}>Project access…</option>
+                <option value={REFRESH_PROJECTS_OPTION}>
+                  Refresh projects
+                </option>
+              </optgroup>
+            )}
           </select>
         </div>
+      )}
+      {currentProjectAction && actions && (
+        <HeaderProjectAction
+          key={actions.scopeKey + ":" + currentProjectAction}
+          action={currentProjectAction}
+          actions={actions}
+          ownProjectNames={
+            props.projectSwitcher?.projects.map((project) => project.name) ?? []
+          }
+          onClose={closeProjectAction}
+        />
       )}
       {tip && (
         <span

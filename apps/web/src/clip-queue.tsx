@@ -12,6 +12,7 @@ type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 type ClipQueueProps = {
   projectId: string;
   request: CloudRequest;
+  allowMetadataEdit?: boolean;
   onOpenVideo(canonicalUrl: string): void;
   onOpenSource?: ((sourceId: string) => void) | undefined;
 };
@@ -19,6 +20,7 @@ type ClipQueueProps = {
 export function ClipQueue({
   projectId,
   request,
+  allowMetadataEdit = true,
   onOpenVideo,
   onOpenSource,
 }: ClipQueueProps) {
@@ -88,6 +90,7 @@ export function ClipQueue({
   }, [clips, query, statusFilter, tagFilter]);
 
   function beginEdit(clip: ClipCandidate) {
+    if (!allowMetadataEdit) return;
     setEditingClipId(clip.id);
     setEditBaseline(clip);
     setEditRefused(false);
@@ -117,6 +120,7 @@ export function ClipQueue({
 
   async function saveEdit(clip: ClipCandidate) {
     if (
+      !allowMetadataEdit ||
       editBaseline?.id !== clip.id ||
       editBaseline.projectId !== projectId ||
       editRefused
@@ -223,7 +227,7 @@ export function ClipQueue({
       {visibleClips.length ? (
         <div className="clip-list">
           {visibleClips.map((clip) => {
-            const editing = editingClipId === clip.id;
+            const editing = allowMetadataEdit && editingClipId === clip.id;
             return (
               <section className="clip-card" key={clip.id}>
                 <div className="clip-card-heading">
@@ -247,13 +251,15 @@ export function ClipQueue({
                     >
                       Open
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => beginEdit(clip)}
-                    >
-                      Edit notes/tags
-                    </button>
+                    {allowMetadataEdit && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => beginEdit(clip)}
+                      >
+                        Edit notes/tags
+                      </button>
+                    )}
                   </div>
                 </div>
                 <blockquote>{clip.englishText}</blockquote>

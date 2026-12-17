@@ -48,6 +48,7 @@ import {
   stillDetailValues,
   stillPictureForPath,
 } from "./lifted/still-detail-values.ts";
+import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
   detailNotAvailable,
@@ -1335,6 +1336,7 @@ export function ResearchCatalog({
                         renderQuotePersonEditor={renderQuotePersonEditor}
                         canHide={canWrite}
                         onHide={(hide) => void hideItem(selectedItem, hide)}
+                        onMetadataSaved={() => setRetry((value) => value + 1)}
                         audioFile={
                           localAudio?.sourceId === selectedItem.sourceId
                             ? localAudio.file
@@ -1558,6 +1560,7 @@ function LibraryDetail({
   canWrite,
   canHide,
   onHide,
+  onMetadataSaved,
   audioFile,
   renderQuotePersonEditor,
   ...options
@@ -1571,6 +1574,7 @@ function LibraryDetail({
   canWrite: boolean;
   canHide: boolean;
   onHide(hidden: boolean): void;
+  onMetadataSaved(): void;
   audioFile?: File | undefined;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
@@ -1836,7 +1840,16 @@ function LibraryDetail({
               )
             : null
         }
-        platformActions={null}
+        platformActions={
+          item.kind === "clip" && (
+            <LibraryClipMetadataEditor
+              request={request}
+              item={item}
+              canWrite={canWrite}
+              onSaved={onMetadataSaved}
+            />
+          )
+        }
         comments={null}
         pvFrame={
           lifted &&

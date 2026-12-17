@@ -6802,6 +6802,123 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
   // The YouTube stand-in loads only with CSP bypassed, as in RS-DF-13b.
   test.use({ bypassCSP: true });
 
+  test("Library edits exact clip metadata and reviews a stale version without replay", async ({
+    page,
+  }) => {
+    const { items } = await research(page);
+    const initial = items.find((item) => item.kind === "clip");
+    if (!initial) throw new Error("Missing synthetic clip");
+    const writes: unknown[] = [];
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items/${initial.id}`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        const command = route.request().postDataJSON();
+        writes.push(command);
+        const index = items.findIndex((item) => item.id === initial.id);
+        const current = items[index]!;
+        if (writes.length === 1) {
+          items[index] = LibraryItemSchema.parse({
+            ...current,
+            notes: "Another member's note",
+            version: current.version + 1,
+          });
+          return route.fulfill({
+            status: 409,
+            json: {
+              error: {
+                code: "conflict",
+                message: "Reload the updated item before saving edits.",
+                retryable: false,
+              },
+            },
+          });
+        }
+        expect(command.expectedVersion).toBe(current.version);
+        const saved = LibraryItemSchema.parse({
+          ...current,
+          notes: command.notes,
+          topics: command.topics,
+          version: current.version + 1,
+        });
+        items[index] = saved;
+        return route.fulfill({ json: saved });
+      },
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("listbox")
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const metadata = detail.getByRole("region", { name: "Clip metadata" });
+    await metadata
+      .getByRole("button", { name: "Edit notes and Topics" })
+      .click();
+    await expect(metadata.getByLabel("Notes", { exact: true })).toBeFocused();
+    await metadata
+      .getByLabel("Notes", { exact: true })
+      .fill("My retained draft");
+    await metadata
+      .getByLabel("Topics", { exact: true })
+      .fill("Research, Evidence");
+    await metadata.getByRole("button", { name: "Save clip metadata" }).click();
+    await expect(
+      metadata.getByText("Your notes and Topics are retained."),
+    ).toBeVisible();
+    await expect(
+      metadata.getByRole("button", { name: "Save clip metadata" }),
+    ).toBeDisabled();
+    expect(writes).toEqual([
+      {
+        expectedVersion: initial.version,
+        notes: "My retained draft",
+        topics: ["Research", "Evidence"],
+      },
+    ]);
+    await metadata.getByRole("button", { name: "Reload latest clip" }).click();
+    await expect(
+      metadata.getByText("Saved notes: Another member's note"),
+    ).toBeVisible();
+    await metadata
+      .getByRole("button", { name: "Keep my draft and edit reviewed version" })
+      .click();
+    await expect(metadata.getByLabel("Notes", { exact: true })).toHaveValue(
+      "My retained draft",
+    );
+    await metadata.getByRole("button", { name: "Save clip metadata" }).click();
+    await expect(metadata.getByText("Clip metadata saved.")).toBeVisible();
+    await expect(detail.locator("dl")).toContainText("My retained draft");
+    expect(writes).toHaveLength(2);
+    expect(items.find((item) => item.id === initial.id)?.content).toEqual(
+      initial.content,
+    );
+  });
+
+  test("Library viewer cannot edit clip metadata", async ({ page }) => {
+    await research(page, { role: "viewer" });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("listbox")
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("heading", { name: "Clip", exact: true }),
+    ).toBeVisible();
+    await expect(
+      detail.getByRole("button", { name: "Edit notes and Topics" }),
+    ).toHaveCount(0);
+  });
+
   test("opens each kind's detail by mouse and keyboard, plays a clip's saved range and closes back to its row", async ({
     page,
   }) => {

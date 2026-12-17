@@ -42,15 +42,17 @@ describe("hosted batch workspace retirement", () => {
     expect(markup).not.toContain("Create a transcription batch");
     expect(markup).not.toContain(">Batches<");
     expect(markup).not.toContain("Ready for review");
-    // Keep live project access and clip operations until their migration.
-    expect(markup).toContain("Refresh projects");
-    expect(markup).toContain("Create a project");
+    // Project actions now belong to the header; the remaining queue preserves the export-status filter and open action.
+    expect(markup).not.toContain("Refresh projects");
+    expect(markup).not.toContain("Create a project");
     expect(markup).toContain(">Clip queue<");
   });
 
   it("preserves the fallback batch and review workflow", () => {
     const markup = render(true);
     expect(markup).toContain("Create a transcription batch");
+    expect(markup).toContain("Refresh projects");
+    expect(markup).toContain("Create a project");
     expect(markup).toContain(">Batches<");
     expect(markup).toContain("Ready for review");
     expect(markup).toContain(">Clip queue<");

@@ -82,17 +82,20 @@ function signedInAs(page: Page, name: string) {
 async function createProjectInUi(page: Page, name: string) {
   const first = page.locator("[data-home-empty]");
   const legacy = page.getByLabel("Create a project");
-  await expect(first.or(legacy)).toBeVisible();
-  if (await first.isVisible()) {
-    await first.getByRole("button", { name: "New project" }).click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByLabel("Name", { exact: true }).fill(name);
-    await dialog.getByRole("button", { name: "Create", exact: true }).click();
-  } else {
+  const switcher = page.getByLabel("Target project");
+  await expect(first.or(legacy).or(switcher).first()).toBeVisible();
+  if (await legacy.isVisible()) {
     await legacy.fill(name);
     await page
       .getByRole("button", { name: "Create project", exact: true })
       .click();
+  } else {
+    if (await first.isVisible())
+      await first.getByRole("button", { name: "New project" }).click();
+    else await switcher.selectOption("__new_project__");
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByRole("button", { name: "Create", exact: true }).click();
   }
   await expect(
     page.getByLabel("Target project").locator("option:checked"),
@@ -354,6 +357,49 @@ test("owner session ended shows launcher instructions instead of public login or
   await expect(
     page.getByRole("button", { name: "Sign in", exact: true }),
   ).toHaveCount(0);
+});
+
+test("signed-in project actions live in the title switcher", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const firstName = "Project actions " + randomUUID();
+  const secondName = "Project actions " + randomUUID();
+  await createProjectInUi(page, firstName);
+  const switcher = page.getByLabel("Target project");
+  const firstId = await switcher.inputValue();
+  await expect(page.getByLabel("Create a project")).toHaveCount(0);
+  await switcher.selectOption("__new_project__");
+  const create = page.getByRole("dialog", { name: "New project" });
+  await expect(create.getByLabel("Name", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(create).toHaveCount(0);
+  await expect(switcher).toBeFocused();
+  await expect(switcher).toHaveValue(firstId);
+
+  await createProjectInUi(page, secondName);
+  const secondId = await switcher.inputValue();
+  expect(secondId).not.toBe(firstId);
+  await expect(switcher.locator(`option[value="${firstId}"]`)).toHaveText(
+    firstName,
+  );
+  await switcher.selectOption("__project_access__");
+  const access = page.getByRole("dialog", { name: "Project access" });
+  await expect(access).toBeVisible();
+  await expect(access.getByText("Loading project access…")).toHaveCount(0);
+  await access.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(access).toHaveCount(0);
+  await expect(switcher).toBeFocused();
+  const refresh = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/cloud-api/api/projects" &&
+      response.request().method() === "GET",
+  );
+  await switcher.selectOption("__refresh_projects__");
+  expect((await refresh).ok()).toBe(true);
+  await expect(switcher).toHaveValue(secondId);
+  await switcher.selectOption(firstId);
+  await expect(switcher).toHaveValue(firstId);
 });
 
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
