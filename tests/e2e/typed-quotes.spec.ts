@@ -760,6 +760,7 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   // The textarea is already editable while the fresh item is loading.
   const quoteText = workspace.getByLabel("Quote text");
   await expect(quoteText).toHaveValue("  Exact extension capture.  ");
+  await expect(quoteText).toBeFocused();
   await quoteText.fill("My unsaved correction");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   // The notice carries the server's conflict message, then tells the person

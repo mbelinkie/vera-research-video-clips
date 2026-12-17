@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
+import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
+import { LiftedVeraNewProject } from "./lifted/vera-new-project.generated.tsx";
+import {
+  newProjectCheck,
+  newProjectValues,
+  type NewProjectState,
+} from "./lifted/vera-new-project-values.ts";
+import { ResearchFrameHeader } from "./research-frame-header.tsx";
+import { CollaborationAccessPanel } from "./project-governance.tsx";
+
+export function ProfileSetup({
+  name,
+  invalid,
+  issue,
+  busy,
+  onName,
+  onSubmit,
+  onSignOut,
+}: {
+  name: string;
+  invalid: boolean;
+  issue: string | undefined;
+  busy: boolean;
+  onName(value: string): void;
+  onSubmit(): void;
+  onSignOut(): void;
+}) {
+  return (
+    <div className="research-frame-page">
+      <LiftedVeraOnboarding
+        onbLead="Your VERA account is ready. Choose the name others will see."
+        onbName={name}
+        setOnbName={(event) => onName(event.currentTarget.value)}
+        onbInvalid={invalid ? "true" : "false"}
+        onbDesc={invalid ? "onb-err" : undefined}
+        onbStyle={
+          "height:30px;padding:0 8px;border:1px solid " +
+          (invalid ? "#c98a8a" : "#3a4048") +
+          ";border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif"
+        }
+        onbErr={invalid}
+        onbTitle="Set up your profile"
+        onbCan="After you continue, VERA will load the projects you can access."
+        onbBtn={busy ? "Creating profile…" : "Continue"}
+        onbGo={() => {
+          if (!busy) onSubmit();
+        }}
+      />
+      {issue && !invalid && <p role="alert">{issue}</p>}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onSignOut}
+        style={{ alignSelf: "center", marginBottom: 24 }}
+      >
+        Sign out
+      </button>
+    </div>
+  );
+}
+
+const EMPTY: NewProjectState = { name: "", description: "", error: null };
+export function FirstProjectPage({
+  name,
+  busy,
+  onSignOut,
+  onCreate,
+  request,
+  onRefresh,
+}: {
+  name: string;
+  busy: boolean;
+  onSignOut(): void;
+  onCreate(command: { name: string; description: string }): Promise<void>;
+  request(path: string, init?: RequestInit): Promise<unknown>;
+  onRefresh(): Promise<void>;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(EMPTY);
+  const saving = useRef(false);
+  const focus = (selector: string) =>
+    root.current?.querySelector<HTMLElement>(selector)?.focus();
+  const openNew = () => {
+    setDraft(EMPTY);
+    setOpen(true);
+  };
+  const close = () => {
+    if (saving.current) return;
+    setOpen(false);
+    requestAnimationFrame(() => focus("[data-newp-btn]"));
+  };
+  useEffect(() => {
+    if (open) focus("[data-np-name]");
+  }, [open]);
+  const trap = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+    if (event.key !== "Tab") return;
+    const elements = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        "button,input,textarea",
+      ),
+    ).filter((el) => !el.hasAttribute("disabled"));
+    const first = elements[0],
+      last = elements.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    }
+    if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  };
+  async function create() {
+    if (saving.current) return;
+    const error = newProjectCheck(draft.name, []);
+    if (error) {
+      setDraft((current) => ({ ...current, error }));
+      focus("[data-np-name]");
+      return;
+    }
+    saving.current = true;
+    try {
+      await onCreate({
+        name: draft.name.trim(),
+        description: draft.description.trim(),
+      });
+    } catch {
+      setDraft((current) => ({ ...current, error: "failed" }));
+    } finally {
+      saving.current = false;
+    }
+  }
+  return (
+    <div ref={root} className="research-frame-page">
+      <ResearchFrameHeader
+        projectName=""
+        role="viewer"
+        account={{ name }}
+        tab="sources"
+        counts={{}}
+        sync="synced"
+        signOutBusy={busy}
+        onTab={() => {}}
+        onSyncRetry={() => void onRefresh()}
+        onSignOut={onSignOut}
+        home={{ onNew: openNew }}
+      />
+      <main
+        aria-label="Your projects"
+        style={{
+          flex: "1 1 auto",
+          display: "grid",
+          alignContent: "start",
+          gap: 14,
+          padding: "22px 28px 28px",
+        }}
+      >
+        <LiftedVeraFirstProject
+          emptyTitle="Start your first project"
+          emptyBody="A project holds its research and its script. It opens in Research, where you log clips, quotes, stills and audio into its Library."
+          openNew={openNew}
+        />
+        <CollaborationAccessPanel
+          request={request}
+          onProjectsChanged={onRefresh}
+        />
+      </main>
+      {open && (
+        <LiftedVeraNewProject
+          {...newProjectValues(draft, {
+            onChange: (next) =>
+              setDraft((current) => ({ ...current, ...next })),
+            onCancel: close,
+            onCreate: () => void create(),
+            onKeyDown: trap,
+          })}
+        />
+      )}
+    </div>
+  );
+}
