@@ -1,4 +1,7 @@
-import { PdfQuoteContentSchema } from "@research-video/contracts";
+import {
+  PdfQuoteContentSchema,
+  type PdfQuoteRequest,
+} from "@research-video/contracts";
 
 type Box = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom">;
 
@@ -42,22 +45,62 @@ export function pdfQuoteFromSelection(
   return result.success ? result.data : undefined;
 }
 
+export type PdfSelectionOutcome =
+  | { kind: "empty" }
+  | { kind: "outside" }
+  | { kind: "valid"; content: PdfQuoteRequest["content"] };
+
+type PdfSelectionState = {
+  content: PdfQuoteRequest["content"] | undefined;
+  outside: boolean;
+};
+
+export const initialPdfSelection: PdfSelectionState = {
+  content: undefined,
+  outside: false,
+};
+
+export function updatePdfSelection(
+  state: PdfSelectionState,
+  outcome: PdfSelectionOutcome | { kind: "reset" },
+): PdfSelectionState {
+  switch (outcome.kind) {
+    case "valid":
+      return { content: outcome.content, outside: false };
+    case "outside":
+      return { content: undefined, outside: true };
+    case "empty":
+      // A collapsed selection or ordinary click is not a new boundary error.
+      // Keep an existing explanation until a valid selection or explicit reset.
+      return state.content
+        ? { content: undefined, outside: state.outside }
+        : state;
+    case "reset":
+      return initialPdfSelection;
+  }
+}
+
 export function readPdfSelection(
   page: number,
   wrapper: HTMLElement,
   layer: HTMLElement,
-) {
+): PdfSelectionOutcome {
   const selection = layer.ownerDocument.getSelection();
   if (
     !selection ||
     selection.isCollapsed ||
     selection.rangeCount !== 1 ||
-    !layer.contains(selection.anchorNode) ||
-    !layer.contains(selection.focusNode)
+    !selection.anchorNode ||
+    !selection.focusNode
   )
-    return undefined;
+    return { kind: "empty" };
+  const anchorInside = layer.contains(selection.anchorNode);
+  const focusInside = layer.contains(selection.focusNode);
+  if (anchorInside !== focusInside) return { kind: "outside" };
+  if (!anchorInside || !focusInside) return { kind: "empty" };
   const selectedText = selection.toString();
-  if (selectedText.length > 100_000 || !selectedText.trim()) return undefined;
+  if (selectedText.length > 100_000 || !selectedText.trim())
+    return { kind: "empty" };
   const selectionRange = selection.getRangeAt(0);
   const textNodes = layer.ownerDocument.createTreeWalker(
     layer,
@@ -80,12 +123,13 @@ export function readPdfSelection(
         : (node.textContent?.length ?? 0),
     );
     rects.push(...textRange.getClientRects());
-    if (rects.length > 200) return undefined;
+    if (rects.length > 200) return { kind: "empty" };
   }
-  return pdfQuoteFromSelection(
+  const content = pdfQuoteFromSelection(
     page,
     wrapper.getBoundingClientRect(),
     selectedText,
     rects,
   );
+  return content ? { kind: "valid", content } : { kind: "empty" };
 }
