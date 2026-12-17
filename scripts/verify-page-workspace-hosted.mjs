@@ -18,7 +18,7 @@ const evidence = path.resolve(process.argv[2] ?? "out/page-workspace-hosted");
 const results = [];
 const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
 const digest =
-  "8cf51c1d6b6ae24dfd4d5de3b8bde290f71af6fc50c0c06a0d8be0a97fe3a69d";
+  "e41b010eebc206736adc0726493f1f792415134c0e0a205fc0563e84790b1073";
 try {
   for (const [width, height] of [
     [1280, 800],
@@ -85,6 +85,53 @@ try {
         const save = async (state) => {
           const directory = path.join(evidence, `${width}x${height}`);
           await mkdir(directory, { recursive: true });
+          // Capture the actual viewport before the element screenshot can
+          // scroll it. Keep measured geometry separate from pixel fidelity.
+          const layout = await panel.evaluate((root) => {
+            const measure = (node) => {
+              const { x, y, width, height, right, bottom } =
+                node.getBoundingClientRect();
+              return {
+                x,
+                y,
+                width,
+                height,
+                right,
+                bottom,
+                scrollWidth: node.scrollWidth,
+                clientWidth: node.clientWidth,
+                scrollHeight: node.scrollHeight,
+                clientHeight: node.clientHeight,
+                scrollTop: node.scrollTop,
+              };
+            };
+            const wrap = measure(root);
+            return {
+              wrap,
+              viewportIntersection:
+                (Math.max(
+                  0,
+                  Math.min(wrap.right, innerWidth) - Math.max(0, wrap.x),
+                ) *
+                  Math.max(
+                    0,
+                    Math.min(wrap.bottom, innerHeight) - Math.max(0, wrap.y),
+                  )) /
+                (wrap.width * wrap.height),
+              pane: measure(root.querySelector('[data-f="pane"]')),
+              rail: measure(root.querySelector('[data-f="prail"]')),
+              hint: root.querySelector('[data-f="toolhint"]').textContent,
+            };
+          });
+          console.log(JSON.stringify({ width, height, mode, state, layout }));
+          await writeFile(
+            path.join(directory, `${state}-layout.json`),
+            JSON.stringify(layout, null, 2) + "\n",
+          );
+          await page.screenshot({
+            path: path.join(directory, `${state}-viewport.png`),
+            animations: "disabled",
+          });
           await panel.screenshot({
             path: path.join(directory, `${state}.png`),
             animations: "disabled",

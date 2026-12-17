@@ -89,6 +89,8 @@ async function research(
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
+    articleTitle?: string;
+    articleBody?: string;
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
@@ -128,13 +130,16 @@ async function research(
     version: 1,
     ...(options.hiddenArticle ? { hidden: true } : {}),
     bibliography: {
-      title: { value: "A fixture article", state: "automatic" },
+      title: {
+        value: options.articleTitle ?? "A fixture article",
+        state: "automatic",
+      },
       url: confirmed("https://example.org/article"),
     },
     details: {
       extraction: options.failedArticle
         ? { status: "failed", reason: "blocked" }
-        : { status: "ready", text: articleText },
+        : { status: "ready", text: options.articleBody ?? articleText },
     },
   });
   const video = LibrarySourceSchema.parse({
@@ -3959,6 +3964,70 @@ for (const viewport of [
   });
 }
 
+const pageQuoteHint =
+  "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines.";
+const pageViewingHint =
+  "Viewing only. Choose a group to see its outlines on the page.";
+
+// Read live renderer geometry and scrolling, not the props or fidelity gate.
+async function pagePictureLayout(panel: Locator) {
+  return panel.evaluate((root) => {
+    const element = (name: string) =>
+      root.querySelector<HTMLElement>(`[data-f="${name}"]`)!;
+    const rect = (node: HTMLElement) => {
+      const { x, y, width, height, right, bottom } =
+        node.getBoundingClientRect();
+      return { x, y, width, height, right, bottom };
+    };
+    const scroll = (node: HTMLElement) => ({
+      x: node.scrollLeft,
+      y: node.scrollTop,
+      maxX: node.scrollWidth - node.clientWidth,
+      maxY: node.scrollHeight - node.clientHeight,
+      overscroll: getComputedStyle(node).overscrollBehavior,
+    });
+    const shell = document.scrollingElement!;
+    return {
+      wrap: rect(element("picwrap")),
+      pane: rect(element("pane")),
+      rail: rect(element("prail")),
+      hint: rect(element("toolhint")),
+      paneScroll: scroll(element("pane")),
+      railScroll: scroll(element("prail")),
+      outerY: shell.scrollTop,
+      outerMaxX: shell.scrollWidth - shell.clientWidth,
+    };
+  });
+}
+
+async function expectPagePictureGeometry(
+  panel: Locator,
+  viewport: { width: number; height: number },
+) {
+  // The former video-body-sized region was over 80px shorter.
+  await expect
+    .poll(async () => (await pagePictureLayout(panel)).wrap.height)
+    .toBeGreaterThanOrEqual(viewport.height - 100);
+  const layout = await pagePictureLayout(panel);
+  const { wrap, pane, rail, hint } = layout;
+  expect(wrap.width).toBeCloseTo(viewport.width - 16, 0);
+  expect(wrap.x).toBeCloseTo(8, 0);
+  expect(wrap.height).toBeLessThanOrEqual(viewport.height);
+  expect(rail.width).toBeCloseTo(380, 0);
+  expect(rail.x - wrap.x).toBeCloseTo(viewport.width - 16 - 380, 0);
+  expect(pane.right + 1).toBeCloseTo(rail.x, 0);
+  expect(pane.bottom).toBeCloseTo(wrap.bottom, 0);
+  expect(rail.bottom).toBeCloseTo(wrap.bottom, 0);
+  expect(hint.x).toBeGreaterThanOrEqual(pane.x);
+  expect(hint.right).toBeLessThanOrEqual(pane.right);
+  expect(hint.bottom).toBeLessThanOrEqual(pane.y);
+  expect(pane.height).toBeGreaterThan(viewport.height / 2);
+  expect(layout.outerMaxX).toBeLessThanOrEqual(1);
+  expect(layout.paneScroll.overscroll).toBe("contain");
+  expect(layout.railScroll.overscroll).toBe("contain");
+  return layout;
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -4075,6 +4144,9 @@ for (const viewport of [
       .click();
     const panel = page.locator(".research-page-workspace");
     await expect(panel.getByText(/dimensions do not match/)).toBeVisible();
+    await expect(panel.locator('[data-f="toolhint"]')).toHaveText(
+      "Highlights need a picture of the page.",
+    );
     await expect(
       panel.getByRole("img", { name: "Saved page picture" }),
     ).toHaveCount(0);
@@ -4098,6 +4170,9 @@ for (const viewport of [
     );
     await expect(panel.locator('[data-f="addpage"]')).toHaveCount(0);
     const picture = panel.getByRole("img", { name: "Saved page picture" });
+    await expect(panel.locator('[data-f="toolhint"]')).toHaveText(
+      pageQuoteHint,
+    );
     const fitBounds = (await picture.boundingBox())!;
     expect(fitBounds.width).toBeLessThan(1200);
     expect(fitBounds.height / fitBounds.width).toBeCloseTo(2, 1);
@@ -4119,6 +4194,9 @@ for (const viewport of [
     await expect(panel.locator("svg")).toHaveAttribute(
       "viewBox",
       "0 0 1200 2400",
+    );
+    await expect(panel.locator('[data-f="toolhint"]')).toHaveText(
+      "Spotlight preview of Saved group 2: what the video will show. Click elsewhere or press Escape to return to outlines.",
     );
     const hole = panel.locator('svg mask rect[fill="black"]');
     await expect(hole).toHaveAttribute("x", "10");
@@ -4293,6 +4371,228 @@ for (const viewport of [
       page.getByRole("button", { name: "A fixture article", exact: true }),
     ).toBeVisible();
     expect(pageWrites).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-DF-23 Page picture layout, scroll and navigation at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const reader = viewport.width === 1024;
+    const title =
+      "A long fixture article about the neighbourhood and its history. "
+        .repeat(4)
+        .trim();
+    const { sent } = await research(page, {
+      reader,
+      articleTitle: title,
+      articleBody: Array.from(
+        { length: 80 },
+        (_, index) => `Paragraph ${index + 1}: ${articleText}`,
+      ).join("\n\n"),
+    });
+    const pageId = id(901);
+    const revisionHash = "sha256:" + "9".repeat(64);
+    const prefix = `/cloud-api/api/projects/${projectId}`;
+    const raster = await sharp({
+      create: { width: 1200, height: 2400, channels: 3, background: "#f9f8f5" },
+    })
+      .png()
+      .toBuffer();
+    const groups = Array.from({ length: 30 }, (_, index) => ({
+      id: id(910 + index),
+      name: `Saved group ${index + 1}: a long label for the article's evidence and context`,
+      regions: [
+        {
+          id: id(950 + index),
+          kind: "box",
+          shape: "box",
+          box: { x: 10, y: 40 + index * 70, width: 30, height: 40 },
+        },
+      ],
+    }));
+    await page.route(`**${prefix}/sources/${articleId}/page`, (route) => {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({
+        json: {
+          kind: "page",
+          id: pageId,
+          projectId,
+          sourceId: articleId,
+          head: { revision: 1, revisionHash },
+          revision: {
+            schema: "vera.page-revision.v1",
+            pageId,
+            sourceId: articleId,
+            revision: 1,
+            revisionHash,
+            capture: {
+              captureId: id(902),
+              rasterDigest:
+                "sha256:" + createHash("sha256").update(raster).digest("hex"),
+              width: 1200,
+              height: 2400,
+            },
+            groups,
+          },
+        },
+      });
+    });
+    await page.route(
+      `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
+      (route) => {
+        expect(route.request().method()).toBe("GET");
+        const url = new URL(route.request().url());
+        expect(
+          url.pathname.endsWith(`/pages/${pageId}/revisions/1/raster`),
+        ).toBe(true);
+        expect(url.searchParams.get("revisionHash")).toBe(revisionHash);
+        return route.fulfill({ contentType: "image/png", body: raster });
+      },
+    );
+    await page.getByRole("button", { name: title, exact: true }).click();
+    const views = page.getByRole("navigation", { name: "Article views" });
+    await views
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    const panel = page.locator(".research-page-workspace");
+    const picture = panel.getByRole("img", { name: "Saved page picture" });
+    const wrap = panel.locator('[data-f="picwrap"]');
+    const pane = panel.locator('[data-f="pane"]');
+    const rail = panel.locator('[data-f="prail"]');
+    const hint = panel.locator('[data-f="toolhint"]');
+    await expect(picture).toBeVisible();
+    await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+    await expect(wrap).toBeInViewport({ ratio: 0.9 });
+    await expect(views).toBeInViewport();
+    const initial = await expectPagePictureGeometry(panel, viewport);
+    expect(initial.paneScroll.maxY).toBeGreaterThan(0);
+    expect(initial.railScroll.maxY).toBeGreaterThan(0);
+    expect(initial.railScroll.maxX).toBeLessThanOrEqual(1);
+    await expect
+      .poll(async () => (await pagePictureLayout(panel)).paneScroll.maxX)
+      .toBeLessThanOrEqual(1);
+    const fitWidth = (await picture.boundingBox())!.width;
+    expect(fitWidth).toBeLessThan(1200);
+
+    // Wheel over each real pane; the other pane and outer shell stay put.
+    const scroll = () => pagePictureLayout(panel);
+    await page.mouse.move(initial.pane.x + 40, initial.pane.y + 80);
+    await page.mouse.wheel(0, 260);
+    await expect
+      .poll(async () => (await scroll()).paneScroll.y)
+      .toBeGreaterThan(0);
+    const afterPicture = await scroll();
+    expect(afterPicture.railScroll.y).toBe(initial.railScroll.y);
+    expect(afterPicture.outerY).toBe(initial.outerY);
+    await page.mouse.move(initial.rail.x + 40, initial.rail.y + 80);
+    await page.mouse.wheel(0, 260);
+    await expect
+      .poll(async () => (await scroll()).railScroll.y)
+      .toBeGreaterThan(0);
+    const afterRail = await scroll();
+    expect(afterRail.paneScroll.y).toBe(afterPicture.paneScroll.y);
+    expect(afterRail.outerY).toBe(initial.outerY);
+    await rail.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.mouse.wheel(0, 600);
+    await expect
+      .poll(async () => {
+        const m = await scroll();
+        return Math.abs(m.railScroll.maxY - m.railScroll.y);
+      })
+      .toBeLessThanOrEqual(1);
+    expect((await scroll()).outerY).toBe(initial.outerY);
+    const last = rail.getByRole("button", { name: /^Saved group 30:/ });
+    await expect(last).toBeInViewport();
+    await last.click();
+    const spotlight = panel.locator('[data-f="spot"]');
+    const mask = panel.locator("svg mask");
+    const pagePictureTab = views.getByRole("button", {
+      name: "Page picture",
+      exact: true,
+    });
+    await spotlight.click();
+    await expect(hint).toHaveText(
+      `Spotlight preview of ${groups[29]!.name}: what the video will show. Click elsewhere or press Escape to return to outlines.`,
+    );
+    await page.keyboard.press("Escape");
+    await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+    await expect(mask).toHaveCount(0);
+
+    await spotlight.click();
+    await expect(mask).toHaveCount(1);
+    await pagePictureTab.click();
+    await expect(pagePictureTab).toHaveAttribute("aria-pressed", "true");
+    await expect(mask).toHaveCount(0);
+
+    await spotlight.click();
+    await expect(mask).toHaveCount(1);
+    await pagePictureTab.focus();
+    await expect(pagePictureTab).toBeFocused();
+    await expect(mask).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(mask).toHaveCount(0);
+    await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+
+    await panel.getByRole("button", { name: "100%", exact: true }).click();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    await expect
+      .poll(async () => (await scroll()).paneScroll.maxX)
+      .toBeGreaterThan(0);
+    await pane.evaluate((el) => {
+      el.scrollLeft = 200;
+      el.scrollTop = 350;
+    });
+    expect((await scroll()).paneScroll.x).toBeGreaterThan(0);
+    expect((await scroll()).paneScroll.y).toBeGreaterThan(0);
+    const resized =
+      viewport.width === 1280
+        ? { width: 1024, height: 768 }
+        : { width: 1280, height: 800 };
+    await page.setViewportSize(resized);
+    await expectPagePictureGeometry(panel, resized);
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    await panel.getByRole("button", { name: "Fit", exact: true }).click();
+    await expect
+      .poll(async () => (await scroll()).paneScroll.maxX)
+      .toBeLessThanOrEqual(1);
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBeLessThan(1200);
+    const resizedFit = (await picture.boundingBox())!;
+    if (resized.width < viewport.width)
+      expect(resizedFit.width).toBeLessThan(fitWidth);
+    else expect(resizedFit.width).toBeGreaterThan(fitWidth);
+    expect(resizedFit.height / resizedFit.width).toBeCloseTo(2, 1);
+
+    await panel.locator('[data-f="pback"]').click();
+    await expect(panel).toHaveCount(0);
+    await expect(
+      views.getByRole("button", { name: "Text", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const article = page.getByRole("document", { name: /^Article text/ });
+    await expect(article).toContainText("Paragraph 80:");
+    await views.getByRole("button", { name: "Details & citation" }).click();
+    await expect(
+      views.getByRole("button", { name: "Details & citation" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await views
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    await expect(picture).toBeVisible();
+    await expect(wrap).toBeInViewport({ ratio: 0.9 });
+    await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
     expect(sent).toEqual([]);
   });
 }

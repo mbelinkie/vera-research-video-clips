@@ -348,7 +348,70 @@ describe("Page picture values", () => {
     expect(regionRects({ ...lines, shape: "box" })).toEqual([box]);
   });
 
-  it("fits both axes at one scale, respects native size and compact rail", () => {
+  it("renders Text-view shortcuts without enabling Page picture editing", () => {
+    const values = pageWorkspaceValues({
+      title: "Article",
+      page: saved(),
+      pictureState: "ready",
+      picture,
+    });
+    const hint =
+      "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines.";
+    expect(values.toolHint).toBe(hint);
+    expect(
+      renderToStaticMarkup(createElement(LiftedPageWorkspace, values)),
+    ).toContain(hint);
+    expect(values).toMatchObject({
+      pageDown: undefined,
+      pageKey: undefined,
+      setWords: undefined,
+      setBox: undefined,
+      pageAria: "Saved page picture",
+    });
+  });
+
+  it("renders distinct read-only, missing picture and Spotlight hints", () => {
+    const base = {
+      title: "Article",
+      page: saved(),
+      pictureState: "ready" as const,
+      picture,
+    };
+    const cases = [
+      {
+        values: pageWorkspaceValues({ ...base, canWrite: false }),
+        hint: "Viewing only. Choose a group to see its outlines on the page.",
+      },
+      {
+        values: pageWorkspaceValues({
+          ...base,
+          pictureState: "unavailable",
+          selectedGroup: "real-group",
+          spotlight: true,
+        }),
+        hint: "Highlights need a picture of the page.",
+      },
+      {
+        values: pageWorkspaceValues({
+          ...base,
+          selectedGroup: "real-group",
+          spotlight: true,
+        }),
+        hint: "Spotlight preview of Actual highlight: what the video will show. Click elsewhere or press Escape to return to outlines.",
+      },
+    ];
+    for (const { values, hint } of cases) {
+      expect(values.toolHint).toBe(hint);
+      expect(
+        renderToStaticMarkup(createElement(LiftedPageWorkspace, values)),
+      ).toContain(hint);
+    }
+    expect(cases[0]!.values.toolsOn).toBe(false);
+    expect(cases[1]!.values.spotPressed).toBe(false);
+    expect(cases[2]!.values.spotPressed).toBe(true);
+  });
+
+  it("fits both axes at one scale, respects native size and a consistent desktop rail", () => {
     const capture = { width: 1200, height: 2400 };
     expect(rasterSize(capture, true, 634)).toEqual({
       width: 600,
@@ -375,10 +438,15 @@ describe("Page picture values", () => {
       page: saved(),
       pictureState: "ready" as const,
     };
-    expect(pageWorkspaceValues(base).bodyGrid).toMatch(/ 380px$/);
-    expect(pageWorkspaceValues({ ...base, compact: true }).bodyGrid).toMatch(
-      / 340px$/,
-    );
+    for (const compact of [false, true]) {
+      const values = pageWorkspaceValues({ ...base, compact });
+      expect(values.bodyGrid).toContain(
+        "grid-template-columns:minmax(0,1fr) min(380px,45%)",
+      );
+      expect(
+        renderToStaticMarkup(createElement(LiftedPageWorkspace, values)),
+      ).toContain("grid-template-columns:minmax(0,1fr) min(380px,45%)");
+    }
     const viewer = pageWorkspaceValues({
       ...base,
       canWrite: false,

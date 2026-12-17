@@ -230,10 +230,13 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     spotOff: !canSpot,
     spotStyle: SEG(spot, !canSpot),
     toolHint: spot
-      ? "Spotlight preview of " + selected?.name + ": what the video will show."
+      ? "Spotlight preview of " +
+        selected?.name +
+        ": what the video will show. Click elsewhere or press Escape to return to outlines."
       : hasPic
-        ? (canWrite ? "" : "Viewing only. ") +
-          "Choose a group to see its outlines on the page."
+        ? canWrite
+          ? "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines."
+          : "Viewing only. Choose a group to see its outlines on the page."
         : "Highlights need a picture of the page.",
     prepOn: loading,
     prepPct: "",
@@ -351,9 +354,7 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     viewOnly: !canWrite,
     railKey: undefined,
     bodyGrid:
-      "flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) " +
-      (data.compact ? 340 : 380) +
-      "px",
+      "flex:1 1 auto;min-height:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) min(380px,45%);grid-template-rows:minmax(0,1fr)",
     picDisp: "flex",
     picture: data.picture,
   };
