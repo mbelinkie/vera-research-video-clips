@@ -213,11 +213,11 @@ it.skipIf(!url || process.env.VERA245_TEST_PG_ALLOW_SCHEMA_CREATE !== "1")(
       expect(
         (
           await a.query(
-            "SELECT revision FROM library_page_revisions WHERE page_id=$1",
+            "SELECT revision::text AS revision FROM library_page_revisions WHERE page_id=$1",
             [page.id],
           )
         ).rows,
-      ).toEqual([{ revision: 1 }]);
+      ).toEqual([{ revision: "1" }]);
       // The existing independent reviewed-refresh race must still publish once.
       const [x, y] = await Promise.all([
         left.library.preparePageRefresh(owner, project.id, page.id, prep),
