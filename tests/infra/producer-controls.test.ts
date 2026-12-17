@@ -1,4 +1,12 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +66,8 @@ import {
 } from "../../scripts/producer-controls/server.ts";
 
 const now = new Date("2026-11-20T12:00:00Z");
+const lockMessage =
+  "state/update.lock exists. An access change or update may still be running. Check the update runbook before removing it.";
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -77,6 +87,35 @@ describe("overview answers the Producer's three questions", () => {
     offline: [/Cloudflare isn't connected/u, "check-again"],
     "research-stopped": [/Research stopped/u, "start-research"],
   };
+  it("adds only an independent attention row for the observed update lock", () => {
+    const s = readySnapshot(now);
+    const normal = overview(s, now);
+    expect(normal.areas.map((area) => area.id)).toEqual([
+      "mac",
+      "storage",
+      "site",
+      "backup",
+      "remote",
+    ]);
+    for (const message of [lockMessage, "Could not check state/update.lock."]) {
+      s.service.updateLockProblem = message;
+      expect(overview(s, now)).toEqual({
+        ...normal,
+        areas: [
+          ...normal.areas,
+          {
+            id: "update-lock",
+            label: "Pilot update lock",
+            state: "attention",
+            text: message,
+          },
+        ],
+      });
+    }
+    delete s.service.updateLockProblem;
+    expect(overview(s, now)).toEqual(normal);
+  });
+
   it("warns when configured public probe has no recent pass despite local readiness", () => {
     const s = scenario("access-on", now);
     s.service.monitoring = {
@@ -860,6 +899,79 @@ describe("local-only server", () => {
       await controls.close();
     }
   });
+
+  it("reports the lock-only problem in live state until the fixture lock is removed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera507-controls-"));
+    roots.push(root);
+    const home = join(root, "pilot");
+    const envFile = join(home, "pilot.env");
+    const lock = join(home, "state", "update.lock");
+    await mkdir(join(home, "objects"), { recursive: true, mode: 0o700 });
+    await mkdir(lock, { recursive: true, mode: 0o700 });
+    await writeFile(
+      envFile,
+      [
+        "PILOT_PG_URL=postgresql://a:b@127.0.0.1:1/vera",
+        `PILOT_OBJECT_ROOT=${join(home, "objects")}`,
+        `PILOT_BACKUP_DESTINATION=${join(root, "backups")}`,
+        `PILOT_BACKUP_KEY_FILE=${join(home, "backup.key")}`,
+        "OPERATOR_PORT=1",
+        "PILOT_TUNNEL_METRICS_PORT=2",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+    const token = "l".repeat(32);
+    const controls = await startControls({
+      provider: new LiveProvider(envFile),
+      port: 0,
+      token,
+    });
+    try {
+      const read = async () => {
+        const response = await call(controls.port, {
+          path: "/api/state",
+          headers: { "x-controls-token": token },
+        });
+        expect(response.status).toBe(200);
+        return JSON.parse(response.body) as {
+          snapshot: Snapshot;
+          overview: ReturnType<typeof overview>;
+        };
+      };
+      const locked = await read();
+      expect(locked.snapshot.service.updateLockProblem).toBe(lockMessage);
+      expect(
+        locked.overview.areas.filter((area) => area.id === "update-lock"),
+      ).toEqual([
+        {
+          id: "update-lock",
+          label: "Pilot update lock",
+          state: "attention",
+          text: lockMessage,
+        },
+      ]);
+      expect(JSON.stringify(locked.overview)).not.toContain("needs recovery");
+      expect((await stat(lock)).isDirectory()).toBe(true);
+      expect(
+        await stat(join(home, "state", "update.json")).catch(
+          (error: NodeJS.ErrnoException) => error.code,
+        ),
+      ).toBe("ENOENT");
+      await rmdir(lock);
+      const unlocked = await read();
+      expect(unlocked.snapshot.service).not.toHaveProperty("updateLockProblem");
+      expect(unlocked.overview.areas.map((area) => area.id)).toEqual([
+        "mac",
+        "storage",
+        "site",
+        "backup",
+        "remote",
+      ]);
+      expect(JSON.stringify(unlocked.overview)).not.toContain("needs recovery");
+    } finally {
+      await controls.close();
+    }
+  }, 30_000);
 
   it("serves the page with a token and refuses anything not from this Mac's page", async () => {
     const controls = await startControls({

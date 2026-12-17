@@ -765,6 +765,11 @@ export async function launchdJob(job: PilotJob): Promise<JobState> {
 
 export type PilotStatus = Awaited<ReturnType<typeof collectStatus>>;
 
+export const PILOT_UPDATE_LOCK_PROBLEM =
+  "state/update.lock exists. An access change or update may still be running. Check the update runbook before removing it.";
+export const PILOT_UPDATE_LOCK_CHECK_PROBLEM =
+  "Could not check state/update.lock.";
+
 // After the install move, a Producer Controls app still launched from an
 // old `.worktrees/` checkout would have Install services point the
 // LaunchAgents back at that code (#295).
@@ -862,12 +867,10 @@ export async function collectStatus(
     );
   try {
     await lstat(pilotUpdateLockPath(s.home));
-    problems.push(
-      "state/update.lock exists. An access change or update may still be running. Check the update runbook before removing it.",
-    );
+    problems.push(PILOT_UPDATE_LOCK_PROBLEM);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-      problems.push("Could not check state/update.lock.");
+      problems.push(PILOT_UPDATE_LOCK_CHECK_PROBLEM);
   }
   if (
     await lstat(stateFile(s, "update")).then(

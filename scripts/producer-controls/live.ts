@@ -57,6 +57,8 @@ import {
   destinationKind,
   hostSettings,
   latestBackup,
+  PILOT_UPDATE_LOCK_CHECK_PROBLEM,
+  PILOT_UPDATE_LOCK_PROBLEM,
   recoverBackup,
   type HostSettings,
 } from "../pilot-host/operations.ts";
@@ -736,6 +738,11 @@ export class LiveProvider implements Provider {
     const status = settings
       ? await collectStatus(settings, now).catch(() => undefined)
       : undefined;
+    const updateLockProblem = status?.problems.find(
+      (problem) =>
+        problem === PILOT_UPDATE_LOCK_PROBLEM ||
+        problem === PILOT_UPDATE_LOCK_CHECK_PROBLEM,
+    );
     const kind = settings ? destinationKind(settings.destination) : undefined;
     const destinationExists = settings
       ? await exists(settings.destination)
@@ -855,6 +862,7 @@ export class LiveProvider implements Provider {
               )
             ? { savingPaused: "backup" as const }
             : {}),
+        ...(updateLockProblem ? { updateLockProblem } : {}),
         freeDiskBytes: status?.disk.freeBytes ?? null,
         ...(status?.api.running ? { counts: status.api.counts } : {}),
       },
