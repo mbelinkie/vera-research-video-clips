@@ -188,18 +188,23 @@ test("owner session ended shows launcher instructions instead of public login or
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
   const page = await signIn(context, "alice");
   const initial = await session(context);
+  const membership = "**/projects/*/my-membership";
   await page.getByLabel("Create a project").fill("Draft project");
   await page
     .getByRole("button", { name: "Create project", exact: true })
     .click();
   const links = page.getByLabel("YouTube URLs or video IDs, one per line");
   const draft = "abcdefghijk\nlmnopqrstuv";
+  await expect(
+    page.getByText("Created project “Draft project”."),
+  ).toBeVisible();
   await links.fill(draft);
+  // Closing the second tab can focus the first before close() resolves.
+  const refreshed = page.waitForResponse(membership);
   await (await signIn(context, "alice")).close();
   expect((await session(context)).csrfToken).not.toBe(initial.csrfToken);
 
   // The members panel reloads after React applies the renewed token.
-  const refreshed = page.waitForResponse("**/projects/*/my-membership");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await refreshed;
   await expect(links).toHaveValue(draft);

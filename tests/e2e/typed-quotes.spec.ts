@@ -757,6 +757,9 @@ test("a version conflict retains the unsaved correction until explicit reload, t
   await workspace
     .getByRole("button", { name: /Edit quote:.*Exact extension/ })
     .click();
+  await expect(workspace.getByLabel("Quote text")).toHaveValue(
+    "  Exact extension capture.  ",
+  );
   await workspace.getByLabel("Quote text").fill("My unsaved correction");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   // The notice carries the server's conflict message, then tells the person
@@ -829,6 +832,9 @@ test("quotes beyond the first Library page can be edited with the same form", as
   await workspace
     .getByRole("button", { name: "Edit quote: Existing quote 100" })
     .click();
+  await expect(workspace.getByLabel("Quote text")).toHaveValue(
+    "Existing quote 100",
+  );
   await workspace.getByLabel("Quote text").fill("Edited quote on second page");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(workspace.getByText("Quote changes saved.")).toBeVisible();

@@ -2417,7 +2417,7 @@ function App() {
         </aside>
       </section>
       <BatchWorkspace
-        key={sessionUserId}
+        key={`batch:${sessionUserId}`}
         hidden={hideResearchTools}
         batchScope={handoff.scope}
         bulkAddRequest={bulkAddRequest}
