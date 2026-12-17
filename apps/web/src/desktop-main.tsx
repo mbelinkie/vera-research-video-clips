@@ -2833,8 +2833,18 @@ function App() {
               setResearchSource(undefined);
               setDestination("clips");
             }}
-            onBulkAdd={openBulkAdd}
-            onSearchCandidatesSelected={handoff.select}
+            bulkPolicy={{
+              transcriptionExecutionPolicy,
+              ...(translationConsent ? { translationConsent } : {}),
+              providerSelector: (
+                <BatchTranscriptionProviderPanel
+                  client={languageServicesClient}
+                  signedIn={Boolean(authorization)}
+                  value={transcriptionExecutionPolicy}
+                  onChange={setTranscriptionExecutionPolicy}
+                />
+              ),
+            }}
           />
         )
       }

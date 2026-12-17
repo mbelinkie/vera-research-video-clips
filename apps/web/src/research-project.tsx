@@ -65,6 +65,7 @@ import {
   type CaptureCropTarget,
 } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
+import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
@@ -96,8 +97,9 @@ export function ResearchProject({
   onOpenSource,
   onCloseSource,
   onOpenLibrary,
-  onBulkAdd,
-  onSearchCandidatesSelected,
+  bulkPolicy,
+  bulkDraft,
+  onBulkDraftChange,
   userId,
   onCounts,
 }: {
@@ -113,8 +115,9 @@ export function ResearchProject({
   onOpenSource(id: string): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
-  onBulkAdd(): void;
-  onSearchCandidatesSelected(urls: string[]): void;
+  bulkPolicy?: BulkIntakePolicy;
+  bulkDraft?: string;
+  onBulkDraftChange?(text: string): void;
   /** The signed-in member, whom the Library calls "you". */
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
@@ -126,6 +129,7 @@ export function ResearchProject({
     [authorization, csrfToken, onUnavailable, userId],
   );
   const [refresh, setRefresh] = useState(0);
+  const bulkDraftRef = useRef(bulkDraft ?? "");
   const [libraryTarget, setLibraryTarget] = useState<LibraryQuoteTarget>();
   const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
   useEffect(() => {
@@ -366,10 +370,7 @@ export function ResearchProject({
     if (!canWrite) return;
     focusAddPending.current = false;
     setIntakeUrl(url);
-    if (action === "youtube") {
-      setIntake(undefined);
-      onSearchCandidatesSelected([url]);
-    } else setIntake(action);
+    if (action !== "youtube") setIntake(action);
   }
 
   // Stills and the manual quote editor follow a source's own records; a web
@@ -466,18 +467,13 @@ export function ResearchProject({
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
-            onBulkAdd={() => {
-              if (canWrite) {
-                close(false);
-                onBulkAdd();
-              }
+            {...(bulkPolicy ? { bulkPolicy } : {})}
+            bulkDraft={bulkDraftRef.current}
+            onBulkDraftChange={(text) => {
+              bulkDraftRef.current = text;
+              onBulkDraftChange?.(text);
             }}
-            onSearchCandidatesSelected={(urls) => {
-              if (canWrite) {
-                close(false);
-                onSearchCandidatesSelected(urls);
-              }
-            }}
+            onBatchCreated={bump}
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}

@@ -8,6 +8,7 @@ import {
   processingBatch,
 } from "../fixtures/batches/source-processing.ts";
 import {
+  BatchPreflightRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
@@ -8656,19 +8657,120 @@ test("an unmatched YouTube link prepares batch inputs without creating a job", a
   });
   const catalog = page.getByRole("region", { name: "Research sources" });
   await catalog.getByRole("button", { name: "+ Add source" }).click();
-  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  const dialog = catalog.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
   await dialog
     .getByLabel("Link", { exact: true })
     .fill("https://youtu.be/abcdefghijk");
   await dialog.getByRole("button", { name: "Add source", exact: true }).click();
   await expect(dialog).toHaveCount(0);
+  const bulk = catalog.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
   await expect(
-    page.getByLabel("YouTube URLs or video IDs, one per line"),
+    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
   ).toHaveValue("https://www.youtube.com/watch?v=abcdefghijk");
+  await expect(
+    bulk.getByRole("button", { name: "Create batch" }),
+  ).toBeDisabled();
   await expect(
     page.getByRole("region", { name: "Source workspace" }),
   ).toHaveCount(0);
   expect(writes).toEqual([]);
+});
+
+test("bulk add reviews the exact draft inside Sources before creating", async ({
+  page,
+}) => {
+  await research(page);
+  const preflights: string[][] = [];
+  const creates: string[][] = [];
+  const batchId = id(990);
+  const itemId = id(991);
+  await page.route(
+    `**/api/projects/${projectId}/videos/preflight`,
+    async (route) => {
+      const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+        route.request().postDataJSON(),
+      );
+      preflights.push(inputs);
+      await route.fulfill({
+        json: {
+          projectId,
+          options,
+          items: inputs.map((input, inputIndex) => ({
+            input,
+            inputIndex,
+            status: "ready",
+            processingNeed: "transcription",
+          })),
+          summary: {
+            total: inputs.length,
+            ready: inputs.length,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        },
+      });
+    },
+  );
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const { inputs, ...body } = route.request().postDataJSON() as {
+        inputs: string[];
+        name: string;
+      };
+      creates.push(inputs);
+      const receipt = processingBatch(
+        projectId,
+        inputs.map((input, inputIndex) => ({
+          ...processingItem(videoId, itemId, "queued", 1, batchId),
+          input,
+          inputIndex,
+        })),
+      );
+      await route.fulfill({
+        status: 201,
+        json: { ...receipt, batch: { ...receipt.batch, name: body.name } },
+      });
+    },
+  );
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  await catalog
+    .getByRole("dialog", { name: "Add a source", exact: true })
+    .getByRole("button", { name: "Bulk add", exact: true })
+    .click();
+  const dialog = catalog.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  const links = dialog.getByLabel("YouTube URLs or video IDs, one per line");
+  await expect(links).toBeFocused();
+  await links.fill("abcdefghijk");
+  const create = dialog.getByRole("button", { name: "Create batch" });
+  await expect(create).toBeDisabled();
+  await dialog.getByRole("button", { name: "Preflight 1" }).click();
+  await expect(
+    dialog.getByText("1 to transcribe", { exact: false }),
+  ).toBeVisible();
+  await expect(create).toBeEnabled();
+  expect(creates).toEqual([]);
+  await links.fill("lmnopqrstuv");
+  await expect(create).toBeDisabled();
+  await dialog.getByRole("button", { name: "Preflight 1" }).click();
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(dialog).toHaveCount(0);
+  expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
+  expect(creates).toEqual([["lmnopqrstuv"]]);
 });
 
 test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({

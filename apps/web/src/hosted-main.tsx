@@ -295,9 +295,15 @@ function App() {
   const bulkDraft = useRef<{ projectId: string; text: string } | undefined>(
     undefined,
   );
+  const modalBulkDraft = useRef<
+    { projectId: string; text: string } | undefined
+  >(undefined);
   const clearPrivateState = useCallback(
     (link?: SourceReceipt, keepBulkDraft = false) => {
-      if (!keepBulkDraft) bulkDraft.current = undefined;
+      if (!keepBulkDraft) {
+        bulkDraft.current = undefined;
+        modalBulkDraft.current = undefined;
+      }
       latestLinkedScope.current = undefined;
       setResearchTab("sources");
       setProjects([]);
@@ -660,9 +666,11 @@ function App() {
         expiredDraft.current = undefined;
       }
       // Restore pasted links only after the renewed account regains the project.
-      const draftProject = bulkDraft.current?.text
-        ? bulkDraft.current.projectId
-        : "";
+      const draftProject = modalBulkDraft.current?.text
+        ? modalBulkDraft.current.projectId
+        : bulkDraft.current?.text
+          ? bulkDraft.current.projectId
+          : "";
       setProjectId((current) => {
         const preferred = current || draftProject;
         return loaded.some((project) => project.id === preferred)
@@ -1691,7 +1699,7 @@ function App() {
         activeProject.currentUserRole !== "viewer"),
     ),
   );
-  const [bulkAddRequest, setBulkAddRequest] = useState(0);
+  const bulkAddRequest = 0;
   const activeReceipt =
     sourceReceipt?.projectId === projectId ? sourceReceipt : undefined;
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
@@ -2104,8 +2112,15 @@ function App() {
             closeSourceReceipt();
             setResearchTab("library");
           }}
-          onBulkAdd={() => setBulkAddRequest((value) => value + 1)}
-          onSearchCandidatesSelected={handoff.select}
+          bulkDraft={
+            modalBulkDraft.current?.projectId === projectId
+              ? modalBulkDraft.current.text
+              : ""
+          }
+          onBulkDraftChange={(text) => {
+            if (sessionUserId && accountScope.current(generation))
+              modalBulkDraft.current = { projectId, text };
+          }}
         />
       )}
       {activeProject && researchTab === "library" && (

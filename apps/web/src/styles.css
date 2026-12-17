@@ -3285,7 +3285,7 @@ h1 {
    labels, controls) must not reach it. The existing intake panels it hosts
    (YouTube search, file actions) keep the app's styles. */
 .research-add-dialog
-  [role="dialog"]
+  [role="dialog"]:not(.research-bulk-panel)
   :not(
     .research-add-youtube,
     .research-add-youtube *,
@@ -4451,4 +4451,31 @@ h1 {
 
 .pdf-quote-form blockquote {
   white-space: pre-wrap;
+}
+
+/* Bulk intake is an explicit alternate Add dialog, not a second Sources page. */
+.research-bulk-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(8 9 12 / 70%);
+}
+.research-bulk-panel {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid #2f3540;
+  border-radius: 8px;
+  background: #17191e;
+  color: #f2efe8;
+}
+.research-bulk-panel fieldset {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.research-bulk-panel textarea {
+  width: 100%;
 }

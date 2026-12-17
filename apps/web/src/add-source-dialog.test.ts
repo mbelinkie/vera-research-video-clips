@@ -85,6 +85,7 @@ describe("Add source controller", () => {
         pilot: true,
         canChooseFile: false,
         onLaunch,
+        onBatchCreated: vi.fn(),
         onClose,
         onSaved,
       }),
@@ -99,6 +100,7 @@ describe("Add source controller", () => {
     ])
       expect(markup).not.toContain(`>${label}</button>`);
     expect(markup).toContain('data-f="addurl"');
+    expect(markup).toContain(">Bulk add</button>");
     expect(markup).toContain(">Cancel</button>");
     expect(markup).not.toContain("fixture picker");
     // Why this? is the design's Why added note: same markup and help text,
