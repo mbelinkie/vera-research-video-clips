@@ -3332,7 +3332,11 @@
       },
       "app": {
         "state": "signin-welcome",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
       "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
@@ -3401,7 +3405,11 @@
       },
       "app": {
         "state": "signin-returning",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
       "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
@@ -3470,7 +3478,11 @@
       },
       "app": {
         "state": "signin-failed",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
       "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
@@ -3608,7 +3620,11 @@
       },
       "app": {
         "state": "signin-unavailable",
-        "selector": "[data-signin]"
+        "selector": "[data-signin]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
       "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×800; 1024x768: size 1022×736 vs 1024×768."
@@ -3677,7 +3693,11 @@
       },
       "app": {
         "state": "onb-new-account",
-        "selector": "[data-onb]"
+        "selector": "[data-onb]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
       "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
@@ -3746,7 +3766,11 @@
       },
       "app": {
         "state": "onb-empty-name",
-        "selector": "[data-onb]"
+        "selector": "[data-onb]",
+        "contentViewport": {
+          "1280x800": { "width": 1278, "height": 768 },
+          "1024x768": { "width": 1022, "height": 736 }
+        }
       },
       "routes": [],
       "note": "CI run 49762846993 (49bbf4a): 1280x800: size 1278×768 vs 1280×750; 1024x768: size 1022×736 vs 1024×718."
