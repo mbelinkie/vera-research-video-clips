@@ -808,7 +808,9 @@ test("a typed quote can be reopened and edited after its first save", async ({
   await workspace
     .getByRole("button", { name: "Edit quote: First edition" })
     .click();
-  await workspace.getByLabel("Quote text").fill("Revised edition");
+  const quoteText = workspace.getByLabel("Quote text");
+  await expect(quoteText).toHaveValue("First edition");
+  await quoteText.fill("Revised edition");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(
     workspace.getByLabel("Saved quote: Revised edition"),
@@ -830,7 +832,9 @@ test("quotes beyond the first Library page can be edited with the same form", as
   await workspace
     .getByRole("button", { name: "Edit quote: Existing quote 100" })
     .click();
-  await workspace.getByLabel("Quote text").fill("Edited quote on second page");
+  const quoteText = workspace.getByLabel("Quote text");
+  await expect(quoteText).toHaveValue("Existing quote 100");
+  await quoteText.fill("Edited quote on second page");
   await workspace.getByRole("button", { name: "Save changes" }).click();
   await expect(workspace.getByText("Quote changes saved.")).toBeVisible();
   expect(patches[0]?.expectedVersion).toBe(1);
