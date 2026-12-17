@@ -72,6 +72,7 @@ export type Snapshot = {
     reachableByFriends: boolean;
     restartsLast24h: number;
     savingPaused?: "backup" | "disk";
+    updateLockProblem?: string;
     freeDiskBytes?: number | null;
     counts?: Record<string, number>;
   };
@@ -735,6 +736,14 @@ export function overview(s: Snapshot, now = new Date()): Overview {
         monitorText,
     },
   ];
+
+  if (s.service.updateLockProblem)
+    areas.push({
+      id: "update-lock",
+      label: "Pilot update lock",
+      state: "attention",
+      text: s.service.updateLockProblem,
+    });
 
   const nextStep = steps.find((step) => step.state !== "done");
   const base = { areas, setupComplete, openGate: gate };

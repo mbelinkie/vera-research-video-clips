@@ -259,12 +259,38 @@ export function WebPageWorkspace({
     [onCaptureCrop, request, cropKey, pictureItemId, topPicture, view],
   );
 
+  // Preserve the mounted pin through a successful null poll or transient
+  // network error. Authoritative access/scope refusals still unmount it.
+  const [openedPage, setOpenedPage] = useState<{
+    request: ResearchRequest;
+    sourceId: string;
+  }>();
+  useEffect(() => {
+    if (view !== "picture" || page.refused) setOpenedPage(undefined);
+    else if (page.data) setOpenedPage({ request, sourceId });
+  }, [view, page.data, page.refused, request, sourceId]);
+  const retainedPage =
+    openedPage?.request === request && openedPage.sourceId === sourceId;
   const showPageWorkspace =
     view === "picture" &&
-    page.loaded &&
+    !page.refused &&
+    (page.loaded || page.error || retainedPage) &&
     (!pictureItemId ||
       ((picture.loaded || picture.error) && asset?.role !== "passage")) &&
-    (!!page.data || ((picture.loaded || picture.error) && !asset));
+    (!!page.data ||
+      retainedPage ||
+      ((picture.loaded || picture.error) && !asset));
+
+  useLayoutEffect(() => {
+    if (showPageWorkspace && workspace.current) {
+      workspace.current.scrollTop = 0;
+      // Bring the real Article views and picture section into view on entry,
+      // rather than requiring a screenshot or the user to scroll past Text.
+      workspace.current
+        .querySelector(".research-page-view")
+        ?.scrollIntoView({ block: "start", inline: "nearest" });
+    }
+  }, [showPageWorkspace]);
 
   useEffect(() => {
     if (
@@ -486,7 +512,10 @@ export function WebPageWorkspace({
   // Capture Frame r13's body fills the view; the page picture, citation,
   // comments and quote paging are the app's records below it.
   return (
-    <div ref={workspace} className="video-source-view research-article">
+    <div
+      ref={workspace}
+      className={`video-source-view research-article${showPageWorkspace ? " research-article--page" : ""}`}
+    >
       <div className="video-source-frame video-source-body web-page-body">
         {text ? (
           <WebPageBody
@@ -530,40 +559,70 @@ export function WebPageWorkspace({
         )}
       </div>
       <div className="video-source-records research-web-page-records">
-        <div className="research-toolbar">
-          <nav aria-label="Article views">
-            <button
-              type="button"
-              aria-pressed={view === "text"}
-              onClick={() => setView("text")}
-            >
-              Text
-            </button>
-            <button
-              type="button"
-              aria-pressed={view === "picture"}
-              onClick={() => setView("picture")}
-            >
-              Page picture
-            </button>
-            <button
-              type="button"
-              aria-pressed={view === "details"}
-              onClick={() => setView("details")}
-            >
-              Details &amp; citation
-            </button>
-          </nav>
-          {comments && <div hidden={view === "details"}>{comments}</div>}
-          {canWrite && text && (
-            <button type="button" onClick={() => onManualQuote()}>
-              New quote
-            </button>
+        <div className="research-page-view">
+          <div className="research-toolbar">
+            <nav aria-label="Article views">
+              <button
+                type="button"
+                aria-pressed={view === "text"}
+                onClick={() => setView("text")}
+              >
+                Text
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === "picture"}
+                onClick={() => setView("picture")}
+              >
+                Page picture
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === "details"}
+                onClick={() => setView("details")}
+              >
+                Details &amp; citation
+              </button>
+            </nav>
+            {comments && <div hidden={view === "details"}>{comments}</div>}
+            {canWrite && text && (
+              <button type="button" onClick={() => onManualQuote()}>
+                New quote
+              </button>
+            )}
+            {canWrite && selectedQuote && (
+              <button
+                type="button"
+                onClick={() => onManualQuote(selectedQuote)}
+              >
+                Edit selected quote
+              </button>
+            )}
+          </div>
+          {view === "picture" && page.error && (
+            <p role="alert">
+              {page.error}{" "}
+              <button type="button" onClick={() => setRetry((n) => n + 1)}>
+                Try again
+              </button>
+            </p>
           )}
-          {canWrite && selectedQuote && (
-            <button type="button" onClick={() => onManualQuote(selectedQuote)}>
-              Edit selected quote
-            </button>
+          {showPageWorkspace && (
+            <PagePictureWorkspace
+              key={JSON.stringify([projectId, sourceId])}
+              page={page.data ?? null}
+              title={source.bibliography.title?.value ?? "Page"}
+              request={request}
+              canWrite={canWrite}
+              captureMessage={
+                page.error
+                  ? "Page could not be loaded: " + page.error
+                  : picture.error
+                    ? "Picture could not be loaded: " + picture.error
+                    : undefined
+              }
+              onBack={() => setView("text")}
+            />
           )}
         </div>
         {selectedQuote && text && !span && (
@@ -573,29 +632,6 @@ export function WebPageWorkspace({
         )}
         {quoteStatus}
         {quotePagination}
-        {view === "picture" && page.error && (
-          <p role="alert">
-            {page.error}{" "}
-            <button type="button" onClick={() => setRetry((n) => n + 1)}>
-              Try again
-            </button>
-          </p>
-        )}
-        {showPageWorkspace && (
-          <PagePictureWorkspace
-            key={JSON.stringify([projectId, sourceId])}
-            page={page.data ?? null}
-            title={source.bibliography.title?.value ?? "Page"}
-            request={request}
-            canWrite={canWrite}
-            captureMessage={
-              picture.error
-                ? "Picture could not be loaded: " + picture.error
-                : undefined
-            }
-            onBack={() => setView("text")}
-          />
-        )}
         <div
           className={
             showPageWorkspace

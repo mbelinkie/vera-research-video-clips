@@ -4365,10 +4365,142 @@ h1 {
   max-width: calc((1520px - 16px) / 2);
 }
 
-/* Page picture draft is confined to its own lifted workspace. */
+/* The Page picture is its own viewport-sized section, not a video body
+   squeezed into the remainder of the source frame. Keep the real source
+   header, Article views, Text and legacy records in the outer scroll flow. */
+.research-project
+  > .research-source-workspace--video:has(> .research-article--page) {
+  margin-inline: 0;
+  height: auto;
+}
+.research-source-workspace--video > .research-article--page {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+.research-article--page > .research-web-page-records {
+  display: contents;
+}
+.research-article--page .research-page-view {
+  order: -1;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+/* Text retains a bounded internal scroll pane below the picture section. */
+.research-article--page:has(> .research-web-page-records) > .web-page-body {
+  flex: 0 0 auto;
+  block-size: max(20rem, calc(100dvh - 5rem));
+}
+.research-article--page .research-page-view > :not(.research-page-workspace),
+.research-article--page .research-web-page-records > :not(.research-page-view) {
+  margin-inline: 20px;
+}
 .research-page-workspace {
   position: relative;
   min-width: 0;
-  height: max(480px, calc(100vh - 200px));
-  margin-top: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  color: #e7e4dd;
+  font:
+    400 16px/normal Inter,
+    system-ui,
+    sans-serif;
+}
+
+/* One shared viewport chrome allowance at both desktop sizes. The picture
+   and rail scroll internally; the surrounding source remains reachable. */
+.research-article--page .research-page-workspace {
+  flex: 0 0 auto;
+  block-size: max(20rem, calc(100dvh - 5rem));
+}
+.research-page-workspace :is([data-f="pane"], [data-f="prail"]) {
+  overscroll-behavior: contain;
+  min-width: 0;
+}
+
+/* The lifted page size describes native picture pixels, excluding its border.
+   In Fit the 34px allowance already includes the two border pixels. */
+.research-page-workspace [data-f="page"] {
+  box-sizing: content-box;
+}
+.pdf-page-scroll {
+  overflow: auto;
+  max-block-size: 75vh;
+}
+
+.pdf-page {
+  position: relative;
+  background: white;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+}
+
+.pdf-page :is(canvas, img) {
+  display: block;
+  width: 100%;
+}
+
+.pdf-page canvas {
+  height: 100%;
+}
+
+.pdf-saved-page {
+  width: min(100%, 760px);
+}
+
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  transform-origin: left top;
+  --text-scale-factor: calc(
+    var(--total-scale-factor) * var(--min-font-size, 1)
+  );
+}
+
+.pdf-text-layer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.pdf-text-layer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.pdf-text-layer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.pdf-text-layer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  user-select: text;
+  transform-origin: left top;
+}
+
+.pdf-text-layer span:not(.markedContent) {
+  font-size: calc(var(--text-scale-factor) * var(--font-height, 0));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
+    scale(calc(1 / var(--min-font-size, 1)));
+}
+
+.pdf-text-layer .markedContent {
+  display: contents;
+}
+
+.pdf-highlight {
+  position: absolute;
+  background: rgb(251 191 36 / 45%);
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.pdf-quote-form blockquote {
+  white-space: pre-wrap;
 }

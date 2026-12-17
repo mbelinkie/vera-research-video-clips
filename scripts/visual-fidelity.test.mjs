@@ -12,6 +12,7 @@ import {
   FIDELITY_DIRECTORY,
   REPOSITORY_ROOT,
   acceptedSize,
+  appContentViewport,
   blockingFailures,
   compareRgba,
   compareStructure,
@@ -1157,6 +1158,145 @@ test("the web page openers wait for the article text and the failed status", asy
 });
 
 test("the web page source regions are locked with only the accepted differences (RS-DF-15, #258)", () => {
+  // Pin each approved part, not just the union of effective masks.
+  const article = "article";
+  const failed = "failed";
+  const wide = "1280x800";
+  const compact = "1024x768";
+  const both = "both";
+  const toolbar = "div>div:0>div:0>div:0";
+  const search = toolbar + ">div:0";
+  const pictureDetails = "div>aside:1>div:0>details:5";
+  const keywords = "div>div:0>div:0>div:1";
+  const rect = (x, y, width, height) => ({ x, y, width, height });
+  const ignore = (path, ...properties) => ({ path, properties });
+  const part = (region, viewport, rectangles = [], ignores = []) => [
+    "research.source.web-page." + region,
+    viewport,
+    rectangles,
+    ignores,
+  ];
+
+  const pinned = {
+    "web-page-failed-reason-text": [
+      part(
+        failed,
+        both,
+        [],
+        [ignore("div>div:0>span:1>span:0", "text", "box.width", "box.x")],
+      ),
+      part(failed, wide, [rect(371, 68, 538, 14), rect(462, 89, 355, 14)]),
+      part(failed, compact, [rect(243, 68, 538, 14), rect(334, 89, 355, 14)]),
+    ],
+    "web-page-inline-pictures": [
+      part(
+        article,
+        both,
+        [],
+        [
+          ignore(search, "box.width"),
+          ignore(search + ">input:0", "box.width"),
+          ignore(search + ">span:1", "box.x"),
+          ignore(search + ">span:1>span:0", "box.x"),
+          ignore(toolbar + ">button:1", "box.x"),
+          ignore(toolbar + ">button:2", "box.x"),
+          ignore(toolbar + ">label:3", "text", "box.width", "box.x"),
+          ignore(toolbar + ">label:3>input:0", "box.x"),
+          ignore(pictureDetails + ">div:1", "box.height"),
+          ignore(pictureDetails + ">summary:0", "text"),
+        ],
+      ),
+      part(article, wide, [rect(682, 10, 201, 30), rect(991, 437, 15, 10)]),
+      part(article, compact, [rect(466, 10, 201, 30), rect(775, 477, 15, 10)]),
+    ],
+    "web-page-keyword-order": [
+      part(
+        article,
+        both,
+        [rect(105, 48, 325, 24), rect(436, 48, 6, 24), rect(541, 48, 6, 24)],
+        [
+          ignore(keywords + ">button:1", "aria.aria-label", "box.width"),
+          ignore(keywords + ">button:1>span:0", "text", "box.width"),
+          ignore(keywords + ">button:1>span:1", "box.x"),
+          ignore(keywords + ">button:1>span:1>span:0", "text", "box.x"),
+          ignore(
+            keywords + ">button:2",
+            "aria.aria-label",
+            "box.width",
+            "box.x",
+          ),
+          ignore(keywords + ">button:2>span:0", "text", "box.width", "box.x"),
+          ignore(keywords + ">button:2>span:1", "box.x"),
+          ignore(keywords + ">button:2>span:1>span:0", "box.x"),
+          ignore(
+            keywords + ">button:3",
+            "aria.aria-label",
+            "box.width",
+            "box.x",
+          ),
+          ignore(keywords + ">button:3>span:0", "text", "box.width", "box.x"),
+          ignore(keywords + ">button:3>span:1", "box.x"),
+          ignore(keywords + ">button:3>span:1>span:0", "box.x"),
+          ignore(
+            keywords + ">button:4",
+            "aria.aria-label",
+            "box.width",
+            "box.x",
+          ),
+          ignore(keywords + ">button:4>span:0", "text", "box.width", "box.x"),
+          ignore(keywords + ">button:4>span:1>span:0", "text"),
+        ],
+      ),
+    ],
+    "review-frame-subpixel": [
+      part(article, wide, [rect(27, 20, 99, 13), rect(929, 358, 218, 13)]),
+      part(failed, wide, [
+        rect(445, 124, 115, 13),
+        rect(595, 124, 80, 13),
+        rect(710, 124, 125, 13),
+      ]),
+      part(article, compact, [rect(27, 20, 99, 13)]),
+      part(failed, compact, [
+        rect(317, 124, 115, 13),
+        rect(467, 124, 80, 13),
+        rect(582, 124, 125, 13),
+      ]),
+    ],
+    "review-frame-corners": [
+      part(article, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
+      part(failed, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
+      part(article, compact, [rect(0, 630, 9, 9), rect(1015, 630, 9, 9)]),
+      part(failed, compact, [rect(0, 599, 9, 9), rect(1015, 599, 9, 9)]),
+    ],
+  };
+  const webPageRegions = new Set([
+    "research.source.web-page.article",
+    "research.source.web-page.failed",
+  ]);
+  const touching = inputs.exceptions.exceptions.filter((exception) =>
+    (exception.applies ?? [exception]).some((p) =>
+      webPageRegions.has(p.region),
+    ),
+  );
+  assert.deepEqual(
+    touching.map((exception) => exception.id),
+    Object.keys(pinned),
+    "web page exception IDs",
+  );
+  for (const exception of touching) {
+    assert.equal(
+      exception.approval.link,
+      "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049",
+      exception.id,
+    );
+    const actual = (exception.applies ?? [exception]).map((p) => [
+      p.region,
+      p.viewport ?? both,
+      p.pixels?.rectangles ?? [],
+      p.structure?.ignore ?? [],
+    ]);
+    assert.deepEqual(actual, pinned[exception.id], exception.id);
+  }
   const expected = {
     "research.source.web-page.article": "source-article",
     "research.source.web-page.failed": "source-failed",
@@ -1169,6 +1309,24 @@ test("the web page source regions are locked with only the accepted differences 
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     for (const viewport of region.viewports) {
       const allowed = exceptionsFor(inputs.exceptions, id, viewport);
+      assert.deepEqual(allowed.sizes, [], id + " " + viewport);
+      // Check that the runtime resolver consumes exactly the pinned allowances.
+      const expectedParts = Object.values(pinned)
+        .flat()
+        .filter(
+          ([region, scope]) =>
+            region === id && (scope === both || scope === viewport),
+        );
+      assert.deepEqual(
+        allowed.rectangles,
+        expectedParts.flatMap(([, , rectangles]) => rectangles),
+        id + " " + viewport + " rectangles",
+      );
+      assert.deepEqual(
+        allowed.ignore,
+        expectedParts.flatMap(([, , , ignores]) => ignores),
+        id + " " + viewport + " ignored paths",
+      );
       assert.deepEqual(allowed.ids, [
         ...(state === "source-article"
           ? ["web-page-inline-pictures", "web-page-keyword-order"]
@@ -1614,4 +1772,401 @@ test("the audio card is measured in the app's source-audio state", () => {
   assert.equal(region.app?.state, "source-audio");
   assert.equal(region.app.selector, "#card-audio");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+});
+
+test("RS-DF-23 opens the real Page picture and isolates its seed without locking the region", async () => {
+  const { APP_STATE_OPENERS, openPageWorkspace, pageFixtureModeForState } =
+    await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (entry) => entry.id === "research.page.workspace",
+  );
+  assert.equal(region.status, "pending");
+  assert.equal(region.design.selector, '[data-f="picwrap"]');
+  assert.deepEqual(region.app, {
+    state: "source-page-workspace",
+    selector: '.research-page-workspace [data-f="picwrap"]',
+  });
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const state = book.states.find(
+    (entry) => entry.id === "research-r5-workspace.default",
+  );
+  assert.equal(state.app, region.app.state);
+  assert.equal(state.entry, "page-workspace");
+  assert.deepEqual(state.setup, []);
+  assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+  assert.equal(pageFixtureModeForState(state.app), "empty");
+  assert.equal(pageFixtureModeForState("source-article"), undefined);
+  assert.equal(pageFixtureModeForState("library"), undefined);
+  const app = { origin: "https://127.0.0.1:1" };
+  const page = recordingPage();
+  await APP_STATE_OPENERS[state.app](page, app);
+  assert.match(page.actions.at(-1), /Page picture/);
+  assert.match(page.waited.at(-1), /Saved page picture/);
+  const grouped = recordingPage();
+  await openPageWorkspace(grouped, app, "grouped");
+  assert.match(grouped.waited.at(-1), /role=button/);
+  const failed = recordingPage();
+  await openPageWorkspace(failed, app, "failed");
+  assert.match(failed.waited.at(-1), /Try picture again/);
+  assert.ok(
+    failed.waited.every((entry) => !entry.includes("Saved page picture")),
+  );
+});
+
+test("RS-DF-23 newer-head evidence makes an authenticated exact-head edit after mounting", async () => {
+  const { openPageWorkspace } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  const app = {
+    origin: "https://127.0.0.1:1",
+    pageFixture: {
+      projectId: "p",
+      pageId: "page",
+      groupId: "g",
+      head: { revision: 5, revisionHash: "hash" },
+    },
+  };
+  page.request = {
+    get: async (url) => {
+      assert.equal(url, app.origin + "/cloud-api/api/session");
+      assert.match(page.waited.at(-1), /role=button/);
+      return {
+        ok: () => true,
+        json: async () => ({ csrfToken: "fixture-token" }),
+      };
+    },
+    post: async (url, options) => {
+      assert.equal(
+        url,
+        app.origin + "/cloud-api/api/projects/p/pages/page/edits",
+      );
+      assert.deepEqual(options.headers, {
+        origin: app.origin,
+        "x-vera-csrf": "fixture-token",
+      });
+      assert.deepEqual(options.data.expected, app.pageFixture.head);
+      assert.equal(options.data.edit.groupId, "g");
+      return { ok: () => true, status: () => 200 };
+    },
+  };
+  await openPageWorkspace(page, app, "newer");
+  assert.match(page.waited.at(-1), /View latest saved revision/);
+});
+
+test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and real app region registrations", async () => {
+  const { regions } = await loadFidelityInputs();
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const design = await readFile(
+    path.join(
+      REPOSITORY_ROOT,
+      "docs/design/claude-design/tl1104-r2/TL1104 VERA shell r2.dc.html",
+    ),
+    "utf8",
+  );
+  for (const screen of ["signin", "onboarding", "members"]) {
+    const presets = JSON.parse(
+      new RegExp("^  " + screen + ": (\\[\\[.*?\\]\\]),?$", "m").exec(
+        design,
+      )[1],
+    );
+    for (const [key] of presets) {
+      const state = book.states.find((s) => s.id === "tl1104." + key);
+      assert.ok(state, key);
+      assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+      assert.deepEqual(state.region, ["RS-DF-22"]);
+    }
+  }
+  for (const region of regions.regions.filter((r) =>
+    r.id.startsWith("research.account."),
+  )) {
+    assert.ok(region.app);
+  }
+});
+
+test("537 sign-in welcome uses the TL1104 content canvas at both frame sizes", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-welcome",
+  );
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  assert.equal(region.design.frame, "[data-frame]");
+  assert.deepEqual(region.design.window, { width: 1600, height: 1000 });
+  assert.equal(region.design.selector, "[data-signin]");
+  assert.equal(region.app.selector, "[data-signin]");
+  assert.equal(region.app.state, "signin-welcome");
+  assert.deepEqual(region.app.contentViewport, {
+    "1280x800": { width: 1280 - 2, height: 800 - 2 - 30 },
+    "1024x768": { width: 1024 - 2, height: 768 - 2 - 30 },
+  });
+});
+
+test("537 only the six full account roots opt into the content canvas", () => {
+  const states = [
+    "signin-welcome",
+    "signin-returning",
+    "signin-failed",
+    "signin-unavailable",
+    "onb-new-account",
+    "onb-empty-name",
+  ];
+  const expected = {
+    "1280x800": { width: 1278, height: 768 },
+    "1024x768": { width: 1022, height: 736 },
+  };
+  const nominal = {
+    "1280x800": { width: 1280, height: 800 },
+    "1024x768": { width: 1024, height: 768 },
+  };
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => r.app?.contentViewport !== undefined)
+      .map((r) => r.id)
+      .sort(),
+    states.map((state) => "research.account." + state).sort(),
+  );
+  for (const region of inputs.regions.regions) {
+    const state = states.find(
+      (state) => region.id === "research.account." + state,
+    );
+    if (state) {
+      assert.equal(region.app.state, state);
+      assert.equal(
+        region.design.selector,
+        state.startsWith("signin-") ? "[data-signin]" : "[data-onb]",
+      );
+      assert.equal(region.app.selector, region.design.selector);
+      assert.deepEqual(region.app.contentViewport, expected);
+    }
+    for (const viewport of region.viewports) {
+      assert.deepEqual(
+        appContentViewport(regionAt(region, viewport), viewport),
+        (state ? expected : nominal)[viewport],
+        region.id + " " + viewport,
+      );
+    }
+  }
+});
+
+test("537 rejects incomplete, extraneous and invalid app content viewport geometry", () => {
+  const { references, regions } = inputs;
+  const expected = {
+    "1280x800": { width: 1278, height: 768 },
+    "1024x768": { width: 1022, height: 736 },
+  };
+  const welcome = (map) =>
+    map.regions.find((r) => r.id === "research.account.signin-welcome");
+  for (const value of [
+    null,
+    [],
+    { "1280x800": expected["1280x800"] },
+    { ...expected, "800x600": { width: 798, height: 568 } },
+  ]) {
+    const map = clone(regions);
+    welcome(map).app.contentViewport = value;
+    assert.throws(
+      () => validateRegionMap(map, references),
+      /contentViewport needs exactly each declared viewport/,
+    );
+  }
+  for (const size of [
+    null,
+    [1022, 736],
+    { width: 0, height: 736 },
+    { width: -1, height: 736 },
+    { width: 1022.5, height: 736 },
+    { width: "1022", height: 736 },
+    { width: 1022, height: 0 },
+    { width: 1022, height: Infinity },
+    { width: 1025, height: 736 },
+    { width: 1022, height: 769 },
+    { width: 1022, height: 736, extra: 1 },
+    { width: 1022 },
+  ]) {
+    const map = clone(regions);
+    welcome(map).app.contentViewport["1024x768"] = size;
+    assert.throws(
+      () => validateRegionMap(map, references),
+      /invalid app contentViewport size/,
+    );
+  }
+  const unframed = clone(regions);
+  delete welcome(unframed).design.frame;
+  assert.throws(
+    () => validateRegionMap(unframed, references),
+    /contentViewport requires a named design frame region/,
+  );
+  const overview = clone(regions);
+  welcome(overview).kind = "overview";
+  assert.throws(
+    () => validateRegionMap(overview, references),
+    /contentViewport requires a named design frame region/,
+  );
+});
+
+test("537 real app opener sizes the fresh signed-out context before clock and navigation", async () => {
+  const { openApp } = await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-welcome",
+  );
+  const origin = "http://127.0.0.1:1";
+  for (const viewport of region.viewports) {
+    const actions = [];
+    const page = {
+      on: () => {},
+      setViewportSize: async (size) => actions.push(["viewport", size]),
+      clock: { install: async () => actions.push("clock") },
+      goto: async (url) => actions.push(["goto", url]),
+      getByRole: (role, options) => ({
+        waitFor: async () => actions.push(["wait", role, options]),
+      }),
+      mouse: { move: async (x, y) => actions.push(["mouse", x, y]) },
+    };
+    const context = {
+      route: async () => actions.push("route"),
+      newPage: async () => {
+        actions.push("page");
+        return page;
+      },
+    };
+    const appContext = {
+      browser: () => ({
+        newContext: async () => {
+          actions.push("context");
+          return context;
+        },
+      }),
+    };
+    const result = await openApp(
+      appContext,
+      { origin },
+      regionAt(region, viewport),
+      viewport,
+    );
+    assert.equal(result.page, page);
+    assert.equal(result.shellContext, context);
+    assert.deepEqual(actions, [
+      "context",
+      "route",
+      "page",
+      ["viewport", region.app.contentViewport[viewport]],
+      "clock",
+      ["goto", origin],
+      ["wait", "button", { name: "Sign in", exact: true }],
+      ["mouse", 0, 0],
+    ]);
+  }
+});
+
+test("RS-DF-22 captures the in-project expiry notice against the signed-out app", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-session-expired",
+  );
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  assert.equal(region.design.selector, '[data-notice="expired"]');
+  for (const viewport of region.viewports) {
+    assert.equal(
+      region.design.setup[viewport].at(-1).value,
+      "signin-session-expired",
+    );
+  }
+  assert.equal(region.app.state, "signin-session-expired");
+  assert.equal(region.app.selector, "[data-signin]");
+});
+
+test("RS-DF-22 first-project region advances past onboarding before capturing home", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.onb-no-project",
+  );
+  assert.equal(region.design.selector, "[data-home-empty]");
+  for (const viewport of region.viewports) {
+    assert.deepEqual(region.design.setup[viewport].at(-1), {
+      action: "click",
+      target: { selector: "[data-onb-go]" },
+    });
+  }
+});
+
+test("423 diagnostic scope includes only viewer and home controls", async () => {
+  const { needsCaptureDiagnostics } =
+    await import("./visual-fidelity-capture.mjs");
+  for (const id of [
+    "state.tl1104.research-viewer.1024x768",
+    "state.tl1104.research-viewer.1280x800",
+    "research.frame.row1.home",
+  ])
+    assert.equal(needsCaptureDiagnostics(id), true);
+  for (const id of [
+    "state.tl1104.research-not-member.1024x768",
+    "state.tl1104.research-viewer.1600x1000",
+    "research.frame.row1.account",
+  ])
+    assert.equal(needsCaptureDiagnostics(id), false);
+});
+
+test("423 diagnostic captures bounded paint evidence and exact screenshot hashes without replacing captures", async () => {
+  const { createCaptureDiagnostics } =
+    await import("./visual-fidelity-capture.mjs");
+  const { EventEmitter } = await import("node:events");
+  const { createHash } = await import("node:crypto");
+  const session = new EventEmitter();
+  session.send = async (command) => assert.equal(command, "LayerTree.enable");
+  const diagnostics = createCaptureDiagnostics({
+    design: { selector: "[data-frame]" },
+  });
+  const geometry = { scroll: [0, 0], fonts: "loaded" };
+  const page = {
+    context: () => ({ newCDPSession: async () => session }),
+    evaluate: async (_fn, selectors) => {
+      assert.equal(selectors.filter((x) => x === "[data-frame]").length, 1);
+      return geometry;
+    },
+  };
+  await diagnostics.attach(page);
+  session.emit("LayerTree.layerTreeDidChange", {
+    layers: [{ layerId: "1", paintCount: 2 }],
+  });
+  for (let i = 0; i < 35; i++)
+    session.emit("LayerTree.layerPainted", {
+      layerId: "1",
+      clip: { x: i, y: 0, width: 1, height: 1 },
+    });
+  await diagnostics.snapshot(page, "after-alignment");
+  const screenshot = Buffer.from("original screenshot");
+  diagnostics.shot(screenshot, 0);
+  session.emit("LayerTree.layerTreeDidChange", {
+    layers: [{ layerId: "2", paintCount: 3 }],
+  });
+  diagnostics.shot(screenshot, 1);
+  const [first, shot, repeat] = diagnostics.evidence.stages;
+  assert.deepEqual(first.geometry, geometry);
+  assert.equal(first.paintEvents, 35);
+  assert.equal(first.recentPaints.length, 32);
+  assert.equal(first.recentPaints[0].clip.x, 3);
+  assert.equal(
+    shot.pngSha256,
+    createHash("sha256").update(screenshot).digest("hex"),
+  );
+  assert.equal(repeat.pngSha256, shot.pngSha256);
+  assert.equal(shot.layers[0].layerId, "1");
+  assert.equal(repeat.layers[0].layerId, "2");
+  await diagnostics.snapshot(
+    {
+      evaluate: async () => {
+        throw new Error("closed page");
+      },
+    },
+    "settled",
+  );
+  assert.deepEqual(diagnostics.evidence.errors, [
+    { stage: "settled", message: "closed page" },
+  ]);
+  assert.equal(screenshot.toString(), "original screenshot");
 });

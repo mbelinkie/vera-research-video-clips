@@ -1,3 +1,4 @@
+import type { UnavailableHandler } from "./browser-api.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -30,7 +31,7 @@ type Props = {
   authorization: string;
   browserSession?: boolean;
   csrfToken?: string | undefined;
-  onAuthUnavailable?: (() => void) | undefined;
+  onAuthUnavailable?: UnavailableHandler | undefined;
   projectId: string;
   projects: readonly Project[];
   initialSource?: LibrarySource | undefined;
@@ -1053,6 +1054,10 @@ export function TypedQuotesWorkspace({
               Quote text *
               <textarea
                 ref={quoteTextRef}
+                readOnly={
+                  selectedSource?.kind === "pdf" &&
+                  Boolean(editingItem?.content.highlight?.page)
+                }
                 required
                 disabled={saving || Boolean(savedPendingPictures.current)}
                 rows={5}

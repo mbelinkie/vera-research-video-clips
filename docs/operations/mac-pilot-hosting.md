@@ -68,9 +68,12 @@ uses the existing catalog account without contacting either provider.
    the local listener. Keep the pilot folder private (0700), outside the web
    root and any shared or synced folder.
 3. Open `~/Library/Application Support/VERA Research Pilot/VERA Research.html`
-   in Chrome, or find it beside the configured pilot environment file. Drag
-   the file to the Dock or bookmark its **file URL**. The file contains a
-   private sign-in key that changes on API restart. Never share or copy it.
+   in Google Chrome, or find it beside the configured pilot environment file.
+   Bookmark its **file URL in Chrome**, or set Chrome as the default browser
+   before opening the file from Finder or the Dock. Safari may not retain
+   the Secure loopback session cookie; use Chrome for this launcher. The file
+   contains a private sign-in key that changes on API restart. Never share or
+   copy it.
    Opening it starts a fresh local session and replaces the previous one.
    Reopen it after signing out, session expiry or a restart.
 4. To pair Chrome, open the launcher in the same Chrome profile first. Enter

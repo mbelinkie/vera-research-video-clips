@@ -100,17 +100,17 @@ jobs:
           VERA_EXTENSION_HEADLESS: "0"
         run: |
           set -euo pipefail
-          mkdir -p test-results
+          mkdir -p test-results e2e-logs
           # Loopback-only, throwaway catalog; stopped below whatever happens.
-          node --import tsx tests/e2e/extension-managed-fixture.ts > test-results/fixture.log 2>&1 &
+          node --import tsx tests/e2e/extension-managed-fixture.ts > e2e-logs/fixture.log 2>&1 &
           fixture=$!
           trap 'kill "$fixture" 2>/dev/null || true; wait "$fixture" 2>/dev/null || true' EXIT
           for _ in $(seq 1 90); do
             curl -sf -o /dev/null http://127.0.0.1:43112/ && break
-            kill -0 "$fixture" 2>/dev/null || { cat test-results/fixture.log; echo "fixture exited"; exit 1; }
+            kill -0 "$fixture" 2>/dev/null || { cat e2e-logs/fixture.log; echo "fixture exited"; exit 1; }
             sleep 2
           done
-          curl -sf -o /dev/null http://127.0.0.1:43112/ || { cat test-results/fixture.log; echo "fixture not ready"; exit 1; }
+          curl -sf -o /dev/null http://127.0.0.1:43112/ || { cat e2e-logs/fixture.log; echo "fixture not ready"; exit 1; }
           export VERA_EXTENSION_CHROME_PATH="$(node --input-type=module -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')"
           xvfb-run -a npx --no-install playwright test -c playwright.extension.config.ts --reporter=line,html,json
       - name: Every extension test ran
@@ -120,12 +120,13 @@ jobs:
         run: |
           jq -e '.stats.expected >= 7 and .stats.skipped == 0 and .stats.unexpected == 0 and .stats.flaky == 0' test-results/extension.json
       - name: Upload the Playwright report
-        if: ${{ failure() }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: extension-report
           path: |
             playwright-report
             test-results
+            e2e-logs/fixture.log
           if-no-files-found: warn
           retention-days: 14

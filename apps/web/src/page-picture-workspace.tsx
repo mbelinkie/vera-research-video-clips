@@ -7,8 +7,14 @@ import {
   type SyntheticEvent,
 } from "react";
 import type { ResearchRequest } from "./research-library-data.ts";
-import { useResearchImage } from "./research-catalog.tsx";
-import { pageRasterPath, type DisplayPage } from "./page-workspace-data.ts";
+import {
+  hasNewerSavedPage,
+  pageRasterPath,
+  matchesPageRaster,
+  sameDisplayedHead,
+  type DisplayPage,
+} from "./page-workspace-data.ts";
+import { useCompact } from "./video-source-head.tsx";
 import { LiftedPageWorkspace } from "./lifted/page-workspace.generated.tsx";
 import {
   pageWorkspaceValues,
@@ -16,39 +22,34 @@ import {
 } from "./lifted/page-workspace-values.ts";
 
 const unavailable =
-  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-move], [data-remove], [data-rename], [data-rmgroup], [data-addto], [data-rpick]';
+  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-move], [data-remove], [data-rename], [data-rmgroup], [data-addto]';
 
 function Raster({
   page,
-  request,
+  url,
   groupId,
   spot,
 }: {
   page: DisplayPage;
-  request: ResearchRequest;
+  url: string;
   groupId: string | undefined;
   spot: boolean;
 }) {
   const maskId = useId();
   const { capture, groups } = page.revision;
-  const path = pageRasterPath(page);
-  const image = useResearchImage(request, path);
   const selected = groups.find((g) => g.id === groupId);
   const rects = selected?.regions.flatMap(regionRects) ?? [];
-  if (!image || !image.url)
-    return (
-      <p role="status">{image ? "Picture unavailable." : "Loading picture…"}</p>
-    );
   return (
     <div style={{ position: "relative", width: "100%", height: "100%" }}>
       <img
-        src={image.url}
+        src={url}
         alt="Saved page picture"
         style={{ width: "100%", height: "100%", display: "block" }}
       />
       <svg
         aria-hidden="true"
         viewBox={`0 0 ${capture.width} ${capture.height}`}
+        preserveAspectRatio="none"
         style={{
           position: "absolute",
           inset: 0,
@@ -60,7 +61,14 @@ function Raster({
         {spot && rects.length ? (
           <>
             <defs>
-              <mask id={maskId}>
+              <mask
+                id={maskId}
+                maskUnits="userSpaceOnUse"
+                x={0}
+                y={0}
+                width={capture.width}
+                height={capture.height}
+              >
                 <rect
                   width={capture.width}
                   height={capture.height}
@@ -114,41 +122,178 @@ export function PagePictureWorkspace({
   onBack(): void;
   canWrite: boolean;
 }) {
-  // Keep a pinned, already displayed revision together with its raster and
-  // groups when polling discovers another saved revision.
-  const [pinned, setPinned] = useState(page);
-  const active = pinned?.id === page?.id ? pinned : page;
+  // A read of a newer head is not permission to replace the displayed
+  // receipt. Adopt a candidate only after its exact scoped raster decodes.
+  const [displayed, setDisplayed] = useState<{
+    page: DisplayPage | null;
+    url?: string;
+  }>({ page });
+  const { page: pinned, url } = displayed;
+  const [target, setTarget] = useState(page);
+  const inFlight = useRef<AbortController | undefined>(undefined);
+  const [failure, setFailure] = useState<string>();
+  const [refused, setRefused] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const compact = useCompact();
   const [fit, setFit] = useState(true);
   const [groupId, setGroupId] = useState<string>();
   const [open, setOpen] = useState<string[]>([]);
   const [spot, setSpot] = useState(false);
   const [available, setAvailable] = useState<number>();
   const pane = useRef<HTMLDivElement>(null);
+  const sizer = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<{ left: number; top: number }>();
+
   useEffect(() => {
-    if (pinned?.id !== page?.id) {
-      setPinned(page);
-      setGroupId(undefined);
-      setOpen([]);
+    const workspace = root.current;
+    if (!spot || !workspace) return;
+    const ownerDocument = workspace.ownerDocument;
+
+    const onClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        workspace.contains(target) &&
+        target.closest('[data-cardbtn], [data-f="spot"], [data-f="review"]')
+      ) {
+        return;
+      }
       setSpot(false);
+    };
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setSpot(false);
     }
-  }, [page, pinned?.id]);
+
+    ownerDocument.addEventListener("click", onClick, true);
+    ownerDocument.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      ownerDocument.removeEventListener("click", onClick, true);
+      ownerDocument.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [spot]);
+
+  useEffect(() => {
+    if (!pinned && page && !refused) {
+      setDisplayed({ page });
+      setTarget(page);
+    }
+  }, [page, pinned, refused]);
+  // The adopted URL belongs to the displayed head, not to an in-flight read.
+  useEffect(
+    () => () => {
+      if (url) URL.revokeObjectURL(url);
+    },
+    [url],
+  );
+  useEffect(() => {
+    if (!target) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    let candidateUrl: string | undefined;
+    let adopted = false;
+    setFailure(undefined);
+    void (async () => {
+      try {
+        const response = await request(pageRasterPath(target), {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (controller.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) {
+          setRefused(true);
+          setDisplayed({ page: target });
+          setSpot(false);
+          setFailure("Access to the saved Page picture was refused.");
+          return;
+        }
+        if (
+          !response.ok ||
+          !response.headers
+            .get("content-type")
+            ?.match(/^image\/(png|jpeg|webp)(?:;|$)/u)
+        )
+          throw new Error("The saved picture could not be loaded.");
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        candidateUrl = URL.createObjectURL(blob);
+        const raster = new Image();
+        raster.src = candidateUrl;
+        await raster.decode();
+        if (controller.signal.aborted) return;
+        if (
+          !matchesPageRaster(target, raster.naturalWidth, raster.naturalHeight)
+        )
+          throw new Error(
+            "The saved picture dimensions do not match its capture.",
+          );
+        adopted = true;
+        setRefused(false);
+        setDisplayed({ page: target, url: candidateUrl });
+        setGroupId(undefined);
+        setOpen([]);
+        setSpot(false);
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setFailure(
+            error instanceof Error
+              ? error.message
+              : "The saved picture could not be displayed.",
+          );
+      } finally {
+        if (candidateUrl && !adopted) URL.revokeObjectURL(candidateUrl);
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (inFlight.current === controller) inFlight.current = undefined;
+    };
+  }, [request, target, attempt]);
+  const active = refused ? null : pinned;
+  const switching = !!active && !!target && !sameDisplayedHead(active, target);
+  const latest = page ?? (switching ? target : null);
+  const unavailableControls = url
+    ? unavailable
+    : unavailable + ", [data-rpick]";
+
+  function revealRegion(rect: { x: number; y: number } | undefined) {
+    const viewport = pane.current;
+    const surface = sizer.current;
+    if (!rect || !active || !url || !viewport || !surface) return;
+    const bounds = surface.getBoundingClientRect();
+    const paneBounds = viewport.getBoundingClientRect();
+    viewport.scrollTop +=
+      bounds.top +
+      surface.clientTop +
+      (rect.y * surface.clientHeight) / active.revision.capture.height -
+      paneBounds.top -
+      70;
+    if (!fit)
+      viewport.scrollLeft +=
+        bounds.left +
+        surface.clientLeft +
+        (rect.x * surface.clientWidth) / active.revision.capture.width -
+        paneBounds.left -
+        40;
+  }
   useLayoutEffect(() => {
     const element = pane.current;
     if (!element) return;
-    const resize = () => setAvailable(Math.max(1, element.clientWidth - 32));
+    const resize = () => setAvailable(element.clientWidth);
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    for (const el of root.current?.querySelectorAll(unavailable) ?? [])
+    if (url)
+      for (const el of root.current?.querySelectorAll("[data-rpick]") ?? [])
+        el.removeAttribute("aria-disabled");
+    for (const el of root.current?.querySelectorAll(unavailableControls) ?? [])
       el.setAttribute("aria-disabled", "true");
   });
   function pointTo(event: SyntheticEvent) {
-    const control = (event.target as Element).closest(unavailable);
+    const control = (event.target as Element).closest(unavailableControls);
     const frame = root.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
@@ -159,40 +304,102 @@ export function PagePictureWorkspace({
   }
   const values = pageWorkspaceValues({
     title,
-    revision: active?.revision,
-    latestRevision: page?.revision.revision,
-    picture: active && (
-      <Raster page={active} request={request} groupId={groupId} spot={spot} />
+    page: active,
+    latestPage: latest,
+    pictureState: active
+      ? url
+        ? "ready"
+        : failure
+          ? "unavailable"
+          : "loading"
+      : undefined,
+    picture: active && url && (
+      <Raster page={active} url={url} groupId={groupId} spot={spot} />
     ),
-    captureMessage,
+    captureMessage: failure
+      ? failure + (active ? " Its revision and groups are unchanged." : "")
+      : active
+        ? undefined
+        : captureMessage,
     fit,
-    width: fit ? available : active?.revision.capture.width,
+    paneWidth: available,
+    compact,
+    canWrite,
     selectedGroup: groupId,
     openGroups: open,
     spotlight: spot,
     paneRef: pane,
+    sizerRef: sizer,
     onBack,
     onFit: setFit,
     onGroup: (id) => {
       setGroupId(id);
-      setOpen((current) =>
-        current.includes(id)
-          ? current.filter((item) => item !== id)
-          : [...current, id],
+      if (!spot)
+        setOpen((current) =>
+          current.includes(id)
+            ? current.filter((item) => item !== id)
+            : [...current, id],
+        );
+      const group = active?.revision.groups.find((g) => g.id === id);
+      revealRegion(
+        group?.regions
+          .flatMap(regionRects)
+          .sort((a, b) => a.y - b.y || a.x - b.x)[0],
       );
     },
-    onSpotlight: () => setSpot((current) => !current),
-    onLatest: () => {
-      setPinned(page);
-      setGroupId(undefined);
-      setOpen([]);
+    onRegion: (id, regionId) => {
+      setGroupId(id);
       setSpot(false);
+      const region = active?.revision.groups
+        .find((g) => g.id === id)
+        ?.regions.find((r) => r.id === regionId);
+      revealRegion(region && regionRects(region)[0]);
+    },
+    onSpotlight: () => {
+      if (
+        url &&
+        active?.revision.groups.some(
+          (g) => g.id === groupId && g.regions.length,
+        )
+      )
+        setSpot((current) => !current);
+    },
+    onLatest: () => {
+      if (!active || !latest || !hasNewerSavedPage(active, latest)) return;
+      inFlight.current?.abort();
+      setTarget(latest);
+      setAttempt((n) => n + 1);
     },
   });
   return (
     <div
       ref={root}
       className="research-page-workspace"
+      onPointerDownCapture={(event) => {
+        const control = (event.target as Element).closest<HTMLSelectElement>(
+          "select[data-move]",
+        );
+        if (control) {
+          event.preventDefault();
+          control.focus();
+        }
+      }}
+      onClickCapture={(event) => {
+        const control = (event.target as Element).closest(unavailableControls);
+        if (control) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+      onKeyDownCapture={(event) => {
+        if (
+          (event.target as Element).closest(unavailableControls) &&
+          event.key !== "Tab"
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
       onFocus={pointTo}
@@ -200,8 +407,36 @@ export function PagePictureWorkspace({
     >
       <LiftedPageWorkspace
         {...values}
-        canEdit={!!active && canWrite}
-        toolsOn={!!active && canWrite}
+        captureMessage={
+          failure && !url ? (
+            <>
+              {values.captureMessage}{" "}
+              <button type="button" onClick={() => setAttempt((n) => n + 1)}>
+                Try picture again
+              </button>
+            </>
+          ) : (
+            values.captureMessage
+          )
+        }
+        recaptureMessage={
+          switching ? (
+            <>
+              {values.recaptureMessage}{" "}
+              <span role={failure ? "alert" : "status"}>
+                {failure
+                  ? "Revision " +
+                    target?.head.revision +
+                    ": " +
+                    failure +
+                    " The displayed revision is unchanged."
+                  : "Loading saved revision " + target?.head.revision + "…"}
+              </span>
+            </>
+          ) : (
+            values.recaptureMessage
+          )
+        }
       />
       {tip && (
         <span role="tooltip" className="not-available-tip" style={tip}>

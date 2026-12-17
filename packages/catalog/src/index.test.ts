@@ -1595,6 +1595,35 @@ describe("safe project membership", () => {
     ).rejects.toMatchObject({ statusCode: 403 });
   });
 
+  it("does not interpret a missing proposed role as a revoke", async () => {
+    const f = await membershipFixture();
+    const editor = await f.register("Editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
+    const before = await f.catalog.getProjectSummary(f.owner, f.project.id);
+    await expect(
+      f.catalog.changeMemberRole(
+        f.owner,
+        f.project.id,
+        editor.userId,
+        undefined as unknown as "editor",
+        1,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await f.member(editor.userId)).toMatchObject({
+      role: "editor",
+      version: 1,
+    });
+    expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual(
+      before,
+    );
+  });
+
   it("rejects revoking or demoting the last Owner", async () => {
     const f = await membershipFixture();
     await expect(

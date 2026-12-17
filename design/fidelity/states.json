@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's header is governed by TL1104 shell r2 (`tl1104-shell-r2`, locked 2026-12-10), which supersedes r14 and r5 for the header only (Producer, 2026-12-07); its `tl1104.*` states are the TL state book's own (same ids, same harness steps, 1024 reached with the harness's size button); `app` is the app state that reproduces it, or null while the app has none.",
+  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's header is governed by TL1104 shell r2 (`tl1104-shell-r2`, locked 2026-12-10), which supersedes r14 and r5 for the header only (Producer, 2026-12-07); its `tl1104.*` states are the TL state book's own (same ids, same harness steps, 1024 reached with the harness's size button); `app` is the app state that reproduces it, or null while the app has none. RS-DF-22 enrolls TL1104 sign-in, onboarding and Members presets; unsupported cross-mode states retain app:null. No new region is locked until paired evidence is reviewed.",
   "states": [
     {
       "id": "research-r14.desktop.failed",
@@ -1250,7 +1250,7 @@
       "viewports": ["1280x800", "1024x768"],
       "frame": null,
       "setup": [],
-      "app": null,
+      "app": "source-page-workspace",
       "region": ["RS-DF-23"]
     },
     {
@@ -1959,6 +1959,2385 @@
       },
       "app": "new-project",
       "region": ["RS-DF-10"]
+    },
+    {
+      "id": "tl1104.signin-welcome",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Signed out · welcome",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-welcome",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-welcome",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "signin-welcome",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-returning",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Coming back from sign-in",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-returning",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-returning",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "signin-returning",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-not-invited",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Email not invited",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-not-invited",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-not-invited",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Sign-in failed",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "signin-failed",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-session-expired",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Session expired · edits kept (Jonah)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-session-expired",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-session-expired",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "signin-session-expired",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-expired-checking",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Signed back in · checking before saving",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-expired-checking",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-expired-checking",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-expired-saved",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Signed back in · edits saved",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-expired-saved",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-expired-saved",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-expired-other-account",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Signed back in as another account",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-expired-other-account",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-expired-other-account",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-admin-signed-out",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Signed out by an admin",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-admin-signed-out",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-admin-signed-out",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-unavailable",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is unavailable · page",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-unavailable",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-unavailable",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "signin-unavailable",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-unavailable-in-app",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is unavailable · open tab (Jonah)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-unavailable-in-app",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-unavailable-in-app",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-reconnect-checking",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is back · checking before saving",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-reconnect-checking",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-reconnect-checking",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-downtime-notice",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Planned downtime notice shown",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-downtime-notice",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-downtime-notice",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.signin-downtime-setting",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Sign-in",
+      "name": "Setting the notice (admin)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-downtime-setting",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign-in",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "signin-downtime-setting",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.onb-new-account",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Onboarding",
+      "name": "First sign-in · added to a project",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-new-account",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-new-account",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "onb-new-account",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.onb-empty-name",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Onboarding",
+      "name": "First sign-in · name left empty",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-empty-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-empty-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "onb-empty-name",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.onb-no-project",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Onboarding",
+      "name": "First sign-in · no project yet",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-no-project",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-no-project",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "onb-no-project",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.onb-added-existing",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Onboarding",
+      "name": "Existing account added to a project",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-added-existing",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Onboarding",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "onb-added-existing",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-owner",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Owner’s view",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-owner",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-owner",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-owner",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-producer-view",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Producer’s view (Mira)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-producer-view",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-producer-view",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-producer-view",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-editor-view",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Editor’s view (read only)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-editor-view",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-editor-view",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-editor-view",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-researcher-view",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Researcher’s view (read only)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-researcher-view",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-researcher-view",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-researcher-view",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-viewer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Viewer’s view (read only)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-viewer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-viewer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-viewer",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-20",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "20 members",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-20",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-20",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-20",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-long",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Very long names and emails",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-long",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-long",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-long",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-owner-long",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Owner row · long names",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-owner-long",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-owner-long",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-owner-long",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-pending",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Pending invitation",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-pending",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-pending",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-pending",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-invite-sent",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Invitation sent",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-invite-sent",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-invite-sent",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-invite-sent",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-no-account-admin",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Email with no VERA account (you, the admin)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-no-account-admin",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-no-account-admin",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-no-account-admin",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-no-account-producer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Email with no VERA account (Mira)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-no-account-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-no-account-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-no-account-producer",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-make-producer",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Making someone a Producer",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-make-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-make-producer",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-make-producer",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-remove",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Removing someone",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-remove",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-remove",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-remove",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-self-demote",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Demoting yourself (Mira)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-self-demote",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-self-demote",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-self-demote",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-leave",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Leaving a project (Mira)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-leave",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-leave",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-leave",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-owner-protected",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Owner can’t be removed (Mira’s view)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-owner-protected",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-owner-protected",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-owner-protected",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-hand-ownership",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Handing ownership on",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-hand-ownership",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-hand-ownership",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-hand-ownership",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-conflict",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Change refused: someone changed it first",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-conflict",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-conflict",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-conflict",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-first-invite",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "First invite to a project only you are in",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-first-invite",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-first-invite",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-first-invite",
+      "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.members-open-to-join",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Members",
+      "name": "Turning on Open to join",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-open-to-join",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Members",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members-open-to-join",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "members-open-to-join",
+      "region": ["RS-DF-22"]
     }
   ]
 }

@@ -1,3 +1,4 @@
+import { webOrigin } from "./web-origin.ts";
 import { expect, test, type Page } from "@playwright/test";
 import {
   CreateClipCandidateRequestSchema,
@@ -24,10 +25,10 @@ test.beforeEach(async ({ page }) => {
     url.pathname.startsWith("/cloud-api/") ||
     url.pathname.startsWith("/local-agent/");
   await page.route(
-    (url) => url.origin !== "http://127.0.0.1:43112" || isBackend(url),
+    (url) => url.origin !== webOrigin || isBackend(url),
     (route) => {
       const url = new URL(route.request().url());
-      if (url.origin !== "http://127.0.0.1:43112") return route.abort();
+      if (url.origin !== webOrigin) return route.abort();
       return route.fulfill({ status: 404, json: {} });
     },
   );

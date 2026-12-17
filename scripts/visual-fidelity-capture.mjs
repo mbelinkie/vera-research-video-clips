@@ -7,6 +7,7 @@
 // sheets, report.json and summary.md.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -22,6 +23,7 @@ import {
   REPOSITORY_ROOT,
   VIEWPORTS,
   acceptedSize,
+  appContentViewport,
   blockingFailures,
   cropImage,
   captureAppSide,
@@ -203,11 +205,20 @@ function repositoryUrl(baseUrl, file) {
 }
 
 /** Start the app host; resolves once it prints its origin and sign-in code. */
-async function startAppHost() {
-  const child = spawn(process.execPath, ["--import", "tsx", APP_HOST], {
-    cwd: REPOSITORY_ROOT,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+export async function startAppHost(pageFixtureMode) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      APP_HOST,
+      ...(pageFixtureMode ? [pageFixtureMode] : []),
+    ],
+    {
+      cwd: REPOSITORY_ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
   const stderr = [];
   child.stderr.on("data", (chunk) => stderr.push(chunk.toString()));
   const lines = createInterface({ input: child.stdout });
@@ -365,6 +376,123 @@ async function alignFrame(page, selector, expectAligned) {
     }, shift);
 }
 
+// #423 diagnostic draft: collect evidence for the two historical flaky
+// regions and their other-size controls, without changing any capture result.
+export function needsCaptureDiagnostics(regionId) {
+  return (
+    /^state\.tl1104\.research-viewer\.(1024x768|1280x800)$/.test(regionId) ||
+    regionId === "research.frame.row1.home"
+  );
+}
+
+export function createCaptureDiagnostics(region) {
+  const evidence = { stages: [], errors: [] };
+  let layers = [];
+  let layerTreeChanges = 0;
+  let paintEvents = 0;
+  const recentPaints = [];
+  const layerState = () => ({
+    layerTreeChanges,
+    paintEvents,
+    layers,
+    recentPaints: [...recentPaints],
+  });
+  const fail = (stage, error) =>
+    evidence.errors.push({ stage, message: errorLine(error) });
+  return {
+    evidence,
+    async attach(page) {
+      try {
+        const session = await page.context().newCDPSession(page);
+        session.on("LayerTree.layerTreeDidChange", (event) => {
+          layerTreeChanges += 1;
+          layers = (event.layers ?? []).map(
+            ({
+              layerId,
+              parentLayerId,
+              backendNodeId,
+              offsetX,
+              offsetY,
+              width,
+              height,
+              transform,
+              paintCount,
+              drawsContent,
+            }) => ({
+              layerId,
+              parentLayerId,
+              backendNodeId,
+              offsetX,
+              offsetY,
+              width,
+              height,
+              transform,
+              paintCount,
+              drawsContent,
+            }),
+          );
+        });
+        session.on("LayerTree.layerPainted", ({ layerId, clip }) => {
+          paintEvents += 1;
+          recentPaints.push({ layerId, clip });
+          if (recentPaints.length > 32) recentPaints.shift();
+        });
+        await session.send("LayerTree.enable");
+      } catch (error) {
+        fail("attach", error);
+      }
+    },
+    async snapshot(page, stage) {
+      try {
+        const geometry = await page.evaluate(
+          (selectors) => ({
+            scroll: [window.scrollX, window.scrollY],
+            viewport: [window.innerWidth, window.innerHeight],
+            devicePixelRatio: window.devicePixelRatio,
+            fonts: document.fonts.status,
+            boxes: selectors.map((selector) => {
+              const element = document.querySelector(selector);
+              if (!element) return { selector, missing: true };
+              const { x, y, width, height } = element.getBoundingClientRect();
+              const style = getComputedStyle(element);
+              return {
+                selector,
+                rect: { x, y, width, height },
+                position: style.position,
+                top: style.top,
+                left: style.left,
+                transform: style.transform,
+                willChange: style.willChange,
+              };
+            }),
+          }),
+          [
+            ...new Set([
+              "[data-harness]",
+              "[data-frame]",
+              "[data-vera-home]",
+              "[data-topline2]",
+              ...[region.design.selector ?? "body"].flat(),
+            ]),
+          ],
+        );
+        evidence.stages.push({ stage, geometry, ...layerState() });
+      } catch (error) {
+        fail(stage, error);
+      }
+    },
+    shot(bytes, attempt) {
+      // These are the screenshots the existing settle loop already took.
+      evidence.stages.push({
+        stage: "screenshot",
+        attempt,
+        pngSha256: createHash("sha256").update(bytes).digest("hex"),
+        ...layerState(),
+      });
+    },
+  };
+}
+
 /** One block's box, in page coordinates. */
 async function blockBox(page, selector) {
   return page
@@ -439,10 +567,11 @@ async function imagesReady(page) {
  * finish the same way every time, then wait until the region paints the same
  * twice running.
  */
-export async function settle(page, selector) {
+export async function settle(page, selector, diagnostics) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
+  if (diagnostics) await diagnostics.snapshot(page, "resources-ready");
   // Promote the region's layer(s) and let the compositor commit them before
   // the first screenshot. Screenshotting in the same moment as the promotion
   // fixed the layer's raster phase at one of two values when the region sits
@@ -450,11 +579,14 @@ export async function settle(page, selector) {
   // 283.78125 rendered two ways at 1024x768; promoted first, 6 of 6 alike).
   if (selector)
     for (const entry of [selector].flat()) await blockBox(page, entry);
+  if (diagnostics) await diagnostics.snapshot(page, "layer-promoted");
   await page.waitForTimeout(250);
   let previous = await screenshotRegion(page, selector);
+  diagnostics?.shot(previous, 0);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
     const current = await screenshotRegion(page, selector);
+    diagnostics?.shot(current, attempt + 1);
     if (current.equals(previous))
       return { stable: true, bytes: current, attempts: attempt + 1 };
     previous = current;
@@ -589,19 +721,25 @@ export async function pauseClock(page) {
 }
 
 /** One side (design or app) in its state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport) {
+async function captureSide(page, region, side, viewport, diagnostics) {
   const selector =
     side === "design"
       ? (region.design.selector ?? null)
       : (region.app.selector ?? null);
   await pauseClock(page);
-  const settled = await settle(page, selector);
+  const settled = await settle(page, selector, diagnostics);
+  if (diagnostics) await diagnostics.snapshot(page, "settled");
   const base = {
     stable: settled.stable,
     bytes: settled.bytes,
     png: PNG.sync.read(settled.bytes),
     structure: await collectStructure(page, selector),
   };
+  if (diagnostics) {
+    diagnostics.evidence.finalRgbaSha256 = createHash("sha256")
+      .update(base.png.data)
+      .digest("hex");
+  }
   const routes = [];
   for (const route of region.routes ?? []) {
     const steps = [];
@@ -638,6 +776,7 @@ export async function openDesign(
   references,
   region,
   viewportName,
+  diagnostics,
 ) {
   const viewport = VIEWPORTS[viewportName];
   const window = region.design.window ?? {
@@ -657,6 +796,7 @@ export async function openDesign(
   await routeDesignNetwork(context, references, log);
   const page = await context.newPage();
   watchPage(page, log);
+  if (diagnostics) await diagnostics.attach(page);
   await installClock(page);
   await page.clock.pauseAt(new Date(FIXED_TIME.getTime() + 1_000));
   const design = references.designs.find(
@@ -690,17 +830,20 @@ export async function openDesign(
       .first()
       .waitFor({ state: "visible", timeout: 30_000 });
   const steps = region.design.setup ?? [];
+  if (diagnostics) await diagnostics.snapshot(page, "before-setup");
   await pauseClock(page);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   for (const step of steps) {
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
+  if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
+  if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
   return { context, page, log };
 }
 
-async function newAppContext(browser, app) {
+export async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
     ignoreHTTPSErrors: true,
@@ -712,6 +855,7 @@ async function newAppContext(browser, app) {
       ? route.continue()
       : route.abort("blockedbyclient"),
   );
+  if (code === null) return context;
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(
@@ -724,7 +868,7 @@ async function newAppContext(browser, app) {
   );
   const state = new URL(login.headers().location).searchParams.get("state");
   const callback = await context.request.get(
-    `${app.origin}/cloud-api/auth/callback?state=${encodeURIComponent(state)}&code=${encodeURIComponent(app.code)}`,
+    `${app.origin}/cloud-api/auth/callback?state=${encodeURIComponent(state)}&code=${encodeURIComponent(code)}`,
     { maxRedirects: 0 },
   );
   invariant(
@@ -765,6 +909,73 @@ async function openWebPage(page, app, title, { selector }) {
     .getByRole("region", { name: "Source workspace" })
     .locator(selector)
     .waitFor(APP_WAIT);
+}
+
+// The canonical state-book reference is the direct, ungrouped picture.
+// The app has no persisted unsaved full-Page capture view: open a real empty
+// saved Page instead and report the remaining mismatch, never substitute the
+// grouped design state. Supplemental modes use separate isolated hosts.
+export function pageFixtureModeForState(state) {
+  return state === "source-page-workspace" ? "empty" : undefined;
+}
+
+export async function openPageWorkspace(page, app, mode = "empty") {
+  await openWebPage(page, app, /^The block where the shade came back/, {
+    selector: '[data-text="1"]',
+  });
+  const source = page.getByRole("region", { name: "Source workspace" });
+  await source
+    .getByRole("button", { name: "Page picture", exact: true })
+    .click();
+  const workspace = source.locator(
+    '.research-page-workspace [data-f="picwrap"]',
+  );
+  await workspace.waitFor(APP_WAIT);
+  if (mode === "failed") {
+    await workspace
+      .getByRole("button", { name: "Try picture again" })
+      .waitFor(APP_WAIT);
+  } else {
+    // The app renders this img only after decoding and checking native dimensions.
+    await workspace
+      .getByRole("img", { name: "Saved page picture" })
+      .waitFor(APP_WAIT);
+    if (mode === "grouped" || mode === "newer")
+      await workspace
+        .getByRole("button", { name: /Revenue figures/ })
+        .waitFor(APP_WAIT);
+  }
+  if (mode === "newer") {
+    // A second real authenticated API operation advances the saved head while
+    // the mounted reader remains pinned. No route interception or app stubs.
+    const fixture = app.pageFixture;
+    invariant(fixture, "newer Page evidence requires the grouped fixture host");
+    const session = await page.request.get(
+      app.origin + "/cloud-api/api/session",
+    );
+    invariant(session.ok(), "fixture session unavailable");
+    const { csrfToken } = await session.json();
+    invariant(typeof csrfToken === "string", "fixture CSRF unavailable");
+    const result = await page.request.post(
+      `${app.origin}/cloud-api/api/projects/${fixture.projectId}/pages/${fixture.pageId}/edits`,
+      {
+        headers: { origin: app.origin, "x-vera-csrf": csrfToken },
+        data: {
+          expected: fixture.head,
+          edit: {
+            kind: "rename_group",
+            groupId: fixture.groupId,
+            name: "Updated revenue figures",
+          },
+          idempotencyKey: "fidelity-page-newer-head",
+        },
+      },
+    );
+    invariant(result.ok(), `fixture Page edit failed (${result.status()})`);
+    await workspace
+      .getByRole("button", { name: "View latest saved revision" })
+      .waitFor(APP_WAIT);
+  }
 }
 
 const NOT_A_MEMBER_PROJECT = "00000000-0000-4000-8000-00000000f253";
@@ -833,7 +1044,240 @@ export function installDesktopFileCaptureBridge(origin) {
  * host's sample project (tests/fidelity/sample-data.ts). Each opener ends when
  * the state's content has loaded. The keys must equal APP_STATES.
  */
+// RS-DF-22 captures use independent admissions; all ordinary frame captures
+// retain their original account and sample project.
+const SHELL_CODES = {
+  "members-20": "shell-long-owner",
+  "members-long": "shell-long-owner",
+  "members-owner-long": "shell-long-owner",
+  "members-producer-view": "shell-producer",
+  "members-editor-view": "shell-editor",
+  "members-researcher-view": "shell-researcher",
+  "members-viewer": "shell-viewer",
+  "members-owner-protected": "shell-producer",
+  "members-no-account-producer": "shell-producer",
+  "members-self-demote": "shell-producer",
+  "members-leave": "shell-producer",
+  "onb-new-account": "shell-new",
+  "onb-empty-name": "shell-new",
+  "onb-no-project": "shell-no-project",
+};
+function shellCode(state) {
+  if (state.startsWith("signin-"))
+    return state === "signin-session-expired" ? "shell-owner" : null;
+  return SHELL_CODES[state] ?? "shell-owner";
+}
+async function openShellMembers(page, app, state) {
+  await page.goto(app.origin);
+  const projectId =
+    state === "members-first-invite"
+      ? app.firstProject
+      : ["members-20", "members-long", "members-owner-long"].includes(state)
+        ? app.largeProject
+        : app.shellProject;
+  const picker = page.getByLabel("Target project");
+  await picker.waitFor(APP_WAIT);
+  await picker.selectOption(projectId);
+  await page.locator("[data-gear]").click();
+  const panel = page.locator('[data-pop="settings"]');
+  await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
+  const invite = async (address) => {
+    await panel.getByLabel("Email address to invite").fill(address);
+    await panel.getByLabel("Role for the invitation").selectOption("E");
+    await panel.getByRole("button", { name: "Invite", exact: true }).click();
+  };
+  switch (state) {
+    case "members-long":
+    case "members-pending":
+    case "members-invite-sent":
+      await invite("shell-invitee@example.test");
+      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      if (state === "members-pending" || state === "members-long") {
+        await panel.locator("[data-set-close]").click();
+        await page.locator("[data-gear]").click();
+        await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      }
+      break;
+    case "members-no-account-admin":
+    case "members-no-account-producer":
+      await invite("jordan.pike@example.test");
+      await panel.locator("#inv-err").waitFor(APP_WAIT);
+      break;
+    case "members-make-producer":
+      await panel.getByLabel("Role for Jonah Lee").selectOption("P");
+      await panel.locator("[data-mem-confirm]").waitFor(APP_WAIT);
+      break;
+    case "members-self-demote":
+      await panel.getByLabel("Role for Mira Chen").selectOption("E");
+      await panel.locator("[data-mem-confirm]").waitFor(APP_WAIT);
+      break;
+    case "members-remove":
+    case "members-leave":
+      await panel
+        .getByRole("button", {
+          name:
+            "More actions for " +
+            (state === "members-leave" ? "Mira Chen" : "Wren Ortiz"),
+        })
+        .click();
+      await panel
+        .getByRole("menuitem", {
+          name:
+            state === "members-leave" ? /Leave project/ : /Remove from project/,
+        })
+        .click();
+      await panel.locator("[data-mem-confirm]").waitFor(APP_WAIT);
+      break;
+    case "members-hand-ownership":
+      await panel.locator("[data-own-go]").click();
+      await panel.locator("[data-own-ok]").waitFor(APP_WAIT);
+      break;
+    case "members-open-to-join":
+      await panel.locator("[data-otj-box]").click();
+      await panel.locator("[data-otj-ok]").waitFor(APP_WAIT);
+      break;
+    case "members-conflict": {
+      // Capture a real 409 from a versioned write, not a fabricated response.
+      await panel.getByLabel("Role for Jonah Lee").selectOption("P");
+      const csrf = (
+        await (
+          await page
+            .context()
+            .request.get(app.origin + "/cloud-api/api/session")
+        ).json()
+      ).csrfToken;
+      const endpoint =
+        app.origin + "/cloud-api/api/projects/" + app.shellProject + "/members";
+      const roster = await (await page.context().request.get(endpoint)).json();
+      const target = roster.find((m) => m.displayName === "Jonah Lee");
+      const changed = await page
+        .context()
+        .request.patch(endpoint + "/" + target.userId, {
+          headers: { origin: app.origin, "x-vera-csrf": csrf },
+          data: { role: "viewer", expectedVersion: target.version },
+        });
+      invariant(changed.status() === 204, "conflict fixture write failed");
+      await panel.locator("[data-mem-confirm-ok]").click();
+      await panel.locator("[data-mem-conflict]").waitFor(APP_WAIT);
+      break;
+    }
+  }
+}
+async function openShellAccount(page, app, state) {
+  if (state === "signin-failed") {
+    const login = await page
+      .context()
+      .request.get(app.origin + "/cloud-api/auth/login", { maxRedirects: 0 });
+    const binding = new URL(login.headers().location).searchParams.get("state");
+    await page.goto(
+      app.origin +
+        "/cloud-api/auth/callback?state=" +
+        encodeURIComponent(binding) +
+        "&code=unknown",
+    );
+    await page
+      .getByRole("heading", { name: "Sign-in didn’t finish" })
+      .waitFor(APP_WAIT);
+    return;
+  }
+  if (state === "signin-unavailable") {
+    // Model an unreachable loopback gateway, never fake a successful API write.
+    await page.route("**/cloud-api/api/session", (route) =>
+      route.fulfill({
+        status: 502,
+        contentType: "text/plain",
+        body: "Unavailable",
+      }),
+    );
+  }
+  if (state === "signin-returning") {
+    await page.route("**/cloud-api/api/session", () => {});
+  }
+  await page.goto(app.origin);
+  if (state === "signin-session-expired") {
+    await page.locator("[data-gear]").waitFor(APP_WAIT);
+    await page.context().clearCookies();
+    await page.clock.fastForward(31_000);
+    await page
+      .getByRole("heading", { name: "Your session has ended" })
+      .waitFor(APP_WAIT);
+  } else if (state.startsWith("onb-")) {
+    if (state === "onb-no-project")
+      await page.locator("[data-home-empty]").waitFor(APP_WAIT);
+    else {
+      await page.locator("[data-onb-name]").waitFor(APP_WAIT);
+      if (state === "onb-empty-name") {
+        await page.locator("[data-onb-go]").click();
+        await page.locator("#onb-err").waitFor(APP_WAIT);
+      } else await page.locator("[data-onb-name]").fill("Wren Okafor");
+    }
+  } else if (state === "signin-returning") {
+    await page.getByText("Checking your invitation…").waitFor(APP_WAIT);
+  } else {
+    await page
+      .getByRole("button", {
+        name: state === "signin-unavailable" ? "Try now" : "Sign in",
+        exact: true,
+      })
+      .waitFor(APP_WAIT);
+  }
+}
+
 export const APP_STATE_OPENERS = {
+  "signin-welcome": (page, app) =>
+    openShellAccount(page, app, "signin-welcome"),
+  "signin-returning": (page, app) =>
+    openShellAccount(page, app, "signin-returning"),
+  "signin-failed": (page, app) => openShellAccount(page, app, "signin-failed"),
+  "signin-session-expired": (page, app) =>
+    openShellAccount(page, app, "signin-session-expired"),
+  "signin-unavailable": (page, app) =>
+    openShellAccount(page, app, "signin-unavailable"),
+  "onb-new-account": (page, app) =>
+    openShellAccount(page, app, "onb-new-account"),
+  "onb-empty-name": (page, app) =>
+    openShellAccount(page, app, "onb-empty-name"),
+  "onb-no-project": (page, app) =>
+    openShellAccount(page, app, "onb-no-project"),
+  "members-owner": (page, app) => openShellMembers(page, app, "members-owner"),
+  "members-producer-view": (page, app) =>
+    openShellMembers(page, app, "members-producer-view"),
+  "members-editor-view": (page, app) =>
+    openShellMembers(page, app, "members-editor-view"),
+  "members-researcher-view": (page, app) =>
+    openShellMembers(page, app, "members-researcher-view"),
+  "members-viewer": (page, app) =>
+    openShellMembers(page, app, "members-viewer"),
+  "members-20": (page, app) => openShellMembers(page, app, "members-20"),
+  "members-long": (page, app) => openShellMembers(page, app, "members-long"),
+  "members-owner-long": (page, app) =>
+    openShellMembers(page, app, "members-owner-long"),
+  "members-pending": (page, app) =>
+    openShellMembers(page, app, "members-pending"),
+  "members-invite-sent": (page, app) =>
+    openShellMembers(page, app, "members-invite-sent"),
+  "members-no-account-admin": (page, app) =>
+    openShellMembers(page, app, "members-no-account-admin"),
+  "members-no-account-producer": (page, app) =>
+    openShellMembers(page, app, "members-no-account-producer"),
+  "members-make-producer": (page, app) =>
+    openShellMembers(page, app, "members-make-producer"),
+  "members-remove": (page, app) =>
+    openShellMembers(page, app, "members-remove"),
+  "members-self-demote": (page, app) =>
+    openShellMembers(page, app, "members-self-demote"),
+  "members-leave": (page, app) => openShellMembers(page, app, "members-leave"),
+  "members-owner-protected": (page, app) =>
+    openShellMembers(page, app, "members-owner-protected"),
+  "members-hand-ownership": (page, app) =>
+    openShellMembers(page, app, "members-hand-ownership"),
+  "members-conflict": (page, app) =>
+    openShellMembers(page, app, "members-conflict"),
+  "members-first-invite": (page, app) =>
+    openShellMembers(page, app, "members-first-invite"),
+  "members-open-to-join": (page, app) =>
+    openShellMembers(page, app, "members-open-to-join"),
+
   sources: (page, app) => openSources(page, app),
   library: async (page, app) => {
     await openSources(page, app);
@@ -885,6 +1329,7 @@ export const APP_STATE_OPENERS = {
       .getByRole("img", { name: "Thermal map of the Fairmount block" })
       .waitFor(APP_WAIT);
   },
+  "source-page-workspace": (page, app) => openPageWorkspace(page, app),
   // The design's web page article (r14 s4, jump article): its clean text.
   "source-article": (page, app) =>
     openWebPage(page, app, /^The block where the shade came back/, {
@@ -961,9 +1406,16 @@ export const APP_STATE_OPENERS = {
   },
 };
 
-async function openApp(appContext, app, region, viewportName) {
-  const viewport = VIEWPORTS[viewportName];
-  const page = await appContext.newPage();
+export async function openApp(appContext, app, region, viewportName) {
+  const shell = /^(members-|signin-|onb-)/.test(region.app.state);
+  const context = shell
+    ? await newAppContext(
+        appContext.browser(),
+        app,
+        shellCode(region.app.state),
+      )
+    : appContext;
+  const page = await context.newPage();
   const log = {
     errors: [],
     unmapped: new Set(),
@@ -972,10 +1424,7 @@ async function openApp(appContext, app, region, viewportName) {
   };
   watchPage(page, log);
   try {
-    await page.setViewportSize({
-      width: viewport.width,
-      height: viewport.height,
-    });
+    await page.setViewportSize(appContentViewport(region, viewportName));
     await installClock(page);
     const open = APP_STATE_OPENERS[region.app.state];
     if (!open)
@@ -993,9 +1442,10 @@ async function openApp(appContext, app, region, viewportName) {
       await runStep(page, step, "app", viewportName);
   } catch (error) {
     await page.close().catch(() => undefined);
+    if (shell) await context.close();
     throw error;
   }
-  return { page, log };
+  return { page, log, shellContext: shell ? context : undefined };
 }
 
 function blankPng(width, height, color) {
@@ -1323,6 +1773,7 @@ export async function runGate({
   let app;
   let appContext;
   let appChanged = false;
+  let appFixtureMode;
   const results = [];
   try {
     const font = await fontCheck(browser);
@@ -1392,8 +1843,9 @@ export async function runGate({
     await server.close();
   }
 
-  async function startApp() {
-    app = await startAppHost();
+  async function startApp(mode) {
+    app = await startAppHost(mode);
+    appFixtureMode = mode;
     appContext = await newAppContext(browser, app);
     appChanged = false;
     appContext.on("request", (request) => {
@@ -1403,13 +1855,14 @@ export async function runGate({
   }
 
   /** A capture changed the sample records (e.g. hid a source): replace the host. */
-  async function freshApp() {
-    if (!appChanged) return;
+  async function freshApp(state) {
+    const mode = pageFixtureModeForState(state);
+    if (!appChanged && mode === appFixtureMode) return;
     await appContext?.close();
     await app?.stop();
     appContext = undefined;
     app = undefined;
-    await startApp();
+    await startApp(mode);
   }
 
   /** Render the design DESIGN_RENDERS times, compare each repeat with the first, then measure the app. */
@@ -1427,6 +1880,9 @@ export async function runGate({
     let reachError = null;
     for (let pass = 0; pass < DESIGN_RENDERS && !reachError; pass += 1) {
       let opened;
+      const diagnostics = needsCaptureDiagnostics(region.id)
+        ? createCaptureDiagnostics(region)
+        : undefined;
       try {
         opened = await openDesign(
           browser,
@@ -1434,13 +1890,32 @@ export async function runGate({
           references,
           region,
           viewportName,
+          diagnostics,
         );
         renders.push(
-          await captureSide(opened.page, region, "design", viewportName),
+          await captureSide(
+            opened.page,
+            region,
+            "design",
+            viewportName,
+            diagnostics,
+          ),
         );
       } catch (error) {
         reachError = `the design could not be rendered: ${errorLine(error)}`;
       } finally {
+        if (diagnostics) {
+          try {
+            await writeFile(
+              path.join(regionPath, `capture-diagnostics-${pass + 1}.json`),
+              `${JSON.stringify(diagnostics.evidence, null, 2)}\n`,
+            );
+          } catch (error) {
+            process.stderr.write(
+              `#423 diagnostic write failed: ${errorLine(error)}\n`,
+            );
+          }
+        }
         if (opened) {
           designLog.errors.push(...opened.log.errors);
           for (const url of opened.log.unmapped) designLog.unmapped.add(url);
@@ -1522,7 +1997,7 @@ export async function runGate({
         let opened;
         let appCapture;
         try {
-          await freshApp();
+          await freshApp(region.app.state);
           opened = await openApp(appContext, app, region, viewportName);
           appCapture = await captureSide(
             opened.page,
@@ -1532,6 +2007,10 @@ export async function runGate({
           );
         } finally {
           await opened?.page.close().catch(() => undefined);
+          if (opened?.shellContext) {
+            await opened.shellContext.close();
+            appChanged = true;
+          }
         }
         const comparison = compareCaptures(renders[0], appCapture, allowed);
         await writeFile(
