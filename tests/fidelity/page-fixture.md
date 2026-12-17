@@ -14,3 +14,7 @@ For supplemental hosted evidence, use the exported `startAppHost(mode)`, `newApp
 | grouped   | newer       | After the original raster decodes, authenticated CAS rename via the real Page edits endpoint; older displayed revision persists until explicit latest switch |
 
 The failure mode is a real retained-raster failure, not proof of a failed upstream acquisition. The newer mode is an already saved head, not prototype candidate recapture approval. The real catalog retains PNG bytes, creates the Page, and commits each edit; no Page records are injected via SQL, and no app or network responses are stubbed. Phase 4 owns actual mounted evidence, comparisons, and any lock decision.
+
+## State scope (RS-DF-23)
+
+The state book (`design/fidelity/states.json`, RS-DF-02) lists one state for RS-DF-23: `research-r5-workspace.default`. This PR follows it, as the ticket allows. The ticket's "reviewed revision" and "changed since review" states belong to r5's recapture review. That review needs a server recapture workflow the catalog doesn't have yet: a pending capture, proposed regions and a decision for each region. #526 tracks it. Until then the workspace shows only a newer saved revision. "Changed since this revision was opened" keeps the open revision on screen until you choose **View latest saved revision** (the `newer` host mode above). `reviewing` stays false.
