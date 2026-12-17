@@ -1,5 +1,6 @@
 import {
   ClipCandidateSchema,
+  ClipTagNameSchema,
   LibraryItemSchema,
   UpdateItemRequestSchema,
   type LibraryItem,
@@ -14,6 +15,17 @@ import {
 } from "./research-library-data.ts";
 
 export type LibraryClip = Extract<LibraryItem, { kind: "clip" }>;
+
+/** Append without replacing or normalizing the user's existing draft. */
+export function appendSuggestedTopic(draft: string, suggestion: string) {
+  const parsed = ClipTagNameSchema.safeParse(suggestion);
+  if (!parsed.success || /[,\n]/u.test(parsed.data)) return draft;
+  const key = (topic: string) =>
+    topic.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+  if (draft.split(/[,\n]/u).some((topic) => key(topic) === key(parsed.data)))
+    return draft;
+  return draft.trim() ? `${draft}, ${parsed.data}` : parsed.data;
+}
 
 function exactClip(item: LibraryItem, baseline: LibraryClip): LibraryClip {
   if (

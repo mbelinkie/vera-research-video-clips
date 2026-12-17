@@ -412,16 +412,19 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
     }),
   );
   const legacyReviewReads: string[] = [];
+  const legacyClipListReads: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (path === `/cloud-api/api/projects/${project.id}/review-inbox`)
       legacyReviewReads.push(path);
+    if (path === `/cloud-api/api/projects/${project.id}/clips`)
+      legacyClipListReads.push(path);
   });
   await page.reload();
   await page.getByLabel("Target project").selectOption(project.id);
-  await expect(
-    page.getByRole("region", { name: "Project tools" }),
-  ).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project tools" })).toHaveCount(
+    0,
+  );
   await expect(
     page.getByRole("region", { name: "Transcription queue" }),
   ).toHaveCount(0);
@@ -467,6 +470,7 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
     bulk.getByRole("button", { name: "Create batch", exact: true }),
   ).toBeDisabled();
   expect(legacyReviewReads).toEqual([]);
+  expect(legacyClipListReads).toEqual([]);
 });
 
 test("owner session ended removes the authenticated workspace on focus", async ({
@@ -1222,7 +1226,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await expect(owner.getByLabel("Target project")).toHaveValue(projectId);
     await expect(
       owner.getByRole("heading", { name: "Clip queue" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     const ownerClips = await json<Array<{ id: string; englishText: string }>>(
       await api(ownerContext, `/cloud-api/api/projects/${projectId}/clips`),
     );
@@ -1235,8 +1239,24 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
         }
       ).english.text,
     );
+    await owner.locator('[data-restab="library"]').click();
+    await owner
+      .getByLabel("Export status", { exact: true })
+      .selectOption("not_requested");
+    const loggedRow = owner
+      .getByRole("listbox")
+      .getByRole("option")
+      .filter({ hasText: ownerClips[0]!.englishText });
+    await expect(loggedRow).toHaveCount(1);
+    await loggedRow.click();
+    const loggedDetail = owner.getByRole("region", {
+      name: "Library item detail",
+    });
     await expect(
-      owner.getByText(ownerClips[0]!.englishText, { exact: true }),
+      loggedDetail.getByText(ownerClips[0]!.englishText, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      loggedDetail.getByText("Export status: not requested"),
     ).toBeVisible();
 
     // Viewer can read own membership and project clips but cannot mutate

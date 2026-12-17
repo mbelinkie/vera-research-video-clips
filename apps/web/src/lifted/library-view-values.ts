@@ -26,6 +26,7 @@ export type LibraryFilters = {
   topic: string;
   query: string;
   logger: string;
+  exportStatus?: string;
 };
 
 export type LibraryViewState = {
@@ -102,7 +103,8 @@ export function liftedLibraryViewValues(
     filters.query ||
     filters.kind ||
     filters.logger ||
-    filters.topic
+    filters.topic ||
+    filters.exportStatus
   );
   const showHidden = !!state.showHidden;
   const anyFilter = filtered || showHidden;
@@ -138,6 +140,12 @@ export function liftedLibraryViewValues(
       label: `Topic: ${filters.topic}`,
       aria: "Remove topic filter",
       clear: () => state.onFilter({ topic: "" }, true),
+    });
+  if (filters.exportStatus)
+    chips.push({
+      label: `Export: ${filters.exportStatus.replaceAll("_", " ")}`,
+      aria: "Remove export status filter",
+      clear: () => state.onFilter({ exportStatus: "" }, true),
     });
   if (filters.logger && !mine)
     chips.push({

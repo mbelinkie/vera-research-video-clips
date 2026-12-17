@@ -770,6 +770,7 @@ export function BatchWorkspace({
     }
   }
 
+  if (!allowLegacyBatchUI) return null;
   return (
     <section
       hidden={hidden}

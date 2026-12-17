@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  appendSuggestedTopic,
   readClipExportStatus,
   readClipMetadata,
   saveClipMetadata,
@@ -21,11 +22,13 @@ export function LibraryClipMetadataEditor({
   item,
   canWrite,
   onSaved,
+  topicSuggestions,
 }: {
   request: ResearchRequest;
   item: LibraryClip;
   canWrite: boolean;
   onSaved(): void;
+  topicSuggestions: readonly string[];
 }) {
   const scope = useMemo(
     () => ({
@@ -66,6 +69,9 @@ export function LibraryClipMetadataEditor({
     [request, item.projectId, item.id, item.sourceId],
   );
   const status = useResearchRead(loadStatus, true, item.version, true);
+  const availableTopics = topicSuggestions.filter(
+    (topic) => !/[,\n]/u.test(topic),
+  );
   const statusLabel = status.error
     ? "Export status unavailable"
     : status.data
@@ -177,6 +183,31 @@ export function LibraryClipMetadataEditor({
               onChange={(event) => update({ topics: event.target.value })}
             />
           </label>
+          {availableTopics.length > 0 && (
+            <label>
+              Add existing Topic
+              <select
+                value=""
+                disabled={busy}
+                onChange={(event) => {
+                  if (availableTopics.includes(event.target.value))
+                    update({
+                      topics: appendSuggestedTopic(
+                        draft.topics,
+                        event.target.value,
+                      ),
+                    });
+                }}
+              >
+                <option value="">Choose a Topic</option>
+                {availableTopics.map((topic) => (
+                  <option key={topic} value={topic}>
+                    {topic}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {draft.refused && (
             <div aria-label="Clip conflict review">
               <p>Your notes and Topics are retained.</p>

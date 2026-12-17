@@ -2183,7 +2183,7 @@ function App() {
           }}
         />
       )}
-      {activeProject && researchTab === "library" && (
+      {!frameHeader && activeProject && researchTab === "library" && (
         <button
           type="button"
           onClick={() => {
@@ -2862,59 +2862,62 @@ function App() {
           ) : null}
         </aside>
       </section>
-      <BatchWorkspace
-        key={generation}
-        allowLegacyBatchUI={!frameHeader}
-        initialInputs={
-          bulkDraft.current?.projectId === projectId
-            ? bulkDraft.current.text
-            : ""
-        }
-        onDraftChange={(text) => {
-          if (sessionUserId && accountScope.current(generation))
-            bulkDraft.current = { projectId, text };
-        }}
-        hidden={hideResearchTools}
-        batchScope={handoff.scope}
-        bulkAddRequest={bulkAddRequest}
-        {...(handoff.request ? { externalInputsRequest: handoff.request } : {})}
-        authorization={authorization}
-        browserSession={browserMode || managedResearch}
-        autoConnect={!browserMode && !linkedBootstrapOwned}
-        csrfToken={csrfToken}
-        onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
-        }
-        onAuthorizationChange={(value) => {
-          setDevAuthorization(value);
-          setProjects([]);
-          setProjectId(sourceReceipt?.projectId ?? "");
-          setProjectMessage(undefined);
-        }}
-        onOpenSource={(sourceId) => {
-          if (accountScope.current(generation))
-            openSourceReceipt(projectId, sourceId);
-        }}
-        onOpenVideo={(canonicalUrl) => {
-          if (!accountScope.current(generation)) return;
-          if (sourceReceipt) closeSourceReceipt();
-          loadVideoUrl(canonicalUrl);
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        }}
-        onProjectChange={(nextProjectId) => {
-          if (!accountScope.current(generation)) return;
-          if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
-            closeSourceReceipt();
-          setProjectId(nextProjectId);
-        }}
-        onProjectsChange={(next) => {
-          if (accountScope.current(generation)) setProjects(next);
-        }}
-        projectId={projectId}
-        projects={projects}
-        hideProjectPicker={Boolean(projects.length)}
-        membersInHeader={Boolean(frameHeader)}
-      />
+      {!frameHeader && (
+        <BatchWorkspace
+          key={generation}
+          initialInputs={
+            bulkDraft.current?.projectId === projectId
+              ? bulkDraft.current.text
+              : ""
+          }
+          onDraftChange={(text) => {
+            if (sessionUserId && accountScope.current(generation))
+              bulkDraft.current = { projectId, text };
+          }}
+          hidden={hideResearchTools}
+          batchScope={handoff.scope}
+          bulkAddRequest={bulkAddRequest}
+          {...(handoff.request
+            ? { externalInputsRequest: handoff.request }
+            : {})}
+          authorization={authorization}
+          browserSession={browserMode || managedResearch}
+          autoConnect={!browserMode && !linkedBootstrapOwned}
+          csrfToken={csrfToken}
+          onAuthUnavailable={
+            managedResearch ? loseManagedConnection : loseSession
+          }
+          onAuthorizationChange={(value) => {
+            setDevAuthorization(value);
+            setProjects([]);
+            setProjectId(sourceReceipt?.projectId ?? "");
+            setProjectMessage(undefined);
+          }}
+          onOpenSource={(sourceId) => {
+            if (accountScope.current(generation))
+              openSourceReceipt(projectId, sourceId);
+          }}
+          onOpenVideo={(canonicalUrl) => {
+            if (!accountScope.current(generation)) return;
+            if (sourceReceipt) closeSourceReceipt();
+            loadVideoUrl(canonicalUrl);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          onProjectChange={(nextProjectId) => {
+            if (!accountScope.current(generation)) return;
+            if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
+              closeSourceReceipt();
+            setProjectId(nextProjectId);
+          }}
+          onProjectsChange={(next) => {
+            if (accountScope.current(generation)) setProjects(next);
+          }}
+          projectId={projectId}
+          projects={projects}
+          hideProjectPicker={Boolean(projects.length)}
+          membersInHeader={Boolean(frameHeader)}
+        />
+      )}
       <StillsWorkspace
         canWrite={Boolean(activeProject && frameRole !== "viewer")}
         hidden={hideResearchTools}

@@ -11,7 +11,6 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from "react";
-import { z } from "zod";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import {
   locateLibraryQuote,
@@ -29,6 +28,8 @@ import {
   useLocalOriginal,
 } from "./local-file-player.tsx";
 import {
+  ClipExportStatusSchema,
+  ClipTagNameSchema,
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
   StillAssetManifestSchema,
@@ -145,6 +146,7 @@ type Filters = {
   topic: string;
   query: string;
   logger: string;
+  exportStatus: string;
   page: number;
 };
 const emptyFilters: Filters = {
@@ -152,6 +154,7 @@ const emptyFilters: Filters = {
   topic: "",
   query: "",
   logger: "",
+  exportStatus: "",
   page: 0,
 };
 
@@ -361,6 +364,8 @@ export function ResearchCatalog({
   if (filters.topic) params.set("topic", filters.topic);
   if (filters.query) params.set("q", filters.query);
   if (filters.logger) params.set("logger", filters.logger);
+  if (!sources && filters.exportStatus)
+    params.set("exportStatus", filters.exportStatus);
   const filterKey = params.toString();
 
   const load = useMemo(
@@ -379,7 +384,7 @@ export function ResearchCatalog({
       readResearch(
         request,
         `${projectPath(projectId)}/clip-tags`,
-        z.string().array(),
+        ClipTagNameSchema.array(),
         { signal },
       ),
     [projectId, request],
@@ -397,7 +402,8 @@ export function ResearchCatalog({
       ),
     [projectId, request],
   );
-  const topics = useResearchRead(loadTopics, active, refresh, true).data ?? [];
+  const topics =
+    useResearchRead(loadTopics, active, refresh + retry, true).data ?? [];
   const memberList = useResearchRead(loadMembers, active, refresh, true).data;
   const members = memberList ?? [];
   // The Library count line (r14 shownLabel): every item, and the items the
@@ -408,6 +414,7 @@ export function ResearchCatalog({
     ["topic", filters.topic],
     ["q", filters.query],
     ["logger", filters.logger],
+    ["exportStatus", filters.exportStatus],
   ] as const)
     if (value) itemFilter[key] = value;
   const filtered = !!Object.keys(itemFilter).length;
@@ -1224,7 +1231,13 @@ export function ResearchCatalog({
                 setQuery("");
                 setLibHidden(false);
                 filterLibrary(
-                  { kind: "", topic: "", query: "", logger: "" },
+                  {
+                    kind: "",
+                    topic: "",
+                    query: "",
+                    logger: "",
+                    exportStatus: "",
+                  },
                   true,
                 );
               },
@@ -1250,6 +1263,22 @@ export function ResearchCatalog({
                       <option value="">All Topics</option>
                       {topics.map((topic) => (
                         <option key={topic}>{topic}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Export status
+                    <select
+                      value={filters.exportStatus}
+                      onChange={(event) =>
+                        update("exportStatus", event.target.value)
+                      }
+                    >
+                      <option value="">All statuses</option>
+                      {ClipExportStatusSchema.options.map((status) => (
+                        <option key={status} value={status}>
+                          {status.replaceAll("_", " ")}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -1337,6 +1366,7 @@ export function ResearchCatalog({
                         canHide={canWrite}
                         onHide={(hide) => void hideItem(selectedItem, hide)}
                         onMetadataSaved={() => setRetry((value) => value + 1)}
+                        topicSuggestions={topics}
                         audioFile={
                           localAudio?.sourceId === selectedItem.sourceId
                             ? localAudio.file
@@ -1561,6 +1591,7 @@ function LibraryDetail({
   canHide,
   onHide,
   onMetadataSaved,
+  topicSuggestions,
   audioFile,
   renderQuotePersonEditor,
   ...options
@@ -1575,6 +1606,7 @@ function LibraryDetail({
   canHide: boolean;
   onHide(hidden: boolean): void;
   onMetadataSaved(): void;
+  topicSuggestions: readonly string[];
   audioFile?: File | undefined;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
@@ -1847,6 +1879,7 @@ function LibraryDetail({
               item={item}
               canWrite={canWrite}
               onSaved={onMetadataSaved}
+              topicSuggestions={topicSuggestions}
             />
           )
         }

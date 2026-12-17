@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AudioMimeSchema,
+  ClipExportStatusSchema,
   ClipTagNameSchema,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -3344,14 +3345,6 @@ export const ClipResearchStatusSchema = z.enum([
   "candidate",
   "approved",
   "rejected",
-]);
-export const ClipExportStatusSchema = z.enum([
-  "not_requested",
-  "queued",
-  "processing",
-  "complete",
-  "failed",
-  "canceled",
 ]);
 export const ClipVideoSnapshotSchema = z.object({
   youtubeVideoId: z.string().min(1).max(64),

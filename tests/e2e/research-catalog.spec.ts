@@ -13,6 +13,7 @@ import {
 } from "../fixtures/batches/source-processing.ts";
 import {
   BatchPreflightRequestSchema,
+  ClipCandidateSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
@@ -6802,6 +6803,110 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
   // The YouTube stand-in loads only with CSP bypassed, as in RS-DF-13b.
   test.use({ bypassCSP: true });
 
+  test("export filter opens the exact clip rather than another clip of the same source", async ({
+    page,
+  }) => {
+    const { items } = await research(page);
+    const first = items.find((item) => item.kind === "clip");
+    if (!first || first.kind !== "clip")
+      throw new Error("Missing fixture clip");
+    const second = LibraryItemSchema.parse({
+      ...first,
+      id: id(990),
+      content: {
+        ...first.content,
+        startMs: 3000,
+        endMs: 4000,
+        text: "A second clip excerpt",
+      },
+    });
+    items.push(second);
+    const receipt = ClipCandidateSchema.parse({
+      id: second.id,
+      projectId,
+      catalogVideoId: videoId,
+      video: {
+        youtubeVideoId: "M7lc1UVf-VE",
+        canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+        title: "A fixture video",
+      },
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 3000,
+        sourceEndMs: 4000,
+        exportStartMs: 3000,
+        exportEndMs: 4000,
+        origin: "manual_player",
+        speechStatus: "transcript_unavailable",
+      },
+      notes: "",
+      tags: ["Evidence"],
+      researchStatus: "candidate",
+      exportStatus: "queued",
+      createdBy: userId,
+      version: second.version,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const detailReads: string[] = [];
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/*`,
+      async (route) => {
+        const selected = new URL(route.request().url()).pathname
+          .split("/")
+          .at(-1);
+        if (selected) detailReads.push(selected);
+        return selected === second.id
+          ? route.fulfill({ json: receipt })
+          : route.fulfill({ status: 404, json: {} });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items?**`,
+      async (route) => {
+        const status = new URL(route.request().url()).searchParams.get(
+          "exportStatus",
+        );
+        if (!status) return route.fallback();
+        return route.fulfill({ json: status === "queued" ? [second] : [] });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items/snapshot?**`,
+      async (route) => {
+        const status = new URL(route.request().url()).searchParams.get(
+          "exportStatus",
+        );
+        if (!status) return route.fallback();
+        return route.fulfill({
+          json: itemSnapshotRows(status === "queued" ? [second] : []),
+        });
+      },
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const status = page.getByLabel("Export status", { exact: true });
+    await status.selectOption("queued");
+    const rows = page.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("A second clip excerpt");
+    await rows.first().click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByText("A second clip excerpt", { exact: true }),
+    ).toBeVisible();
+    await expect(detail.getByText("Export status: queued")).toBeVisible();
+    expect(detailReads.length).toBeGreaterThan(0);
+    expect(detailReads.every((id) => id === second.id)).toBe(true);
+    await page
+      .getByRole("button", { name: "Remove export status filter" })
+      .click();
+    await expect(status).toHaveValue("");
+    await expect(rows.filter({ hasText: "A clip excerpt" })).toHaveCount(1);
+  });
+
   test("Library edits exact clip metadata and reviews a stale version without replay", async ({
     page,
   }) => {
@@ -6863,9 +6968,11 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await metadata
       .getByLabel("Notes", { exact: true })
       .fill("My retained draft");
-    await metadata
-      .getByLabel("Topics", { exact: true })
-      .fill("Research, Evidence");
+    await metadata.getByLabel("Topics", { exact: true }).fill("Research");
+    await metadata.getByLabel("Add existing Topic").selectOption("Evidence");
+    await expect(metadata.getByLabel("Topics", { exact: true })).toHaveValue(
+      "Research, Evidence",
+    );
     await metadata.getByRole("button", { name: "Save clip metadata" }).click();
     await expect(
       metadata.getByText("Your notes and Topics are retained."),

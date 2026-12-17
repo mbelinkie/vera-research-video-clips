@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  appendSuggestedTopic,
   readClipExportStatus,
   readClipMetadata,
   saveClipMetadata,
@@ -54,6 +55,17 @@ const response = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status });
 
 describe("canonical Library clip metadata", () => {
+  it("appends an existing Topic without losing the current draft or duplicating normalized names", () => {
+    expect(appendSuggestedTopic("Research", "Evidence")).toBe(
+      "Research, Evidence",
+    );
+    expect(appendSuggestedTopic("research, EVIDENCE", "Evidence")).toBe(
+      "research, EVIDENCE",
+    );
+    expect(appendSuggestedTopic("", "Evidence")).toBe("Evidence");
+    expect(appendSuggestedTopic("Research", "bad, ambiguous")).toBe("Research");
+  });
+
   it("PATCHes only notes and Topics on the exact versioned item", async () => {
     const request = vi.fn(async () => response(saved));
     expect(await saveClipMetadata(request, item, "New", ["New topic"])).toEqual(

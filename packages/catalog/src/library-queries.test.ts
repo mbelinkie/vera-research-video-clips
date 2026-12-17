@@ -275,6 +275,50 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(await items({ limit: 2 }))).toEqual(itemIds.slice(0, 2));
   expect(ids(await items({ limit: 2, offset: 2 }))).toEqual(itemIds.slice(2));
   expect(await items({ offset: 4 })).toEqual([]);
+  expect(ids(await items({ exportStatus: "not_requested", limit: 1 }))).toEqual(
+    [clip.id],
+  );
+  expect(await items({ exportStatus: "queued" })).toEqual([]);
+  expect(await items({ exportStatus: "not_requested", kind: "quote" })).toEqual(
+    [],
+  );
+  expect(await items({ exportStatus: "not_requested", offset: 1 })).toEqual([]);
+  expect(
+    await items({ exportStatus: "not_requested", topic: "not a topic" }),
+  ).toEqual([]);
+  expect(
+    ids(
+      await lib.itemChanges(
+        owner,
+        a.id,
+        ItemListQuerySchema.parse({ exportStatus: "not_requested" }),
+        [],
+      ),
+    ),
+  ).toEqual([clip.id]);
+  expect(
+    ids(
+      await lib.itemSnapshot(
+        owner,
+        a.id,
+        ItemSnapshotQuerySchema.parse({ exportStatus: "not_requested" }),
+      ),
+    ),
+  ).toEqual([clip.id]);
+  expect(
+    ItemListQuerySchema.safeParse({ exportStatus: "unknown" }).success,
+  ).toBe(false);
+  await db.query(
+    "UPDATE clip_candidates SET export_status = 'queued' WHERE project_id = $1 AND id = $2",
+    [a.id, clip.id],
+  );
+  expect(await items({ exportStatus: "not_requested" })).toEqual([]);
+  expect(ids(await items({ exportStatus: "queued" }))).toEqual([clip.id]);
+  await db.query(
+    "UPDATE clip_candidates SET export_status = 'not_requested' WHERE project_id = $1 AND id = $2",
+    [a.id, clip.id],
+  );
+
   expect(ids(await items({ hidden: "only" }))).toEqual([q1.id]);
   expect(ids(await items({ hidden: "exclude" }))).toEqual(
     itemIds.filter((id) => id !== q1.id),

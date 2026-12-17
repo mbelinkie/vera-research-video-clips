@@ -42,10 +42,12 @@ describe("hosted batch workspace retirement", () => {
     expect(markup).not.toContain("Create a transcription batch");
     expect(markup).not.toContain(">Batches<");
     expect(markup).not.toContain("Ready for review");
-    // Project actions now belong to the header; the remaining queue preserves the export-status filter and open action.
+    // Canonical Library owns metadata, export filtering and exact item opening.
     expect(markup).not.toContain("Refresh projects");
     expect(markup).not.toContain("Create a project");
-    expect(markup).toContain(">Clip queue<");
+    expect(markup).not.toContain(">Clip queue<");
+    expect(markup).not.toContain(">Project tools<");
+    expect(markup).toBe("");
   });
 
   it("preserves the fallback batch and review workflow", () => {
