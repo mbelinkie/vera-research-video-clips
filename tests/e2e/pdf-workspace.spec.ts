@@ -171,6 +171,24 @@ async function pdfWorkspaceScenario(page: Page, boundaryRegression: boolean) {
     await expect(page1.locator(".pdf-text-layer span").last()).toHaveText(
       secondPdfLine,
     );
+    if (boundaryRegression) {
+      const log = workspace.getByRole("button", { name: "Log selected text" });
+      const hint = workspace.getByText(
+        "Select text within a single PDF page to log a quote.",
+      );
+      await expect(log).toBeDisabled();
+      await expect(hint).toHaveCount(0);
+      await expect(page1.locator(".pdf-highlight")).toHaveCount(0);
+      await workspace
+        .locator("h3")
+        .first()
+        .evaluate((heading) => {
+          const text = heading.firstChild!;
+          window.getSelection()!.setBaseAndExtent(text, 0, text, 3);
+        });
+      await expect(log).toBeDisabled();
+      await expect(hint).toHaveCount(0);
+    }
     expect(await selectText(page1)).toBe(`${firstPdfLine}\n${secondPdfLine}`);
     await expect(page1.locator(".pdf-highlight")).toHaveCount(2);
     expect(await highlightsCoverText(page1)).toBe(true);
@@ -238,6 +256,12 @@ async function pdfWorkspaceScenario(page: Page, boundaryRegression: boolean) {
       await rejected();
       await recovered();
 
+      // Do not begin a text drag with an existing native selection (which can
+      // start drag-and-drop rather than selecting a new range).
+      await page1.evaluate(() => window.getSelection()!.removeAllRanges());
+      await expect(log).toBeDisabled();
+      await expect(marks).toHaveCount(0);
+      await expect(status).toHaveCount(0);
       // Native mouse selection, in addition to both deterministic endpoint orders.
       const span = page1.locator(".pdf-text-layer span").first();
       const heading = workspace.locator("h3").first();
@@ -277,7 +301,13 @@ async function pdfWorkspaceScenario(page: Page, boundaryRegression: boolean) {
       );
       await expect(status).toHaveCount(0);
       await expect(log).toBeDisabled();
-      await workspace.getByRole("button", { name: "Previous page" }).click();
+      await workspace.getByLabel("PDF page", { exact: true }).selectOption("3");
+      await expect(
+        workspace.getByText("This page has no selectable text."),
+      ).toBeVisible();
+      await expect(status).toHaveCount(0);
+      await expect(log).toBeDisabled();
+      await workspace.getByLabel("PDF page", { exact: true }).selectOption("1");
       await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
         firstPdfLine,
       );
