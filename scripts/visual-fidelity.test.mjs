@@ -939,27 +939,34 @@ test("every app state has an opener, and every opener a state", async () => {
 function recordingPage() {
   const waited = [];
   const actions = [];
+  const events = [];
   let picked = false;
   const locator = (chain) => ({
     getByRole: (role, options) =>
-      locator([...chain, `role=${role} ${JSON.stringify(options ?? {})}`]),
+      locator([
+        ...chain,
+        `role=${role} ${JSON.stringify(options ?? {}, (_key, value) => (value instanceof RegExp ? value.toString() : value))}`,
+      ]),
     locator: (selector) => locator([...chain, selector]),
     getByText: (text, options) =>
       locator([...chain, `text=${text} ${JSON.stringify(options ?? {})}`]),
     first: () => locator([...chain, "first"]),
     click: async () => {
       actions.push(chain.join(" >> "));
+      events.push(["click", chain.at(-1)]);
       if (chain.at(-1).includes("File from this Mac")) picked = true;
     },
     isDisabled: async () => !picked,
     isEnabled: async () => picked,
-    waitFor: async () => {
+    waitFor: async (options) => {
       waited.push(chain.join(" >> "));
+      events.push([options?.state ?? "visible", chain.at(-1)]);
     },
   });
   return {
     waited,
     actions,
+    events,
     goto: async () => actions.push("goto"),
     evaluate: async (fn, origin) => actions.push([fn.name, origin]),
     ...locator([]),
@@ -1813,8 +1820,9 @@ test("RS-DF-23 opens the real Page picture and isolates its seed without locking
   const failed = recordingPage();
   await openPageWorkspace(failed, app, "failed");
   assert.match(failed.waited.at(-1), /Try picture again/);
-  assert.ok(
-    failed.waited.every((entry) => !entry.includes("Saved page picture")),
+  assert.deepEqual(
+    failed.events.filter(([, entry]) => entry.includes("Saved page picture")),
+    [["hidden", 'role=img {"name":"Saved page picture"}']],
   );
 });
 
@@ -1855,6 +1863,195 @@ test("RS-DF-23 newer-head evidence makes an authenticated exact-head edit after 
   };
   await openPageWorkspace(page, app, "newer");
   assert.match(page.waited.at(-1), /View latest saved revision/);
+});
+
+test("#536 app fixture modes and mutation isolation cover every new state", async () => {
+  const {
+    APP_STATE_OPENERS,
+    pageFixtureModeForState,
+    mutatesPageFixture,
+    needsFreshApp,
+  } = await import("./visual-fidelity-capture.mjs");
+  for (const [suffix, mode, mutates] of [
+    ["", "empty", false],
+    ["-failed", "failed", false],
+    ["-grouped-spotlight", "grouped", false],
+    ["-reviewed", "grouped", true],
+    ["-changed-since-review", "grouped", true],
+  ]) {
+    const state = "source-page-workspace" + suffix;
+    assert.equal(typeof APP_STATE_OPENERS[state], "function");
+    assert.equal(pageFixtureModeForState(state), mode);
+    assert.equal(mutatesPageFixture(state), mutates);
+    assert.equal(needsFreshApp(state, mode, false), mutates);
+    assert.equal(needsFreshApp(state, mode, true), true);
+    assert.equal(needsFreshApp(state, undefined, false), true);
+  }
+  assert.equal(pageFixtureModeForState("library"), undefined);
+  assert.equal(needsFreshApp("library", undefined, false), false);
+  assert.equal(needsFreshApp("library", "grouped", false), true);
+  assert.equal(
+    needsFreshApp("source-page-workspace-grouped-spotlight", "grouped", true),
+    true,
+  );
+});
+
+test("#536 failed and grouped Spotlight openers await distinct actual UI outcomes", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = { origin: "https://127.0.0.1:1" };
+  const failed = recordingPage();
+  await APP_STATE_OPENERS["source-page-workspace-failed"](failed, app);
+  assert.deepEqual(failed.events.slice(-2), [
+    ["hidden", 'role=img {"name":"Saved page picture"}'],
+    ["visible", 'role=button {"name":"Try picture again"}'],
+  ]);
+  const grouped = recordingPage();
+  await APP_STATE_OPENERS["source-page-workspace-grouped-spotlight"](
+    grouped,
+    app,
+  );
+  assert.deepEqual(grouped.events.slice(-8), [
+    ["visible", 'role=img {"name":"Saved page picture"}'],
+    ["visible", 'role=button {"name":"/^Revenue figures,/"}'],
+    ["visible", 'role=button {"name":"/^Top comment,/"}'],
+    ["click", 'role=button {"name":"/^Revenue figures,/"}'],
+    ["click", '[data-f="spot"]'],
+    ["visible", '[data-f="spot"][aria-pressed="true"]'],
+    [
+      "visible",
+      'text=Spotlight preview of Revenue figures: what the video will show. {"exact":true}',
+    ],
+    ["attached", "svg mask"],
+  ]);
+});
+
+function pageEditFixture({
+  sessionOk = true,
+  csrfToken = "fixture-token",
+  editOk = true,
+} = {}) {
+  const page = recordingPage();
+  const app = {
+    origin: "https://127.0.0.1:1",
+    pageFixture: {
+      projectId: "p",
+      pageId: "page",
+      groupId: "g",
+      head: { revision: 5, revisionHash: "hash" },
+    },
+  };
+  page.request = {
+    get: async (url) => {
+      assert.equal(url, app.origin + "/cloud-api/api/session");
+      assert.deepEqual(page.events.slice(-2), [
+        ["visible", 'role=img {"name":"Saved page picture"}'],
+        ["visible", 'role=button {"name":"/^Revenue figures,/"}'],
+      ]);
+      page.events.push(["GET", "session"]);
+      return { ok: () => sessionOk, json: async () => ({ csrfToken }) };
+    },
+    post: async (url, options) => {
+      assert.equal(
+        url,
+        app.origin + "/cloud-api/api/projects/p/pages/page/edits",
+      );
+      assert.deepEqual(options, {
+        headers: { origin: app.origin, "x-vera-csrf": csrfToken },
+        data: {
+          expected: app.pageFixture.head,
+          edit: {
+            kind: "rename_group",
+            groupId: "g",
+            name: "Updated revenue figures",
+          },
+          idempotencyKey: "fidelity-page-newer-head",
+        },
+      });
+      page.events.push(["POST", "edit"]);
+      return { ok: () => editOk, status: () => (editOk ? 200 : 409) };
+    },
+  };
+  return { page, app };
+}
+
+test("#536 changed stays pinned while reviewed explicitly adopts the newer saved head", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const latest = 'role=button {"name":"View latest saved revision"}';
+  const oldGroup = 'role=button {"name":"/^Revenue figures,/"}';
+  const newGroup = 'role=button {"name":"/^Updated revenue figures,/"}';
+  const picture = 'role=img {"name":"Saved page picture"}';
+  for (const [state, tail] of [
+    [
+      "changed-since-review",
+      [
+        ["visible", picture],
+        ["hidden", newGroup],
+        ["visible", oldGroup],
+        ["visible", latest],
+      ],
+    ],
+    [
+      "reviewed",
+      [
+        ["click", latest],
+        ["visible", newGroup],
+        ["visible", picture],
+        ["hidden", oldGroup],
+        ["hidden", latest],
+      ],
+    ],
+  ]) {
+    const { page, app } = pageEditFixture();
+    await APP_STATE_OPENERS["source-page-workspace-" + state](page, app);
+    assert.deepEqual(page.events.slice(-(tail.length + 3)), [
+      ["GET", "session"],
+      ["POST", "edit"],
+      ["visible", latest],
+      ...tail,
+    ]);
+  }
+});
+
+test("#536 saved-head opener refuses missing receipt, bad session, CSRF and failed CAS", async () => {
+  const { APP_STATE_OPENERS, openPageWorkspace } =
+    await import("./visual-fidelity-capture.mjs");
+  const open = APP_STATE_OPENERS["source-page-workspace-reviewed"];
+  for (const [options, error, posts] of [
+    [{ sessionOk: false }, /session unavailable/, 0],
+    [{ csrfToken: "" }, /CSRF unavailable/, 0],
+    [{ csrfToken: null }, /CSRF unavailable/, 0],
+    [{ editOk: false }, /Page edit failed \(409\)/, 1],
+  ]) {
+    const { page, app } = pageEditFixture(options);
+    await assert.rejects(open(page, app), error);
+    assert.equal(
+      page.events.filter(([event]) => event === "POST").length,
+      posts,
+    );
+    assert.ok(
+      page.events.every(
+        ([, target]) => !target.includes("View latest saved revision"),
+      ),
+    );
+  }
+  for (const head of [
+    undefined,
+    { revision: 0, revisionHash: "hash" },
+    { revision: 5, revisionHash: "" },
+  ]) {
+    const { page, app } = pageEditFixture();
+    app.pageFixture.head = head;
+    await assert.rejects(open(page, app), /exact head/);
+    assert.ok(
+      page.events.every(([event]) => event !== "GET" && event !== "POST"),
+    );
+  }
+  const { page, app } = pageEditFixture();
+  await assert.rejects(
+    openPageWorkspace(page, app, "typo"),
+    /unknown Page opener mode/,
+  );
+  assert.deepEqual(page.events, []);
 });
 
 test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and real app region registrations", async () => {

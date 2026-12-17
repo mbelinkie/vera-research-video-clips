@@ -996,10 +996,48 @@ async function openWebPage(page, app, title, { selector }) {
 // saved Page instead and report the remaining mismatch, never substitute the
 // grouped design state. Supplemental modes use separate isolated hosts.
 export function pageFixtureModeForState(state) {
-  return state === "source-page-workspace" ? "empty" : undefined;
+  switch (state) {
+    case "source-page-workspace":
+      return "empty";
+    case "source-page-workspace-failed":
+      return "failed";
+    case "source-page-workspace-grouped-spotlight":
+    case "source-page-workspace-reviewed":
+    case "source-page-workspace-changed-since-review":
+      return "grouped";
+    default:
+      return undefined;
+  }
+}
+
+// APIRequestContext writes do not necessarily emit browser request events.
+export function mutatesPageFixture(state) {
+  return (
+    state === "source-page-workspace-reviewed" ||
+    state === "source-page-workspace-changed-since-review"
+  );
+}
+
+export function needsFreshApp(state, currentMode, changed) {
+  return (
+    changed ||
+    mutatesPageFixture(state) ||
+    pageFixtureModeForState(state) !== currentMode
+  );
 }
 
 export async function openPageWorkspace(page, app, mode = "empty") {
+  invariant(
+    [
+      "empty",
+      "failed",
+      "grouped",
+      "grouped-spotlight",
+      "newer",
+      "latest",
+    ].includes(mode),
+    "unknown Page opener mode",
+  );
   await openWebPage(page, app, /^The block where the shade came back/, {
     selector: '[data-text="1"]',
   });
@@ -1011,31 +1049,68 @@ export async function openPageWorkspace(page, app, mode = "empty") {
     '.research-page-workspace [data-f="picwrap"]',
   );
   await workspace.waitFor(APP_WAIT);
+  const picture = workspace.getByRole("img", { name: "Saved page picture" });
+  const revenue = workspace.getByRole("button", { name: /^Revenue figures,/ });
+  const updated = workspace.getByRole("button", {
+    name: /^Updated revenue figures,/,
+  });
+  const latest = workspace.getByRole("button", {
+    name: "View latest saved revision",
+  });
+  const spot = workspace.locator('[data-f="spot"]');
+  const hidden = { ...APP_WAIT, state: "hidden" };
   if (mode === "failed") {
+    await picture.waitFor(hidden);
     await workspace
       .getByRole("button", { name: "Try picture again" })
       .waitFor(APP_WAIT);
   } else {
     // The app renders this img only after decoding and checking native dimensions.
-    await workspace
-      .getByRole("img", { name: "Saved page picture" })
-      .waitFor(APP_WAIT);
-    if (mode === "grouped" || mode === "newer")
-      await workspace
-        .getByRole("button", { name: /Revenue figures/ })
-        .waitFor(APP_WAIT);
+    await picture.waitFor(APP_WAIT);
+    if (mode !== "empty") await revenue.waitFor(APP_WAIT);
   }
-  if (mode === "newer") {
+  if (mode === "grouped-spotlight") {
+    await workspace
+      .getByRole("button", { name: /^Top comment,/ })
+      .waitFor(APP_WAIT);
+    await revenue.click();
+    await spot.click();
+    await workspace
+      .locator('[data-f="spot"][aria-pressed="true"]')
+      .waitFor(APP_WAIT);
+    await workspace
+      .getByText(
+        "Spotlight preview of Revenue figures: what the video will show.",
+        { exact: true },
+      )
+      .waitFor(APP_WAIT);
+    await workspace
+      .locator("svg mask")
+      .waitFor({ ...APP_WAIT, state: "attached" });
+  }
+  if (mode === "newer" || mode === "latest") {
     // A second real authenticated API operation advances the saved head while
     // the mounted reader remains pinned. No route interception or app stubs.
     const fixture = app.pageFixture;
-    invariant(fixture, "newer Page evidence requires the grouped fixture host");
+    invariant(
+      fixture?.projectId &&
+        fixture.pageId &&
+        fixture.groupId &&
+        Number.isInteger(fixture.head?.revision) &&
+        fixture.head.revision > 0 &&
+        typeof fixture.head.revisionHash === "string" &&
+        fixture.head.revisionHash.length > 0,
+      "newer Page evidence requires the grouped fixture host and exact head",
+    );
     const session = await page.request.get(
       app.origin + "/cloud-api/api/session",
     );
     invariant(session.ok(), "fixture session unavailable");
     const { csrfToken } = await session.json();
-    invariant(typeof csrfToken === "string", "fixture CSRF unavailable");
+    invariant(
+      typeof csrfToken === "string" && csrfToken.length > 0,
+      "fixture CSRF unavailable",
+    );
     const result = await page.request.post(
       `${app.origin}/cloud-api/api/projects/${fixture.projectId}/pages/${fixture.pageId}/edits`,
       {
@@ -1052,9 +1127,19 @@ export async function openPageWorkspace(page, app, mode = "empty") {
       },
     );
     invariant(result.ok(), `fixture Page edit failed (${result.status()})`);
-    await workspace
-      .getByRole("button", { name: "View latest saved revision" })
-      .waitFor(APP_WAIT);
+    await latest.waitFor(APP_WAIT);
+    if (mode === "latest") {
+      await latest.click();
+      await updated.waitFor(APP_WAIT);
+      await picture.waitFor(APP_WAIT);
+      await revenue.waitFor(hidden);
+      await latest.waitFor(hidden);
+    } else {
+      await picture.waitFor(APP_WAIT);
+      await updated.waitFor(hidden);
+      await revenue.waitFor(APP_WAIT);
+      await latest.waitFor(APP_WAIT);
+    }
   }
 }
 
@@ -1410,6 +1495,15 @@ export const APP_STATE_OPENERS = {
       .waitFor(APP_WAIT);
   },
   "source-page-workspace": (page, app) => openPageWorkspace(page, app),
+  "source-page-workspace-failed": (page, app) =>
+    openPageWorkspace(page, app, "failed"),
+  "source-page-workspace-grouped-spotlight": (page, app) =>
+    openPageWorkspace(page, app, "grouped-spotlight"),
+  // Closest real saved-head states, not candidate recapture approval.
+  "source-page-workspace-reviewed": (page, app) =>
+    openPageWorkspace(page, app, "latest"),
+  "source-page-workspace-changed-since-review": (page, app) =>
+    openPageWorkspace(page, app, "newer"),
   // The design's web page article (r14 s4, jump article): its clean text.
   "source-article": (page, app) =>
     openWebPage(page, app, /^The block where the shade came back/, {
@@ -1941,7 +2035,7 @@ export async function runGate({
   /** A capture changed the sample records (e.g. hid a source): replace the host. */
   async function freshApp(state) {
     const mode = pageFixtureModeForState(state);
-    if (!appChanged && mode === appFixtureMode) return;
+    if (!needsFreshApp(state, appFixtureMode, appChanged)) return;
     await appContext?.close();
     await app?.stop();
     appContext = undefined;
@@ -2082,6 +2176,9 @@ export async function runGate({
         let appCapture;
         try {
           await freshApp(region.app.state);
+          // Mark dirty before the opener: even an exception after its API
+          // write must not leak a mutated fixture into the next region.
+          if (mutatesPageFixture(region.app.state)) appChanged = true;
           opened = await openApp(appContext, app, region, viewportName);
           appCapture = await captureSide(
             opened.page,
