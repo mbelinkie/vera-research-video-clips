@@ -24,6 +24,14 @@ update preserves the existing tolerance. No invented values.
 
 - Bundle: sum of gzip level 9 bytes per emitted JS/CSS file, recursively from
   fresh `dist/web`, including lazy chunks and excluding maps and other assets.
+- Startup JS: the union of static imports from every JS entry in the Vite
+  manifest and both immediate runtime boot alternatives of the HTML dispatcher
+  (hosted and desktop). Count each physical emitted JS file once. Arbitrary
+  dynamic imports are deferred, including the PDF viewer and its lazy data.
+  This is a conservative union across shipped modes, not a per-session transfer
+  measurement. Missing manifest/boot roots or invalid startup outputs fail
+  closed. Startup and overall JS have independent limits; the deferred
+  difference is informational only.
 - Five serial fresh contexts at 1280×800, DPR 1, en-US, UTC. Node monotonic time
   includes browser-driver and local stub overhead; median of five positive raw
   samples per timing, no outlier trimming.
@@ -77,3 +85,20 @@ opens (about 139 KB), and its CMaps (about 1.07 MB), standard fonts (about
 only when a PDF asks for them. They ship as inline JS modules because the desktop
 `rvc:` renderer scheme does not support `fetch`. The initial Sources load is
 unchanged.
+
+### Independent startup budget (#549)
+
+Measured on Linux x64 with locked dependencies, Node v22.23.2 and zlib
+1.3.1-e00f703, using the production perf environment (UTC, production,
+managed runtime disabled, VITE_BROWSER_AUTH=false, VITE_MANAGED_RESEARCH=false).
+The build source was commit 03c9b7ffa3ec20c3c6190f3038b3b3d4cba4a0a6.
+The manifest's index.html entry immediately imports both hosted-main and
+desktop-main; their static closures share the dispatcher, JSX runtime and
+project-governance chunks. The five unique startup files total 349,227 gzip-9
+bytes. The independent recursive walk found 192 JS files totaling 2,384,784
+bytes (2,035,557 deferred); PDF workspace and all 187 PDF-related manifest
+records were outside startup. Current CSS was 13,734 gzip bytes. Only the new
+startup reference is added: the existing overall JS (2,387,755), CSS (13,139),
+five timings, original reference identity/environment and +25% tolerance are
+unchanged. The startup limit is 436,533.75 bytes; the overall JS limit remains
+2,984,693.75 bytes.
