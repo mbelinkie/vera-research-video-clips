@@ -1860,8 +1860,19 @@ function App() {
   }
 
   if (browserMode && !session?.authenticated) {
+    const polishSignIn =
+      !ownerEntry &&
+      (accountScreen === "welcome" ||
+        accountScreen === "checking" ||
+        accountScreen === "refused");
     return (
-      <div className="research-frame-page">
+      <div
+        className={
+          polishSignIn
+            ? "research-frame-page research-frame-page--signin-polish"
+            : "research-frame-page"
+        }
+      >
         <LiftedVeraSignin
           {...signInValues(accountScreen, () => {
             if (accountScreen === "unavailable") {

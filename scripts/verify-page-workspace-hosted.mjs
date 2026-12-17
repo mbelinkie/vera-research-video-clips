@@ -36,13 +36,49 @@ try {
         const base = `${app.origin}/cloud-api/api/projects/${fixture.projectId}`;
         const raster = `${base}/pages/${fixture.pageId}/revisions/${fixture.head.revision}/raster?revisionHash=${encodeURIComponent(fixture.head.revisionHash)}`;
         const requests = [];
+        const pageWrites = [];
+        const displayPath = `${base}/sources/${fixture.sourceId}/page?includeCaptureMetadata=1`;
+        const before = await context.request.get(displayPath);
+        assert.ok(before.ok());
+        const saved = await before.json();
+        assert.equal(
+          saved.captureMetadata.captureId,
+          saved.revision.capture.captureId,
+        );
+        const confirmed = new Date(saved.captureMetadata.confirmedAt);
+        assert.ok(Number.isFinite(confirmed.getTime()));
+        const expectedSubtitle =
+          "Page picture · Picture confirmed, " +
+          new Intl.DateTimeFormat("en-GB", {
+            day: "numeric",
+            month: "short",
+            year: "numeric",
+            timeZone: "UTC",
+          }).format(confirmed) +
+          ", " +
+          new Intl.DateTimeFormat("en-GB", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23",
+            timeZone: "UTC",
+          }).format(confirmed) +
+          " UTC";
         page.on("request", (request) => {
           if (request.url().includes("/raster?")) requests.push(request.url());
+          if (
+            request.method() !== "GET" &&
+            /\/(?:pages|page-captures|page)(?:\/|\?|$)/.test(request.url())
+          )
+            pageWrites.push(request.method() + " " + request.url());
         });
         await openPageWorkspace(page, app, mode);
         const panel = page.locator(
           '.research-page-workspace [data-f="picwrap"]',
         );
+        const back = panel.locator('[data-f="pback"]');
+        const subtitle = panel.locator('[data-f="picline"]');
+        const add = panel.locator('[data-f="addpage"]');
+        await expect(back).toHaveText(/Sources$/);
         const picture = panel.getByRole("img", { name: "Saved page picture" });
         const spot = panel.locator('[data-f="spot"]');
         const group = panel.getByRole("button", { name: /^Revenue figures,/ });
@@ -107,6 +143,10 @@ try {
           await expect(picture).toHaveCount(0);
           await expect(spot).toBeDisabled();
           await expect(group).toBeVisible();
+          await expect(subtitle).toHaveText(
+            "Page picture unavailable · revision " + fixture.head.revision,
+          );
+          await expect(add).toHaveCount(0);
           await expect(
             panel.getByRole("button", { name: "Try picture again" }),
           ).toBeVisible();
@@ -131,6 +171,14 @@ try {
             [1200, 1800],
           );
           await expect(spot).toHaveAttribute("aria-pressed", "false");
+          await expect(subtitle).toHaveText(expectedSubtitle);
+          await expect(panel.locator('[data-f="idlehead"]')).toHaveText(
+            "Add a region",
+          );
+          if (mode !== "empty") {
+            await expect(add).toHaveCount(0);
+            await expect(panel.locator('[data-f="saveblock"]')).toBeVisible();
+          }
           if (mode === "grouped") {
             await expect(group).toHaveAttribute(
               "aria-label",
@@ -178,6 +226,7 @@ try {
               ),
             );
             await expect(spot).toHaveAttribute("aria-pressed", "false");
+            await expect(subtitle).toHaveText(expectedSubtitle);
             await save("latest-saved");
           } else {
             await expect(
@@ -185,9 +234,59 @@ try {
                 "No highlight groups. This Page stays in the Library.",
               ),
             ).toBeVisible();
+            await expect(add).toBeDisabled();
+            await expect(add).toHaveAttribute(
+              "aria-description",
+              "This Page is already in the Library",
+            );
+            await expect(
+              panel.getByText(
+                "Logs this picture as one Page, with or without highlights. Confirming a first region also adds it.",
+              ),
+            ).toBeVisible();
+            await expect(panel.locator('[data-f="saveblock"]')).toHaveCount(0);
             await save("empty-saved");
+            await add.focus();
+            await expect(add).toBeFocused();
+            await expect(
+              page.locator(".research-page-workspace").getByRole("tooltip"),
+            ).toHaveText("This Page is already in the Library");
+            await add.press("Enter");
+            await add.press("Space");
+            await add.click({ force: true });
+            assert.deepEqual(pageWrites, []);
+            const after = await context.request.get(displayPath);
+            assert.ok(after.ok());
+            assert.deepEqual(await after.json(), saved);
           }
         }
+        await back.click();
+        await expect(panel).toHaveCount(0);
+        await expect(
+          page.getByRole("button", {
+            name: /^The block where the shade came back/,
+          }),
+        ).toBeVisible();
+        assert.equal(new URL(page.url()).searchParams.has("sourceId"), false);
+        await expect(
+          page.getByRole("region", { name: "Research sources" }),
+        ).toBeVisible();
+        await page
+          .getByRole("button", { name: /^The block where the shade came back/ })
+          .click();
+        assert.equal(
+          new URL(page.url()).searchParams.get("projectId"),
+          fixture.projectId,
+        );
+        assert.equal(
+          new URL(page.url()).searchParams.get("sourceId"),
+          fixture.sourceId,
+        );
+        await expect(
+          page
+            .getByRole("navigation", { name: "Article views" })
+            .getByRole("button", { name: "Text", exact: true }),
+        ).toBeVisible();
         // Verify a real authorization refusal and wrong immutable receipt, not
         // just the browser's UI states. Never print the synthetic sign-in code.
         const guest = await browser.newContext({ ignoreHTTPSErrors: true });

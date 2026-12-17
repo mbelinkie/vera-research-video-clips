@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { requirePassingBaseline } from "./capture-crop-baseline.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 if (
@@ -341,9 +342,7 @@ try {
   console.log("Candidate SHA", git("rev-parse", "HEAD"));
   const keys = [...new Set(cases.map((entry) => entry[4]))];
   for (const key of keys) {
-    const baseline = run(key);
-    if (baseline.code !== 0 || baseline.status !== "passed")
-      throw new Error("Baseline failed: " + key);
+    requirePassingBaseline(key, run(key));
   }
   for (const [label, file, before, after, key] of cases) {
     const original = readFileSync(file, "utf8");
@@ -368,9 +367,7 @@ try {
     }
   }
   for (const key of keys) {
-    const restored = run(key);
-    if (restored.code !== 0 || restored.status !== "passed")
-      throw new Error("Restored baseline failed: " + key);
+    requirePassingBaseline(key, run(key), true);
   }
   if (git("status", "--porcelain"))
     throw new Error("Mutation checkout not clean");

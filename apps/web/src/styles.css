@@ -4346,6 +4346,11 @@ h1 {
   outline-offset: 2px;
 }
 
+/* TL1104 r2 sign-in titles use normal tracking, not the legacy h1 rule. */
+.research-frame-page--signin-polish [data-signin] [data-si-title] {
+  letter-spacing: normal;
+}
+
 .research-no-access-wait {
   flex: 1 1 auto;
 }
