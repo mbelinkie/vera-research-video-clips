@@ -506,8 +506,6 @@ function ScopedYouTubeSourceView({
             else if (range && !previewRef.current?.(range))
               setCaptureNotice("The YouTube player is unavailable.");
           },
-          // Not wired yet: the rail says so on hover or focus.
-          copy: () => {},
         }}
       />
       {captureNotice && <p role="status">{captureNotice}</p>}

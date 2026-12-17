@@ -330,10 +330,9 @@ export function VideoTransport({
   // "Not available yet" shows only while a control that is not wired yet is
   // hovered or focused.
   const pointTo = (event: SyntheticEvent) => {
+    if (capture) return setTip(undefined);
     const control = (event.target as Element).closest?.(
-      capture
-        ? '[data-f="tools"] [data-f="copy"]'
-        : '[data-f="startclip"], [data-f="markin"], [data-f="markout"]',
+      '[data-f="startclip"], [data-f="markin"], [data-f="markout"]',
     );
     const frame = rail.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);

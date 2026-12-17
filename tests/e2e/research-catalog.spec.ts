@@ -7513,14 +7513,33 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(excerpt).toHaveText("\u201CWe measured\u201D");
       await expect(output).toHaveValue("0:14.55");
       await expect(tools).toContainText("ends after \u201Cmeasured\u201D");
-      // Copy with citation is not wired yet: it says so on hover and focus.
+      // Exercise the real click/keyboard handler against a synthetic clipboard.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => {
+              (window as unknown as { copiedCapture: string }).copiedCapture =
+                value;
+            },
+          },
+        });
+      });
       const copy = tools.getByRole("button", { name: "Copy with citation" });
       await copy.hover();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-      await page.mouse.move(0, 0);
       await expect(page.getByRole("tooltip")).toHaveCount(0);
       await copy.focus();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await copy.press("Enter");
+      await expect(
+        page.getByText("Copied with citation.", { exact: true }),
+      ).toBeVisible();
+      const copied = await page.evaluate(
+        () => (window as unknown as { copiedCapture: string }).copiedCapture,
+      );
+      expect(copied).toContain("“We measured”\n0:14.0 – 0:14.55");
+      expect(copied).toContain(
+        "A fixture video. YouTube, https://www.youtube.com/watch?v=",
+      );
       await text.focus();
       await output.fill("0:14.0");
       await output.press("Enter");
