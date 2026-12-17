@@ -238,9 +238,15 @@ const run = (suites, name) => {
 };
 const assertions = (json) =>
   json.testResults.flatMap((file) => file.assertionResults ?? []);
+// Vitest's rejects wrapper emits Error (not AssertionError) both for a
+// resolved promise and for a rejection with the wrong error class. Require
+// the explicit matcher diagnostic AND the rejects-wrapper stack frame.
 const isAssertionFailure = (message) =>
   /^AssertionError:/.test(message) ||
   /^Error: promise resolved [\s\S]* instead of rejecting\n\s+at [^\n]*__VITEST_REJECTS__/.test(
+    message,
+  ) ||
+  /^Error: expected error: [^\n]+ to be an instance of [A-Za-z_$][\w$]*\n\s+at [^\n]*__VITEST_REJECTS__/.test(
     message,
   );
 try {

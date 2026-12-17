@@ -12,232 +12,6 @@ import {
 } from "../../../tests/fixtures/page-routes.ts";
 
 const wrongHash = "sha256:" + "0".repeat(64);
-<<<<<<< HEAD
-const actor = () => ({
-  userId: randomUUID(),
-  externalSubject: "fixture:page-routes:" + randomUUID(),
-});
-
-function picture(blue = 55) {
-  return sharp({
-    create: {
-      width: 20,
-      height: 40,
-      channels: 4,
-      background: { r: 90, g: 120, b: blue, alpha: 1 },
-    },
-  })
-    .png()
-    .toBuffer();
-}
-
-async function fixture() {
-  const db = await createMigratedCloudTestDatabase();
-  const store = new MemoryTranscriptObjectStore();
-  const puts = vi.spyOn(store, "put");
-  const catalog = new SharedProjectCatalog(db, store);
-  const app = createCloudApi({ catalog, authenticate: authenticateDevBearer });
-  const close = async () => {
-    try {
-      await app.close();
-    } finally {
-      await db.close();
-    }
-  };
-  try {
-    const owner = actor(),
-      foreign = actor(),
-      viewer = actor(),
-      outsider = actor(),
-      writer = actor();
-    for (const [a, name] of [
-      [owner, "Owner"],
-      [foreign, "Foreign"],
-      [viewer, "Viewer"],
-      [outsider, "Outsider"],
-      [writer, "Writer"],
-    ] as const)
-      await catalog.registerUser(a, name);
-    const a = await catalog.createProject(owner, {
-      name: "Page project A",
-      kind: "shared",
-    });
-    const b = await catalog.createProject(foreign, {
-      name: "Page project B",
-      kind: "shared",
-    });
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      owner,
-      a.id,
-      viewer.userId,
-      "viewer",
-    );
-    await inviteAndAcceptFixtureMember(
-      catalog,
-      owner,
-      a.id,
-      writer.userId,
-      "researcher",
-    );
-    const request = (
-      projectId: string,
-      method: "GET" | "POST",
-      path: string,
-      payload?: object,
-      who: ReturnType<typeof actor> | null = owner,
-    ) =>
-      app.inject({
-        method,
-        url: "/api/projects/" + projectId + path,
-        headers: who
-          ? { authorization: `Bearer ${who.userId}|${who.externalSubject}` }
-          : {},
-        ...(payload === undefined ? {} : { payload }),
-      });
-    const ok = async (
-      projectId: string,
-      method: "GET" | "POST",
-      path: string,
-      payload?: object,
-      status = 200,
-      who = owner,
-    ) => {
-      const response = await request(projectId, method, path, payload, who);
-      expect(response.statusCode, response.body).toBe(status);
-      expect(response.headers["cache-control"]).toBe("private, no-store");
-      return response.json();
-    };
-    const source = async (projectId: string, who = owner) => {
-      const response = await request(
-        projectId,
-        "POST",
-        "/sources",
-        {
-          kind: "web_page",
-          bibliography: {
-            url: {
-              value: "https://example.org/" + randomUUID(),
-              state: "confirmed",
-            },
-          },
-        },
-        who,
-      );
-      expect(response.statusCode, response.body).toBe(201);
-      const s = response.json() as { id: string; version: number };
-      return { ...s, path: "/sources/" + s.id };
-    };
-    const upload = (version: number, png: Buffer) => ({
-      expectedSourceVersion: version,
-      extent: "confirmed_page_picture",
-      pngBase64: png.toString("base64"),
-    });
-    const capture = async (
-      projectId: string,
-      s: Awaited<ReturnType<typeof source>>,
-      png: Buffer,
-      who = owner,
-    ) => {
-      const ref = PageCaptureRefSchema.parse(
-        await ok(
-          projectId,
-          "POST",
-          s.path + "/page-captures",
-          upload(s.version, png),
-          201,
-          who,
-        ),
-      );
-      expect(ref).toEqual({
-        captureId: expect.any(String),
-        rasterDigest: digest(png),
-        width: 20,
-        height: 40,
-      });
-      return ref;
-    };
-    const create = async (
-      projectId: string,
-      s: Awaited<ReturnType<typeof source>>,
-      png: Buffer,
-      who = owner,
-    ) => {
-      const ref = await capture(projectId, s, png, who);
-      const command = {
-        expectedSourceVersion: s.version,
-        capture: ref,
-        idempotencyKey: randomUUID(),
-      };
-      const page = PageLibraryItemSchema.parse(
-        await ok(projectId, "POST", s.path + "/page", command, 201, who),
-      );
-      expect(page).toMatchObject({
-        projectId,
-        sourceId: s.id,
-        head: { revision: 1 },
-        revision: { capture: ref, groups: [] },
-      });
-      return { page, command, path: "/pages/" + page.id };
-    };
-    const snapshot = async () => {
-      const rows = [];
-      for (const table of [
-        "library_sources",
-        "library_items",
-        "library_page_captures",
-        "library_page_heads",
-        "library_page_revisions",
-        "library_page_receipts",
-        "library_page_reviews",
-        "library_page_pending_captures",
-      ])
-        rows.push(
-          (
-            await db.query(
-              `SELECT to_jsonb(t) AS row FROM ${table} t ORDER BY to_jsonb(t)::text`,
-            )
-          ).rows,
-        );
-      return { rows, keys: await store.list(""), puts: puts.mock.calls.length };
-    };
-    const capturedAt = async (
-      projectId: string,
-      sourceId: string,
-      captureId: string,
-    ) => {
-      const result = await db.query<{ confirmed_at: Date | string }>(
-        "SELECT confirmed_at FROM library_page_captures WHERE project_id=$1 AND source_id=$2 AND capture_id=$3",
-        [projectId, sourceId, captureId],
-      );
-      expect(result.rows).toHaveLength(1);
-      return new Date(result.rows[0]!.confirmed_at).toISOString();
-    };
-    return {
-      capturedAt,
-      a: a.id,
-      b: b.id,
-      owner,
-      foreign,
-      viewer,
-      outsider,
-      writer,
-      request,
-      ok,
-      source,
-      upload,
-      capture,
-      create,
-      snapshot,
-      close,
-    };
-  } catch (error) {
-    await close();
-    throw error;
-  }
-}
-=======
->>>>>>> origin/main
 
 it("round trips every Page route, scoped pagination, immutable revisions and reviewed refresh", async () => {
   const f = await pageRouteFixture();
@@ -287,13 +61,9 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     expect(newGroups).not.toEqual(oldGroups);
     expect(await f.ok(f.a, "POST", path + "/edits", edit)).toEqual(edited);
     expect(await read(revisionPath)).toEqual(page.revision);
-<<<<<<< HEAD
-    const next = await f.capture(f.a, s, nextPng);
-    const prep = {
-      expectedSourceVersion: s.version,
-      expected: edited.head,
-      capture: next,
-    };
+    const pinned = structuredClone(edited);
+    // Retention alone must not publish a new saved revision.
+    await assertSavedPageReaders(f, s, path, pinned, png, pinned, png);
     const pendingPath = path + "/pending-capture";
     const replacement = await f.capture(f.a, s, await picture(99), f.writer);
     const baseline = await f.snapshot();
@@ -313,7 +83,7 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     expect(await read("/pages?sourceId=" + s.id)).toEqual([firstPending]);
     expect(await read(path + "/revisions/2")).toEqual(edited.revision);
     expect(await f.ok(f.a, "POST", path + "/edits", edit)).toEqual(edited);
-    await raster(2, edited.head.revisionHash, png);
+    await assertPageRaster(f, path, edited, png);
     const replaced = await pendingItem(replacement);
     expect(
       await f.ok(
@@ -350,14 +120,10 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     expect(await read(s.path + "/page")).toEqual(edited);
     expect(await read("/pages?sourceId=" + s.id)).toEqual([edited]);
     expect(await read(path + "/revisions/2")).toEqual(edited.revision);
-    await raster(2, edited.head.revisionHash, png);
+    await assertPageRaster(f, path, edited, png);
     // Legacy actor-bound review cancellation must not discard a pending capture.
     expect(await f.ok(f.a, "POST", pendingPath, prep)).toEqual(firstPending);
-=======
-    const pinned = structuredClone(edited);
-    // Retention alone must not publish a new saved revision.
-    await assertSavedPageReaders(f, s, path, pinned, png, pinned, png);
->>>>>>> origin/main
+
     const cancelled = await f.ok(f.a, "POST", path + "/refresh/reviews", prep);
     expect(
       await f.ok(f.a, "POST", path + "/refresh", {
@@ -373,7 +139,7 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
       regions: [{ regionId, outcome: "missing" }],
     });
     // A real review is open, but no replacement has been saved.
-    await assertSavedPageReaders(f, s, path, pinned, png, pinned, png);
+    await assertSavedPageReaders(f, s, path, pinned, png, firstPending, png);
     for (const suffix of ["", "/raster"]) {
       const response = await f.request(
         f.a,
@@ -500,7 +266,7 @@ it("rejects invalid and cross-project Page requests without publishing or consum
       method: "GET" | "POST",
       path: string,
       body?: object,
-      who: ReturnType<typeof actor> | null = f.owner,
+      who: typeof f.owner | null = f.owner,
     ) => {
       const response = await f.request(f.a, method, path, body, who);
       expect(
