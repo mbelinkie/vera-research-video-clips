@@ -2276,3 +2276,66 @@ test("423 diagnostic captures bounded paint evidence and exact screenshot hashes
   ]);
   assert.equal(screenshot.toString(), "original screenshot");
 });
+
+test("538 confirmation capture reads design and sets only the settings scroll pane", async () => {
+  const { membersCaptureScroll } =
+    await import("./visual-fidelity-capture.mjs");
+  const actions = [];
+  const focus = {};
+  const element = { scrollTop: 143, ownerDocument: { activeElement: focus } };
+  const page = {
+    locator(selector) {
+      actions.push(selector);
+      return {
+        async waitFor(options) {
+          actions.push(options.state);
+        },
+        async evaluate(fn, target) {
+          return fn(element, target);
+        },
+      };
+    },
+  };
+  for (const state of [
+    "members-remove",
+    "members-hand-ownership",
+    "members-conflict",
+    "members-open-to-join",
+    "members-invite-sent",
+    "members-leave",
+    "members-self-demote",
+  ]) {
+    element.scrollTop = 143;
+    assert.equal(await membersCaptureScroll(page, state), 143);
+    assert.equal(await membersCaptureScroll(page, state, 27), 27);
+    assert.equal(element.ownerDocument.activeElement, focus);
+    assert.deepEqual(actions.splice(0), [
+      '[data-pop="settings"] [data-scroll="1"]',
+      "visible",
+      '[data-pop="settings"] [data-scroll="1"]',
+      "visible",
+    ]);
+  }
+  for (const state of [
+    "members-owner",
+    "members-make-producer",
+    "onb-empty-name",
+    "members-unknown",
+  ]) {
+    assert.equal(await membersCaptureScroll(page, state, 0), undefined);
+    assert.deepEqual(actions, []);
+  }
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", -1),
+    /Invalid design members scroll/,
+  );
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", NaN),
+    /Invalid design members scroll/,
+  );
+  Object.defineProperty(element, "scrollTop", { get: () => 10, set: () => {} });
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", 27),
+    /expected 27, got 10/,
+  );
+});

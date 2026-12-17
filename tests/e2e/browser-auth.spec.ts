@@ -30,14 +30,11 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "profile538"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number];
 
-async function signIn(
-  context: BrowserContext,
-  code: FakeCode,
-  displayName: string = code,
-) {
+async function completeLogin(context: BrowserContext, code: FakeCode) {
   // A fake IdP with a nonresolving DNS name cannot be reliably intercepted
   // after an HTTP 303 navigation. The browser context's request client shares
   // cookies with its pages: retain the real login transaction, then complete
@@ -59,6 +56,15 @@ async function signIn(
   await page.goto(
     `/cloud-api/auth/callback?state=${encodeURIComponent(url.searchParams.get("state")!)}&code=${code}`,
   );
+  return page;
+}
+
+async function signIn(
+  context: BrowserContext,
+  code: FakeCode,
+  displayName: string = code,
+) {
+  const page = await completeLogin(context, code);
   const profileName = page.getByLabel("Your name");
   if (!(await session(context)).registered) {
     await expect(profileName).toBeVisible();
@@ -249,6 +255,45 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
         await api(context, "/cloud-api/api/projects/" + project.id + "/members")
       ).status(),
     ).toBe(403);
+  } finally {
+    await context.close();
+  }
+});
+
+test("538 unregistered profile can sign out without creating a profile", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await completeLogin(context, "profile538");
+    const initial = await session(context);
+    expect(initial).toMatchObject({ authenticated: true, registered: false });
+    await expect(page.getByLabel("Your name")).toBeVisible();
+    await page.getByLabel("Your name").fill("");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "Enter the name others will see.",
+    );
+    const signout = page.getByRole("button", { name: "Sign out", exact: true });
+    await expect(signout).toHaveAttribute("data-acct-signout", "1");
+    await signout.click();
+    await expect(
+      page.getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Your name")).toHaveCount(0);
+    expect(await session(context)).toMatchObject({
+      authenticated: false,
+      registered: false,
+    });
+    expect(
+      (await context.request.get("/cloud-api/api/projects")).status(),
+    ).toBe(401);
+    const again = await completeLogin(context, "profile538");
+    expect(await session(context)).toMatchObject({
+      authenticated: true,
+      registered: false,
+    });
+    await expect(again.getByLabel("Your name")).toBeVisible();
   } finally {
     await context.close();
   }

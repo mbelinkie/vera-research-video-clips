@@ -547,7 +547,14 @@ export async function liftFiles(root, config) {
           `import type { ${names.join(", ")} } from "${module}";\n`,
       )
       .join("");
-    const component = `${header(`${source}, line ${lineOf(html, region.start)}`)}
+    // An opening-tag fill may replace the region marker itself. Attribute
+    // adaptations still originate at the original literal in the locked design.
+    const sourceStart = html.includes(region.start)
+      ? region.start
+      : (Object.entries(region.fills ?? {}).find(([, filled]) =>
+          filled.startsWith(region.start),
+        )?.[0] ?? region.start);
+    const component = `${header(`${source}, line ${lineOf(html, sourceStart)}`)}
 import { Fragment, type ComponentProps, type ComponentType, type ReactNode } from "react";
 
 ${typeImports}import { css, fill, list } from "./lift-runtime.generated.tsx";

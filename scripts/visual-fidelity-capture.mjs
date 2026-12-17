@@ -567,7 +567,7 @@ async function imagesReady(page) {
  * finish the same way every time, then wait until the region paints the same
  * twice running.
  */
-export async function settle(page, selector, diagnostics) {
+export async function settle(page, selector, diagnostics, beforeScreenshot) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
@@ -581,6 +581,7 @@ export async function settle(page, selector, diagnostics) {
     for (const entry of [selector].flat()) await blockBox(page, entry);
   if (diagnostics) await diagnostics.snapshot(page, "layer-promoted");
   await page.waitForTimeout(250);
+  await beforeScreenshot?.();
   let previous = await screenshotRegion(page, selector);
   diagnostics?.shot(previous, 0);
   for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -720,14 +721,71 @@ export async function pauseClock(page) {
   }
 }
 
+// Only these presets open a confirmation or status deep in the Members pane.
+// Playwright's real clicks scroll to the control; design preset application does not.
+const MEMBER_CONFIRMATION_CAPTURES = new Set([
+  "members-remove",
+  "members-hand-ownership",
+  "members-conflict",
+  "members-open-to-join",
+  "members-invite-sent",
+  "members-leave",
+  "members-self-demote",
+]);
+
+export async function membersCaptureScroll(page, state, target) {
+  if (!MEMBER_CONFIRMATION_CAPTURES.has(state)) return undefined;
+  if (target !== undefined && (!Number.isFinite(target) || target < 0))
+    throw new Error("Invalid design members scroll position");
+  const pane = page.locator('[data-pop="settings"] [data-scroll="1"]');
+  await pane.waitFor({ state: "visible", timeout: 30_000 });
+  const actual = await pane.evaluate((element, top) => {
+    if (top !== undefined) {
+      const focus = element.ownerDocument.activeElement;
+      element.scrollTop = top;
+      if (element.ownerDocument.activeElement !== focus)
+        throw new Error("Members capture scroll changed focus");
+    }
+    return element.scrollTop;
+  }, target);
+  if (target !== undefined && actual !== target)
+    throw new Error(
+      `Members capture scroll mismatch: expected ${target}, got ${actual}`,
+    );
+  return actual;
+}
+
 /** One side (design or app) in its state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport, diagnostics) {
+async function captureSide(
+  page,
+  region,
+  side,
+  viewport,
+  diagnostics,
+  designScroll,
+) {
   const selector =
     side === "design"
       ? (region.design.selector ?? null)
       : (region.app.selector ?? null);
   await pauseClock(page);
-  const settled = await settle(page, selector, diagnostics);
+  const state = region.app?.state;
+  const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
+  if (normalize && designScroll === undefined)
+    throw new Error("Missing design members scroll position");
+  const settled = await settle(
+    page,
+    selector,
+    diagnostics,
+    normalize
+      ? () => membersCaptureScroll(page, state, designScroll)
+      : undefined,
+  );
+  const membersScroll = await membersCaptureScroll(page, state);
+  if (normalize && membersScroll !== designScroll)
+    throw new Error(
+      `Members capture scroll changed during capture: expected ${designScroll}, got ${membersScroll}`,
+    );
   if (diagnostics) await diagnostics.snapshot(page, "settled");
   const base = {
     stable: settled.stable,
@@ -762,7 +820,7 @@ async function captureSide(page, region, side, viewport, diagnostics) {
     }
     routes.push({ name: route.name, steps });
   }
-  return { base, routes };
+  return { base, routes, membersScroll };
 }
 
 /**
@@ -1906,15 +1964,18 @@ export async function runGate({
           viewportName,
           diagnostics,
         );
-        renders.push(
-          await captureSide(
-            opened.page,
-            region,
-            "design",
-            viewportName,
-            diagnostics,
-          ),
+        const render = await captureSide(
+          opened.page,
+          region,
+          "design",
+          viewportName,
+          diagnostics,
         );
+        if (renders.length && renders[0].membersScroll !== render.membersScroll)
+          throw new Error(
+            `Design members scroll changed between renders: ${renders[0].membersScroll} vs ${render.membersScroll}`,
+          );
+        renders.push(render);
       } catch (error) {
         reachError = `the design could not be rendered: ${errorLine(error)}`;
       } finally {
@@ -2018,6 +2079,8 @@ export async function runGate({
             region,
             "app",
             viewportName,
+            undefined,
+            renders[0].membersScroll,
           );
         } finally {
           await opened?.page.close().catch(() => undefined);
@@ -2041,6 +2104,14 @@ export async function runGate({
         );
         return {
           measured: true,
+          ...(appCapture.membersScroll !== undefined
+            ? {
+                membersScroll: {
+                  design: renders.map((render) => render.membersScroll),
+                  app: appCapture.membersScroll,
+                },
+              }
+            : {}),
           pass: comparison.pass,
           summary: comparison.pass ? "identical" : summarize(comparison),
           pixels: comparison.pixels,
