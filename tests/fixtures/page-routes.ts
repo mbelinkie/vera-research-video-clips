@@ -325,7 +325,7 @@ export async function assertPageRaster(
   expect(response.headers["content-type"]).toBe("image/png");
   expect(response.headers["cache-control"]).toBe("private, no-store");
   expect(response.headers["x-content-type-options"]).toBe("nosniff");
-  expect(response.rawPayload).toEqual(bytes);
+  expect(response.rawPayload, "Pinned Page raster bytes").toEqual(bytes);
 }
 
 export async function assertSavedPageReaders(
@@ -339,13 +339,21 @@ export async function assertSavedPageReaders(
 ) {
   const read = (p: string) => f.ok(f.a, "GET", p, undefined, 200, f.viewer);
   const pinnedPath = path + "/revisions/" + pinned.head.revision;
+  const pinnedResponse = await f.request(
+    f.a,
+    "GET",
+    pinnedPath +
+      "?revisionHash=" +
+      encodeURIComponent(pinned.head.revisionHash),
+    undefined,
+    f.viewer,
+  );
   expect(
-    await read(
-      pinnedPath +
-        "?revisionHash=" +
-        encodeURIComponent(pinned.head.revisionHash),
-    ),
-  ).toEqual(pinned.revision);
+    pinnedResponse.statusCode,
+    "Pinned Page JSON: " + pinnedResponse.body,
+  ).toBe(200);
+  expect(pinnedResponse.headers["cache-control"]).toBe("private, no-store");
+  expect(pinnedResponse.json(), "Pinned Page JSON").toEqual(pinned.revision);
   expect(await read(pinnedPath)).toEqual(pinned.revision);
   expect(await read(source.path + "/page")).toEqual(latest);
   expect(await read(path)).toEqual(latest);
