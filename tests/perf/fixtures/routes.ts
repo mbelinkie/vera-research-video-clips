@@ -2,9 +2,8 @@ import {
   sourceSnapshotRows,
   itemSnapshotRows,
 } from "../../fixtures/catalog-snapshot.ts";
-import { ItemSnapshotQuerySchema } from "@research-video/contracts";
-import { matchingItems } from "./large-project.ts";
 import {
+  ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
@@ -15,6 +14,7 @@ import {
 import {
   type LargeProject,
   itemPage,
+  matchingItems,
   sourcePage,
   now,
   projectId,

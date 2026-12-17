@@ -131,7 +131,8 @@ export function completeCompactSnapshot(
       url.searchParams.get("q") === query &&
       (query === null
         ? url.search === ""
-        : url.searchParams.get("hidden") === "exclude")
+        : url.searchParams.size === 2 &&
+          url.searchParams.get("hidden") === "exclude")
     );
   });
   return snapshots.length &&

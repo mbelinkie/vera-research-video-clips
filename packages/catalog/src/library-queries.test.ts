@@ -344,6 +344,13 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     legacy: false,
     item: { hidden: false, hiddenAt: null },
   });
+  await lib.deleteQuote(owner, a.id, q2.id, q2.version);
+  expect(ids(await lib.itemSnapshot(owner, a.id, {}))).toEqual(
+    itemIds.filter((id) => id !== q2.id),
+  );
+  expect(ids(await lib.itemSnapshot(owner, b.id, {}))).toEqual(
+    expect.arrayContaining([qb.id, sharedIdForeignItem.id]),
+  );
   for (const id of [qb.id, sharedIdForeignItem.id, pageId, randomUUID()]) {
     await expect(readLibraryItemRow(db, a.id, id)).rejects.toBeInstanceOf(
       CatalogNotFoundError,
