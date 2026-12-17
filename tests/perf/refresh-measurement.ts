@@ -153,6 +153,25 @@ function totals(requests: readonly RefreshRequest[]) {
   );
 }
 
+/** Independently scheduled 4-second readers fire at different phases, so a
+ * sample window can open with one reader's tick and only finish on another's.
+ * Count active work from the start of the final burst of requests (no idle
+ * gap of REFRESH_IDLE_GAP_MS or more between one request settling and the
+ * next starting), not the idle wait between timers. */
+export const REFRESH_IDLE_GAP_MS = 1_000;
+
+export function refreshBurstStart(requests: readonly RefreshRequest[]) {
+  const ordered = [...requests].sort((a, b) => a.startedMs - b.startedMs);
+  let start = ordered[0]!.startedMs;
+  let settled = ordered[0]!.settledMs;
+  for (const request of ordered.slice(1)) {
+    if (request.startedMs - settled >= REFRESH_IDLE_GAP_MS)
+      start = request.startedMs;
+    settled = Math.max(settled, request.settledMs);
+  }
+  return start;
+}
+
 export function refreshSample(input: {
   view: RefreshView;
   stage: RefreshStage;
@@ -189,7 +208,7 @@ export function refreshSample(input: {
     !requests.some((r) => r.url === completedSnapshotPath)
   )
     throw new Error("Missing completed snapshot response for active view");
-  const start = Math.min(...requests.map((r) => r.startedMs));
+  const start = refreshBurstStart(requests);
   const settled = Math.max(...requests.map((r) => r.settledMs));
   if (!Number.isFinite(paintedMs) || paintedMs < settled || paintedMs <= start)
     throw new Error("Paint must follow completed refresh responses");
