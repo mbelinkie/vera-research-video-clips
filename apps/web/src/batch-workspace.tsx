@@ -759,7 +759,9 @@ export function BatchWorkspace({
       <div className="section-heading">
         <div>
           <p className="eyebrow">Shared project preparation</p>
-          <h2 id="queue-title">Transcription queue</h2>
+          <h2 id="queue-title" tabIndex={-1}>
+            Transcription queue
+          </h2>
         </div>
         <span className="status">Milestone 3 in progress</span>
       </div>
@@ -1087,7 +1089,8 @@ export function BatchWorkspace({
                         Open source
                       </button>
                     ) : null}
-                    {item.canonicalUrl ? (
+                    {item.canonicalUrl &&
+                    !(item.catalogVideoId && onOpenSource) ? (
                       <button
                         type="button"
                         onClick={() => onOpenVideo(item.canonicalUrl!)}
@@ -1106,11 +1109,13 @@ export function BatchWorkspace({
             )}
           </article>
           <ClipQueue
+            key={JSON.stringify([projectId, authorization])}
             authorization={authorization}
             projectId={projectId}
             request={request}
             onAuthUnavailable={onAuthUnavailable}
             onOpenVideo={onOpenVideo}
+            onOpenSource={onOpenSource}
           />
         </>
       ) : null}

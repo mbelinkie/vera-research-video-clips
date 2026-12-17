@@ -7669,7 +7669,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         column.getByRole("textbox", { name: "Search transcript" }),
       ).toHaveCount(0);
     }
-    // The player, Comments and Open transcript still work.
+    // The player and Comments still work; no old transcript fallback.
     await expect(
       page
         .getByRole("complementary", { name: "Player" })
@@ -7706,7 +7706,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Open transcript and log clips" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     expect(await focusOnBody(page)).toBe(false);
   });
 });
@@ -8599,4 +8599,62 @@ test.describe("saved Chrome picture crop (#97)", () => {
       expect(writes).toEqual([]);
     });
   }
+});
+
+for (const desktop of [false, true]) {
+  test(`Add YouTube link opens the exact existing source without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
+    page,
+  }) => {
+    const { sent } = await research(page, { desktop });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    await dialog
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/M7lc1UVf-VE?t=15");
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "A fixture video" }),
+    ).toBeFocused();
+    await expect(
+      workspace.getByRole("button", { name: "Open transcript and log clips" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Load video", exact: true }),
+    ).toBeHidden();
+    expect(sent).toEqual([]);
+  });
+}
+
+test("an unmatched YouTube link prepares batch inputs without creating a job", async ({
+  page,
+}) => {
+  await research(page);
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      /\/transcription-batches(?:$|\?)/.test(request.url())
+    )
+      writes.push(request.url());
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await dialog
+    .getByLabel("Link", { exact: true })
+    .fill("https://youtu.be/abcdefghijk");
+  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByLabel("YouTube URLs or video IDs, one per line"),
+  ).toHaveValue("https://www.youtube.com/watch?v=abcdefghijk");
+  await expect(
+    page.getByRole("region", { name: "Source workspace" }),
+  ).toHaveCount(0);
+  expect(writes).toEqual([]);
 });

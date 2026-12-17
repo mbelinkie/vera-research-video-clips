@@ -18,6 +18,7 @@ import {
   LocalFileAddController,
   stagedFilePicker,
 } from "./local-file-add-controller.ts";
+import { findYouTubeSource } from "./source-route.ts";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
@@ -418,7 +419,40 @@ export function AddSourceDialog({
     if (!canWrite) operation.current?.abort();
   }, [canWrite]);
   useLayoutEffect(() => () => operation.current?.abort(), [projectId, request]);
+  async function launchYouTube() {
+    if (!canWrite || busy || operation.current) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    setBusy(true);
+    setError("");
+    try {
+      const target = await findYouTubeSource(
+        request,
+        projectId,
+        url,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (target.source) onSaved(target.source.id);
+      else onLaunch("youtube", target.canonicalUrl);
+    } catch (cause) {
+      if (!controller.signal.aborted)
+        setError(
+          cause instanceof Error ? cause.message : "Unable to open this video.",
+        );
+    } finally {
+      if (operation.current === controller) {
+        operation.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
   function launch(action: AddAction) {
+    if (action === "youtube") {
+      void launchYouTube();
+      return;
+    }
     dispatchAddAction(
       canWrite,
       busy || !!operation.current || (action === "file" && fileBusy),
@@ -519,7 +553,7 @@ export function AddSourceDialog({
       : [],
     selectedFileId: fileState.selection?.token ?? null,
     onKind: (next) => {
-      if (!busy && !file.snapshot().pending) {
+      if (!busy && !operation.current && !file.snapshot().pending) {
         if (next !== kind) file.reset();
         setKind(next);
         setSearch(undefined);
@@ -536,7 +570,9 @@ export function AddSourceDialog({
         sourceKey.current = crypto.randomUUID();
       }
     },
-    onUrl: setUrl,
+    onUrl: (next) => {
+      if (!operation.current) setUrl(next);
+    },
     onWhy: () => {},
     onSourceField: (field, value) => {
       if (!busy && !existingSourceId) {
@@ -645,32 +681,17 @@ export function AddSourceDialog({
                   canWrite={canWrite}
                   url={url}
                   onUrlChange={(next) => {
+                    if (operation.current) return;
                     setUrl(next);
                     setError("");
                   }}
-                  onSubmit={() => {
-                    try {
-                      normalizeYouTubeUrl(url);
-                      dispatchAddAction(
-                        canWrite,
-                        busy,
-                        "youtube",
-                        onLaunch,
-                        url,
-                      );
-                    } catch (cause) {
-                      setError(
-                        cause instanceof Error
-                          ? cause.message
-                          : "Enter a valid YouTube URL or video ID.",
-                      );
-                    }
-                  }}
+                  onSubmit={() => void launchYouTube()}
                   onBulkAdd={() => {
-                    if (canWrite && !busy) onBulkAdd?.();
+                    if (canWrite && !busy && !operation.current) onBulkAdd?.();
                   }}
                   onSearchCandidatesSelected={(urls) => {
-                    if (canWrite && !busy) onSearchCandidatesSelected?.(urls);
+                    if (canWrite && !busy && !operation.current)
+                      onSearchCandidatesSelected?.(urls);
                   }}
                 />
               </div>

@@ -2434,7 +2434,9 @@ test("maps transcript text selection to stable source and export bounds", async 
   await expect(panel).toContainText(
     "Logged to New essay. No export was requested.",
   );
-  await expect(page.getByRole("button", { name: "Logged" })).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Library", exact: true }),
+  ).toBeDisabled();
   expect(clipPostCount).toBe(1);
 
   const clipQueue = page.getByRole("article", { name: /clip queue/i });

@@ -2104,38 +2104,26 @@ function App() {
             closeSourceReceipt();
             setResearchTab("library");
           }}
-          onAddYouTube={(nextUrl) => {
-            if (nextUrl) loadVideoUrl(nextUrl);
-          }}
           onBulkAdd={() => setBulkAddRequest((value) => value + 1)}
           onSearchCandidatesSelected={handoff.select}
-          onReviewVideo={(source) => {
-            const videoUrl =
-              source.sourceIdentity?.canonicalUrl ??
-              source.bibliography.url?.value;
-            if (videoUrl) {
-              closeSourceReceipt();
-              loadVideoUrl(videoUrl);
-              window.requestAnimationFrame(() =>
-                document.getElementById("video-url")?.focus(),
-              );
-            }
-          }}
-          legacyLibrary={
-            <button
-              type="button"
-              onClick={() => {
-                closeSourceReceipt();
-                setResearchTab("sources");
-                window.requestAnimationFrame(() =>
-                  document.getElementById("queue-title")?.scrollIntoView(),
-                );
-              }}
-            >
-              Clip queue and CSV export
-            </button>
-          }
         />
+      )}
+      {activeProject && researchTab === "library" && (
+        <button
+          type="button"
+          onClick={() => {
+            if (!accountScope.current(generation)) return;
+            closeSourceReceipt();
+            setResearchTab("sources");
+            window.requestAnimationFrame(() => {
+              const heading = document.getElementById("queue-title");
+              heading?.scrollIntoView();
+              heading?.focus();
+            });
+          }}
+        >
+          Clip queue and CSV export
+        </button>
       )}
       <form
         className="loader"

@@ -14,7 +14,6 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
-  type ReactNode,
 } from "react";
 import {
   CreateSourceRequestSchema,
@@ -97,11 +96,8 @@ export function ResearchProject({
   onOpenSource,
   onCloseSource,
   onOpenLibrary,
-  onAddYouTube,
   onBulkAdd,
   onSearchCandidatesSelected,
-  onReviewVideo,
-  legacyLibrary,
   userId,
   onCounts,
 }: {
@@ -117,11 +113,8 @@ export function ResearchProject({
   onOpenSource(id: string): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
-  onAddYouTube(url?: string): void;
   onBulkAdd(): void;
   onSearchCandidatesSelected(urls: string[]): void;
-  onReviewVideo?(source: LibrarySource): void;
-  legacyLibrary?: ReactNode;
   /** The signed-in member, whom the Library calls "you". */
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
@@ -375,7 +368,7 @@ export function ResearchProject({
     setIntakeUrl(url);
     if (action === "youtube") {
       setIntake(undefined);
-      onAddYouTube(url);
+      onSearchCandidatesSelected([url]);
     } else setIntake(action);
   }
 
@@ -633,7 +626,6 @@ export function ResearchProject({
             localAudio={localAudio}
             userId={userId}
           />
-          {legacyLibrary}
         </>
       )}
       {tab === "sources" && sourceId && (
@@ -860,14 +852,6 @@ export function ResearchProject({
                       refresh={refresh}
                       onChanged={bump}
                     />
-                    {onReviewVideo && (
-                      <button
-                        type="button"
-                        onClick={() => onReviewVideo(source)}
-                      >
-                        Open transcript and log clips
-                      </button>
-                    )}
                   </div>
                 }
               />

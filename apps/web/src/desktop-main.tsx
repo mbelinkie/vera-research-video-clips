@@ -459,6 +459,7 @@ function App() {
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
+    scope: object;
   }>();
   const [notificationTarget, setNotificationTarget] =
     useState<DesktopNotificationNavigationTarget>();
@@ -2776,10 +2777,23 @@ function App() {
     setDestination("videos");
     setBulkAddRequest((request) => request + 1);
   }
+  const sourceScope = useMemo(
+    () => ({}),
+    [projectId, authorization, user?.id, Boolean(activeProject)],
+  );
+  const currentSourceScope = useRef(sourceScope);
+  currentSourceScope.current = sourceScope;
   const activeResearchSource =
-    researchSource?.projectId === projectId
+    researchSource?.projectId === projectId &&
+    researchSource.scope === sourceScope
       ? researchSource.sourceId
       : undefined;
+
+  function openResearchSource(sourceId: string) {
+    if (currentSourceScope.current !== sourceScope || !activeProject) return;
+    setResearchSource({ projectId, sourceId, scope: sourceScope });
+    setDestination("videos");
+  }
 
   return (
     <WorkspaceShell
@@ -2824,43 +2838,14 @@ function App() {
             }
             tab={destination === "clips" ? "library" : "sources"}
             sourceId={activeResearchSource}
-            onOpenSource={(sourceId) => {
-              setResearchSource({ projectId, sourceId });
-              setDestination("videos");
-            }}
+            onOpenSource={openResearchSource}
             onCloseSource={() => setResearchSource(undefined)}
             onOpenLibrary={() => {
               setResearchSource(undefined);
               setDestination("clips");
             }}
-            onAddYouTube={(nextUrl) => {
-              if (nextUrl) void loadVideoUrl(nextUrl);
-            }}
             onBulkAdd={openBulkAdd}
             onSearchCandidatesSelected={handoff.select}
-            onReviewVideo={(source) => {
-              const video = projectVideos?.find(
-                (candidate) => candidate.id === source.id,
-              );
-              if (video?.canonicalUrl && video.youtubeVideoId) {
-                setResearchSource(undefined);
-                openProjectVideo({
-                  projectId,
-                  catalogVideoId: video.id,
-                  canonicalUrl: video.canonicalUrl,
-                  youtubeVideoId: video.youtubeVideoId,
-                  ...(video.title ? { title: video.title } : {}),
-                });
-              } else {
-                setResearchSource(undefined);
-                setError(
-                  "This source has no published transcript in the selected project.",
-                );
-                requestAnimationFrame(() =>
-                  document.getElementById("video-url")?.focus(),
-                );
-              }
-            }}
           />
         )
       }
@@ -3274,12 +3259,20 @@ function App() {
               },
             })
           }
-          onOpenSource={(sourceId) => {
-            setResearchSource({ projectId, sourceId });
-            setDestination("videos");
-          }}
+          onOpenSource={openResearchSource}
           onOpenReadyVideo={(target) => {
-            openProjectVideo(target);
+            if (
+              currentSourceScope.current !== sourceScope ||
+              target.projectId !== projectId ||
+              !activeProject
+            )
+              return;
+            // Keyword evidence still needs its exact seek and track validation
+            // in the native Review workspace. Plain ready rows carry the
+            // authoritative catalog source ID; the rebuilt workspace reads it
+            // within this project and refuses mismatched or unavailable data.
+            if (target.keywordEvidence) openProjectVideo(target);
+            else openResearchSource(target.catalogVideoId);
             window.scrollTo({ top: 0, behavior: "smooth" });
           }}
           onProjectChange={selectProject}

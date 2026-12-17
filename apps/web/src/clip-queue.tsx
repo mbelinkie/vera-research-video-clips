@@ -16,6 +16,7 @@ type ClipQueueProps = {
   request: CloudRequest;
   onAuthUnavailable?: UnavailableHandler | undefined;
   onOpenVideo(canonicalUrl: string): void;
+  onOpenSource?: ((sourceId: string) => void) | undefined;
 };
 
 export function ClipQueue({
@@ -24,6 +25,7 @@ export function ClipQueue({
   request,
   onAuthUnavailable,
   onOpenVideo,
+  onOpenSource,
 }: ClipQueueProps) {
   const [clips, setClips] = useState<ClipCandidate[]>([]);
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
@@ -47,7 +49,10 @@ export function ClipQueue({
         request(`/api/projects/${projectId}/clips`),
         request(`/api/projects/${projectId}/clip-tags`),
       ]);
-      setClips(ClipCandidateSchema.array().parse(listed));
+      const scoped = ClipCandidateSchema.array().parse(listed);
+      if (scoped.some((clip) => clip.projectId !== projectId))
+        throw new Error("Clip queue did not match the selected project.");
+      setClips(scoped);
       setSuggestedTags(ClipTagNameSchema.array().parse(tags));
       setMessage("");
     } catch (error) {
@@ -273,7 +278,12 @@ export function ClipQueue({
                   <div className="clip-card-actions">
                     <button
                       type="button"
-                      onClick={() => onOpenVideo(clip.video.canonicalUrl)}
+                      disabled={clip.projectId !== projectId}
+                      onClick={() => {
+                        if (clip.projectId !== projectId) return;
+                        if (onOpenSource) onOpenSource(clip.catalogVideoId);
+                        else onOpenVideo(clip.video.canonicalUrl);
+                      }}
                     >
                       Open
                     </button>

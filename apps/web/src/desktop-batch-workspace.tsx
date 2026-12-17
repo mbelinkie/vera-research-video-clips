@@ -2901,7 +2901,7 @@ export function BatchWorkspace({
                           })
                         }
                       >
-                        Open video
+                        Open source
                       </button>
                     ) : null}
                   </div>

@@ -214,11 +214,7 @@ export function WorkspaceShell({
       <nav className="research-tabs" aria-label="Research">
         <button
           type="button"
-          aria-current={
-            destination === "videos" || destination === "workbench"
-              ? "page"
-              : undefined
-          }
+          aria-current={destination === "videos" ? "page" : undefined}
           onClick={() => onDestinationChange("videos")}
         >
           Sources
@@ -240,25 +236,10 @@ export function WorkspaceShell({
       >
         <button
           type="button"
-          aria-current={destination === "videos" ? "page" : undefined}
-          onClick={() => onDestinationChange("videos")}
-        >
-          Add
-        </button>
-        <button
-          type="button"
           aria-current={destination === "workbench" ? "page" : undefined}
           onClick={() => onDestinationChange("workbench")}
         >
           Review
-        </button>
-        <button
-          type="button"
-          aria-current={destination === "clips" ? "page" : undefined}
-          disabled={!activeProject}
-          onClick={() => onDestinationChange("clips")}
-        >
-          Logged
         </button>
         {canViewProject ? (
           <button
@@ -377,8 +358,8 @@ function LayoutControls({
 }
 
 function destinationLabel(destination: ProjectDestination) {
-  if (destination === "videos") return "Add";
-  if (destination === "clips") return "Logged";
+  if (destination === "videos") return "Sources";
+  if (destination === "clips") return "Library";
   if (destination === "project_settings") return "Project Settings";
   return "Review";
 }
