@@ -3987,51 +3987,54 @@ for (const viewport of [
       .png()
       .toBuffer();
     const rasterReads: number[] = [];
-    await page.route(`**${prefix}/sources/${articleId}/page`, (route) => {
-      expect(route.request().method()).toBe("GET");
-      pageReads++;
-      if (refused) return route.fulfill({ status: 403, json: {} });
-      const head = { revision: latest, revisionHash: digest(latest) };
-      return route.fulfill({
-        json: absent
-          ? null
-          : {
-              kind: "page",
-              id: pageId,
-              projectId,
-              sourceId: articleId,
-              head,
-              revision: {
-                schema: "vera.page-revision.v1",
-                pageId,
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => {
+        expect(route.request().method()).toBe("GET");
+        pageReads++;
+        if (refused) return route.fulfill({ status: 403, json: {} });
+        const head = { revision: latest, revisionHash: digest(latest) };
+        return route.fulfill({
+          json: absent
+            ? null
+            : {
+                kind: "page",
+                id: pageId,
+                projectId,
                 sourceId: articleId,
-                ...head,
-                capture: {
-                  captureId: id(803),
-                  rasterDigest:
-                    "sha256:" +
-                    createHash("sha256").update(raster).digest("hex"),
-                  width: 1200,
-                  height: 2400,
-                },
-                groups: [
-                  {
-                    id: id(802),
-                    name: `Saved group ${latest}`,
-                    regions: [
-                      {
-                        id: id(804),
-                        kind: "box",
-                        shape: "box",
-                        box: { x: 10, y: 1600, width: 30, height: 40 },
-                      },
-                    ],
+                head,
+                revision: {
+                  schema: "vera.page-revision.v1",
+                  pageId,
+                  sourceId: articleId,
+                  ...head,
+                  capture: {
+                    captureId: id(803),
+                    rasterDigest:
+                      "sha256:" +
+                      createHash("sha256").update(raster).digest("hex"),
+                    width: 1200,
+                    height: 2400,
                   },
-                ],
+                  groups: [
+                    {
+                      id: id(802),
+                      name: `Saved group ${latest}`,
+                      regions: [
+                        {
+                          id: id(804),
+                          kind: "box",
+                          shape: "box",
+                          box: { x: 10, y: 1600, width: 30, height: 40 },
+                        },
+                      ],
+                    },
+                  ],
+                },
               },
-            },
-      });
-    });
+        });
+      },
+    );
     await page.route(
       `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
       (route) => {
@@ -7260,32 +7263,35 @@ test.describe("saved Chrome picture crop (#97)", () => {
     const pageId = id(890);
     const revisionHash = "sha256:" + "a".repeat(64);
     const head = { revision: 1, revisionHash };
-    await page.route(`**${prefix}/sources/${articleId}/page`, (route) =>
-      route.fulfill({
-        json: options.savedPage
-          ? {
-              kind: "page",
-              id: pageId,
-              projectId,
-              sourceId: articleId,
-              head,
-              revision: {
-                schema: "vera.page-revision.v1",
-                pageId,
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) =>
+        route.fulfill({
+          json: options.savedPage
+            ? {
+                kind: "page",
+                id: pageId,
+                projectId,
                 sourceId: articleId,
-                ...head,
-                capture: {
-                  captureId,
-                  rasterDigest:
-                    "sha256:" + createHash("sha256").update(top).digest("hex"),
-                  width: 100,
-                  height: 300,
+                head,
+                revision: {
+                  schema: "vera.page-revision.v1",
+                  pageId,
+                  sourceId: articleId,
+                  ...head,
+                  capture: {
+                    captureId,
+                    rasterDigest:
+                      "sha256:" +
+                      createHash("sha256").update(top).digest("hex"),
+                    width: 100,
+                    height: 300,
+                  },
+                  groups: [],
                 },
-                groups: [],
-              },
-            }
-          : null,
-      }),
+              }
+            : null,
+        }),
     );
     await page.route(
       `**${prefix}/pages/${pageId}/revisions/1/raster?*`,

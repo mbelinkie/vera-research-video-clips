@@ -37,7 +37,8 @@ async function fixture() {
   const db = await createMigratedCloudTestDatabase();
   const store = new MemoryTranscriptObjectStore();
   const puts = vi.spyOn(store, "put");
-  const catalog = new SharedProjectCatalog(db, store);
+  let now = new Date("2026-11-20T14:05:00.000Z");
+  const catalog = new SharedProjectCatalog(db, store, () => now);
   const app = createCloudApi({ catalog, authenticate: authenticateDevBearer });
   const close = async () => {
     try {
@@ -203,6 +204,9 @@ async function fixture() {
       return { rows, keys: await store.list(""), puts: puts.mock.calls.length };
     };
     return {
+      setNow: (value: string) => {
+        now = new Date(value);
+      },
       a: a.id,
       b: b.id,
       owner,
@@ -234,7 +238,16 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     const s2 = await f.source(f.a);
     const sb = await f.source(f.b, f.foreign);
     expect(await f.ok(f.a, "GET", s.path + "/page")).toBeNull();
+    expect(
+      await f.ok(f.a, "GET", s.path + "/page?includeCaptureMetadata=1"),
+    ).toBeNull();
     const { page, command, path } = await f.create(f.a, s, png);
+    const metadataPath = s.path + "/page?includeCaptureMetadata=1";
+    const originalMetadata = {
+      captureId: page.revision.capture.captureId,
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    };
+    f.setNow("2026-11-21T18:30:00.000Z");
     const second = await f.create(f.a, s2, png);
     await f.create(f.b, sb, nextPng, f.foreign);
     const read = (path: string) =>
@@ -243,6 +256,19 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
       page,
     );
     expect(await read(s.path + "/page")).toEqual(page);
+    const beforeMetadataRead = await f.snapshot();
+    expect(await read(metadataPath)).toEqual({
+      ...page,
+      captureMetadata: originalMetadata,
+    });
+    expect(await f.snapshot()).toEqual(beforeMetadataRead);
+    expect(await read(s2.path + "/page?includeCaptureMetadata=1")).toEqual({
+      ...second.page,
+      captureMetadata: {
+        captureId: second.page.revision.capture.captureId,
+        confirmedAt: "2026-11-21T18:30:00.000Z",
+      },
+    });
     expect(await read(path)).toEqual(page);
     const list = await read("/pages");
     expect(list).toHaveLength(2);
@@ -297,7 +323,18 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     ]);
     expect(await f.ok(f.a, "POST", path + "/edits", edit)).toEqual(edited);
     expect(await read(revisionPath)).toEqual(page.revision);
+    expect(await read(metadataPath)).toEqual({
+      ...edited,
+      captureMetadata: originalMetadata,
+    });
+    expect(await read(s.path + "/page")).toEqual(edited);
+    f.setNow("2026-11-23T09:12:00.000Z");
     const next = await f.capture(f.a, s, nextPng);
+    f.setNow("2026-11-24T10:45:00.000Z");
+    expect(await read(metadataPath)).toEqual({
+      ...edited,
+      captureMetadata: originalMetadata,
+    });
     const prep = {
       expectedSourceVersion: s.version,
       expected: edited.head,
@@ -338,6 +375,13 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     });
     expect(await f.ok(f.a, "POST", path + "/refresh", save)).toEqual(refreshed);
     expect(await read(s.path + "/page")).toEqual(refreshed);
+    expect(await read(metadataPath)).toEqual({
+      ...refreshed,
+      captureMetadata: {
+        captureId: next.captureId,
+        confirmedAt: "2026-11-23T09:12:00.000Z",
+      },
+    });
     expect(await read(path)).toEqual(refreshed);
     expect(await read(path + "/revisions/2")).toEqual(edited.revision);
     await raster(1, page.head.revisionHash, png);
@@ -442,7 +486,29 @@ it("rejects invalid and cross-project Page requests without publishing or consum
     for (const id of [unknownSource, sb.id, empty.id]) {
       expect(await f.ok(f.a, "GET", "/sources/" + id + "/page")).toBeNull();
       expect(await f.ok(f.a, "GET", "/pages?sourceId=" + id)).toEqual([]);
+      expect(
+        await f.ok(
+          f.a,
+          "GET",
+          "/sources/" + id + "/page?includeCaptureMetadata=1",
+        ),
+      ).toBeNull();
     }
+    for (const who of [f.outsider, f.foreign]) {
+      await deny(
+        403,
+        "GET",
+        s.path + "/page?includeCaptureMetadata=1",
+        undefined,
+        who,
+      );
+    }
+    await deny(400, "GET", s.path + "/page?includeCaptureMetadata=0");
+    await deny(
+      400,
+      "GET",
+      s.path + "/page?includeCaptureMetadata=1&includeCaptureMetadata=1",
+    );
     for (const id of [unknownSource, sb.id]) {
       await deny(404, "POST", "/sources/" + id + "/page-captures", upload);
       await deny(404, "POST", "/sources/" + id + "/page", {
