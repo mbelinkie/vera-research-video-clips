@@ -96,6 +96,8 @@ const codes = [
   "alice",
   "bob",
   "carol",
+  "onboarding573wide",
+  "onboarding573compact",
   "producer280",
   "guest280",
   "other280",

@@ -4041,7 +4041,7 @@
         }
       },
       "routes": [],
-      "note": "#537 capture at design content size: design [data-onb] is 1278×768 / 1022×736; the app root is 50 px shorter because the real Sign out button and its margin sit below it (CI run 50014972569 at 241157c: 1278×768 vs 1278×718, 1022×736 vs 1022×686). Pending: polish follow-up."
+      "note": "#537 historical CI run 50014972569 (241157c): design 1278×768 vs app 1278×718, design 1022×736 vs app 1022×686. #573 places the real Sign out inside the captured main; truthful neutral profile copy and Sign out differ from the invitation example. Pending exact-SHA Linux measurements at both sizes; no new exception or lock."
     },
     {
       "id": "research.account.onb-empty-name",
@@ -4114,7 +4114,7 @@
         }
       },
       "routes": [],
-      "note": "#537 capture at design content size: design [data-onb] is 1278×768 / 1022×736; the app root is 50 px shorter because the real Sign out button and its margin sit below it (CI run 50014972569 at 241157c: 1278×768 vs 1278×718, 1022×736 vs 1022×686). Pending: polish follow-up."
+      "note": "#537 historical CI run 50014972569 (241157c): design 1278×768 vs app 1278×718, design 1022×736 vs app 1022×686. #573 places the real Sign out inside the captured main; truthful neutral profile copy and Sign out differ from the invitation example. Pending exact-SHA Linux measurements at both sizes; no new exception or lock."
     },
     {
       "id": "research.account.onb-no-project",
@@ -4195,7 +4195,7 @@
         "selector": "[data-home-empty]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 8827 px changed (11.941288%), 5 structure differences; 1024x768: 8827 px changed (11.941288%), 5 structure differences."
+      "note": "CI run 49762846993 (49bbf4a): 1280x800: 8827 px changed (11.941288%), 5 structure differences; 1024x768: 8827 px changed (11.941288%), 5 structure differences. #573 aligns the empty-state copy and local main layout. Pending exact-SHA Linux measurement at both sizes; no lock without exact evidence."
     },
     {
       "id": "research.account.members-owner",
