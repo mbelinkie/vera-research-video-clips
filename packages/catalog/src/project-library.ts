@@ -8,6 +8,8 @@ import {
 } from "./library-pdf-assets.ts";
 import {
   createLibraryPage,
+  setPendingPageCapture,
+  discardPendingPageCapture,
   preparePageRefresh,
   refreshLibraryPage,
   editLibraryPage,
@@ -20,6 +22,8 @@ import {
 } from "./library-pages.ts";
 import type {
   CreatePageRequest,
+  SetPendingPageCapture,
+  DiscardPendingPageCapture,
   EditPageRequest,
   PreparePageRefresh,
   RefreshPageRequest,
@@ -652,6 +656,26 @@ export class ProjectLibrary {
         input,
         this.now().toISOString(),
       ),
+    );
+  }
+  async setPendingPageCapture(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: SetPendingPageCapture,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      setPendingPageCapture(tx, this.store, projectId, pageId, input),
+    );
+  }
+  async discardPendingPageCapture(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: DiscardPendingPageCapture,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      discardPendingPageCapture(tx, projectId, pageId, input),
     );
   }
   async preparePageRefresh(
