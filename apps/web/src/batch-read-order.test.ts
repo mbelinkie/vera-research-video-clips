@@ -25,6 +25,17 @@ describe("hosted batch reads", () => {
     expect(order.begin(scope, true)).toBeDefined();
   });
 
+  it("invalidates a retired view even if it returns to the same scope", () => {
+    const order = new BatchReadOrder();
+    const scope = {};
+    const old = order.begin(scope, true)!;
+    order.invalidate();
+    expect(order.current(old, scope)).toBe(false);
+    const next = order.begin(scope, true)!;
+    order.finish(old);
+    expect(order.current(next, scope)).toBe(true);
+  });
+
   it("invalidates late reads across project/session changes, even A to B to A", () => {
     const order = new BatchReadOrder();
     const a = {},

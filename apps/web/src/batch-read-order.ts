@@ -18,6 +18,10 @@ export class BatchReadOrder {
     return this.pending === read && read.scope === scope;
   }
 
+  invalidate(): void {
+    this.pending = undefined;
+  }
+
   finish(read: BatchRead): void {
     if (this.pending === read) this.pending = undefined;
   }

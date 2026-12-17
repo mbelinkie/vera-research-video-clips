@@ -365,14 +365,28 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
       name: "Draft " + randomUUID(),
     }),
   );
+  const legacyReviewReads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === `/cloud-api/api/projects/${project.id}/review-inbox`)
+      legacyReviewReads.push(path);
+  });
   await page.reload();
   await page.getByLabel("Target project").selectOption(project.id);
-  const queue = page.getByRole("region", { name: "Transcription queue" });
   await expect(
-    queue.getByRole("heading", { name: "Batches", exact: true }),
+    page.getByRole("region", { name: "Project tools" }),
   ).toBeVisible();
   await expect(
-    queue.getByRole("heading", { name: "Create a transcription batch" }),
+    page.getByRole("region", { name: "Transcription queue" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Batches", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Ready for review" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Create a transcription batch" }),
   ).toHaveCount(0);
   const openBulk = async () => {
     await page
@@ -406,6 +420,7 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
   await expect(
     bulk.getByRole("button", { name: "Create batch", exact: true }),
   ).toBeDisabled();
+  expect(legacyReviewReads).toEqual([]);
 });
 
 test("owner session ended removes the authenticated workspace on focus", async ({

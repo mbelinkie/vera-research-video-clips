@@ -2841,7 +2841,7 @@ function App() {
       </section>
       <BatchWorkspace
         key={generation}
-        allowLegacyIntake={!frameHeader}
+        allowLegacyBatchUI={!frameHeader}
         initialInputs={
           bulkDraft.current?.projectId === projectId
             ? bulkDraft.current.text
