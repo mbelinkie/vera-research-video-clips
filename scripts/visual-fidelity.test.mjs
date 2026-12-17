@@ -2701,3 +2701,311 @@ test("#536 acceptance rejects green pending reports without real measurements an
     assert.throws(() => verifyPageFidelityRows(mutant), message);
   }
 });
+
+function pageReportFixture(targeted = false) {
+  const variants = [
+    "capture-failed",
+    "grouped-spotlight",
+    "reviewed",
+    "changed-since-review",
+  ];
+  return {
+    pass: true,
+    designRenders: 3,
+    results: ["1280x800", "1024x768"].flatMap((viewport) =>
+      [
+        "research.pages.page-workspace",
+        ...variants.map((v) => "research.page.workspace." + v),
+        ...(targeted
+          ? []
+          : variants.map(
+              (v) => "state.research-r5-workspace." + v + "." + viewport,
+            )),
+      ].map((region) => ({
+        region,
+        viewport,
+        status: "pending",
+        selfCheck: {
+          pass: true,
+          renders: 3,
+          repeats: [{ pass: true }, { pass: true }],
+        },
+        app: {
+          measured: true,
+          stable: true,
+          pass: false,
+          pixels: { geometryMatch: false },
+          structure: { differenceCount: 3 },
+        },
+      })),
+    ),
+  };
+}
+
+test("#570 reports every partial capture by exact region and viewport", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  const report = pageReportFixture();
+  const missing1 = "research.pages.page-workspace at 1280x800";
+  const missing2 = "state.research-r5-workspace.reviewed.1024x768 at 1024x768";
+  const duplicate = "research.page.workspace.grouped-spotlight at 1024x768";
+  const sole = "research.page.workspace.changed-since-review at 1280x800";
+  const label = (row) => row.region + " at " + row.viewport;
+  report.results = report.results.filter(
+    (row) => ![missing1, missing2].includes(label(row)),
+  );
+  const row = report.results.find((row) => label(row) === duplicate);
+  report.results.push({
+    ...row,
+    app: { measured: false, captureFailed: true, reason: "capture timed out" },
+  });
+  report.results.find((row) => label(row) === sole).app = {
+    measured: false,
+    reason: "app skipped (--no-app)",
+  };
+  assert.throws(
+    () => verifyPageFidelityRows(report),
+    (error) => {
+      const lines = error.message.split("\n");
+      const lineFor = (pair) =>
+        lines.find((line) => line.startsWith(pair + ":")) ?? "";
+      assert.match(
+        lineFor(missing1),
+        /missing result.*found 0.*no matching capture reason/,
+      );
+      assert.match(lineFor(missing2), /missing result.*found 0/);
+      assert.match(
+        lineFor(duplicate),
+        /duplicate results.*found 2.*capture timed out/,
+      );
+      assert.match(lineFor(sole), /app skipped \(--no-app\)/);
+      return true;
+    },
+  );
+});
+
+test("#570 preserves the independent full and targeted expected pairs and original rows", async () => {
+  const { pageFidelityRows, verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  for (const targeted of [false, true]) {
+    const report = pageReportFixture(targeted);
+    const expected = [...report.results];
+    assert.equal(expected.length, targeted ? 10 : 18);
+    assert.deepEqual(
+      pageFidelityRows(targeted),
+      expected.map(({ region, viewport }) => ({ region, viewport })),
+    );
+    report.results.reverse();
+    report.results.push({
+      region: "research.page.workspace",
+      viewport: "1280x800",
+      status: "locked",
+    });
+    const before = clone(report);
+    const actual = verifyPageFidelityRows(report, targeted);
+    assert.equal(actual.length, expected.length);
+    actual.forEach((row, i) => assert.equal(row, expected[i]));
+    assert.deepEqual(report, before);
+  }
+  assert.equal(verifyPageFidelityRows(pageReportFixture(), true).length, 10);
+  assert.throws(
+    () => verifyPageFidelityRows(pageReportFixture(true)),
+    (error) => {
+      assert.equal(
+        error.message
+          .split("\n")
+          .filter((line) => line.includes("missing result")).length,
+        8,
+      );
+      return true;
+    },
+  );
+});
+
+test("#570 counts all exact duplicates and preserves distinct capture reasons despite gate failure", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  const report = pageReportFixture();
+  report.pass = false;
+  report.failures = ["unrelated locked row failed", "", null];
+  const missing = report.results.shift();
+  // A row at the wrong viewport cannot satisfy the missing pair; this state ID
+  // includes a viewport, so its identity still requires the separate field.
+  const state = report.results.find(
+    (row) => row.region === "state.research-r5-workspace.reviewed.1280x800",
+  );
+  state.viewport = "1024x768";
+  const duplicate = report.results.find(
+    (row) =>
+      row.region === "research.page.workspace.capture-failed" &&
+      row.viewport === "1024x768",
+  );
+  report.results.push(
+    { ...duplicate, app: { measured: false, reason: "capture timed out" } },
+    {
+      ...duplicate,
+      selfCheck: { pass: false, summary: "design failed to render" },
+      app: { measured: false, reason: "capture timed out" },
+    },
+    { ...duplicate, app: { measured: false, reason: "app not started" } },
+  );
+  assert.throws(
+    () => verifyPageFidelityRows(report),
+    (error) => {
+      const lines = error.message.split("\n");
+      assert.match(error.message, /fidelity gate failed/);
+      assert.match(error.message, /gate failure: unrelated locked row failed/);
+      const missingLine = lines.find((line) =>
+        line.startsWith(missing.region + " at " + missing.viewport + ":"),
+      );
+      assert.match(missingLine, /missing result.*found 0/);
+      assert.doesNotMatch(missingLine, /unrelated locked row failed/);
+      assert.match(
+        error.message,
+        /state\.research-r5-workspace\.reviewed\.1280x800 at 1280x800: missing result/,
+      );
+      const duplicateLine = lines.find((line) =>
+        line.startsWith(duplicate.region + " at " + duplicate.viewport + ":"),
+      );
+      assert.match(
+        duplicateLine,
+        /duplicate results.*found 4.*capture timed out.*design failed to render.*app not started/,
+      );
+      assert.equal(duplicateLine.match(/capture timed out/g).length, 1);
+      assert.ok(lines.indexOf(missingLine) < lines.indexOf(duplicateLine));
+      return true;
+    },
+  );
+  const failed = pageReportFixture();
+  failed.pass = false;
+  assert.throws(() => verifyPageFidelityRows(failed), /fidelity gate failed/);
+});
+
+test("#570 malformed report envelopes identify the invalid field or row index", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  for (const value of [null, undefined, [], 42, "report"]) {
+    assert.throws(
+      () => verifyPageFidelityRows(value),
+      /malformed fidelity report: expected an object/,
+    );
+  }
+  for (const [change, message] of [
+    [(r) => delete r.results, /results must be an array/],
+    [(r) => (r.results = null), /results must be an array/],
+    [(r) => (r.results = {}), /results must be an array/],
+    [(r) => (r.pass = "true"), /pass must be boolean/],
+    [(r) => delete r.pass, /pass must be boolean/],
+    [(r) => (r.designRenders = 2), /expected three design renders/],
+    [(r) => delete r.designRenders, /report.designRenders must be 3/],
+    [(r) => (r.results[2] = null), /results\[2\].*region and viewport strings/],
+    [(r) => (r.results[2] = []), /results\[2\].*region and viewport strings/],
+    [
+      (r) => (r.results[2].region = " "),
+      /results\[2\].*region and viewport strings/,
+    ],
+    [
+      (r) => (r.results[2].viewport = 1280),
+      /results\[2\].*region and viewport strings/,
+    ],
+  ]) {
+    const report = pageReportFixture();
+    change(report);
+    assert.throws(() => verifyPageFidelityRows(report), message);
+  }
+});
+
+test("#570 malformed expected evidence and capture failures retain the pair and real reasons", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  for (const [change, message] of [
+    [(r) => (r.selfCheck = null), /malformed selfCheck/],
+    [
+      (r) =>
+        (r.selfCheck = {
+          pass: false,
+          summary: "design could not be rendered",
+        }),
+      /design not repeatable.*design could not be rendered/,
+    ],
+    [
+      (r) => {
+        r.selfCheck = { pass: false, summary: "design unavailable" };
+        r.app = {
+          measured: false,
+          reason: "the design side failed, so the app was not measured",
+        };
+      },
+      /design not repeatable.*the design side failed.*design unavailable/,
+    ],
+    [(r) => (r.selfCheck.renders = 2), /incomplete renders/],
+    [(r) => delete r.selfCheck.repeats, /malformed selfCheck.repeats/],
+    [(r) => (r.selfCheck.repeats = {}), /malformed selfCheck.repeats/],
+    [(r) => (r.selfCheck.repeats[1] = null), /failed repeat/],
+    [(r) => (r.selfCheck.repeats[1].pass = "true"), /failed repeat/],
+    [(r) => (r.selfCheck.repeats[1].pass = false), /failed repeat/],
+    [(r) => (r.app = null), /not measured.*malformed app/],
+    [
+      (r) =>
+        (r.app = { measured: false, reason: "not reachable in the app yet" }),
+      /not measured.*not reachable in the app yet/,
+    ],
+    [(r) => (r.app = { measured: false }), /not measured/],
+    [(r) => (r.app = { measured: false, reason: " " }), /not measured/],
+    [(r) => (r.app.measured = "true"), /not measured/],
+    [(r) => (r.app.stable = "true"), /did not settle/],
+    [(r) => (r.app.pixels = true), /missing metrics/],
+    [(r) => (r.app.pixels = []), /missing metrics/],
+    [(r) => (r.app.structure = null), /missing metrics/],
+    [(r) => (r.app.structure.differenceCount = "3"), /missing metrics/],
+  ]) {
+    const report = pageReportFixture();
+    const row = report.results[0];
+    change(row);
+    assert.throws(
+      () => verifyPageFidelityRows(report),
+      (error) => {
+        const line = error.message
+          .split("\n")
+          .find((line) =>
+            line.startsWith(row.region + " at " + row.viewport + ":"),
+          );
+        assert.ok(line, error.message);
+        assert.match(line, message);
+        assert.ok(!(error instanceof TypeError));
+        return true;
+      },
+    );
+  }
+});
+
+test("#570 CLI identifies missing and malformed report.json before reading images", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const directory = await mkdtemp(path.join(tmpdir(), "vera-page-report-"));
+  const reportPath = path.join(directory, "report.json");
+  const verifier = path.join(
+    REPOSITORY_ROOT,
+    "scripts",
+    "verify-page-fidelity-report.mjs",
+  );
+  try {
+    for (const contents of [undefined, "{invalid"]) {
+      if (contents !== undefined) await writeFile(reportPath, contents);
+      const result = spawnSync(process.execPath, [verifier, directory], {
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.ok(
+        result.stderr.includes("Cannot read fidelity report " + reportPath),
+        result.stderr,
+      );
+      assert.match(
+        result.stderr,
+        contents === undefined ? /ENOENT/ : /SyntaxError/,
+      );
+      assert.equal(result.stdout, "");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
