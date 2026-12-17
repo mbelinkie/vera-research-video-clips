@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./text-matching": "./src/text-matching.ts",
     "./page-revision": {
       "node": "./src/page-revision.ts"
     },

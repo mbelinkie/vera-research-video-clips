@@ -146,6 +146,34 @@ export function PagePictureWorkspace({
   const [tip, setTip] = useState<{ left: number; top: number }>();
 
   useEffect(() => {
+    const workspace = root.current;
+    if (!spot || !workspace) return;
+    const ownerDocument = workspace.ownerDocument;
+
+    const onClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        workspace.contains(target) &&
+        target.closest('[data-cardbtn], [data-f="spot"], [data-f="review"]')
+      ) {
+        return;
+      }
+      setSpot(false);
+    };
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setSpot(false);
+    }
+
+    ownerDocument.addEventListener("click", onClick, true);
+    ownerDocument.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      ownerDocument.removeEventListener("click", onClick, true);
+      ownerDocument.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [spot]);
+
+  useEffect(() => {
     if (!pinned && page && !refused) {
       setDisplayed({ page });
       setTarget(page);
@@ -362,12 +390,6 @@ export function PagePictureWorkspace({
           event.preventDefault();
           event.stopPropagation();
         }
-        if (
-          !(event.target as Element).closest(
-            '[data-cardbtn], [data-f="spot"], [data-f="review"]',
-          )
-        )
-          setSpot(false);
       }}
       onKeyDownCapture={(event) => {
         if (
@@ -377,7 +399,6 @@ export function PagePictureWorkspace({
           event.preventDefault();
           event.stopPropagation();
         }
-        if (event.key === "Escape") setSpot(false);
       }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
