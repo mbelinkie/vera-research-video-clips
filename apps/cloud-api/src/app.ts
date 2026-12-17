@@ -45,12 +45,14 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  CatalogKnownRowsSchema,
   CreateItemRequestSchema,
   DeleteQuoteRequestSchema,
   CreateTranscriptClipItemRequestSchema,
   UpdateItemRequestSchema,
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
+  ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
   PublishedClipEvidenceTracksSchema,
@@ -2178,12 +2180,44 @@ export function createCloudApi(
       .send(created.source);
   });
 
-  app.get("/api/projects/:projectId/sources", async (request) => {
+  app.get("/api/projects/:projectId/sources", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    return catalog.library.listSources(
+    const actor = await authenticate(request);
+    const { known, ...params } = z
+      .record(z.string(), z.unknown())
+      .parse(request.query);
+    const query = SourceListQuerySchema.parse(params);
+    if (known === undefined)
+      return catalog.library.listSources(actor, projectId, query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.sourceChanges(
+      actor,
+      projectId,
+      query,
+      CatalogKnownRowsSchema.parse(known),
+    );
+  });
+
+  app.get(
+    "/api/projects/:projectId/sources/snapshot",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      z.strictObject({}).parse(request.query);
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.sourceSnapshot(
+        await authenticate(request),
+        projectId,
+      );
+    },
+  );
+
+  app.get("/api/projects/:projectId/items/snapshot", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemSnapshot(
       await authenticate(request),
       projectId,
-      SourceListQuerySchema.parse(request.query),
+      ItemSnapshotQuerySchema.parse(request.query),
     );
   });
 
@@ -2351,20 +2385,38 @@ export function createCloudApi(
     return reply.status(201).send(created);
   });
 
-  app.get("/api/projects/:projectId/items", async (request) => {
+  app.get("/api/projects/:projectId/items", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    return catalog.library.listItems(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const { known, ...params } = z
+      .record(z.string(), z.unknown())
+      .parse(request.query);
+    const query = ItemListQuerySchema.parse(params);
+    if (known === undefined)
+      return catalog.library.listItems(actor, projectId, query);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemChanges(
+      actor,
       projectId,
-      ItemListQuerySchema.parse(request.query),
+      query,
+      CatalogKnownRowsSchema.parse(known),
     );
   });
 
-  app.get("/api/projects/:projectId/items/:itemId", async (request) => {
+  app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
-    return catalog.library.getItem(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const { known } = z
+      .strictObject({ known: CatalogKnownRowsSchema.optional() })
+      .parse(request.query);
+    if (known === undefined)
+      return catalog.library.getItem(actor, projectId, itemId);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemChanges(
+      actor,
       projectId,
+      { limit: 1, offset: 0 },
+      known,
       itemId,
     );
   });

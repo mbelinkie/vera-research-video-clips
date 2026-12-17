@@ -56,7 +56,9 @@ import {
   type UpdateSourceRequest,
   type UpdateItemRequest,
   type CreateTranscriptClipItemRequest,
+  type CatalogKnownRows,
   type ItemListQuery,
+  type ItemSnapshotQuery,
   type SourceListQuery,
   type CreateClipCandidateRequest,
   type ClipCandidate,
@@ -117,6 +119,10 @@ import {
   readLibrarySource,
   readLibraryItemRow,
   listLibrarySources,
+  readLibrarySourceChanges,
+  readLibraryItemChanges,
+  readLibrarySourceSnapshot,
+  readLibraryItemSnapshot,
   readLibraryItemCount,
   readLibrarySourceCounts,
   listLibraryItems,
@@ -467,6 +473,27 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return listLibrarySources(this.db, projectId, input);
   }
+  async sourceChanges(
+    actor: Actor,
+    projectId: string,
+    query: SourceListQuery,
+    known: CatalogKnownRows,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readLibrarySourceChanges(this.db, projectId, query, known);
+  }
+  async sourceSnapshot(actor: Actor, projectId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibrarySourceSnapshot(this.db, projectId);
+  }
+  async itemSnapshot(
+    actor: Actor,
+    projectId: string,
+    query: ItemSnapshotQuery,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryItemSnapshot(this.db, projectId, query);
+  }
   async sourceCounts(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
     return readLibrarySourceCounts(this.db, projectId);
@@ -740,6 +767,25 @@ export class ProjectLibrary {
   async listItems(actor: Actor, projectId: string, input: ItemListQuery) {
     await this.authorizeRead(actor, projectId);
     return listLibraryItems(this.db, projectId, input);
+  }
+  async itemChanges(
+    actor: Actor,
+    projectId: string,
+    query: ItemListQuery,
+    known: CatalogKnownRows,
+    id?: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const rows = await readLibraryItemChanges(
+      this.db,
+      projectId,
+      query,
+      known,
+      id,
+    );
+    if (id && !rows.length)
+      throw new CatalogNotFoundError("Library item not found.");
+    return rows;
   }
   async authorizeReferencePictureWrite(
     actor: Actor,
