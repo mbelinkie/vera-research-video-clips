@@ -1,5 +1,10 @@
-import { expect, it } from "vitest";
-import { pdfQuoteFromSelection } from "./pdf-selection.ts";
+import { expect, it, vi } from "vitest";
+import {
+  pdfQuoteFromSelection,
+  readPdfSelection,
+  updatePdfSelection,
+  initialPdfSelection,
+} from "./pdf-selection.ts";
 
 const page = { left: 100, top: 200, right: 500, bottom: 600 };
 
@@ -80,4 +85,162 @@ it("clips partially selected text to the page without including off-page boxes",
       ],
     },
   });
+});
+
+function fakeReader({
+  anchorInside = true,
+  focusInside = true,
+  collapsed = false,
+  rangeCount = 1,
+  missing = false,
+  missingAnchor = false,
+  missingFocus = false,
+  text = "  exact passage.  ",
+  rects = [{ left: 140, top: 240, right: 540, bottom: 260 }],
+} = {}) {
+  const node = { textContent: "prefix" + text + "suffix" };
+  const outside = {};
+  const range = {
+    startContainer: node,
+    endContainer: node,
+    startOffset: 6,
+    endOffset: 6 + text.length,
+    intersectsNode: vi.fn(() => true),
+  };
+  const selection = {
+    anchorNode: missingAnchor ? null : anchorInside ? node : outside,
+    focusNode: missingFocus ? null : focusInside ? node : outside,
+    isCollapsed: collapsed,
+    rangeCount,
+    toString: vi.fn(() => text),
+    getRangeAt: vi.fn(() => range),
+  };
+  const fragment = {
+    setStart: vi.fn(),
+    setEnd: vi.fn(),
+    getClientRects: vi.fn(() => rects),
+  };
+  const document = {
+    getSelection: vi.fn(() => (missing ? null : selection)),
+    createTreeWalker: vi.fn(() => ({
+      nextNode: vi.fn().mockReturnValueOnce(node).mockReturnValue(null),
+    })),
+    createRange: vi.fn(() => fragment),
+  };
+  const layer = {
+    ownerDocument: document,
+    contains: vi.fn((value: unknown) => value === node),
+  };
+  const wrapper = { getBoundingClientRect: vi.fn(() => page) };
+  return {
+    read: () =>
+      readPdfSelection(
+        2,
+        wrapper as unknown as HTMLElement,
+        layer as unknown as HTMLElement,
+      ),
+    selection,
+    document,
+    wrapper,
+    fragment,
+    node,
+  };
+}
+
+it.each([
+  { anchorInside: true, focusInside: false },
+  { anchorInside: false, focusInside: true },
+])(
+  "rejects either outside endpoint before extracting text or geometry (%j)",
+  (options) => {
+    const reader = fakeReader(options);
+    expect(reader.read()).toEqual({ kind: "outside" });
+    expect(reader.selection.toString).not.toHaveBeenCalled();
+    expect(reader.selection.getRangeAt).not.toHaveBeenCalled();
+    expect(reader.document.createTreeWalker).not.toHaveBeenCalled();
+    expect(reader.document.createRange).not.toHaveBeenCalled();
+    expect(reader.wrapper.getBoundingClientRect).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { missing: true },
+  { collapsed: true, focusInside: false },
+  { rangeCount: 0, focusInside: false },
+  { rangeCount: 2, focusInside: false },
+  { anchorInside: false, focusInside: false },
+  { missingAnchor: true },
+  { missingFocus: true },
+])(
+  "does not report an attempted boundary crossing for an empty or unrelated selection (%j)",
+  (options) => {
+    const reader = fakeReader(options);
+    expect(reader.read()).toEqual({ kind: "empty" });
+    expect(reader.selection.toString).not.toHaveBeenCalled();
+    expect(reader.document.createRange).not.toHaveBeenCalled();
+    expect(reader.wrapper.getBoundingClientRect).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { text: " \n " },
+  { text: "a".repeat(100_001) },
+  { text: "hello\0" },
+  { rects: [] },
+  { rects: Array(201).fill(page) },
+])(
+  "does not misclassify unsupported same-layer text or geometry as outside",
+  (options) => {
+    expect(fakeReader(options).read()).toEqual({ kind: "empty" });
+  },
+);
+
+it("reads exact untrimmed same-layer text and clipped fragment geometry", () => {
+  const text = "  exact\npassage.  ";
+  const reader = fakeReader({ text });
+  expect(reader.read()).toEqual({
+    kind: "valid",
+    content: {
+      text,
+      highlight: {
+        page: 2,
+        rectangles: [{ x: 0.1, y: 0.1, width: 0.9, height: 0.05 }],
+      },
+    },
+  });
+  expect(reader.fragment.setStart).toHaveBeenCalledWith(reader.node, 6);
+  expect(reader.fragment.setEnd).toHaveBeenCalledWith(
+    reader.node,
+    6 + text.length,
+  );
+});
+
+it("clears loggable content on boundary rejection and clears the hint on valid recovery", () => {
+  const valid = fakeReader().read();
+  expect(valid.kind).toBe("valid");
+  const selected = updatePdfSelection(initialPdfSelection, valid);
+  expect(selected.content).toBeDefined();
+  expect(selected.outside).toBe(false);
+  const invalid = updatePdfSelection(selected, { kind: "outside" });
+  expect(invalid).toEqual({ content: undefined, outside: true });
+  expect(updatePdfSelection(invalid, { kind: "empty" })).toEqual(invalid);
+  expect(updatePdfSelection(invalid, valid)).toEqual(selected);
+});
+
+it("clears old content on ordinary empty selections and resets both fields explicitly", () => {
+  const selected = updatePdfSelection(initialPdfSelection, fakeReader().read());
+  expect(updatePdfSelection(selected, { kind: "empty" })).toEqual(
+    initialPdfSelection,
+  );
+  expect(updatePdfSelection(initialPdfSelection, { kind: "empty" })).toEqual(
+    initialPdfSelection,
+  );
+  for (const state of [
+    selected,
+    updatePdfSelection(selected, { kind: "outside" }),
+  ]) {
+    expect(updatePdfSelection(state, { kind: "reset" })).toEqual(
+      initialPdfSelection,
+    );
+  }
 });
