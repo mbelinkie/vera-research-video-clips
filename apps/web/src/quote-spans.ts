@@ -1,3 +1,5 @@
+import { exactTextSpans } from "@research-video/contracts/text-matching";
+
 type QuoteContext = {
   text: string;
   surroundingWords?:
@@ -30,13 +32,8 @@ export function findExactQuoteSpan(article: string, quote: QuoteContext) {
   const contextual = [];
   const before = quote.surroundingWords?.before ?? "";
   const after = quote.surroundingWords?.after ?? "";
-  for (
-    let start = article.indexOf(quote.text);
-    start !== -1;
-    start = article.indexOf(quote.text, start + 1)
-  ) {
-    const end = start + quote.text.length;
-    const span = { start, end };
+  for (const span of exactTextSpans(article, quote.text)) {
+    const { start, end } = span;
     matches.push(span);
     if (
       article.slice(0, start).endsWith(before) &&

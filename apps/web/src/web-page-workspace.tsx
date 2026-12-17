@@ -282,7 +282,14 @@ export function WebPageWorkspace({
       ((picture.loaded || picture.error) && !asset));
 
   useLayoutEffect(() => {
-    if (showPageWorkspace && workspace.current) workspace.current.scrollTop = 0;
+    if (showPageWorkspace && workspace.current) {
+      workspace.current.scrollTop = 0;
+      // Bring the real Article views and picture section into view on entry,
+      // rather than requiring a screenshot or the user to scroll past Text.
+      workspace.current
+        .querySelector(".research-page-view")
+        ?.scrollIntoView({ block: "start", inline: "nearest" });
+    }
   }, [showPageWorkspace]);
 
   useEffect(() => {

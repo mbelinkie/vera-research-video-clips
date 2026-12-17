@@ -23,6 +23,7 @@ import {
   REPOSITORY_ROOT,
   VIEWPORTS,
   acceptedSize,
+  appContentViewport,
   blockingFailures,
   cropImage,
   captureAppSide,
@@ -1599,8 +1600,7 @@ export const APP_STATE_OPENERS = {
   },
 };
 
-async function openApp(appContext, app, region, viewportName) {
-  const viewport = VIEWPORTS[viewportName];
+export async function openApp(appContext, app, region, viewportName) {
   const shell = /^(members-|signin-|onb-)/.test(region.app.state);
   const context = shell
     ? await newAppContext(
@@ -1618,10 +1618,7 @@ async function openApp(appContext, app, region, viewportName) {
   };
   watchPage(page, log);
   try {
-    await page.setViewportSize({
-      width: viewport.width,
-      height: viewport.height,
-    });
+    await page.setViewportSize(appContentViewport(region, viewportName));
     await installClock(page);
     const open = APP_STATE_OPENERS[region.app.state];
     if (!open)

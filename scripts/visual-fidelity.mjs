@@ -692,6 +692,46 @@ export function validateRegionMap(map, references) {
         validSelector(region.app.selector ?? null),
         `${label}: app selector must be a string, a list of strings, or null for the window`,
       );
+      if (region.app.contentViewport !== undefined) {
+        const sizes = region.app.contentViewport;
+        invariant(
+          region.kind === "region" &&
+            region.viewports.every(
+              (viewport) =>
+                typeof regionAt(region, viewport).design.frame === "string",
+            ),
+          `${label}: app contentViewport requires a named design frame region`,
+        );
+        invariant(
+          sizes &&
+            typeof sizes === "object" &&
+            !Array.isArray(sizes) &&
+            Object.keys(sizes).length === region.viewports.length &&
+            region.viewports.every((viewport) =>
+              Object.hasOwn(sizes, viewport),
+            ),
+          `${label}: app contentViewport needs exactly each declared viewport`,
+        );
+        for (const viewport of region.viewports) {
+          const size = sizes[viewport];
+          const nominal = VIEWPORTS[viewport];
+          invariant(
+            size &&
+              typeof size === "object" &&
+              !Array.isArray(size) &&
+              Object.keys(size).length === 2 &&
+              Object.hasOwn(size, "width") &&
+              Object.hasOwn(size, "height") &&
+              Number.isSafeInteger(size.width) &&
+              size.width > 0 &&
+              size.width <= nominal.width &&
+              Number.isSafeInteger(size.height) &&
+              size.height > 0 &&
+              size.height <= nominal.height,
+            `${label} ${viewport}: invalid app contentViewport size`,
+          );
+        }
+      }
       for (const step of region.app.setup ?? [])
         validateStep(`${label} app setup`, step);
     }
@@ -935,6 +975,21 @@ function perViewport(value, viewport) {
   if (value && typeof value === "object" && !Array.isArray(value))
     return value[viewport];
   return value;
+}
+
+/** Browser content size, not the review harness or nominal design frame. */
+export function appContentViewport(region, viewport) {
+  const nominal = VIEWPORTS[viewport];
+  invariant(nominal, `unknown viewport ${viewport}`);
+  if (region.app?.contentViewport !== undefined) {
+    const size = region.app.contentViewport[viewport];
+    invariant(
+      size,
+      `region ${region.id}: missing app contentViewport for ${viewport}`,
+    );
+    return { width: size.width, height: size.height };
+  }
+  return { width: nominal.width, height: nominal.height };
 }
 
 /** A region's design side at one viewport (selector and setup resolved). */

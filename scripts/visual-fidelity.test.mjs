@@ -12,6 +12,7 @@ import {
   FIDELITY_DIRECTORY,
   REPOSITORY_ROOT,
   acceptedSize,
+  appContentViewport,
   blockingFailures,
   compareRgba,
   compareStructure,
@@ -2131,6 +2132,179 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
     r.id.startsWith("research.account."),
   )) {
     assert.ok(region.app);
+  }
+});
+
+test("537 sign-in welcome uses the TL1104 content canvas at both frame sizes", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-welcome",
+  );
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  assert.equal(region.design.frame, "[data-frame]");
+  assert.deepEqual(region.design.window, { width: 1600, height: 1000 });
+  assert.equal(region.design.selector, "[data-signin]");
+  assert.equal(region.app.selector, "[data-signin]");
+  assert.equal(region.app.state, "signin-welcome");
+  assert.deepEqual(region.app.contentViewport, {
+    "1280x800": { width: 1280 - 2, height: 800 - 2 - 30 },
+    "1024x768": { width: 1024 - 2, height: 768 - 2 - 30 },
+  });
+});
+
+test("537 only the six full account roots opt into the content canvas", () => {
+  const states = [
+    "signin-welcome",
+    "signin-returning",
+    "signin-failed",
+    "signin-unavailable",
+    "onb-new-account",
+    "onb-empty-name",
+  ];
+  const expected = {
+    "1280x800": { width: 1278, height: 768 },
+    "1024x768": { width: 1022, height: 736 },
+  };
+  const nominal = {
+    "1280x800": { width: 1280, height: 800 },
+    "1024x768": { width: 1024, height: 768 },
+  };
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => r.app?.contentViewport !== undefined)
+      .map((r) => r.id)
+      .sort(),
+    states.map((state) => "research.account." + state).sort(),
+  );
+  for (const region of inputs.regions.regions) {
+    const state = states.find(
+      (state) => region.id === "research.account." + state,
+    );
+    if (state) {
+      assert.equal(region.app.state, state);
+      assert.equal(
+        region.design.selector,
+        state.startsWith("signin-") ? "[data-signin]" : "[data-onb]",
+      );
+      assert.equal(region.app.selector, region.design.selector);
+      assert.deepEqual(region.app.contentViewport, expected);
+    }
+    for (const viewport of region.viewports) {
+      assert.deepEqual(
+        appContentViewport(regionAt(region, viewport), viewport),
+        (state ? expected : nominal)[viewport],
+        region.id + " " + viewport,
+      );
+    }
+  }
+});
+
+test("537 rejects incomplete, extraneous and invalid app content viewport geometry", () => {
+  const { references, regions } = inputs;
+  const expected = {
+    "1280x800": { width: 1278, height: 768 },
+    "1024x768": { width: 1022, height: 736 },
+  };
+  const welcome = (map) =>
+    map.regions.find((r) => r.id === "research.account.signin-welcome");
+  for (const value of [
+    null,
+    [],
+    { "1280x800": expected["1280x800"] },
+    { ...expected, "800x600": { width: 798, height: 568 } },
+  ]) {
+    const map = clone(regions);
+    welcome(map).app.contentViewport = value;
+    assert.throws(
+      () => validateRegionMap(map, references),
+      /contentViewport needs exactly each declared viewport/,
+    );
+  }
+  for (const size of [
+    null,
+    [1022, 736],
+    { width: 0, height: 736 },
+    { width: -1, height: 736 },
+    { width: 1022.5, height: 736 },
+    { width: "1022", height: 736 },
+    { width: 1022, height: 0 },
+    { width: 1022, height: Infinity },
+    { width: 1025, height: 736 },
+    { width: 1022, height: 769 },
+    { width: 1022, height: 736, extra: 1 },
+    { width: 1022 },
+  ]) {
+    const map = clone(regions);
+    welcome(map).app.contentViewport["1024x768"] = size;
+    assert.throws(
+      () => validateRegionMap(map, references),
+      /invalid app contentViewport size/,
+    );
+  }
+  const unframed = clone(regions);
+  delete welcome(unframed).design.frame;
+  assert.throws(
+    () => validateRegionMap(unframed, references),
+    /contentViewport requires a named design frame region/,
+  );
+  const overview = clone(regions);
+  welcome(overview).kind = "overview";
+  assert.throws(
+    () => validateRegionMap(overview, references),
+    /contentViewport requires a named design frame region/,
+  );
+});
+
+test("537 real app opener sizes the fresh signed-out context before clock and navigation", async () => {
+  const { openApp } = await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-welcome",
+  );
+  const origin = "http://127.0.0.1:1";
+  for (const viewport of region.viewports) {
+    const actions = [];
+    const page = {
+      on: () => {},
+      setViewportSize: async (size) => actions.push(["viewport", size]),
+      clock: { install: async () => actions.push("clock") },
+      goto: async (url) => actions.push(["goto", url]),
+      getByRole: (role, options) => ({
+        waitFor: async () => actions.push(["wait", role, options]),
+      }),
+      mouse: { move: async (x, y) => actions.push(["mouse", x, y]) },
+    };
+    const context = {
+      route: async () => actions.push("route"),
+      newPage: async () => {
+        actions.push("page");
+        return page;
+      },
+    };
+    const appContext = {
+      browser: () => ({
+        newContext: async () => {
+          actions.push("context");
+          return context;
+        },
+      }),
+    };
+    const result = await openApp(
+      appContext,
+      { origin },
+      regionAt(region, viewport),
+      viewport,
+    );
+    assert.equal(result.page, page);
+    assert.equal(result.shellContext, context);
+    assert.deepEqual(actions, [
+      "context",
+      "route",
+      "page",
+      ["viewport", region.app.contentViewport[viewport]],
+      "clock",
+      ["goto", origin],
+      ["wait", "button", { name: "Sign in", exact: true }],
+      ["mouse", 0, 0],
+    ]);
   }
 });
 

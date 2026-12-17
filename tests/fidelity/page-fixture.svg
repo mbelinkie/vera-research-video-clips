@@ -11,7 +11,7 @@
     <text x="50" y="185" font-family="Liberation Sans, sans-serif" font-size="15" fill="#666">By Priya Natarajan · 12 Aug 2026 · 6 min read</text>
     <rect x="50" y="215" width="760" height="400" rx="4" fill="url(#photo)"/>
     <text x="430" y="420" text-anchor="middle" font-family="Liberation Sans, sans-serif" font-size="14" fill="#6b7280">Photo</text>
-    <text x="50" y="640" font-size="15" fill="#555">Fairmount Street after the planting.</text>
+    <text id="article-caption" x="50" y="640" font-family="Liberation Sans, sans-serif" font-size="14" fill="#555">Fairmount Street in July 2019, before the planting. Photo: Dana Ruiz for Heat Island Weekly.</text>
     <g font-size="19" fill="#1f1f1f">
       <text x="50" y="680">On Fairmount Street, the afternoon used to start at noon. By one o'clock the</text>
       <text x="50" y="710">pavement was too hot to cross barefoot, and by three the bus shelter was empty.</text>
@@ -48,10 +48,10 @@
       <rect x="1040" y="20" width="110" height="32" rx="4" fill="#111"/><text x="1095" y="41" fill="#fff" text-anchor="middle" font-weight="bold">Subscribe</text>
       <path d="M0 68H1200 M50 1370H810 M870 152H1150" stroke="#ddd"/>
       <text x="870" y="140" font-weight="bold">MOST READ</text>
-      <text x="870" y="183">1 · Cooling centers stay open late</text>
-      <text x="870" y="223">2 · What a reflective roof costs</text>
-      <text x="870" y="263">3 · The bus shelters that got shade</text>
-      <text x="870" y="303">4 · Council delays the budget again</text>
+      <text id="most-read-1" font-family="Liberation Serif, serif" font-size="16" x="870" y="183"><tspan x="870" y="183">1 · Cooling centers stay open late</tspan><tspan x="870" y="205">through September</tspan></text>
+      <text id="most-read-2" font-family="Liberation Serif, serif" font-size="16" x="870" y="243"><tspan x="870" y="243">2 · What a reflective roof costs,</tspan><tspan x="870" y="265">block by block</tspan></text>
+      <text id="most-read-3" font-family="Liberation Serif, serif" font-size="16" x="870" y="303"><tspan x="870" y="303">3 · The bus shelters that finally</tspan><tspan x="870" y="325">got shade</tspan></text>
+      <text id="most-read-4" font-family="Liberation Serif, serif" font-size="16" x="870" y="363"><tspan x="870" y="363">4 · Council delays the street-tree</tspan><tspan x="870" y="385">budget again</tspan></text>
     </g>
   </g>
 </svg>
