@@ -761,6 +761,25 @@ export function overview(s: Snapshot, now = new Date()): Overview {
       primary: { action: "pause-access", label: "Pause access" },
       secondary: ["check-again"],
     };
+  if (remoteOn && !s.service.apiRunning)
+    return {
+      ...base,
+      headline: "Research stopped while access is on",
+      detail:
+        "Testers see an unavailable page. Saved work is safe. Start Research, or pause access.",
+      tone: "bad",
+      primary: { action: "start-research", label: "Start Research" },
+      secondary: ["pause-access", "check-again"],
+    };
+  if (s.service.updateLockProblem)
+    return {
+      ...base,
+      headline: "Pilot update lock needs attention",
+      detail: s.service.updateLockProblem,
+      tone: "warn",
+      primary: { action: "check-again", label: ACTIONS["check-again"].label },
+      secondary: remoteOn ? ["pause-access"] : [],
+    };
   if (
     s.service.expectedRemote === "open" &&
     !s.service.remoteLoaded &&
@@ -776,16 +795,6 @@ export function overview(s: Snapshot, now = new Date()): Overview {
         ? { action: "open-access", label: "Open access" }
         : { action: "check-again", label: "Check again" },
       secondary: ["pause-access"],
-    };
-  if (remoteOn && !s.service.apiRunning)
-    return {
-      ...base,
-      headline: "Research stopped while access is on",
-      detail:
-        "Testers see an unavailable page. Saved work is safe. Start Research, or pause access.",
-      tone: "bad",
-      primary: { action: "start-research", label: "Start Research" },
-      secondary: ["pause-access", "check-again"],
     };
   if (remoteOn && s.service.reachableByFriends) {
     const uptime =
