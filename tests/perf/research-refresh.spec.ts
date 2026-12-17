@@ -20,7 +20,7 @@ import {
 import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import {
   REFRESH_VIEWS,
-  completeRefreshPage,
+  completeCompactSnapshot,
   refreshReceipt,
   refreshComparison,
   refreshRequest,
@@ -175,11 +175,13 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                     startedMs,
                     settledMs: performance.now(),
                     body,
-                    rowKind: /^\/(sources|items)(\/[^/]+)?$/.test(
-                      url.pathname.slice(scope.length),
-                    )
-                      ? "full"
-                      : "other",
+                    rowKind: url.pathname.endsWith("/snapshot")
+                      ? "compact"
+                      : /^\/(sources|items)(\/[^/]+)?$/.test(
+                            url.pathname.slice(scope.length),
+                          )
+                        ? "full"
+                        : "other",
                   }),
                 );
             } finally {
@@ -202,7 +204,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             .poll(
               () =>
                 pending === 0 &&
-                !!completeRefreshPage(requests, "/sources", null, 300),
+                !!completeCompactSnapshot(requests, "/sources", null, 300),
               { timeout: 20_000 },
             )
             .toBe(true);
@@ -223,7 +225,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             .poll(
               () =>
                 pending === 0 &&
-                !!completeRefreshPage(requests, resource, null, 300),
+                !!completeCompactSnapshot(requests, resource, null, 300),
               {
                 timeout: 20_000,
               },
@@ -239,7 +241,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             const count = changed ? 301 : 300;
             const filtered = view === "filtered-library";
             const snapshot = () =>
-              completeRefreshPage(
+              completeCompactSnapshot(
                 requests.slice(cursor),
                 resource,
                 null,
@@ -254,7 +256,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                       pending === 0 &&
                       !!snapshot() &&
                       (!filtered ||
-                        !!completeRefreshPage(
+                        !!completeCompactSnapshot(
                           rows,
                           resource,
                           REFRESH_FILTER,
@@ -311,6 +313,16 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
             const completedSnapshotPath = snapshot();
             if (!completedSnapshotPath)
               throw new Error("Missing completed snapshot");
+            expect(
+              requests.slice(cursor, end).filter((row) => {
+                const url = new URL(row.url, PERF_ORIGIN);
+                return (
+                  url.pathname === scope + resource &&
+                  url.searchParams.get("limit") === "100"
+                );
+              }),
+              "passive snapshot must not fetch full catalog bodies",
+            ).toEqual([]);
             const sample = refreshSample({
               view,
               stage,

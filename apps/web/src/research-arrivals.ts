@@ -154,3 +154,34 @@ export function selectedCatalogItem<T extends { id: string; version: number }>(
     undefined,
   );
 }
+
+/** A compact snapshot carries authoritative existence/visibility, never a
+ * detail body. Keep a page or independently read detail only while its
+ * identity is present; prefer matching visibility at equal version. */
+export function selectedSnapshotItem<
+  T extends { id: string; version: number; hidden?: boolean | undefined },
+>(
+  page: readonly T[] | undefined,
+  snapshot:
+    readonly { id: string; version: number; hidden: boolean }[] | undefined,
+  id: string,
+  pinned?: T,
+): T | undefined {
+  const identity = snapshot?.find((row) => row.id === id);
+  if (snapshot && !identity) return undefined;
+  const candidates = [
+    page?.find((row) => row.id === id),
+    pinned?.id === id ? pinned : undefined,
+  ];
+  if (!identity) return selectedCatalogItem(page, undefined, id, pinned);
+  return candidates.reduce<T | undefined>(
+    (best, row) =>
+      row &&
+      row.version >= identity.version &&
+      (row.version > identity.version || !!row.hidden === identity.hidden) &&
+      (!best || row.version > best.version)
+        ? row
+        : best,
+    undefined,
+  );
+}

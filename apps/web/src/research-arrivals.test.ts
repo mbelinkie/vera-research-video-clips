@@ -9,6 +9,7 @@ import {
   scrollAnchorDelta,
   observeArrivals,
   selectedCatalogItem,
+  selectedSnapshotItem,
   type ArrivalRecord,
 } from "./research-arrivals.ts";
 
@@ -158,4 +159,29 @@ describe("scoped live arrivals", () => {
       }),
     ).toBeUndefined();
   });
+});
+
+it("uses complete snapshot membership and same-version visibility for pinned detail without loading a full catalog", () => {
+  const page = { id: "a", version: 1, hidden: false, body: "page" };
+  const hidden = { ...page, hidden: true, body: "detail" };
+  const visibleIdentity = { id: "a", version: 1, hidden: false };
+  expect(selectedSnapshotItem([], [visibleIdentity], "a", page)).toBe(page);
+  expect(
+    selectedSnapshotItem(
+      [page],
+      [{ ...visibleIdentity, hidden: true }],
+      "a",
+      hidden,
+    ),
+  ).toBe(hidden);
+  expect(
+    selectedSnapshotItem([page], [{ ...visibleIdentity, hidden: true }], "a"),
+  ).toBeUndefined();
+  expect(selectedSnapshotItem([page], [], "a", hidden)).toBeUndefined();
+  expect(
+    selectedSnapshotItem([page], [{ ...visibleIdentity, version: 2 }], "a", {
+      ...page,
+      version: 2,
+    }),
+  ).toMatchObject({ version: 2 });
 });

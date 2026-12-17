@@ -62,7 +62,7 @@ import {
   observeArrivals,
   scrollAnchorCandidates,
   scrollAnchorDelta,
-  selectedCatalogItem,
+  selectedSnapshotItem,
   type ScrollRow,
   type ArrivalState,
 } from "./research-arrivals.ts";
@@ -86,8 +86,8 @@ import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
 import {
   getResearchSource,
   getResearchItem,
-  listAllItems,
-  listAllSources,
+  readItemSnapshot,
+  readSourceSnapshot,
   listItems,
   listCountedSources,
   readSourceCounts,
@@ -357,7 +357,7 @@ export function ResearchCatalog({
   // Reuse the complete Library identity read for both visible/hidden totals.
   // Never compare a filtered/paginated display page with the preceding page.
   const loadSnapshot = useCallback(
-    (signal: AbortSignal) => listAllItems(request, projectId, signal),
+    (signal: AbortSignal) => readItemSnapshot(request, projectId, signal),
     [projectId, request],
   );
   const snapshotRead = useResearchRead(
@@ -368,7 +368,7 @@ export function ResearchCatalog({
   );
   const snapshot = snapshotRead.data;
   const loadSourceSnapshot = useCallback(
-    (signal: AbortSignal) => listAllSources(request, projectId, signal),
+    (signal: AbortSignal) => readSourceSnapshot(request, projectId, signal),
     [projectId, request],
   );
   const sourceSnapshotRead = useResearchRead(
@@ -381,11 +381,11 @@ export function ResearchCatalog({
   const loadMatched = useCallback(
     async (signal: AbortSignal) =>
       (
-        await listAllItems(
+        await readItemSnapshot(
           request,
           projectId,
           signal,
-          Object.fromEntries(new URLSearchParams(itemFilterKey)),
+          new URLSearchParams(itemFilterKey),
         )
       ).length,
     [itemFilterKey, projectId, request],
@@ -666,7 +666,7 @@ export function ResearchCatalog({
     refused ||
     selectedRead.refused
       ? undefined
-      : selectedCatalogItem(
+      : selectedSnapshotItem(
           itemRows,
           snapshot,
           selectedItemId,

@@ -4,6 +4,7 @@ import { PERF_ORIGIN } from "./measurement.ts";
 import {
   refreshRequest,
   completeRefreshPage,
+  completeCompactSnapshot,
   refreshSample,
   refreshReceipt,
   refreshComparison,
@@ -208,4 +209,25 @@ describe("refresh cost receipt", () => {
       refreshComparison(receipt, { ...reference, tolerance: Number.NaN }),
     ).toThrow();
   });
+});
+
+it("requires an exact compact snapshot rather than a full or partial catalog read", () => {
+  const url = `/cloud-api/api/projects/${projectId}/items/snapshot`;
+  const compact = refreshRequest({
+    ...input,
+    url: PERF_ORIGIN + url,
+    rowKind: "compact",
+    body: "[{},{}]",
+  });
+  expect(completeCompactSnapshot([compact], "/items", null, 2)).toBe(url);
+  expect(completeCompactSnapshot([compact], "/items", null, 3)).toBeUndefined();
+  expect(completeCompactSnapshot([row], "/items", null, 1)).toBeUndefined();
+  expect(
+    completeCompactSnapshot(
+      [compact, { ...compact, compactRows: 1 }],
+      "/items",
+      null,
+      2,
+    ),
+  ).toBeUndefined();
 });

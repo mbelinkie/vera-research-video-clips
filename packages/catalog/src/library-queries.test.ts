@@ -8,6 +8,7 @@ import {
   CreateClipCandidateRequestSchema,
   SourceListQuerySchema,
   ItemListQuerySchema,
+  ItemSnapshotQuerySchema,
 } from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
@@ -292,6 +293,41 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(await items({ q: "%_literal" }))).toEqual([still.id, q1.id]);
   expect(ids(await items({ q: "A NOTE" }))).toEqual(sorted(q1.id, q2.id));
   expect(await items({ q: "Foreign same ID" })).toEqual([]);
+  const snapshot = await lib.sourceSnapshot(owner, a.id);
+  expect(ids(snapshot)).toEqual(sourceIds);
+  expect(snapshot.find((row) => row.id === recent.id)).toMatchObject({
+    projectId: a.id,
+    hidden: true,
+  });
+  expect(
+    snapshot.every((row) => !("bibliography" in row) && !("details" in row)),
+  ).toBe(true);
+  await expect(lib.sourceSnapshot(colleague, b.id)).rejects.toThrow();
+  await expect(lib.itemSnapshot(colleague, b.id, {})).rejects.toThrow();
+  const allIdentities = await lib.itemSnapshot(owner, a.id, {});
+  expect(ids(allIdentities)).toEqual(itemIds);
+  expect(
+    allIdentities.every((row) => !("content" in row) && !("notes" in row)),
+  ).toBe(true);
+  for (const q of [
+    { hidden: "only" },
+    { hidden: "exclude" },
+    { topic: "archive", kind: "quote", q: "NEEDLE" },
+    { sourceId: recent.id, logger: colleague.userId },
+    { q: "Foreign same ID" },
+    { q: "%_literal" },
+  ]) {
+    expect(
+      ids(
+        await lib.itemSnapshot(owner, a.id, ItemSnapshotQuerySchema.parse(q)),
+      ),
+    ).toEqual(ids(await items(q)));
+  }
+  await lib.setItemHidden(owner, a.id, q1.id, false);
+  expect(
+    (await lib.itemSnapshot(owner, a.id, {})).find((row) => row.id === q1.id),
+  ).toMatchObject({ hidden: false, version: q1.version });
+  await lib.setItemHidden(owner, a.id, q1.id, true);
   const hidden = await readLibraryItemRow(db, a.id, q1.id);
   expect(hidden).toMatchObject({
     legacy: false,

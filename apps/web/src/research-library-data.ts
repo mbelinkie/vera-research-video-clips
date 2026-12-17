@@ -3,6 +3,8 @@ import {
   ApiErrorSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
+  SourceSnapshotRowSchema,
+  ItemSnapshotRowSchema,
   ItemCountSchema,
   SourceCountsSchema,
   type SourceLoggedCounts,
@@ -178,6 +180,56 @@ export async function listAllSources(
     if (page.length < 100) return [...rows.values()];
   }
   throw new Error("Research source pagination exceeded its supported bound.");
+}
+
+function verifySnapshot<T extends { id: string; projectId: string }>(
+  rows: T[],
+  projectId: string,
+) {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (row.projectId !== projectId || ids.has(row.id))
+      throw new ResearchScopeError("Invalid project catalog snapshot.");
+    ids.add(row.id);
+  }
+  return rows;
+}
+
+export async function readSourceSnapshot(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+) {
+  return verifySnapshot(
+    await readResearch(
+      request,
+      `${projectPath(projectId)}/sources/snapshot`,
+      SourceSnapshotRowSchema.array(),
+      { signal },
+    ),
+    projectId,
+  );
+}
+
+export async function readItemSnapshot(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+  filter = new URLSearchParams(),
+) {
+  const rows = verifySnapshot(
+    await readResearch(
+      request,
+      `${projectPath(projectId)}/items/snapshot${filter.size ? `?${filter}` : ""}`,
+      ItemSnapshotRowSchema.array(),
+      { signal },
+    ),
+    projectId,
+  );
+  const sourceId = filter.get("sourceId");
+  if (sourceId && rows.some((row) => row.sourceId !== sourceId))
+    throw new ResearchScopeError("Invalid source catalog snapshot.");
+  return rows;
 }
 
 /** Sources list rows must carry the requested server aggregate, including []. */

@@ -51,6 +51,7 @@ import {
   UpdateItemRequestSchema,
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
+  ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
   PublishedClipEvidenceTracksSchema,
@@ -2184,6 +2185,29 @@ export function createCloudApi(
       await authenticate(request),
       projectId,
       SourceListQuerySchema.parse(request.query),
+    );
+  });
+
+  app.get(
+    "/api/projects/:projectId/sources/snapshot",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      z.strictObject({}).parse(request.query);
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.sourceSnapshot(
+        await authenticate(request),
+        projectId,
+      );
+    },
+  );
+
+  app.get("/api/projects/:projectId/items/snapshot", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.itemSnapshot(
+      await authenticate(request),
+      projectId,
+      ItemSnapshotQuerySchema.parse(request.query),
     );
   });
 

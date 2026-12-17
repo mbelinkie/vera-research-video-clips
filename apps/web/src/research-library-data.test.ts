@@ -9,6 +9,8 @@ import {
   listCountedSources,
   listAllItems,
   listAllSources,
+  readSourceSnapshot,
+  readItemSnapshot,
   getResearchItem,
   ResearchScopeError,
   listSources,
@@ -300,5 +302,92 @@ describe("scoped paginated reads", () => {
     await expect(listAllItems(denied, projectId, signal)).rejects.toMatchObject(
       { status: 403 },
     );
+  });
+});
+
+describe("body-free catalog identity reads", () => {
+  const sourceIdentity = {
+    id: source.id,
+    projectId,
+    version: 1,
+    hidden: false,
+    addedAt: null,
+    addedBy: null,
+  };
+  const itemIdentity = {
+    id: "019fbd01-1c70-72ea-8dbc-000000000004",
+    projectId,
+    sourceId: source.id,
+    version: 1,
+    hidden: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    createdBy: source.id,
+  };
+  it("reads only metadata, re-reads same-version hides and removes absent records", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([sourceIdentity]))
+      .mockResolvedValueOnce(
+        Response.json([{ ...sourceIdentity, hidden: true }]),
+      )
+      .mockResolvedValueOnce(Response.json([]));
+    expect(await readSourceSnapshot(request, projectId, signal)).toEqual([
+      sourceIdentity,
+    ]);
+    expect(await readSourceSnapshot(request, projectId, signal)).toEqual([
+      { ...sourceIdentity, hidden: true },
+    ]);
+    expect(await readSourceSnapshot(request, projectId, signal)).toEqual([]);
+    expect(request.mock.calls.map((call) => call[0])).toEqual(
+      Array(3).fill(`/api/projects/${projectId}/sources/snapshot`),
+    );
+  });
+  it("rejects wrong project, duplicate identity, unexpected full bodies, and wrong source", async () => {
+    for (const rows of [
+      [{ ...sourceIdentity, projectId: source.id }],
+      [sourceIdentity, sourceIdentity],
+    ]) {
+      await expect(
+        readSourceSnapshot(async () => Response.json(rows), projectId, signal),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+    await expect(
+      readSourceSnapshot(
+        async () => Response.json([{ ...sourceIdentity, bibliography: {} }]),
+        projectId,
+        signal,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      readItemSnapshot(
+        async () => Response.json([itemIdentity]),
+        projectId,
+        signal,
+        new URLSearchParams({ sourceId: itemIdentity.id }),
+      ),
+    ).rejects.toBeInstanceOf(ResearchScopeError);
+  });
+  it("passes exact filtered snapshot query and aborts even when transport ignores cancellation", async () => {
+    const request = vi.fn(async () => Response.json([itemIdentity]));
+    const filter = new URLSearchParams({ hidden: "exclude", q: "needle" });
+    expect(await readItemSnapshot(request, projectId, signal, filter)).toEqual([
+      itemIdentity,
+    ]);
+    expect(request).toHaveBeenCalledWith(
+      `/api/projects/${projectId}/items/snapshot?hidden=exclude&q=needle`,
+      { signal },
+      undefined,
+    );
+    const controller = new AbortController();
+    await expect(
+      readItemSnapshot(
+        async () => {
+          controller.abort();
+          return Response.json([itemIdentity]);
+        },
+        projectId,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 });

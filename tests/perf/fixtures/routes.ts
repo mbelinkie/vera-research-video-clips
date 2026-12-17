@@ -1,4 +1,10 @@
 import {
+  sourceSnapshotRows,
+  itemSnapshotRows,
+} from "../../fixtures/catalog-snapshot.ts";
+import { ItemSnapshotQuerySchema } from "@research-video/contracts";
+import { matchingItems } from "./large-project.ts";
+import {
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
@@ -139,6 +145,18 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
     const resource = path.slice(scope.length);
     const query = url.searchParams;
     try {
+      if (resource === "/sources/snapshot") {
+        if (query.size) return blocked("Unexpected source snapshot query");
+        return reply(sourceSnapshotRows(fixture.sources));
+      }
+      if (resource === "/items/snapshot") {
+        if (new Set(query.keys()).size !== query.size)
+          return blocked("Duplicate snapshot query");
+        const filter = ItemSnapshotQuerySchema.parse(Object.fromEntries(query));
+        if (filter.sourceId && !sources.has(filter.sourceId))
+          return blocked("Unknown source scope");
+        return reply(itemSnapshotRows(matchingItems(fixture, filter)));
+      }
       if (resource === "/sources") return reply(sourcePage(fixture, query));
       if (resource === "/items") {
         const sourceId = query.get("sourceId");

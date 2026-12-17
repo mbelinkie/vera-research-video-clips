@@ -4948,8 +4948,8 @@ test.describe("Research #276 live arrivals", () => {
         return (
           r.request().method() === "GET" &&
           r.ok() &&
-          url.pathname === p.root + "/items" &&
-          url.searchParams.get("limit") === "100" &&
+          url.pathname === p.root + "/items/snapshot" &&
+          url.search === "" &&
           !url.searchParams.has("hidden") &&
           !url.searchParams.has("kind")
         );

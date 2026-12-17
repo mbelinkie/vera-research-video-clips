@@ -57,6 +57,7 @@ import {
   type UpdateItemRequest,
   type CreateTranscriptClipItemRequest,
   type ItemListQuery,
+  type ItemSnapshotQuery,
   type SourceListQuery,
   type CreateClipCandidateRequest,
   type ClipCandidate,
@@ -117,6 +118,8 @@ import {
   readLibrarySource,
   readLibraryItemRow,
   listLibrarySources,
+  readLibrarySourceSnapshot,
+  readLibraryItemSnapshot,
   readLibraryItemCount,
   readLibrarySourceCounts,
   listLibraryItems,
@@ -466,6 +469,18 @@ export class ProjectLibrary {
   async listSources(actor: Actor, projectId: string, input: SourceListQuery) {
     await this.authorizeRead(actor, projectId);
     return listLibrarySources(this.db, projectId, input);
+  }
+  async sourceSnapshot(actor: Actor, projectId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibrarySourceSnapshot(this.db, projectId);
+  }
+  async itemSnapshot(
+    actor: Actor,
+    projectId: string,
+    query: ItemSnapshotQuery,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryItemSnapshot(this.db, projectId, query);
   }
   async sourceCounts(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);

@@ -115,6 +115,31 @@ export function completeRefreshPage(
   return pages.at(-1)?.url;
 }
 
+/** The atomic compact snapshot replaces a full multi-page walk. Every
+ * observed response for this exact query must carry the complete row count. */
+export function completeCompactSnapshot(
+  rows: readonly RefreshRequest[],
+  resource: "/sources" | "/items",
+  query: string | null,
+  count: number,
+) {
+  const scope = `/cloud-api/api/projects/${projectId}`;
+  const snapshots = rows.filter((row) => {
+    const url = new URL(row.url, PERF_ORIGIN);
+    return (
+      url.pathname === scope + resource + "/snapshot" &&
+      url.searchParams.get("q") === query &&
+      (query === null
+        ? url.search === ""
+        : url.searchParams.get("hidden") === "exclude")
+    );
+  });
+  return snapshots.length &&
+    snapshots.every((row) => row.compactRows === count && row.fullRows === 0)
+    ? snapshots.at(-1)?.url
+    : undefined;
+}
+
 function totals(requests: readonly RefreshRequest[]) {
   return requests.reduce(
     (sum, request) => ({

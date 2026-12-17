@@ -1,3 +1,7 @@
+import {
+  sourceSnapshotRows,
+  itemSnapshotRows,
+} from "../fixtures/catalog-snapshot.ts";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import sharp from "sharp";
 
@@ -103,6 +107,21 @@ async function connectSavedStill(
             updatedAt: now,
           },
         ],
+      });
+    if (path === `/api/projects/${projectId}/items/snapshot`)
+      return route.fulfill({
+        json: itemSnapshotRows([
+          ...(cropSaved ? [item(childId, "Synthetic saved still crop")] : []),
+          item(
+            parentId,
+            "Synthetic saved still",
+            options.byReference ? referenceSourceId : sourceId,
+          ),
+        ]),
+      });
+    if (path === `/api/projects/${projectId}/sources/snapshot`)
+      return route.fulfill({
+        json: sourceSnapshotRows(options.pagePictures ? sources : []),
       });
     if (path === `/api/projects/${projectId}/items`)
       return route.fulfill({

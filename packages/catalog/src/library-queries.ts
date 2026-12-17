@@ -4,6 +4,9 @@ import {
   ItemCountSchema,
   SourceCountsSchema,
   type ItemListQuery,
+  type ItemSnapshotQuery,
+  SourceSnapshotRowSchema,
+  ItemSnapshotRowSchema,
   type SourceListQuery,
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
@@ -219,14 +222,7 @@ export async function readLibraryItemRow(
   return { item: mapItem(row), legacy: row.legacy === true };
 }
 
-export async function listLibraryItems(
-  db: LibraryQueryDatabase,
-  projectId: string,
-  query: ItemListQuery,
-) {
-  const { rows } = await db.query(
-    `${itemWithTopics}
-     JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
+const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
      WHERE i.project_id = $1
        AND i.kind <> 'page'
        AND ($2::text IS NULL OR i.kind = $2)
@@ -248,24 +244,87 @@ export async function listLibraryItems(
          ]) AS field(value) WHERE strpos(lower(field.value), lower($4)) > 0
        ) OR ${sourceTextMatches})
        AND ($5::uuid IS NULL OR i.created_by = $5)
-       AND ($8::uuid IS NULL OR i.source_id = $8)
-       AND ($9::text IS NULL OR (EXISTS (
+       AND ($6::uuid IS NULL OR i.source_id = $6)
+       AND ($7::text IS NULL OR (EXISTS (
          SELECT 1 FROM library_item_hides h
          WHERE h.project_id = i.project_id AND h.item_id = i.id
-       ) = ($9 = 'only')))
+       ) = ($7 = 'only')))
      ORDER BY i.created_at DESC, i.id
-     LIMIT $6 OFFSET $7`,
-    [
-      projectId,
-      query.kind ?? null,
-      query.topic ? normalizeTagName(query.topic) : null,
-      query.q ?? null,
-      query.logger ?? null,
-      query.limit,
-      query.offset,
-      query.sourceId ?? null,
-      query.hidden ?? null,
-    ],
+`;
+
+function itemListParams(projectId: string, query: ItemSnapshotQuery) {
+  return [
+    projectId,
+    query.kind ?? null,
+    query.topic ? normalizeTagName(query.topic) : null,
+    query.q ?? null,
+    query.logger ?? null,
+    query.sourceId ?? null,
+    query.hidden ?? null,
+  ];
+}
+
+export async function listLibraryItems(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  query: ItemListQuery,
+) {
+  const { rows } = await db.query(
+    `${itemWithTopics} ${itemListPredicates} LIMIT $8 OFFSET $9`,
+    [...itemListParams(projectId, query), query.limit, query.offset],
   );
   return rows.map(mapItem);
+}
+
+export async function readLibraryItemSnapshot(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  query: ItemSnapshotQuery,
+) {
+  const { rows } = await db.query(
+    `SELECT i.id, i.project_id, i.source_id, i.version, i.created_by,
+       i.created_at, EXISTS (
+         SELECT 1 FROM library_item_hides h
+         WHERE h.project_id = i.project_id AND h.item_id = i.id
+       ) AS hidden FROM project_library_items i ${itemListPredicates}`,
+    itemListParams(projectId, query),
+  );
+  return rows.map((row) =>
+    ItemSnapshotRowSchema.parse({
+      id: row.id,
+      projectId: row.project_id,
+      sourceId: row.source_id,
+      version: row.version,
+      createdBy: row.created_by,
+      createdAt: new Date(row.created_at as string | Date).toISOString(),
+      hidden: row.hidden,
+    }),
+  );
+}
+
+export async function readLibrarySourceSnapshot(
+  db: LibraryQueryDatabase,
+  projectId: string,
+) {
+  const { rows } = await db.query(
+    `SELECT s.id, s.project_id, s.version, record.added_by,
+       record.recent_sort_at AS added_at, record.hidden_at IS NOT NULL AS hidden
+     FROM project_library_sources s
+     JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
+     WHERE s.project_id = $1 ORDER BY s.id`,
+    [projectId],
+  );
+  return rows.map((row) =>
+    SourceSnapshotRowSchema.parse({
+      id: row.id,
+      projectId: row.project_id,
+      version: row.version,
+      addedBy: row.added_by ?? null,
+      addedAt:
+        row.added_at == null
+          ? null
+          : new Date(row.added_at as string | Date).toISOString(),
+      hidden: row.hidden,
+    }),
+  );
 }
