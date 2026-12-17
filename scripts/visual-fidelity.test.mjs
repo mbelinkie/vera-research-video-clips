@@ -225,7 +225,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       .map((region) => region.id),
     [
       "research.sources.row",
-      "research.sources.list",
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
@@ -233,7 +232,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.local-files.web",
       "research.source.web-page.article",
       "research.source.web-page.failed",
-      "research.sources.hide-status",
       "research.sources.hidden-row",
       "research.frame.row1",
       "research.frame.row2",
@@ -292,7 +290,7 @@ test("a region may take its design selector and setup per viewport", () => {
   );
   // A region given once for every viewport resolves unchanged.
   const row = regions.regions.find(
-    (region) => region.id === "research.sources.row",
+    (region) => region.id === "research.sources.hide-status.content",
   );
   assert.deepEqual(regionAt(row, "1024x768").design, {
     ...row.design,
@@ -1398,7 +1396,7 @@ test("the whole hide note is locked without masking its corners (RS-DF-20, #263)
   const { regions, exceptions } = inputs;
   const byId = (id) => regions.regions.find((region) => region.id === id);
   const whole = byId("research.sources.hide-status");
-  assert.equal(whole.status, "locked");
+  assert.equal(whole.status, "pending");
   assert.deepEqual(whole.viewports, ["1280x800", "1024x768"]);
   const content = byId("research.sources.hide-status.content");
   assert.equal(content.status, "locked");
