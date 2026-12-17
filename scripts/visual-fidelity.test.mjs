@@ -1896,6 +1896,51 @@ test("#536 app fixture modes and mutation isolation cover every new state", asyn
   );
 });
 
+test("#536 marks mutating captures dirty before an opener can fail", async () => {
+  const { openIsolatedApp, needsFreshApp } =
+    await import("./visual-fidelity-capture.mjs");
+  for (const suffix of [
+    "reviewed",
+    "changed-since-review",
+    "grouped-spotlight",
+  ]) {
+    const state = "source-page-workspace-" + suffix;
+    const events = [];
+    let dirty = false;
+    await assert.rejects(
+      openIsolatedApp(
+        state,
+        async (actual) => {
+          assert.equal(actual, state);
+          events.push("fresh");
+        },
+        () => {
+          dirty = true;
+          events.push("dirty");
+        },
+        async () => {
+          events.push("open");
+          throw new Error("capture failed");
+        },
+      ),
+      /capture failed/,
+    );
+    const mutating = suffix !== "grouped-spotlight";
+    assert.deepEqual(
+      events,
+      mutating ? ["fresh", "dirty", "open"] : ["fresh", "open"],
+    );
+    assert.equal(
+      needsFreshApp(
+        "source-page-workspace-grouped-spotlight",
+        "grouped",
+        dirty,
+      ),
+      mutating,
+    );
+  }
+});
+
 test("#536 failed and grouped Spotlight openers await distinct actual UI outcomes", async () => {
   const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
   const app = { origin: "https://127.0.0.1:1" };

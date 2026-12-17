@@ -1037,6 +1037,14 @@ export function needsFreshApp(state, currentMode, changed) {
   );
 }
 
+// Mark dirty before opening: an exception after the API write must not leak
+// a modified fixture into the next capture, even without a request event.
+export async function openIsolatedApp(state, freshApp, markChanged, open) {
+  await freshApp(state);
+  if (mutatesPageFixture(state)) markChanged();
+  return open();
+}
+
 export async function openPageWorkspace(page, app, mode = "empty") {
   invariant(
     [
@@ -2186,11 +2194,14 @@ export async function runGate({
         let opened;
         let appCapture;
         try {
-          await freshApp(region.app.state);
-          // Mark dirty before the opener: even an exception after its API
-          // write must not leak a mutated fixture into the next region.
-          if (mutatesPageFixture(region.app.state)) appChanged = true;
-          opened = await openApp(appContext, app, region, viewportName);
+          opened = await openIsolatedApp(
+            region.app.state,
+            freshApp,
+            () => {
+              appChanged = true;
+            },
+            () => openApp(appContext, app, region, viewportName),
+          );
           appCapture = await captureSide(
             opened.page,
             region,
