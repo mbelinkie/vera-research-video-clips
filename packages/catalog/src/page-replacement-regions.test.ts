@@ -301,6 +301,82 @@ describe("assemble reviewed Page replacement regions", () => {
 });
 
 describe("replacement assembly boundary", () => {
+  it("refuses invalid IDs and choices even when another decision is missing", () => {
+    const partial = fixture.commit.decisions.filter(
+      (d) => d.regionId !== qualification!.id,
+    );
+    const foreign = "00000000-0000-4000-8000-000000000099";
+    for (const extra of [
+      partial[0]!,
+      { regionId: foreign, decision: "remove" as const },
+    ]) {
+      expect(
+        assembleReplacementRegions(
+          history,
+          fixture.review,
+          { ...fixture.commit, decisions: [...partial, extra] },
+          time,
+          trust(),
+        ),
+      ).toEqual({ status: "refused", reason: "invalid_decision" });
+    }
+    expect(
+      assembleReplacementRegions(
+        history,
+        fixture.review,
+        {
+          ...fixture.commit,
+          decisions: partial.map((d) =>
+            d.regionId === revenue!.id
+              ? { regionId: d.regionId, decision: "keep_old" as never }
+              : d,
+          ),
+        },
+        time,
+        trust(),
+      ),
+    ).toEqual({ status: "refused", reason: "invalid_decision" });
+    for (const extra of [
+      fixture.review.regions[0]!,
+      { regionId: foreign, outcome: "missing" as const },
+    ]) {
+      expect(
+        assembleReplacementRegions(
+          history,
+          { ...fixture.review, regions: [...fixture.review.regions, extra] },
+          { ...fixture.commit, decisions: partial },
+          time,
+          trust(),
+        ),
+      ).toEqual({ status: "refused", reason: "invalid_review" });
+    }
+    expect(
+      assembleReplacementRegions(
+        history,
+        {
+          ...fixture.review,
+          regions: fixture.review.regions.map((o) =>
+            o.regionId === revenue!.id
+              ? { ...o, outcome: "proposed" as never }
+              : o,
+          ),
+        },
+        { ...fixture.commit, decisions: partial },
+        time,
+        trust(),
+      ),
+    ).toEqual({ status: "refused", reason: "invalid_review" });
+    expect(
+      assembleReplacementRegions(
+        history,
+        fixture.review,
+        { ...fixture.commit, action: "keep_old" as never, decisions: partial },
+        time,
+        trust(),
+      ),
+    ).toEqual({ status: "refused", reason: "invalid_decision" });
+  });
+
   it("reports a single missing decision even for a confirmed proposal", () => {
     expect(
       assembleReplacementRegions(
