@@ -84,6 +84,7 @@ async function research(
   page: Page,
   options: {
     reader?: boolean;
+    desktop?: boolean;
     manyHidden?: boolean;
     countFixture?: boolean;
     /** The signed-in member's project role, when not the reader's or owner's. */
@@ -377,6 +378,18 @@ async function research(
     const q = query.get("q")?.toLowerCase() ?? "";
     const logger = query.get("logger");
 
+    if (path === "/api/session/profile" && options.desktop)
+      return route.fulfill({
+        json: {
+          id: sessionUserId,
+          externalSubject: "cognito:fixture:research",
+          handle: "fixture_researcher",
+          displayName: "Fixture Researcher",
+          preferredLanguage: "en",
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
     if (path === "/api/session" && options.attribution?.browserSession)
       return route.fulfill({
         json: {
@@ -800,8 +813,106 @@ async function research(
     }
     return route.fulfill({ status: 404, json: {} });
   });
+  if (options.desktop) {
+    await page.addInitScript((expiresAt) => {
+      Object.defineProperty(window, "researchVideoDesktop", {
+        value: {
+          async getStatus() {
+            return { auth: { state: "signed_in", expiresAt }, services: [] };
+          },
+          onNotificationNavigation() {
+            return () => undefined;
+          },
+          async getNotificationSupport() {
+            return { available: false, reason: "unsupported_platform" };
+          },
+          onModelDownloadProgress() {
+            return () => undefined;
+          },
+          async getSetup() {
+            return {
+              setup: {
+                schemaVersion: 1,
+                rightsAcknowledged: true,
+                privacyAcknowledged: false,
+                workerEnabled: false,
+                translationConsent: false,
+                captionProvider: "disabled",
+                mediaProvider: "disabled",
+                exportSourceProvider: "disabled",
+                speechToTextProvider: "disabled",
+                translationProvider: "disabled",
+                updatedAt: expiresAt,
+              },
+              activeComponents: [],
+            };
+          },
+          async getReadiness() {
+            return {
+              schemaVersion: 1,
+              generatedAt: expiresAt,
+              components: [
+                {
+                  component: "cloud_api",
+                  state: "ready",
+                  reason: "ready",
+                  remediation: "none",
+                  checkedAt: expiresAt,
+                },
+              ],
+              operations: [
+                "project_browsing",
+                "verified_cached_review",
+                "project_logging",
+                "transcript_processing",
+                "export_processing",
+              ].map((operation) => ({
+                operation,
+                state: "ready",
+                blockingComponents: [],
+              })),
+            };
+          },
+          async request({
+            target,
+            path,
+            method,
+            body,
+          }: {
+            target: "cloud" | "local";
+            path: string;
+            method: string;
+            body?: string;
+          }) {
+            if (target === "local")
+              return {
+                status: 404,
+                body: "{}",
+                contentType: "application/json",
+              };
+            const response = await fetch("/cloud-api" + path, {
+              method,
+              ...(body === undefined
+                ? {}
+                : { body, headers: { "content-type": "application/json" } }),
+            });
+            return {
+              status: response.status,
+              contentType:
+                response.headers.get("content-type") ?? "application/json",
+              body: await response.text(),
+            };
+          },
+        },
+      });
+    }, now);
+  }
   await page.goto("/");
-  if (!options.attribution?.browserSession) {
+  if (options.desktop) {
+    await page
+      .getByLabel("Active project", { exact: true })
+      .selectOption(projectId);
+  } else if (!options.attribution?.browserSession) {
     await page
       .getByLabel("Development session credential")
       .fill(`Bearer ${sessionUserId}|fixture:research`);
@@ -2901,6 +3012,161 @@ test("Sources keeps its rows when only the totals request fails", async ({
   await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThan(0);
   await expect(title).toBeVisible();
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  for (const [shell, role] of [
+    ["Web", "owner"],
+    ["Web", "viewer"],
+    ["Desktop", "owner"],
+    ["Desktop", "viewer"],
+  ] as const) {
+    test(`Sources owns scrolling at ${viewport.width}x${viewport.height} (${shell}, ${role})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await research(page, {
+        role,
+        hiddenArticle: true,
+        desktop: shell === "Desktop",
+      });
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      if (shell === "Desktop") {
+        await expect(
+          page.getByRole("main", { name: "VERA application shell" }),
+        ).toBeVisible();
+      }
+      const list = catalog.getByRole("list", {
+        name: "Sources",
+        exact: true,
+      });
+      const root = catalog.locator(
+        'div:has(> [role="list"][aria-label="Sources"])',
+      );
+      const kind = catalog.getByRole("combobox", {
+        name: "Kind",
+        exact: true,
+      });
+      const add = catalog.getByRole("button", {
+        name: "+ Add source",
+        exact: true,
+      });
+      const hidden = catalog.getByRole("button", {
+        name: "Show hidden (1)",
+        exact: true,
+      });
+      const heading = root.getByText("Date added", { exact: true });
+      await expect
+        .poll(() => list.getByRole("listitem").count())
+        .toBeGreaterThan(8);
+      await expect(hidden).toBeEnabled();
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect
+        .poll(
+          async () => {
+            const bounds = await root.boundingBox();
+            return (
+              bounds && {
+                x: Math.round(bounds.x),
+                width: Math.round(bounds.width),
+              }
+            );
+          },
+          { message: "Sources must span the viewport width" },
+        )
+        .toEqual({ x: 0, width: viewport.width });
+      const toolbar = catalog.locator(".research-toolbar");
+      await expect
+        .poll(
+          async () => {
+            const bounds = await root.boundingBox();
+            const above = await toolbar.boundingBox();
+            if (!bounds || !above) return Infinity;
+            const toolbarBottom = above.y + above.height;
+            return Math.max(
+              Math.abs(bounds.y - toolbarBottom),
+              Math.abs(bounds.height - (viewport.height - toolbarBottom)),
+            );
+          },
+          { message: "Sources must fill the space below the controls" },
+        )
+        .toBeLessThanOrEqual(2);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              document.documentElement.scrollWidth -
+              document.documentElement.clientWidth,
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+      await expect(kind).toBeInViewport();
+      await expect(add).toBeInViewport();
+      await expect(heading).toBeInViewport();
+      await expect(hidden).toBeInViewport();
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(0);
+      if (role === "viewer") {
+        await expect(
+          catalog.getByRole("button", { name: /^Hide source:/ }),
+        ).toHaveCount(0);
+      } else {
+        await expect(
+          catalog.getByRole("button", { name: /^Hide source:/ }).first(),
+        ).toBeVisible();
+      }
+
+      const controls = [kind, add, heading, hidden];
+      const before = await Promise.all(
+        controls.map((control) => control.boundingBox()),
+      );
+      const pageBefore = await page.evaluate(() => window.scrollY);
+      await list.hover();
+      await page.mouse.wheel(0, 150);
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+      await list.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect
+        .poll(() =>
+          list.evaluate((el) =>
+            Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop),
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+      await expect(list.getByRole("listitem").last()).toBeInViewport();
+      expect(
+        await Promise.all(controls.map((control) => control.boundingBox())),
+      ).toEqual(before);
+      expect(await page.evaluate(() => window.scrollY)).toBe(pageBefore);
+
+      await kind.selectOption("YouTube");
+      await expect(list.getByRole("listitem")).toHaveCount(1);
+      await expect(
+        list.getByRole("button", { name: "A fixture video", exact: true }),
+      ).toBeInViewport();
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBe(0);
+      await kind.selectOption("any");
+      await expect
+        .poll(() => list.getByRole("listitem").count())
+        .toBeGreaterThan(8);
+      await page.locator(LIBRARY_TAB).click();
+      await expect(
+        page.getByRole("region", { name: "Research library" }),
+      ).toBeVisible();
+      await page.locator(SOURCES_TAB).click();
+      await expect(kind).toBeInViewport();
+      await expect(add).toBeInViewport();
+    });
+  }
+}
 
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
