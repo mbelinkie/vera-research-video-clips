@@ -66,6 +66,7 @@ type BatchWorkspaceProps = {
   bulkAddRequest: number;
   externalInputsRequest?: BatchInputsRequest;
   hideProjectPicker?: boolean;
+  membersInHeader?: boolean;
   authorization: string;
   browserSession?: boolean;
   autoConnect?: boolean;
@@ -102,6 +103,7 @@ export function BatchWorkspace({
   bulkAddRequest,
   externalInputsRequest,
   hideProjectPicker,
+  membersInHeader = false,
   authorization,
   browserSession = false,
   autoConnect = true,
@@ -797,17 +799,19 @@ export function BatchWorkspace({
             </label>
           )}
 
-          <ProjectMembersPanel
-            key={`${projectId}:${authorization}:${csrfToken ?? ""}`}
-            authorization={authorization}
-            csrfToken={csrfToken}
-            onAuthUnavailable={onAuthUnavailable}
-            projectId={projectId}
-            projectName={
-              projects.find((project) => project.id === projectId)?.name ??
-              "Selected project"
-            }
-          />
+          {!membersInHeader && (
+            <ProjectMembersPanel
+              key={`${projectId}:${authorization}:${csrfToken ?? ""}`}
+              authorization={authorization}
+              csrfToken={csrfToken}
+              onAuthUnavailable={onAuthUnavailable}
+              projectId={projectId}
+              projectName={
+                projects.find((project) => project.id === projectId)?.name ??
+                "Selected project"
+              }
+            />
+          )}
 
           <div className="batch-grid">
             <article className="queue-card batch-create-card">

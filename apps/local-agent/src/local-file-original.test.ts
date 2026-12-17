@@ -191,6 +191,226 @@ it("lets a live request verify after the first request disconnects", async () =>
   }
 });
 
+const blockSize = 1024 * 1024;
+
+async function coldFile() {
+  const data = Buffer.alloc(3 * blockSize + 17, 42);
+  await writeFile(path, data);
+  return {
+    location: await pickedLocation(path),
+    expected: {
+      byteSize: data.length,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    },
+  };
+}
+
+function gate() {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const proceed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    entered,
+    release,
+    async pause() {
+      enter();
+      await proceed;
+    },
+  };
+}
+
+async function withinDeadline<T>(pending: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Expected I/O boundary not reached")),
+          5000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function expectAborted<T>([result]: PromiseSettledResult<T>[], reason: Error) {
+  expect(result?.status).toBe("rejected");
+  if (result?.status === "rejected") expect(result.reason).toBe(reason);
+}
+
+function gateRead(original: Awaited<ReturnType<typeof openOriginal>>, at = 0) {
+  const boundary = gate();
+  const read = original.file.read.bind(original.file);
+  const spy = vi.spyOn(original.file, "read").mockImplementation((async (
+    buffer: Buffer,
+    offset: number,
+    length: number,
+    position: number,
+  ) => {
+    const result = await read(buffer, offset, length, position);
+    if (position === at) await boundary.pause();
+    return result;
+  }) as typeof original.file.read);
+  return { ...boundary, spy };
+}
+
+function gateCheck(original: Awaited<ReturnType<typeof openOriginal>>) {
+  const boundary = gate();
+  const check = original.check;
+  vi.spyOn(original, "check").mockImplementation(async () => {
+    await check();
+    await boundary.pause();
+  });
+  return boundary;
+}
+
+it("stops after the first cold read and lets a live waiter hash every chunk", async () => {
+  const { location, expected } = await coldFile();
+  const first = await openOriginal(location);
+  const second = await openOriginal(location);
+  const disconnect = new AbortController();
+  const reason = new Error("owner disconnected");
+  const read = gateRead(first);
+  const readSecond = vi.spyOn(second.file, "read");
+  const interrupted = Promise.allSettled([
+    hashOriginal(first, disconnect.signal),
+  ]);
+  let waiting: Promise<PromiseSettledResult<typeof expected>[]> | undefined;
+  try {
+    await withinDeadline(read.entered);
+    waiting = Promise.allSettled([hashOriginal(second)]);
+    expect(readSecond).not.toHaveBeenCalled();
+    disconnect.abort(reason);
+    read.release();
+    expectAborted(await withinDeadline(interrupted), reason);
+    expect(read.spy).toHaveBeenCalledTimes(1);
+    expect(await waiting).toEqual([{ status: "fulfilled", value: expected }]);
+    expect(readSecond).toHaveBeenCalledTimes(4);
+  } finally {
+    disconnect.abort();
+    read.release();
+    await interrupted;
+    await waiting;
+    await Promise.all([first.file.close(), second.file.close()]);
+  }
+});
+
+it("does not cancel the cold owner when a waiting caller disconnects", async () => {
+  const { location, expected } = await coldFile();
+  const first = await openOriginal(location);
+  const second = await openOriginal(location);
+  const owner = new AbortController();
+  const waiter = new AbortController();
+  const reason = new Error("waiter disconnected");
+  const read = gateRead(first);
+  const readSecond = vi.spyOn(second.file, "read");
+  const running = Promise.allSettled([hashOriginal(first, owner.signal)]);
+  let waiting: Promise<PromiseSettledResult<typeof expected>[]> | undefined;
+  try {
+    await withinDeadline(read.entered);
+    waiting = Promise.allSettled([hashOriginal(second, waiter.signal)]);
+    waiter.abort(reason);
+    expectAborted(await withinDeadline(waiting), reason);
+    expect(owner.signal.aborted).toBe(false);
+    expect(readSecond).not.toHaveBeenCalled();
+    read.release();
+    expect(await running).toEqual([{ status: "fulfilled", value: expected }]);
+    expect(read.spy).toHaveBeenCalledTimes(4);
+    expect(await hashOriginal(second)).toEqual(expected);
+    expect(readSecond).not.toHaveBeenCalled();
+  } finally {
+    waiter.abort();
+    read.release();
+    await running;
+    await waiting;
+    await Promise.all([first.file.close(), second.file.close()]);
+  }
+});
+
+it("stops at a canceled final read before checking or caching and retries cold", async () => {
+  const { location, expected } = await coldFile();
+  const first = await openOriginal(location);
+  const second = await openOriginal(location);
+  const disconnect = new AbortController();
+  const reason = new Error("last read disconnected");
+  const read = gateRead(first, 3 * blockSize);
+  const check = vi.spyOn(first, "check");
+  const retryRead = vi.spyOn(second.file, "read");
+  const running = Promise.allSettled([hashOriginal(first, disconnect.signal)]);
+  try {
+    await withinDeadline(read.entered);
+    disconnect.abort(reason);
+    read.release();
+    expectAborted(await withinDeadline(running), reason);
+    expect(read.spy).toHaveBeenCalledTimes(4);
+    expect(check).not.toHaveBeenCalled();
+    expect(await hashOriginal(second)).toEqual(expected);
+    expect(retryRead).toHaveBeenCalledTimes(4);
+  } finally {
+    disconnect.abort();
+    read.release();
+    await running;
+    await Promise.all([first.file.close(), second.file.close()]);
+  }
+});
+
+it.each(["cached", "shared"] as const)(
+  "rejects cancellation during the %s identity recheck",
+  async (kind) => {
+    const { location, expected } = await coldFile();
+    const first = await openOriginal(location);
+    const second = await openOriginal(location);
+    const disconnect = new AbortController();
+    const reason = new Error("recheck disconnected");
+    const read = gateRead(first);
+    const check = gateCheck(second);
+    const readSecond = vi.spyOn(second.file, "read");
+    const owner = Promise.allSettled([hashOriginal(first)]);
+    let waiter: Promise<PromiseSettledResult<typeof expected>[]> | undefined;
+    try {
+      await withinDeadline(read.entered);
+      if (kind === "cached") {
+        read.release();
+        expect(await owner).toEqual([{ status: "fulfilled", value: expected }]);
+      }
+      waiter = Promise.allSettled([hashOriginal(second, disconnect.signal)]);
+      read.release();
+      await withinDeadline(check.entered);
+      disconnect.abort(reason);
+      check.release();
+      expectAborted(await withinDeadline(waiter), reason);
+      expect(await owner).toEqual([{ status: "fulfilled", value: expected }]);
+      expect(readSecond).not.toHaveBeenCalled();
+      expect(await hashOriginal(second)).toEqual(expected);
+      expect(readSecond).not.toHaveBeenCalled();
+    } finally {
+      disconnect.abort();
+      read.release();
+      check.release();
+      await owner;
+      await waiter;
+      await Promise.all([first.file.close(), second.file.close()]);
+    }
+  },
+);
+
+it("preserves the caller's reason when resolving an already canceled original", async () => {
+  const disconnect = new AbortController();
+  const reason = new Error("disconnected before opening");
+  disconnect.abort(reason);
+  await expect(
+    resolveOriginal(undefined, identity, disconnect.signal),
+  ).rejects.toBe(reason);
+});
+
 it("aborts a stream, without yielding rewritten bytes, when the file changes in place", async () => {
   const big = Buffer.alloc(12 * 1024 * 1024, 1);
   await writeFile(path, big);

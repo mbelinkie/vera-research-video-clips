@@ -377,7 +377,7 @@ async function research(
         json: {
           authenticated: true,
           registered: true,
-          csrfToken: "fixture-csrf",
+          csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
         },
       });

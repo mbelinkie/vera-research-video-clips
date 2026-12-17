@@ -12,7 +12,7 @@ const member = (
   displayName: string,
   role: SettingsMember["role"],
   verifiedEmail: string | null = `${userId}@example.test`,
-): SettingsMember => ({ userId, displayName, role, verifiedEmail });
+): SettingsMember => ({ userId, version: 1, displayName, role, verifiedEmail });
 
 // The design's Harbor Lights members (line 268), as project roles.
 const HARBOR = [
@@ -182,5 +182,87 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     const onClose = vi.fn();
     projectSettingsValues(input({ onClose })).closeSettings?.({} as never);
     expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("versioned Members commands", () => {
+  it("captures a removal version at confirmation, not at acceptance", () => {
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    const initial = projectSettingsValues(input({ onUi, onCommand }));
+    const row = initial.memGroups
+      .flatMap((group) => group.rows)
+      .find((r) => r.k === "wren")!;
+    row.items[0]!.go?.({} as never);
+    const next = onUi.mock.calls[0]![0];
+    expect(next.confirm.command).toEqual({
+      kind: "remove",
+      userId: "wren",
+      version: 1,
+    });
+    const changed = HARBOR.map((m) =>
+      m.userId === "wren" ? { ...m, version: 2 } : m,
+    );
+    const refreshed = projectSettingsValues(
+      input({
+        members: changed,
+        ui: { ...SETTINGS_UI, ...next },
+        onCommand,
+        onUi,
+      }),
+    );
+    refreshed.memGroups
+      .flatMap((g) => g.rows)
+      .find((r) => r.k === "wren")!
+      .confirmOk?.({} as never);
+    expect(onCommand).toHaveBeenCalledWith({
+      kind: "remove",
+      userId: "wren",
+      version: 1,
+    });
+  });
+
+  it("requires explicit promotion and ownership transfer confirmation; hides owner mutations", () => {
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    const values = projectSettingsValues(input({ onUi, onCommand }));
+    const editor = values.memGroups
+      .flatMap((g) => g.rows)
+      .find((r) => r.k === "jonah")!;
+    editor.setRole?.({ target: { value: "P" } } as never);
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onUi.mock.calls[0]![0].confirm.command).toEqual({
+      kind: "role",
+      userId: "jonah",
+      version: 1,
+      role: "administrator",
+    });
+    values.ownGo?.({} as never);
+    expect(onUi.mock.calls[1]![0].confirm.command).toEqual({
+      kind: "transfer",
+      userId: "mira",
+      version: 1,
+      ownerVersion: 1,
+    });
+    const owner = values.memGroups[0]!.rows[0]!;
+    owner.setRole?.({ target: { value: "V" } } as never);
+    expect(owner.ctl).toBe(false);
+    expect(owner.items).toHaveLength(0);
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("does not send commands for readers or duplicate submissions while busy", () => {
+    const onCommand = vi.fn();
+    for (const over of [{ selfUserId: "dana" }, { busy: true }]) {
+      const values = projectSettingsValues(
+        input({
+          ...over,
+          onCommand,
+          ui: { ...SETTINGS_UI, invEmail: "someone@example.test" },
+        }),
+      );
+      values.invite?.({} as never);
+      expect(onCommand).not.toHaveBeenCalled();
+    }
   });
 });

@@ -224,13 +224,24 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       app.get("/auth/callback", async (request, reply) => {
         // Clear transaction binding on *every* callback result, including failures.
         reply.header("set-cookie", clearCookie(LOGIN_COOKIE));
+        const refuse = () => {
+          // This fixed presentation hint grants no authority. Preserve the JSON
+          // contract for API clients; never reflect code, state or returnTo.
+          if (
+            request.headers.accept
+              ?.split(",")
+              .some((value) => value.trim().split(";")[0] === "text/html")
+          )
+            return reply.code(303).redirect("/?signin=failed");
+          throw invalidCallback();
+        };
         const query = z
           .object({
             code: z.string().min(1).max(4096),
             state: z.string().regex(/^[\w-]{43}$/u),
           })
           .safeParse(request.query);
-        if (!query.success) throw invalidCallback();
+        if (!query.success) return refuse();
         const pending = await attempts.take(digestSecret(query.data.state)); // atomic one-time consume
         if (
           !pending ||
@@ -241,7 +252,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             now(),
           )
         )
-          throw invalidCallback();
+          return refuse();
         try {
           const observedAtMs = now();
           const tokens = await options.provider.exchange(
@@ -298,7 +309,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           ]);
           return reply.code(303).redirect(pending.returnTo);
         } catch {
-          throw invalidCallback();
+          return refuse();
         }
       });
       app.get("/api/session", async (request, reply) => {

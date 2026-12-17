@@ -1699,6 +1699,70 @@ test("RS-DF-23 newer-head evidence makes an authenticated exact-head edit after 
   assert.match(page.waited.at(-1), /View latest saved revision/);
 });
 
+test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and real app region registrations", async () => {
+  const { regions } = await loadFidelityInputs();
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const design = await readFile(
+    path.join(
+      REPOSITORY_ROOT,
+      "docs/design/claude-design/tl1104-r2/TL1104 VERA shell r2.dc.html",
+    ),
+    "utf8",
+  );
+  for (const screen of ["signin", "onboarding", "members"]) {
+    const presets = JSON.parse(
+      new RegExp("^  " + screen + ": (\\[\\[.*?\\]\\]),?$", "m").exec(
+        design,
+      )[1],
+    );
+    for (const [key] of presets) {
+      const state = book.states.find((s) => s.id === "tl1104." + key);
+      assert.ok(state, key);
+      assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+      assert.deepEqual(state.region, ["RS-DF-22"]);
+    }
+  }
+  for (const region of regions.regions.filter((r) =>
+    r.id.startsWith("research.account."),
+  )) {
+    assert.ok(region.app);
+  }
+});
+
+test("RS-DF-22 captures the in-project expiry notice against the signed-out app", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-session-expired",
+  );
+  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+  assert.equal(region.design.selector, '[data-notice="expired"]');
+  for (const viewport of region.viewports) {
+    assert.equal(
+      region.design.setup[viewport].at(-1).value,
+      "signin-session-expired",
+    );
+  }
+  assert.equal(region.app.state, "signin-session-expired");
+  assert.equal(region.app.selector, "[data-signin]");
+});
+
+test("RS-DF-22 first-project region advances past onboarding before capturing home", () => {
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.onb-no-project",
+  );
+  assert.equal(region.design.selector, "[data-home-empty]");
+  for (const viewport of region.viewports) {
+    assert.deepEqual(region.design.setup[viewport].at(-1), {
+      action: "click",
+      target: { selector: "[data-onb-go]" },
+    });
+  }
+});
+
 test("423 diagnostic scope includes only viewer and home controls", async () => {
   const { needsCaptureDiagnostics } =
     await import("./visual-fidelity-capture.mjs");

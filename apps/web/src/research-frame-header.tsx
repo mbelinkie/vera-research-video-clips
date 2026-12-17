@@ -23,9 +23,6 @@ import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
 const NOT_WIRED = "[data-vera-home], [data-vs-btn]";
-/** Project settings' controls that are not wired yet (Members). */
-const SETTINGS_NOT_WIRED =
-  "[data-invite-email], [data-invite-role], [data-invite-go], [data-mem-role], [data-mem-menu-btn], [data-own-pick], [data-own-go], [data-otj-box]";
 /** Each popover's button, where focus returns when it closes. */
 const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
@@ -47,8 +44,7 @@ export type ResearchFrameHeaderProps = Readonly<{
   home?: { onNew(): void } | undefined;
   /**
    * Project settings for the gear. Without it the gear is not wired yet. The
-   * server lets only the Owner read the member list, so the app passes it
-   * only to the Owner.
+   * server lets all project members read a scoped roster.
    */
   settings?: ProjectSettingsSource | undefined;
 }>;
@@ -106,9 +102,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // hovered or focused.
   const pointTo = (event: SyntheticEvent) => {
     const control = (event.target as Element).closest?.(
-      props.settings
-        ? `${NOT_WIRED}, ${SETTINGS_NOT_WIRED}`
-        : `${NOT_WIRED}, [data-gear]`,
+      props.settings ? NOT_WIRED : `${NOT_WIRED}, [data-gear]`,
     );
     const frame = root.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
@@ -144,6 +138,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.projectId,
                 props.settings.selfUserId,
                 props.settings.auth.authorization,
+                props.settings.auth.csrfToken,
               ])}
               {...props.settings}
               onClose={closeSettings}
