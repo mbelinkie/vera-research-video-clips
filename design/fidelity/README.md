@@ -317,6 +317,32 @@ Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
 yet; RS-DF-02 adds it.
 
+### Frame size versus browser content (RS-DF-22, #537)
+
+A nominal viewport key names the design's outer frame, not necessarily its
+content box or the review harness window. TL1104 r2 draws a 1 px border on
+each edge and a 30 px titlebar (including its bottom border). Its 1280 × 800
+and 1024 × 768 frames therefore contain 1278 × 768 and 1022 × 736 of app
+content respectively. The two onboarding regions use the same content size:
+their design root is 1278 × 768 / 1022 × 736, while the app's `[data-onb]`
+root is 50 px shorter because the real Sign out button and its margin sit
+below it. That height difference is a recorded product difference, not a
+capture setting. The 1600 × 1000 review harness is unchanged.
+
+A named region with a design frame may specify `app.contentViewport`, an
+object with exactly one positive integer `{ width, height }` pair per declared
+nominal viewport, no larger than that frame. The gate sets that browser
+viewport **before** the real app state opener. Otherwise it uses the nominal
+size. The nominal keys, design setup, capture selectors and raw comparisons
+remain unchanged; this is capture configuration, not an accepted-size
+exception or a crop/mask. Only the four regular sign-in and two profile
+onboarding regions use it initially. State-book overviews, members, the
+in-project expiry notice versus signed-out screen, and the first-project
+card retain their existing configuration. The real onboarding Sign out
+sibling remains present; any resulting root-size or other differences must
+still be reported, not normalized away. Lock only after measured matches
+at both sizes.
+
 An exception (`exceptions.json`):
 
 ```json
