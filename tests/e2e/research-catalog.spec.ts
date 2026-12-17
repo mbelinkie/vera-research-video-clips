@@ -8658,3 +8658,42 @@ test("an unmatched YouTube link prepares batch inputs without creating a job", a
   ).toHaveCount(0);
   expect(writes).toEqual([]);
 });
+
+test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const tools = page.getByRole("navigation", { name: "Project tools" });
+  await tools.getByRole("button", { name: "Review", exact: true }).click();
+  const history = page.locator(".vera-source-navigation");
+  await expect(history).toBeVisible();
+  await expect(history.getByLabel("Current source")).toBeVisible();
+  await expect(
+    history.getByRole("button", { name: "Back", exact: true }),
+  ).toHaveCount(0);
+  await expect(history.getByLabel("Recent sources")).toHaveCount(0);
+
+  await tools
+    .getByRole("button", { name: "Project Settings", exact: true })
+    .click();
+  const processing = page.getByRole("article", {
+    name: "Local processing policy",
+  });
+  await expect(processing).toBeVisible();
+  await expect(
+    processing.getByRole("button", { name: "Pause new local starts" }),
+  ).toHaveCount(0);
+
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .getByRole("button", { name: "Library", exact: true })
+    .click();
+  const queue = page.getByRole("article", { name: "Clip Library" });
+  await expect(queue).toBeVisible();
+  await expect(
+    queue.getByRole("button", { name: "Export CSV", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    queue.getByRole("button", { name: "Refresh", exact: true }),
+  ).toBeVisible();
+});
