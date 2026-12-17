@@ -10591,7 +10591,7 @@ describe("finished named batch Chrome intake (#555)", () => {
       options: { ...options, sourcePolicy: "force-generate" },
       items: [item],
     });
-    expect(explicit.items[0]).toMatchObject({
+    expect(explicit.items[0], "explicit force must queue").toMatchObject({
       catalogVideoId: first.catalogVideoId,
       status: "ready",
       processingNeed: "transcription",
