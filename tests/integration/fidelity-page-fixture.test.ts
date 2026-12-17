@@ -2,14 +2,83 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
+import {
+  applyPageEdit,
+  createPage,
+  pageHead,
+} from "@research-video/contracts/page-revision";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import {
+  PAGE_FIXTURE_EDITS,
   PAGE_FIXTURE_GROUP,
   PAGE_FIXTURE_WIDTH,
   PAGE_FIXTURE_HEIGHT,
   seedPageFixture,
 } from "../fidelity/page-fixture.ts";
+
+const expectedGroups = [
+  {
+    id: "00000000-0000-4000-8000-000000002661",
+    name: "Revenue figures",
+    regions: [
+      {
+        id: "00000000-0000-4000-8000-000000002663",
+        kind: "text",
+        shape: "lines",
+        box: { x: 55, y: 828, width: 690, height: 46 },
+        lineBoxes: [{ x: 65, y: 838, width: 670, height: 26 }],
+      },
+      {
+        id: "00000000-0000-4000-8000-000000002664",
+        kind: "text",
+        shape: "lines",
+        box: { x: 55, y: 858, width: 600, height: 46 },
+        lineBoxes: [{ x: 65, y: 868, width: 580, height: 26 }],
+      },
+      {
+        id: "00000000-0000-4000-8000-000000002665",
+        kind: "box",
+        shape: "box",
+        box: { x: 65, y: 910, width: 715, height: 180 },
+      },
+    ],
+  },
+  {
+    id: "00000000-0000-4000-8000-000000002662",
+    name: "Top comment",
+    regions: [
+      {
+        id: "00000000-0000-4000-8000-000000002666",
+        kind: "text",
+        shape: "lines",
+        box: { x: 40, y: 1508, width: 730, height: 46 },
+        lineBoxes: [{ x: 50, y: 1518, width: 710, height: 26 }],
+      },
+    ],
+  },
+];
+
+it("pins the native region geometry and identity through the Page edit contract", () => {
+  const savedAt = "2026-08-12T12:00:00.000Z";
+  let history = createPage({
+    pageId: randomUUID(),
+    sourceId: randomUUID(),
+    capture: {
+      captureId: randomUUID(),
+      rasterDigest: "sha256:" + "a".repeat(64),
+      width: 1200,
+      height: 1800,
+    },
+    savedAt,
+  });
+  for (const edit of PAGE_FIXTURE_EDITS) {
+    const result = applyPageEdit(history, pageHead(history), edit, savedAt);
+    if (!result.ok) throw new Error(result.reason);
+    history = result.history;
+  }
+  expect(history.revisions.at(-1)?.groups).toEqual(expectedGroups);
+});
 
 it("pins the full r5 picture-example caption and sidebar copy in order", () => {
   const svg = readFileSync(
@@ -118,49 +187,7 @@ it("retains genuine native Page captures, groups and history and refuses a missi
       expect(page?.sourceId).toBe(source.id);
       expect(page?.revision.sourceId).toBe(source.id);
       expect(page?.revision.groups).toEqual(
-        mode === "empty"
-          ? []
-          : [
-              {
-                id: "00000000-0000-4000-8000-000000002661",
-                name: "Revenue figures",
-                regions: [
-                  {
-                    id: "00000000-0000-4000-8000-000000002663",
-                    kind: "text",
-                    shape: "lines",
-                    box: { x: 55, y: 828, width: 690, height: 46 },
-                    lineBoxes: [{ x: 65, y: 838, width: 670, height: 26 }],
-                  },
-                  {
-                    id: "00000000-0000-4000-8000-000000002664",
-                    kind: "text",
-                    shape: "lines",
-                    box: { x: 55, y: 858, width: 600, height: 46 },
-                    lineBoxes: [{ x: 65, y: 868, width: 580, height: 26 }],
-                  },
-                  {
-                    id: "00000000-0000-4000-8000-000000002665",
-                    kind: "box",
-                    shape: "box",
-                    box: { x: 65, y: 910, width: 715, height: 180 },
-                  },
-                ],
-              },
-              {
-                id: "00000000-0000-4000-8000-000000002662",
-                name: "Top comment",
-                regions: [
-                  {
-                    id: "00000000-0000-4000-8000-000000002666",
-                    kind: "text",
-                    shape: "lines",
-                    box: { x: 40, y: 1508, width: 730, height: 46 },
-                    lineBoxes: [{ x: 50, y: 1518, width: 710, height: 26 }],
-                  },
-                ],
-              },
-            ],
+        mode === "empty" ? [] : expectedGroups,
       );
       const read = lib.getPageRaster(
         actor,
