@@ -122,7 +122,7 @@ export function veraHomeValues(
             aria:
               "Open " +
               p.name +
-              " in Research. Research: last update unavailable. Authoring: not available yet.",
+              " in Research. Research: last update unavailable. Authoring: Coming later.",
             open: (event) => {
               event.preventDefault();
               input.onOpen(p.id);
@@ -133,11 +133,13 @@ export function veraHomeValues(
             rLine: "Last update unavailable",
             rSep: "",
             rWhen: "",
-            aNA: true,
+            // Reuse the muted text slot, not a fabricated activity timestamp
+            // or the generated fixed legacy label. Seen tracking remains deferred.
+            aNA: false,
             aNew: false,
-            aSeen: false,
-            aLine: "",
-            aWho: "",
+            aSeen: true,
+            aLine: "Coming later",
+            aWho: "Coming later",
             aSep: "",
             aWhen: "",
             rowStyle,

@@ -63,7 +63,11 @@ import {
 } from "./api-client.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
-import { canSwitchDesktopProject } from "./desktop-project-switch.ts";
+import {
+  canSwitchDesktopProject,
+  canGoDesktopHome,
+  shouldResumeDesktopProject,
+} from "./desktop-project-switch.ts";
 import { BatchWorkspace } from "./desktop-batch-workspace.tsx";
 import {
   pollWorkspaceRetry,
@@ -348,6 +352,7 @@ function App() {
   const workspaceRetryGeneration = useRef(0);
   const handledKeywordEvidence = useRef<string | undefined>(undefined);
   const recentProjectValidation = useRef<string | undefined>(undefined);
+  const explicitHomeUser = useRef<string | undefined>(undefined);
   const [recentProjectReadyIdentity, setRecentProjectReadyIdentity] =
     useState<string>();
   const [projectVideos, setProjectVideos] = useState<Video[]>();
@@ -630,6 +635,7 @@ function App() {
     selectProject("");
     setProjectMessage(undefined);
     recentProjectValidation.current = undefined;
+    explicitHomeUser.current = undefined;
     setRecentProjectReadyIdentity(undefined);
   }
 
@@ -1096,7 +1102,12 @@ function App() {
   }, [authorization, profileState, user?.id, projectsRefresh]);
 
   useEffect(() => {
-    if (!user || !projects.length) return;
+    if (
+      !user ||
+      !projects.length ||
+      !shouldResumeDesktopProject(user.id, explicitHomeUser.current)
+    )
+      return;
     const key = `vera:recent-project:${user.id}`;
     const validationIdentity = `${user.id}:${projects
       .map((project) => project.id)
@@ -2092,6 +2103,7 @@ function App() {
   }
 
   function selectProject(nextProjectId: string) {
+    if (nextProjectId) explicitHomeUser.current = undefined;
     if (nextProjectId !== projectId) {
       setResearchSource(undefined);
       videoLoadGeneration.current += 1;
@@ -2126,6 +2138,7 @@ function App() {
     pendingNavigationRestore.current = undefined;
     hydratedNavigationIdentity.current = undefined;
     recentProjectValidation.current = undefined;
+    explicitHomeUser.current = undefined;
     setRecentProjectReadyIdentity(undefined);
   }
 
@@ -2899,6 +2912,12 @@ function App() {
           researchCounts?.scope === sourceScope ? researchCounts.counts : {}
         }
         sync={desktopAuthStatus?.state === "signed_in" ? "synced" : "failed"}
+        onGoHome={() => {
+          if (!canGoDesktopHome(sourceScope, currentSourceScope.current))
+            return;
+          explicitHomeUser.current = user.id;
+          selectProject("");
+        }}
         onTab={(tab) => {
           if (currentSourceScope.current !== sourceScope) return;
           setResearchSource(undefined);
@@ -3308,6 +3327,7 @@ function App() {
           onDesktopSignOut={completeDesktopSignOut}
           onAuthorizationChange={(value) => {
             recentProjectValidation.current = undefined;
+            explicitHomeUser.current = undefined;
             setRecentProjectReadyIdentity(undefined);
             setNavigationBackStack([]);
             pendingNavigationRestore.current = undefined;

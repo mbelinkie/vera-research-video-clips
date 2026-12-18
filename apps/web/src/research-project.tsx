@@ -9,6 +9,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -67,6 +68,12 @@ import {
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
+import {
+  attachSourceReason,
+  useSourceReason,
+  verifyAddedWebPage,
+  type PendingSourceReason,
+} from "./source-reason.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import { useVideoRailRecords } from "./video-rail-records.ts";
@@ -123,6 +130,7 @@ export function ResearchProject({
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
   onCounts?(counts: { sources: number; library: number }): void;
 }) {
+  const projectId = project.id;
   const { authorization, csrfToken, onUnavailable } = auth;
   const request = useMemo(
     () => researchRequest({ authorization, csrfToken, onUnavailable }),
@@ -152,6 +160,23 @@ export function ResearchProject({
     | "audio-file"
   >();
   const [intakeUrl, setIntakeUrl] = useState("");
+  const [intakeWhy, setIntakeWhy] = useState("");
+  const [pendingWhy, setPendingWhy] = useState<{
+    request: ResearchRequest;
+    projectId: string;
+    sourceId: string;
+    note: PendingSourceReason;
+  }>();
+  useLayoutEffect(() => {
+    setIntake(undefined);
+    setIntakeUrl("");
+    setIntakeWhy("");
+    setPendingWhy((current) =>
+      current?.request === request && current.projectId === projectId
+        ? current
+        : undefined,
+    );
+  }, [request, projectId]);
   const [reuseDrafts, setReuseDrafts] = useState<ReuseDrafts>({});
   const [localAudio, setLocalAudio] = useState<{
     sourceId: string;
@@ -197,7 +222,6 @@ export function ResearchProject({
   const focusAdd = () =>
     document.querySelector<HTMLElement>('[data-f="addsrc"]')?.focus();
   const bump = useCallback(() => setRefresh((value) => value + 1), []);
-  const projectId = project.id;
   const activeOfflineReceipt =
     tab === "sources" &&
     offlineReceipt?.request === request &&
@@ -265,7 +289,7 @@ export function ResearchProject({
   const video = source?.kind === "youtube" ? source : undefined;
   // Sources shown in Capture Frame r13: videos, and web pages (RS-DF-15).
   const framed = video ?? (source?.kind === "web_page" ? source : undefined);
-  const [videoDetails, setVideoDetails] = useState<YouTubeSourceDetails>();
+  const [, setVideoDetails] = useState<YouTubeSourceDetails>();
   const railRecords = useVideoRailRecords(
     request,
     projectId,
@@ -326,6 +350,7 @@ export function ResearchProject({
   function closeIntake() {
     setIntake(undefined);
     setIntakeUrl("");
+    setIntakeWhy("");
     focusAddPending.current = true;
     bump();
   }
@@ -335,6 +360,7 @@ export function ResearchProject({
     if (!canWrite || tab !== "sources" || sourceId) {
       setIntake(undefined);
       setIntakeUrl("");
+      setIntakeWhy("");
     }
   }, [canWrite, tab, sourceId]);
 
@@ -368,10 +394,11 @@ export function ResearchProject({
     projects: [project],
   };
 
-  function launchAdd(action: AddAction, url: string) {
+  function launchAdd(action: AddAction, url: string, why = "") {
     if (!canWrite) return;
     focusAddPending.current = false;
     setIntakeUrl(url);
+    setIntakeWhy(why);
     if (action !== "youtube") setIntake(action);
   }
 
@@ -481,13 +508,15 @@ export function ResearchProject({
             pilot={pilot}
             canChooseFile={!pilot && !!stagedFilePicker(desktopBridge())}
             onClose={close}
-            onLaunch={(action, url) => {
+            onLaunch={(action, url, why) => {
               close(false);
-              launchAdd(action, url);
+              launchAdd(action, url, why);
             }}
-            onSaved={(id, item, another) => {
+            onSaved={(id, item, another, note) => {
               bump();
               if (id) {
+                if (note)
+                  setPendingWhy({ request, projectId, sourceId: id, note });
                 if (item?.projectId === projectId && item.sourceId === id) {
                   if (another)
                     setTypeQuote({
@@ -519,12 +548,15 @@ export function ResearchProject({
       )}
       {canWrite && tab === "sources" && !sourceId && intake === "web" && (
         <WebPageIntake
+          key={JSON.stringify([projectId, authorization, csrfToken, userId])}
           request={request}
           projectId={projectId}
           localImport={localImport}
           initialUrl={intakeUrl}
+          why={intakeWhy}
           onCancel={closeIntake}
-          onCreated={(id, reusedUrl) => {
+          onCreated={(id, reusedUrl, note) => {
+            if (note) setPendingWhy({ request, projectId, sourceId: id, note });
             if (reusedUrl)
               setReuseDrafts((drafts) =>
                 addReuseDraft(drafts, projectId, id, reusedUrl),
@@ -644,33 +676,30 @@ export function ResearchProject({
               <h2 ref={sourceHeading} tabIndex={-1} className="visually-hidden">
                 {sourceTitle(framed)}
               </h2>
-              {framed.kind === "web_page" &&
-              !(
-                "extraction" in framed.details &&
-                framed.details.extraction?.status === "ready"
-              ) ? (
-                <WebPageFailedHead
-                  title={sourceTitle(framed)}
-                  kind={sourceKinds[framed.kind]}
-                  onBack={onCloseSource}
-                />
-              ) : (
-                <VideoSourceHead
-                  title={sourceTitle(framed)}
-                  kindLine={video ? undefined : sourceKinds[framed.kind]}
-                  durationMs={
-                    "durationMs" in framed.details
-                      ? framed.details.durationMs
-                      : undefined
-                  }
-                  reason={
-                    video && videoDetails?.sourceId === video.id
-                      ? videoDetails.reason
-                      : undefined
-                  }
-                  onBack={onCloseSource}
-                />
-              )}
+              <FramedSourceHead
+                request={request}
+                projectId={projectId}
+                source={framed}
+                canWrite={canWrite}
+                pending={
+                  pendingWhy?.request === request &&
+                  pendingWhy.projectId === projectId &&
+                  pendingWhy.sourceId === framed.id
+                    ? pendingWhy.note
+                    : undefined
+                }
+                onBack={onCloseSource}
+                onSaved={bump}
+                onResolved={() =>
+                  setPendingWhy((current) =>
+                    current?.request === request &&
+                    current.projectId === projectId &&
+                    current.sourceId === framed.id
+                      ? undefined
+                      : current,
+                  )
+                }
+              />
             </>
           ) : (
             <div className="section-heading research-source-heading">
@@ -754,6 +783,17 @@ export function ResearchProject({
               onBackToSources={onCloseSource}
               onLogged={bump}
               onCaptureCrop={chooseCaptureCrop}
+              onViewInLibrary={(item) => {
+                if (
+                  tab !== "sources" ||
+                  item.projectId !== projectId ||
+                  item.sourceId !== source.id ||
+                  item.kind !== "quote"
+                )
+                  return;
+                setLibraryTarget({ request, item });
+                onOpenLibrary();
+              }}
               onManualQuote={(quote) => {
                 if (
                   !canWrite ||
@@ -1018,11 +1058,70 @@ export function ResearchProject({
   );
 }
 
+function FramedSourceHead({
+  request,
+  projectId,
+  source,
+  canWrite,
+  pending,
+  onBack,
+  onSaved,
+  onResolved,
+}: {
+  request: ResearchRequest;
+  projectId: string;
+  source: LibrarySource;
+  canWrite: boolean;
+  pending: PendingSourceReason | undefined;
+  onBack(): void;
+  onSaved(): void;
+  onResolved(): void;
+}) {
+  const head = useSourceReason(
+    request,
+    projectId,
+    source.id,
+    canWrite,
+    pending,
+    onSaved,
+    onResolved,
+  );
+  if (
+    source.kind === "web_page" &&
+    !(
+      "extraction" in source.details &&
+      source.details.extraction?.status === "ready"
+    )
+  )
+    return (
+      <WebPageFailedHead
+        title={sourceTitle(source)}
+        kind={sourceKinds[source.kind]}
+        onBack={onBack}
+        head={head}
+      />
+    );
+  return (
+    <VideoSourceHead
+      title={sourceTitle(source)}
+      kindLine={
+        source.kind === "youtube" ? undefined : sourceKinds[source.kind]
+      }
+      durationMs={
+        "durationMs" in source.details ? source.details.durationMs : undefined
+      }
+      onBack={onBack}
+      head={head}
+    />
+  );
+}
+
 function WebPageIntake({
   request,
   projectId,
   localImport,
   initialUrl = "",
+  why = "",
   onCancel,
   onCreated,
 }: {
@@ -1031,7 +1130,12 @@ function WebPageIntake({
   localImport: boolean;
   initialUrl?: string;
   onCancel(): void;
-  onCreated(id: string, reusedUrl?: string): void;
+  why?: string;
+  onCreated(
+    id: string,
+    reusedUrl?: string,
+    pendingWhy?: PendingSourceReason,
+  ): void;
 }) {
   const [url, setUrl] = useState(initialUrl);
   const [busy, setBusy] = useState(false);
@@ -1039,6 +1143,10 @@ function WebPageIntake({
   const input = useRef<HTMLInputElement>(null);
   const key = useRef(crypto.randomUUID());
   const write = useResearchMutation();
+  useLayoutEffect(
+    () => () => write.current?.abort(),
+    [request, projectId, write],
+  );
   useEffect(() => input.current?.focus(), []);
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -1090,8 +1198,18 @@ function WebPageIntake({
             signal: controller.signal,
           });
       verifySource(source, projectId);
+      if (source.kind !== "web_page")
+        throw new Error("The added source is not a web page.");
+      if (why) verifyAddedWebPage(source, projectId, body.data.url);
+      const note = await attachSourceReason(
+        request,
+        projectId,
+        source.id,
+        why,
+        controller.signal,
+      );
       if (!controller.signal.aborted)
-        onCreated(source.id, reused ? body.data.url : undefined);
+        onCreated(source.id, reused ? body.data.url : undefined, note);
     } catch (caught) {
       if (!controller.signal.aborted)
         setError(researchError(caught, "The page could not be added."));
@@ -1105,6 +1223,11 @@ function WebPageIntake({
       className="research-detail research-intake"
       onSubmit={(event) => void save(event)}
     >
+      {why && (
+        <label>
+          Why this source? <textarea readOnly value={why} />
+        </label>
+      )}
       <label>
         Web page URL{" "}
         <input
@@ -1113,7 +1236,9 @@ function WebPageIntake({
           ref={input}
           value={url}
           disabled={busy}
+          readOnly={!!why}
           onChange={(event) => {
+            if (why) return;
             setUrl(event.target.value);
             key.current = crypto.randomUUID();
           }}

@@ -15,10 +15,12 @@ import {
   emptyOfflineDraft,
   linkAction,
   linkHandoffUrl,
+  resolveAddedVideo,
   saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
 import { emptyTypedQuoteDraft } from "./typed-quote-model.ts";
+import type { CreateTranscriptionBatchResponse } from "@research-video/contracts";
 import type { ResearchRequest } from "./research-library-data.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
@@ -124,7 +126,7 @@ describe("Add source controller", () => {
     expect(markup).toContain(">Cancel</button>");
     expect(markup).not.toContain("fixture picker");
     // Why this? is the design's Why added note: same markup and help text,
-    // read-only until a web write path for the note exists (e2e checks it).
+    // shared only after a confirmed source add.
     expect(markup).toContain(
       "Shown as “Why added” next to the title when teammates open the source.",
     );
@@ -472,4 +474,80 @@ describe("Add source controller", () => {
     expect(input.onSource).toHaveBeenCalledExactlyOnceWith(sourceId);
     expect(request).toHaveBeenCalledTimes(2);
   });
+});
+
+it("resolves the single admitted source ID and canonical video before attaching a note", async () => {
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const batch = {
+    batch: { id: itemId, projectId },
+    items: [
+      {
+        batchId: itemId,
+        inputIndex: 0,
+        catalogVideoId: sourceId,
+        youtubeVideoId: "M7lc1UVf-VE",
+        canonicalUrl: url,
+      },
+    ],
+  } as unknown as CreateTranscriptionBatchResponse;
+  const video = {
+    ...source,
+    kind: "youtube",
+    providerMediaId: "M7lc1UVf-VE",
+    details: {},
+  };
+  const request = vi.fn(async (..._args: unknown[]) => Response.json(video));
+  expect(
+    (
+      await resolveAddedVideo(
+        request,
+        projectId,
+        url,
+        batch,
+        new AbortController().signal,
+      )
+    ).id,
+  ).toBe(sourceId);
+  expect(request.mock.calls[0]?.[0]).toContain("/sources/" + sourceId);
+  await expect(
+    resolveAddedVideo(
+      request,
+      otherProject,
+      url,
+      batch,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  await expect(
+    resolveAddedVideo(
+      request,
+      projectId,
+      url,
+      { ...batch, items: [...batch.items, ...batch.items] },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  await expect(
+    resolveAddedVideo(
+      request,
+      projectId,
+      url,
+      {
+        ...batch,
+        items: [
+          {
+            ...batch.items[0]!,
+            sourceIdentity: {
+              schemaVersion: 1,
+              provider: "youtube",
+              providerMediaId: "dQw4w9WgXcQ",
+              canonicalUrl: url,
+            },
+          },
+        ],
+      },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("The admitted video could not be verified");
+  expect(request).toHaveBeenCalledTimes(1);
 });

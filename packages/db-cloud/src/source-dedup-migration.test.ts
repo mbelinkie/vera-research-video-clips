@@ -182,6 +182,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0085_one_vera_project_roles",
       "0086_library_pdf_assets",
       "0087_library_page_pending_captures",
+      "0088_shared_source_reason",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);

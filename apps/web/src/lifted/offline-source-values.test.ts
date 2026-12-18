@@ -19,6 +19,7 @@ import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx
 import { LiftedSourceStatus } from "./source-status.generated.tsx";
 import {
   offlineQuoteRows,
+  offlineQuoteControlReason,
   offlineSourceQuoteValues,
   offlineSourceStatusValues,
   pendingOfflineQuoteFocus,
@@ -278,4 +279,21 @@ describe("offline source lifts", () => {
       ),
     ).toBe("");
   });
+});
+
+it("refuses quote actions after authoritative read denial; a viewer can still navigate a verified row", () => {
+  const onEdit = vi.fn(),
+    onLibrary = vi.fn();
+  const item = quote();
+  const denied = offlineSourceQuoteValues(source, [item], {
+    canWrite: true,
+    refused: true,
+    onEdit,
+    onLibrary,
+  });
+  expect(denied.other.logged[0]?.edit).toBeUndefined();
+  expect(denied.other.logged[0]?.lib).toBeUndefined();
+  expect(offlineQuoteControlReason(true, true, false)).toContain("access");
+  expect(offlineQuoteControlReason(false, false, true)).toContain("Read-only");
+  expect(offlineQuoteControlReason(false, false, false)).toBeUndefined();
 });
