@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
-import { articleIdentity } from "./article-identity.ts";
-export { articleIdentity } from "./article-identity.ts";
+import { articleIdentity } from "@research-video/contracts/article-identity";
+export { articleIdentity } from "@research-video/contracts/article-identity";
 
 export function canonicalLinkDigest(canonical: string): string {
   return createHash("sha256").update(canonical, "utf8").digest("hex");

@@ -4,7 +4,7 @@ import {
   type SourceReasonResponse,
   type LibrarySource,
 } from "@research-video/contracts";
-import { articleIdentity } from "../../../packages/db-cloud/src/article-identity.ts";
+import { articleIdentity } from "@research-video/contracts/article-identity";
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   jsonWrite,
@@ -220,7 +220,11 @@ export class SourceReasonController {
         confirmed,
         needsReload: false,
         ...(this.state.editing
-          ? {}
+          ? {
+              error: this.state.needsReload
+                ? "Review the current shared note before saving your draft."
+                : this.state.error,
+            }
           : {
               draft: confirmed.reason?.text ?? "",
               editing: this.state.open && this.canWrite && !confirmed.reason,
@@ -247,7 +251,7 @@ export class SourceReasonController {
   toggle = () => {
     if (!this.active || this.state.busy) return;
     if (this.state.open) {
-      this.cancel();
+      this.escape();
       return;
     }
     this.set({
@@ -284,6 +288,10 @@ export class SourceReasonController {
     )
       return;
     this.set({ draft: value.slice(0, 200), over: value.length > 200 });
+  };
+  // Escape is not permission to discard an unsaved Add or edit draft.
+  escape = () => {
+    if (!this.state.editing) this.cancel();
   };
   cancel = () => {
     if (!this.active || this.state.busy) return;

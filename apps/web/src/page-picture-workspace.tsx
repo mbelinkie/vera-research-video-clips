@@ -246,7 +246,11 @@ export function PagePictureWorkspace({
           setRefused(true);
           setDisplayed({ page: target });
           setSpot(false);
-          setFailure("Access to the saved Page picture was refused.");
+          setFailure(
+            response.status === 404
+              ? "The exact saved Page revision was not found."
+              : "Access to the saved Page picture was refused.",
+          );
           return;
         }
         if (

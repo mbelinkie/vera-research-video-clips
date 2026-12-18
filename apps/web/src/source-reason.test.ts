@@ -175,6 +175,30 @@ describe("Why controller", () => {
       editing: false,
     });
   });
+  it("preserves an unattached Why draft on Escape until explicit Cancel", async () => {
+    const resolved = vi.fn();
+    const request = vi.fn(async () => response(saved));
+    const controller = new SourceReasonController(
+      request,
+      projectId,
+      sourceId,
+      true,
+      { draft: "Mine", error: "Review the existing note" },
+      undefined,
+      resolved,
+    );
+    await controller.load();
+    controller.escape();
+    expect(controller.snapshot()).toMatchObject({
+      open: true,
+      editing: true,
+      draft: "Mine",
+      confirmed: saved,
+    });
+    expect(resolved).not.toHaveBeenCalled();
+    controller.cancel();
+    expect(resolved).toHaveBeenCalledTimes(1);
+  });
   it("rejects a late response after leaving the exact scope", async () => {
     let resolve!: (value: Response) => void;
     const request = vi

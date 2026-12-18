@@ -79,6 +79,7 @@ export function videoSourceHeadValues(
     edit(): void;
     change(value: string): void;
     cancel(): void;
+    escape?(): void;
     save(): void;
   },
 ): LiftedVideoSourceHeadProps {
@@ -145,7 +146,7 @@ export function videoSourceHeadValues(
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      close();
+      (actions?.escape ?? close)();
     },
     whyCount: state.over
       ? "200-character limit. The extra text wasn’t added."

@@ -60,7 +60,17 @@ export function useWhyControls(head: SourceReasonHead) {
       if (!state.editing) controller.cancel();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") controller.cancel();
+      const target = event.target as Element | null;
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        target &&
+        root.current?.contains(target) &&
+        target.closest?.('[data-f="why"], [data-f="whypop"], [data-why-status]')
+      ) {
+        event.preventDefault();
+        controller.escape();
+      }
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
