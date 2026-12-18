@@ -145,6 +145,10 @@ export function projectSettingsValues(
     );
   const memTotal = members.length;
   const writersN = by.P.length + by.E.length;
+  const pendingInvitations = canManage
+    ? (input.invitations ?? []).filter((i) => i.state === "pending")
+    : [];
+  const pendingN = pendingInvitations.length;
   const mq = ui.memQ.trim().toLowerCase();
 
   const mk = (x: SettingsMember, r: Key) => {
@@ -177,7 +181,7 @@ export function projectSettingsValues(
         go: () =>
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
-            `Leave “${input.projectName}”? You lose access at once.`,
+            `Leave “${input.projectName}”? You lose access at once. A Producer would have to add you again.`,
             "Leave project",
           ),
       });
@@ -213,8 +217,8 @@ export function projectSettingsValues(
           confirm(
             command,
             self
-              ? `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings.`
-              : `Make ${n} a Producer? They can manage project settings and members.`,
+              ? `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.`
+              : `Make ${n} a Producer? They can manage project settings and members. Only the owner can delete the project.`,
             self ? "Change my role" : "Make Producer",
           );
         else action(command);
@@ -244,11 +248,7 @@ export function projectSettingsValues(
   let bandW = false;
   let bandR = false;
   const memGroups = (["P", "E", "R", "V"] as const).flatMap((r) => {
-    const pending = canManage
-      ? (input.invitations ?? []).filter(
-          (i) => i.state === "pending" && KEY[i.role] === r,
-        )
-      : [];
+    const pending = pendingInvitations.filter((i) => KEY[i.role] === r);
     let list = [
       ...by[r].map((x) => mk(x, r)),
       ...pending.map((i) => ({
@@ -343,6 +343,13 @@ export function projectSettingsValues(
             " · " +
             writersN +
             " can write the script" +
+            (pendingN
+              ? " · " +
+                pendingN +
+                " invitation" +
+                (pendingN === 1 ? "" : "s") +
+                " pending"
+              : "") +
             (myRole === "P" ? "" : ". Only Producers manage members."),
     canManage,
     invEmail: ui.invEmail,

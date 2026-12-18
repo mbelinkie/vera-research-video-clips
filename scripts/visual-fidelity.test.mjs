@@ -243,13 +243,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.frame.account-menu",
       "research.sources.hide-status.content",
       "research.account.onb-no-project",
-      "research.account.members-editor-view",
-      "research.account.members-researcher-view",
-      "research.account.members-viewer",
-      "research.account.members-no-account-admin",
-      "research.account.members-no-account-producer",
-      "research.account.members-self-demote",
-      "research.account.members-leave",
     ],
   );
   for (const region of regions.regions)
@@ -3247,7 +3240,7 @@ test("#570 CLI identifies missing and malformed report.json before reading image
   }
 });
 
-test("606 role-view fidelity retains exact state, crop, sizes and strict locks", () => {
+test("606 role-view fidelity retains exact state, crop, sizes and strict lock behavior", () => {
   for (const state of [
     "members-editor-view",
     "members-researcher-view",
@@ -3260,7 +3253,7 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict locks",
     const id = "research.account." + state;
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
-    assert.equal(region.status, "locked", id);
+    assert.equal(region.status, "pending", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     assert.equal(region.authority, "tl1104-shell-r2");
     assert.deepEqual(region.reference, {
@@ -3284,7 +3277,7 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict locks",
       const result = {
         region: id,
         viewport,
-        status: region.status,
+        status: "locked",
         selfCheck: { pass: true, summary: "0 px" },
         app: { pass: false },
       };

@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { LiftedVeraProjectSettings } from "./vera-project-settings.generated.tsx";
 import {
   projectSettingsValues,
   SETTINGS_UI,
@@ -38,6 +41,19 @@ const input = (
 });
 
 describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => {
+  it("renders the truthful invite help directly in its approved text span", () => {
+    const markup = renderToStaticMarkup(
+      createElement(LiftedVeraProjectSettings, projectSettingsValues(input())),
+    );
+    expect(markup).toMatch(
+      /<span style="[^"]*">They show here as pending until they accept\.<\/span>/,
+    );
+    expect(markup).not.toContain(
+      '<span class="sc-interp">They show here as pending until they accept.</span>',
+    );
+    expect(markup).not.toContain("They get an email");
+  });
+
   it("opens on Members with the design's three sections", () => {
     const v = projectSettingsValues(input());
     expect(v.setAria).toBe("Project settings · Harbor Lights Explainer");
@@ -88,6 +104,74 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     });
     // No current verified email: the app's own words, not an invented one.
     expect(v.memGroups[3]!.rows[0]!.e).toBe("Verified email unavailable");
+  });
+
+  it("counts only pending invitations in the Producer summary without exposing them to readers", () => {
+    const invitation = {
+      id: "inv-theo",
+      projectId: "harbor",
+      projectName: "Harbor Lights Explainer",
+      invitee: { id: "theo", handle: "theo" },
+      inviter: { id: "mira", handle: "mira" },
+      role: "researcher",
+      state: "pending",
+      version: 2,
+      expiresAt: "2026-12-25T12:00:00.000Z",
+      createdAt: "2026-12-18T12:00:00.000Z",
+      updatedAt: "2026-12-18T12:00:00.000Z",
+    } as const;
+    const invitations = [
+      invitation,
+      { ...invitation, id: "inv-revoked", state: "revoked" as const },
+    ];
+    const onCommand = vi.fn();
+    const owner = projectSettingsValues(input({ invitations, onCommand }));
+    expect(owner.memSummary).toBe(
+      "5 members · 3 can write the script · 1 invitation pending",
+    );
+    const pending = owner.memGroups
+      .flatMap((g) => g.rows)
+      .filter((r) => r.pending);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      n: "@theo",
+      e: "",
+      ctl: false,
+      hasMenu: false,
+      withdrawOn: true,
+    });
+    pending[0]!.withdraw?.({} as never);
+    expect(onCommand).toHaveBeenCalledWith({
+      kind: "withdraw",
+      id: "inv-theo",
+      version: 2,
+    });
+    const producer = projectSettingsValues(
+      input({
+        selfUserId: "mira",
+        invitations: [
+          ...invitations,
+          {
+            ...invitation,
+            id: "inv-noor",
+            invitee: { id: "noor", handle: "noor" },
+          },
+        ],
+        ui: { ...SETTINGS_UI, memQ: "alex" },
+      }),
+    );
+    expect(producer.memSummary).toBe(
+      "5 members · 3 can write the script · 2 invitations pending",
+    );
+    const reader = projectSettingsValues(
+      input({ selfUserId: "jonah", invitations }),
+    );
+    expect(reader.memSummary).toBe(
+      "5 members · 3 can write the script. Only Producers manage members.",
+    );
+    expect(reader.memGroups.flatMap((g) => g.rows).some((r) => r.pending)).toBe(
+      false,
+    );
   });
 
   it("describes ownership and Open to join for the owner", () => {
@@ -186,6 +270,39 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
 });
 
 describe("versioned Members commands", () => {
+  it("keeps the destructive removal button typography and cancellation", () => {
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    const row = projectSettingsValues(input({ onUi, onCommand }))
+      .memGroups.flatMap((g) => g.rows)
+      .find((r) => r.k === "wren")!;
+    row.items[0]!.go?.({} as never);
+    const values = projectSettingsValues(
+      input({
+        ui: { ...SETTINGS_UI, ...onUi.mock.calls[0]![0] },
+        onUi,
+        onCommand,
+      }),
+    );
+    const removal = values.memGroups
+      .flatMap((g) => g.rows)
+      .find((r) => r.k === "wren")!;
+    expect(removal.confirmOn).toBe(true);
+    expect(removal.confirmStyle).toContain("font:600 12px/1 Inter,sans-serif");
+    expect(removal.confirmStyle).toContain("white-space:nowrap");
+    expect(removal.confirmStyle).toContain("background:#2a1a1c");
+    expect(removal.confirmStyle).toContain("border:1px solid #c98a8a");
+    const markup = renderToStaticMarkup(
+      createElement(LiftedVeraProjectSettings, values),
+    );
+    expect(markup).toMatch(
+      /data-mem-confirm-ok="1"[^>]*font:600 12px\/1 Inter,sans-serif[^>]*white-space:nowrap/,
+    );
+    removal.confirmCancel?.({} as never);
+    expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it("captures a removal version at confirmation, not at acceptance", () => {
     const onUi = vi.fn();
     const onCommand = vi.fn();
@@ -222,6 +339,52 @@ describe("versioned Members commands", () => {
     });
   });
 
+  it("renders promotion in gold without changing the role or refreshing the command version", () => {
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    const row = projectSettingsValues(input({ onUi, onCommand }))
+      .memGroups.flatMap((g) => g.rows)
+      .find((r) => r.k === "jonah")!;
+    row.setRole?.({ target: { value: "P" } } as never);
+    const values = projectSettingsValues(
+      input({
+        members: HARBOR.map((m) =>
+          m.userId === "jonah" ? { ...m, version: 2 } : m,
+        ),
+        ui: { ...SETTINGS_UI, ...onUi.mock.calls[0]![0] },
+        onUi,
+        onCommand,
+      }),
+    );
+    const promotion = values.memGroups
+      .flatMap((g) => g.rows)
+      .find((r) => r.k === "jonah")!;
+    expect(promotion).toMatchObject({
+      role: "E",
+      confirmOn: true,
+      confirmLabel: "Make Producer",
+      confirmText:
+        "Make Jonah Lee a Producer? They can manage project settings and members. Only the owner can delete the project.",
+    });
+    expect(promotion.confirmStyle).toContain(
+      "background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif",
+    );
+    expect(promotion.confirmStyle).toContain("white-space:nowrap");
+    expect(
+      renderToStaticMarkup(createElement(LiftedVeraProjectSettings, values)),
+    ).toMatch(
+      /data-mem-confirm-ok="1"[^>]*background:#c49b50[^>]*white-space:nowrap/,
+    );
+    expect(onCommand).not.toHaveBeenCalled();
+    promotion.confirmOk?.({} as never);
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith({
+      kind: "role",
+      userId: "jonah",
+      version: 1,
+      role: "administrator",
+    });
+  });
+
   it("requires explicit promotion and ownership transfer confirmation; hides owner mutations", () => {
     const onUi = vi.fn();
     const onCommand = vi.fn();
@@ -249,6 +412,24 @@ describe("versioned Members commands", () => {
     expect(owner.ctl).toBe(false);
     expect(owner.items).toHaveLength(0);
     expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("never opens a role confirmation or sends a command for the protected owner", () => {
+    for (const selfUserId of ["alex", "mira"]) {
+      const onUi = vi.fn();
+      const onCommand = vi.fn();
+      const owner = projectSettingsValues(
+        input({ selfUserId, onUi, onCommand }),
+      )
+        .memGroups.flatMap((g) => g.rows)
+        .find((r) => r.k === "alex")!;
+      expect(owner.ctl).toBe(false);
+      for (const value of ["P", "E", "R", "V"]) {
+        owner.setRole?.({ target: { value } } as never);
+      }
+      expect(onUi).not.toHaveBeenCalled();
+      expect(onCommand).not.toHaveBeenCalled();
+    }
   });
 
   it("does not send commands for readers or duplicate submissions while busy", () => {
@@ -405,6 +586,13 @@ describe("#606 Members role views", () => {
           "Change your own role to Editor?",
         );
         expect(confirm.confirmText).toContain("manage members");
+        expect(confirm.confirmText).toContain(
+          "Another Producer would have to restore your role.",
+        );
+      } else {
+        expect(confirm.confirmText).toContain(
+          "A Producer would have to add you again.",
+        );
       }
       confirm.confirmCancel?.({} as never);
       expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
