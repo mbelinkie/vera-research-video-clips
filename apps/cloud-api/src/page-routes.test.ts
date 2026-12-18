@@ -22,8 +22,17 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     const s2 = await f.source(f.a);
     const sb = await f.source(f.b, f.foreign);
     expect(await f.ok(f.a, "GET", s.path + "/page")).toBeNull();
+    expect(
+      await f.ok(f.a, "GET", s.path + "/page?includeCaptureMetadata=1"),
+    ).toBeNull();
     const created = await f.create(f.a, s, png);
     const { page, command, path } = created;
+    const metadataPath = s.path + "/page?includeCaptureMetadata=1";
+    const originalMetadata = {
+      captureId: page.revision.capture.captureId,
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    };
+    f.setNow("2026-11-21T18:30:00.000Z");
     const second = await f.create(f.a, s2, png);
     await f.create(f.b, sb, nextPng, f.foreign);
     const read = (path: string) =>
@@ -32,6 +41,19 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
       page,
     );
     expect(await read(s.path + "/page")).toEqual(page);
+    const beforeMetadataRead = await f.snapshot();
+    expect(await read(metadataPath)).toEqual({
+      ...page,
+      captureMetadata: originalMetadata,
+    });
+    expect(await f.snapshot()).toEqual(beforeMetadataRead);
+    expect(await read(s2.path + "/page?includeCaptureMetadata=1")).toEqual({
+      ...second.page,
+      captureMetadata: {
+        captureId: second.page.revision.capture.captureId,
+        confirmedAt: "2026-11-21T18:30:00.000Z",
+      },
+    });
     expect(await read(path)).toEqual(page);
     const list = await read("/pages");
     expect(list).toHaveLength(2);
@@ -46,6 +68,8 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     ).toEqual(page.revision);
     await assertPageRaster(f, path, page, png);
     expect(png.equals(nextPng)).toBe(false);
+    // The edit keeps the first capture; the replacement capture is taken now.
+    f.setNow("2026-11-23T09:12:00.000Z");
     const {
       edited,
       edit,
@@ -61,6 +85,12 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     expect(newGroups).not.toEqual(oldGroups);
     expect(await f.ok(f.a, "POST", path + "/edits", edit)).toEqual(edited);
     expect(await read(revisionPath)).toEqual(page.revision);
+    expect(await read(s.path + "/page")).toEqual(edited);
+    f.setNow("2026-11-24T10:45:00.000Z");
+    expect(await read(metadataPath)).toEqual({
+      ...edited,
+      captureMetadata: originalMetadata,
+    });
     const pinned = structuredClone(edited);
     // Retention alone must not publish a new saved revision.
     await assertSavedPageReaders(f, s, path, pinned, png, pinned, png);
@@ -109,6 +139,13 @@ it("round trips every Page route, scoped pagination, immutable revisions and rev
     expect(refreshed.revision.groups).toEqual(newGroups);
     expect(pinned.revision.groups).toEqual(oldGroups);
     expect(await f.ok(f.a, "POST", path + "/refresh", save)).toEqual(refreshed);
+    expect(await read(metadataPath)).toEqual({
+      ...refreshed,
+      captureMetadata: {
+        captureId: next.captureId,
+        confirmedAt: "2026-11-23T09:12:00.000Z",
+      },
+    });
     // Latest follows the explicit save; the historical pin must not.
     await assertSavedPageReaders(f, s, path, pinned, png, refreshed, nextPng);
     await assertPageRaster(f, path, page, png);
@@ -226,7 +263,29 @@ it("rejects invalid and cross-project Page requests without publishing or consum
     for (const id of [unknownSource, sb.id, empty.id]) {
       expect(await f.ok(f.a, "GET", "/sources/" + id + "/page")).toBeNull();
       expect(await f.ok(f.a, "GET", "/pages?sourceId=" + id)).toEqual([]);
+      expect(
+        await f.ok(
+          f.a,
+          "GET",
+          "/sources/" + id + "/page?includeCaptureMetadata=1",
+        ),
+      ).toBeNull();
     }
+    for (const who of [f.outsider, f.foreign]) {
+      await deny(
+        403,
+        "GET",
+        s.path + "/page?includeCaptureMetadata=1",
+        undefined,
+        who,
+      );
+    }
+    await deny(400, "GET", s.path + "/page?includeCaptureMetadata=0");
+    await deny(
+      400,
+      "GET",
+      s.path + "/page?includeCaptureMetadata=1&includeCaptureMetadata=1",
+    );
     for (const id of [unknownSource, sb.id]) {
       await deny(404, "POST", "/sources/" + id + "/page-captures", upload);
       await deny(404, "POST", "/sources/" + id + "/page", {

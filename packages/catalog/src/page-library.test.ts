@@ -16,6 +16,7 @@ import {
   appendPageRevision,
   loadPageHistory,
   readPageRaster,
+  readPageCaptureMetadata,
 } from "./library-pages.ts";
 
 const databases: PGlite[] = [];
@@ -101,6 +102,34 @@ it("persists exact revisions, isolates legacy items, refuses stale writers, and 
     expectedSourceVersion: source.version,
     idempotencyKey: "create",
   };
+  // Display metadata must be independently scoped to the exact retained
+  // receipt, even before the revision foreign keys come into play.
+  const metadata = await readPageCaptureMetadata(
+    db,
+    project.id,
+    source.id,
+    capture,
+  );
+  expect(metadata).toEqual({
+    captureId: capture.captureId,
+    confirmedAt: expect.any(String),
+  });
+  await expect(
+    readPageCaptureMetadata(db, randomUUID(), source.id, capture),
+  ).rejects.toThrow("not found");
+  await expect(
+    readPageCaptureMetadata(db, project.id, other.id, capture),
+  ).rejects.toThrow("not found");
+  for (const wrong of [
+    { ...capture, captureId: randomUUID() },
+    { ...capture, rasterDigest: "sha256:" + "f".repeat(64) },
+    { ...capture, width: 2 },
+    { ...capture, height: 2 },
+  ]) {
+    await expect(
+      readPageCaptureMetadata(db, project.id, source.id, wrong),
+    ).rejects.toThrow("not found");
+  }
   // Check the read boundary separately from the database's revision foreign keys.
   await expect(
     readPageRaster(db, store, project.id, other.id, capture),
