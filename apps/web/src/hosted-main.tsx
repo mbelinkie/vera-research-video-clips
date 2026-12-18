@@ -6,6 +6,7 @@ import {
   signInValues,
   type AccountScreen,
   type AccountFailure,
+  type UnavailableCheck,
 } from "./account-state.ts";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import {
@@ -233,6 +234,7 @@ function App() {
       ? "refused"
       : "checking",
   );
+  const [unavailableCheck, setUnavailableCheck] = useState<UnavailableCheck>();
   const [profileInvalid, setProfileInvalid] = useState(false);
   const [projectLoad, setProjectLoad] = useState<{
     generation: number;
@@ -376,7 +378,7 @@ function App() {
     [],
   );
   const failAccount = useCallback(
-    (reason: AccountFailure) => {
+    (reason: AccountFailure, failedSessionCheckAt?: number) => {
       if (reason === "expired") {
         const previous = previousSession.current;
         if (
@@ -395,6 +397,16 @@ function App() {
       setSession(undefined);
       setSessionBusy(false);
       setSessionIssue(undefined);
+      // Only completed, current session probes supply a retry timestamp.
+      // Other account failures must not borrow a previous outage's time.
+      setUnavailableCheck((previous) =>
+        reason === "unavailable" && failedSessionCheckAt !== undefined
+          ? {
+              lastTriedAt: failedSessionCheckAt,
+              retried: previous !== undefined,
+            }
+          : undefined,
+      );
       setAccountScreen(reason);
     },
     [accountScope, clearPrivateState],
@@ -438,6 +450,7 @@ function App() {
         if (!response.ok) throw new Error();
         const loaded = BrowserSessionSchema.parse(await response.json());
         if (!active()) return;
+        setUnavailableCheck(undefined);
         if (
           !recovering ||
           sessionIdentity(loaded) !== attemptedCredential.current
@@ -511,7 +524,7 @@ function App() {
         setSession(loaded);
         setSessionIssue(undefined);
       } catch {
-        if (active()) failAccount("unavailable");
+        if (active()) failAccount("unavailable", Date.now());
       }
     },
     [accountScope, clearPrivateState, failAccount],
@@ -618,6 +631,7 @@ function App() {
       sessionRead.current++;
       clearPrivateState();
       setSession({ authenticated: false, registered: false });
+      setUnavailableCheck(undefined);
       setAccountScreen("welcome");
       accountOperation.current = false;
       setSessionBusy(false);
@@ -2132,27 +2146,31 @@ function App() {
         }
       >
         <LiftedVeraSignin
-          {...signInValues(accountScreen, () => {
-            if (accountScreen === "unavailable") {
-              void loadSession();
-              return;
-            }
-            const loginUrl =
-              "/cloud-api/auth/login?returnTo=" +
-              encodeURIComponent(
-                sourceReceiptReturnTo(
-                  window.location.pathname,
-                  window.location.search,
-                ),
-              );
-            if (accountScreen === "expired" && expiredDraft.current) {
-              // Navigating this tab would destroy the memory-only draft.
-              // The regular focus/poll session check admits the new cookie.
-              window.open(loginUrl, "_blank", "noopener,noreferrer");
-            } else {
-              window.location.assign(loginUrl);
-            }
-          })}
+          {...signInValues(
+            accountScreen,
+            () => {
+              if (accountScreen === "unavailable") {
+                void loadSession();
+                return;
+              }
+              const loginUrl =
+                "/cloud-api/auth/login?returnTo=" +
+                encodeURIComponent(
+                  sourceReceiptReturnTo(
+                    window.location.pathname,
+                    window.location.search,
+                  ),
+                );
+              if (accountScreen === "expired" && expiredDraft.current) {
+                // Navigating this tab would destroy the memory-only draft.
+                // The regular focus/poll session check admits the new cookie.
+                window.open(loginUrl, "_blank", "noopener,noreferrer");
+              } else {
+                window.location.assign(loginUrl);
+              }
+            },
+            unavailableCheck,
+          )}
           {...(accountScreen === "expired" && expiredDraft.current
             ? {
                 siBody:
