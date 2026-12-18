@@ -33,8 +33,11 @@ import {
   fixtureIdentity,
   fixtureIdentityForSubject,
   seedShellFixture,
+  seedHomeFixture,
+  HOME_FIXTURE_MODES,
 } from "./shell-fixture.ts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import {
   PAGE_FIXTURE_MODES,
   seedPageFixture,
@@ -42,8 +45,13 @@ import {
 } from "./page-fixture.ts";
 
 const mode = process.argv[2];
-if (mode !== undefined && !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode))
-  throw new Error("Unknown isolated Page fixture mode: " + mode);
+const homeMode = HOME_FIXTURE_MODES.find((candidate) => candidate === mode);
+if (
+  mode !== undefined &&
+  !homeMode &&
+  !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
+)
+  throw new Error("Unknown isolated app fixture mode: " + mode);
 
 const webRoot = resolve("dist/web");
 if (!existsSync(join(webRoot, "index.html")))
@@ -151,7 +159,7 @@ await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
 );
 
 const pageFixture =
-  mode === undefined
+  mode === undefined || homeMode
     ? undefined
     : await seedPageFixture(
         catalog,
@@ -161,7 +169,32 @@ const pageFixture =
         pageSourceId,
         mode as PageFixtureMode,
       );
-const shellFixture = await seedShellFixture(catalog, catalogNow);
+const shellFixture = homeMode
+  ? {}
+  : await seedShellFixture(catalog, catalogNow);
+const homeProjects = homeMode
+  ? await seedHomeFixture(catalog, catalogNow, homeMode)
+  : undefined;
+// Only the isolated review verifier needs a second authenticated writer of
+// the same Page. Other fidelity fixtures retain their original membership.
+if (mode === "review") {
+  const peer = fixtureIdentity("shell-researcher");
+  const peerUser = await catalog.registerVerifiedSubject(
+    peer.subject,
+    "Wren Okafor",
+    {
+      email: peer.email,
+      observedAt: catalogNow(),
+    },
+  );
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    actor,
+    project.id,
+    peerUser.id,
+    "researcher",
+  );
+}
 
 const auth = createBrowserAuth({
   publicOrigin,
@@ -217,5 +250,5 @@ process.once("SIGINT", shutdown);
 process.stdin.on("end", shutdown);
 process.stdin.resume();
 process.stdout.write(
-  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, pageFixture, ...shellFixture })}\n`,
+  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, sampleProject: project.id, pageFixture, homeProjects, ...shellFixture })}\n`,
 );

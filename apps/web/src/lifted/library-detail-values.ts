@@ -7,8 +7,8 @@
  * Live: Close (or Back to Library), Previous and Next, Open source, Copy, a
  * clip's Play and Pause over its saved range, and for the project's Owner and
  * Producers the ⋯ menu's Hide or Unhide and the hidden note's Unhide
- * (RS-DF-19d). Not available yet: Delete (the catalog deletes quotes only, with
- * no used-in check), the whole ⋯ menu for everyone else, and the quoted
+ * (RS-DF-19d). Delete is available for quotes when a write action is supplied. The whole
+ * ⋯ menu is unavailable for everyone else, and the quoted
  * person's Edit. Comments and the Export sheet are other slices: their slots
  * render nothing.
  */
@@ -82,12 +82,21 @@ export type ItemMenuState = {
   /** Escape: close, and focus goes back to ⋯. */
   onClose(): void;
   onHide(hidden: boolean): void;
+  onDelete?: (() => void) | undefined;
 };
 
 /** Detail controls that look as designed but are not wired yet. */
-export function detailNotAvailable(canHide: boolean, canEditPerson = false) {
+export function detailNotAvailable(
+  canHide: boolean,
+  canEditPerson = false,
+  canDelete = false,
+) {
   return [
-    canHide ? '[data-f="mi-delete"]' : '[data-f="item-menu"]',
+    ...(canHide
+      ? canDelete
+        ? []
+        : ['[data-f="mi-delete"]']
+      : ['[data-f="item-menu"]']),
     ...(canEditPerson ? [] : ['[data-f="qp-edit"]']),
   ];
 }
@@ -106,8 +115,9 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
     // The catalog records no script uses yet, so never "Keeps its script use".
     menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
     menuHide: () => menu?.onHide(!hidden),
-    // Delete is not wired yet ("Not available yet" on hover or focus).
-    menuDelete: () => {},
+    menuDelete: () => {
+      if (menu?.canHide && item.kind === "quote") menu.onDelete?.();
+    },
     menuKey: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "Escape") {
         event.preventDefault();

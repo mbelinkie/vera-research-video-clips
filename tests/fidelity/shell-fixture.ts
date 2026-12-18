@@ -43,6 +43,7 @@ const people = {
   "shell-invitee": ["Noor Haddad", "noor.haddad@harborlights.org"],
   // Preserve the independent registered/no-project onboarding account.
   "shell-no-project": ["Wren Okafor", "shell-no-project@example.test"],
+  "shell-home-empty": ["Alex Rivera", "home-empty@example.test"],
 } as const;
 type PersonCode = keyof typeof people;
 
@@ -180,4 +181,181 @@ export async function seedShellFixture(
     pendingProject,
     longPendingProject,
   };
+}
+
+// Home is seeded only in a dedicated host mode. The shell Members fixtures
+// deliberately have several copies of Harbor and must not enter this list.
+export const HOME_FIXTURE_MODES = [
+  "home-few",
+  "home-many",
+  "home-long-name",
+  "home-members-popup",
+] as const;
+export type HomeFixtureMode = (typeof HOME_FIXTURE_MODES)[number];
+
+const homeBase = [
+  [
+    "harbor",
+    "Harbor Lights Explainer",
+    "A three-minute explainer on the harbor’s tide lights",
+    "shell-owner",
+    ordinary,
+  ],
+  [
+    "ferry",
+    "Night Ferry Oral Histories",
+    "Interviews with the last ferry crews",
+    "shell-producer",
+    [
+      ["shell-owner", "researcher"],
+      ["shell-priya", "viewer"],
+      ["shell-researcher", "researcher"],
+    ],
+  ],
+  [
+    "tidal",
+    "Tidal Survey Shorts",
+    "Six 60-second cuts for the survey launch",
+    "shell-owner",
+    [
+      ["shell-editor", "editor"],
+      ["shell-researcher", "researcher"],
+    ],
+  ],
+  [
+    "river",
+    "River Flood Recap",
+    "Recap of the November flood response",
+    "shell-sam",
+    [
+      ["shell-priya", "researcher"],
+      ["shell-owner", "viewer"],
+      ["shell-viewer", "viewer"],
+    ],
+  ],
+  [
+    "light",
+    "Lighthouse Keepers’ Logbooks",
+    "Archive research for a longer piece",
+    "shell-producer",
+    [
+      ["shell-owner", "administrator"],
+      ["shell-viewer", "researcher"],
+    ],
+  ],
+  ["salt", "Saltmarsh Restoration Pitch", "", "shell-owner", []],
+] as const satisfies readonly (readonly [
+  string,
+  string,
+  string,
+  PersonCode,
+  readonly (readonly [PersonCode, AssignableProjectRole])[],
+])[];
+
+const homeExtraNames = [
+  "Coastal Erosion Timelapse",
+  "Ferry Terminal Restoration",
+  "Winter Tide Tables",
+  "Harbor Pilots at Night",
+  "Shipyard Strike, 1952",
+  "Fog Signal Archive",
+  "Breakwater Rebuild Update",
+  "Oyster Reef Return",
+  "Customs House Stories",
+  "The Last Lightship",
+  "Storm Surge Explained",
+  "Dockside Markets",
+  "Seawall Vote Explainer",
+  "Kelp Forest Survey",
+  "Cannery Row Memories",
+  "Tugboat Families",
+  "Port Expansion Hearing",
+  "Marine Radio Voices",
+  "Estuary Birds Count",
+];
+
+export async function seedHomeFixture(
+  catalog: SharedProjectCatalog,
+  now: () => Date,
+  mode: HomeFixtureMode,
+) {
+  const accounts = new Map<PersonCode, AuthenticatedActor>();
+  const persona = (code: PersonCode): PersonCode =>
+    mode === "home-members-popup" && code === "shell-owner"
+      ? "shell-long-owner"
+      : mode === "home-members-popup" && code === "shell-researcher"
+        ? "shell-long-researcher"
+        : code;
+  async function account(original: PersonCode) {
+    const code = persona(original);
+    const cached = accounts.get(code);
+    if (cached) return cached;
+    const identity = fixtureIdentity(code);
+    const user = await catalog.registerVerifiedSubject(
+      identity.subject,
+      people[code][0],
+      {
+        email: identity.email,
+        observedAt: now(),
+      },
+    );
+    const actor = { userId: user.id, externalSubject: user.externalSubject };
+    accounts.set(code, actor);
+    return actor;
+  }
+  const records: (readonly [
+    string,
+    string,
+    string,
+    PersonCode,
+    readonly (readonly [PersonCode, AssignableProjectRole])[],
+  ])[] = [...homeBase];
+  if (mode === "home-many") {
+    for (const [i, name] of homeExtraNames.entries())
+      records.push([
+        "x" + i,
+        name,
+        "Sample project " + (i + 7) + " of 25",
+        "shell-owner",
+        [
+          ["shell-producer", "editor"],
+          ["shell-researcher", "researcher"],
+        ],
+      ]);
+  }
+  const projects: Record<string, string> = {};
+  // Metadata update sort is the only real sort available. Create older rows
+  // first; do not fake per-mode timestamps, last actors or seen markers.
+  for (const [
+    key,
+    name,
+    description,
+    ownerCode,
+    members,
+  ] of records.reverse()) {
+    const owner = await account(ownerCode);
+    const project = await catalog.createProject(owner, {
+      name:
+        key === "harbor" && mode === "home-long-name"
+          ? "Harbor Lights Explainer: How One Tide Sensor Rewrote the Shoreline Flood Map (Long-form Review Cut)"
+          : name,
+      description,
+      kind: "shared",
+    });
+    for (const [code, role] of key === "harbor" && mode === "home-members-popup"
+      ? [...members, ...extra]
+      : members) {
+      const member = await account(code);
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        member.userId,
+        role,
+      );
+    }
+    projects[key] = project.id;
+  }
+  await account("shell-home-empty");
+  return projects;
 }

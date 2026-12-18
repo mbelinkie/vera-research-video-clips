@@ -36,7 +36,7 @@ import {
 import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
-const NOT_WIRED = "[data-vera-home], [data-vs-btn]";
+const NOT_WIRED = "[data-vs-btn]";
 /** Each popover's button, where focus returns when it closes. */
 const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
@@ -56,6 +56,7 @@ export type ResearchFrameHeaderProps = Readonly<{
     onChange(id: string): void;
     actions?: ProjectActions;
   };
+  onGoHome?(): void;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -175,9 +176,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // "Not available yet" shows only while a control that is not wired yet is
   // hovered or focused.
   const pointTo = (event: SyntheticEvent) => {
-    const control = (event.target as Element).closest?.(
-      props.settings ? NOT_WIRED : `${NOT_WIRED}, [data-gear]`,
-    );
+    const unwired = [
+      NOT_WIRED,
+      ...(!props.onGoHome && !props.home ? ["[data-vera-home]"] : []),
+      ...(!props.settings ? ["[data-gear]"] : []),
+    ].join(", ");
+    const control = (event.target as Element).closest?.(unwired);
     const frame = root.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();

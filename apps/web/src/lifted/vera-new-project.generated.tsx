@@ -21,6 +21,7 @@ export type LiftedVeraNewProjectProps = {
   newDesc: ComponentProps<"textarea">["value"];
   setNewDesc: ComponentProps<"textarea">["onInput"];
   createFailed: unknown;
+  createFailureText: ReactNode;
   cancelNew: ComponentProps<"button">["onClick"];
   create: ComponentProps<"button">["onClick"];
   newKey: ComponentProps<"div">["onKeyDown"];
@@ -37,6 +38,7 @@ export function LiftedVeraNewProject({
   newDesc,
   setNewDesc,
   createFailed,
+  createFailureText,
   cancelNew,
   create,
   newKey,
@@ -108,9 +110,7 @@ export function LiftedVeraNewProject({
               "padding:8px 10px;border-radius:6px;background:#2a1a1c;font:600 12px/1.45 Inter,sans-serif;color:#f6d4d4",
             )}
           >
-            {
-              "VERA couldn’t create the project, so nothing was created. Check your connection, then try again."
-            }
+            {fill(createFailureText)}
           </span>
         </>
       ) : null}

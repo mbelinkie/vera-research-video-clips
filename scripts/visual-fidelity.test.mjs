@@ -956,6 +956,7 @@ function recordingPage() {
     getByText: (text, options) =>
       locator([...chain, `text=${text} ${JSON.stringify(options ?? {})}`]),
     first: () => locator([...chain, "first"]),
+    focus: async () => actions.push([chain.join(" >> "), "focus"]),
     click: async () => {
       actions.push(chain.join(" >> "));
       events.push(["click", chain.at(-1)]);
@@ -995,6 +996,7 @@ test("desktop File opener stages a native selection, without confirming Add or a
   await APP_STATE_OPENERS["add-file-desktop"](page, app);
   assert.deepEqual(page.actions, [
     "goto",
+    'role=link {"name":"/^Open Urban Heat Research in Research/"}',
     'role=navigation {"name":"Research"} >> [data-restab="library"]',
     ["installDesktopFileCaptureBridge", app.origin],
     'role=navigation {"name":"Research"} >> [data-restab="sources"]',
@@ -2253,7 +2255,7 @@ test("538 reaches real pending, invitation and removal states using approved sam
     await APP_STATE_OPENERS[state](page, app);
     assert.deepEqual(page.actions, [
       "goto",
-      ["label=Target project", "selectOption", project],
+      `[data-popen="${project}"]`,
       "[data-gear]",
     ]);
     assert.match(page.waited.at(-1), wait);
@@ -2474,6 +2476,21 @@ test("616 browser frame setup touches only simulated chrome and requires the ful
 
 test("537 only the two profile onboarding roots retain the reduced content canvas", () => {
   const states = ["onb-new-account", "onb-empty-name"];
+  const homeStates = [
+    "home-few",
+    "home-first-run",
+    "home-many",
+    "home-long-name",
+    "home-viewer-row",
+    "home-researcher-row",
+    "home-load-failed",
+    "home-rollout-gated",
+    "home-members-popup",
+    "new-blank",
+    "new-empty-name",
+    "new-name-taken",
+    "new-create-failed",
+  ];
   const expected = {
     "1280x800": { width: 1278, height: 768 },
     "1024x768": { width: 1022, height: 736 },
@@ -2487,7 +2504,10 @@ test("537 only the two profile onboarding roots retain the reduced content canva
       .filter((r) => r.app?.contentViewport !== undefined)
       .map((r) => r.id)
       .sort(),
-    states.map((state) => "research.account." + state).sort(),
+    [
+      ...states.map((state) => "research.account." + state),
+      ...homeStates.map((state) => "research.home." + state),
+    ].sort(),
   );
   for (const region of inputs.regions.regions) {
     const state = states.find(
@@ -2499,10 +2519,24 @@ test("537 only the two profile onboarding roots retain the reduced content canva
       assert.equal(region.app.selector, region.design.selector);
       assert.deepEqual(region.app.contentViewport, expected);
     }
+    const homeState = homeStates.find(
+      (state) => region.id === "research.home." + state,
+    );
+    if (homeState) {
+      assert.equal(region.app.state, homeState);
+      assert.equal(
+        region.design.selector,
+        homeState.startsWith("new-")
+          ? '[data-pop="newp"]'
+          : 'main[aria-label="Your projects"]',
+      );
+      assert.equal(region.app.selector, region.design.selector);
+      assert.deepEqual(region.app.contentViewport, expected);
+    }
     for (const viewport of region.viewports) {
       assert.deepEqual(
         appContentViewport(regionAt(region, viewport), viewport),
-        (state ? expected : nominal)[viewport],
+        (state || homeState ? expected : nominal)[viewport],
         region.id + " " + viewport,
       );
     }
@@ -3442,6 +3476,84 @@ test("#570 CLI identifies missing and malformed report.json before reading image
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("611 enrolls every approved Home/New preset at both sizes, without claiming offline or locking pending states", async () => {
+  const { appFixtureModeForState, shellCode, APP_STATE_OPENERS } =
+    await import("./visual-fidelity-capture.mjs");
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const design = await readFile(
+    path.join(
+      REPOSITORY_ROOT,
+      "docs/design/claude-design/tl1104-r2/TL1104 VERA shell r2.dc.html",
+    ),
+    "utf8",
+  );
+  for (const screen of ["home", "newproject"]) {
+    const presets = JSON.parse(
+      new RegExp("^  " + screen + ": (\\[\\[.*?\\]\\]),?$", "m").exec(
+        design,
+      )[1],
+    );
+    for (const [key] of presets) {
+      const state = book.states.find((s) => s.id === "tl1104." + key);
+      assert.ok(state, key);
+      assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+      const region = inputs.regions.regions.find(
+        (r) => r.id === "research.home." + key,
+      );
+      assert.equal(region.status, "pending", key);
+      for (const viewport of state.viewports) {
+        assert.equal(state.setup[viewport].at(-1).value, key);
+        assert.equal(region.design.setup[viewport].at(-1).value, key);
+      }
+      if (key === "home-offline") {
+        assert.equal(state.app, null);
+        assert.equal(region.app, null);
+      } else {
+        assert.equal(state.app, key);
+        assert.equal(region.app.state, state.app);
+        assert.equal(typeof APP_STATE_OPENERS[state.app], "function");
+        assert.equal(
+          appFixtureModeForState(state.app),
+          ["home-many", "home-long-name", "home-members-popup"].includes(key)
+            ? key
+            : "home-few",
+        );
+      }
+    }
+  }
+  assert.equal(shellCode("home-first-run"), "shell-home-empty");
+  assert.equal(shellCode("home-rollout-gated"), "shell-editor");
+  assert.equal(shellCode("home-members-popup"), "shell-long-owner");
+  const app = {
+    origin: "https://127.0.0.1:1",
+    homeProjects: {
+      harbor: "harbor",
+      ferry: "ferry",
+      tidal: "tidal",
+      river: "river",
+    },
+  };
+  for (const [state, selector] of [
+    ["home-viewer-row", '[data-popen="river"]'],
+    ["home-researcher-row", '[data-popen="ferry"]'],
+    ["home-members-popup", '[data-mcell="harbor"]'],
+  ]) {
+    const page = recordingPage();
+    await APP_STATE_OPENERS[state](page, app);
+    assert.match(
+      page.actions.at(-1)[0],
+      new RegExp(selector.replace(/[\[\]]/g, "\\$&")),
+    );
+    assert.equal(page.actions.at(-1)[1], "focus");
+    assert.equal(page.waited.filter((x) => x.includes("can write")).length, 4);
   }
 });
 
