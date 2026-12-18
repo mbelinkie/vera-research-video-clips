@@ -247,6 +247,26 @@ describe("Page picture group edits", () => {
     );
     for (const invalid of [
       { ...next, projectId: captureId },
+      {
+        ...next,
+        sourceId: captureId,
+        revision: { ...next.revision, sourceId: captureId },
+      },
+      {
+        ...next,
+        id: captureId,
+        revision: { ...next.revision, pageId: captureId },
+      },
+      {
+        ...next,
+        head: { ...nextHead, revision: 4 },
+        revision: { ...next.revision, revision: 4 },
+      },
+      {
+        ...next,
+        head: { ...nextHead, revisionHash: active.head.revisionHash },
+        revision: { ...next.revision, revisionHash: active.head.revisionHash },
+      },
       active,
       {
         ...next,
@@ -273,6 +293,40 @@ describe("Page picture group edits", () => {
         ),
       ).rejects.toThrow();
     }
+  });
+  it("rejects a successful response after cancellation and a stale-head refusal", async () => {
+    const controller = new AbortController();
+    await expect(
+      editDisplayedPage(
+        async () => {
+          controller.abort();
+          return Response.json(next);
+        },
+        active,
+        rename,
+        "edit-1",
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await expect(
+      editDisplayedPage(
+        async () =>
+          Response.json(
+            {
+              error: {
+                code: "conflict",
+                message: "Saved Page changed.",
+                retryable: false,
+              },
+            },
+            { status: 409 },
+          ),
+        active,
+        rename,
+        "edit-2",
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
   });
   it("does not submit an unknown target, empty name or aborted edit", async () => {
     const request = vi.fn(async () => Response.json(next));

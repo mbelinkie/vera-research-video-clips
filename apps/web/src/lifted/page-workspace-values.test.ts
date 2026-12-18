@@ -480,6 +480,7 @@ describe("Page picture saved group commands", () => {
       onRename,
       onRenameChange,
       onRenameCancel,
+      onMoveNew: vi.fn(),
       rename: { groupId: "real-group", name: "New name" },
     };
     const card = pageWorkspaceValues(data).cards[0]!;
@@ -488,6 +489,8 @@ describe("Page picture saved group commands", () => {
     card.renameSet?.({ target: { value: "Next" } } as never);
     card.renameSave?.(click);
     card.regions[0]!.move?.({ target: { value: "other" } } as never);
+    card.regions[0]!.move?.({ target: { value: "__new" } } as never);
+    expect(data.onMoveNew).toHaveBeenCalledWith("real-group", "b");
     card.regions[0]!.remove?.(click);
     card.removeGroup?.(click);
     expect(onRename).toHaveBeenCalledWith("real-group", "Actual highlight");
@@ -510,10 +513,13 @@ describe("Page picture saved group commands", () => {
       { canWrite: false },
       { pictureState: "loading" as const },
       { latestPage: saved(3, "b") },
+      { latestPage: saved(2, "b") },
       { editBusy: true },
     ]) {
       const disabled = pageWorkspaceValues({ ...data, ...override }).cards[0]!;
+      disabled.renameOpen?.(click);
       disabled.renameSave?.(click);
+      disabled.regions[0]!.move?.({ target: { value: "other" } } as never);
       disabled.regions[0]!.remove?.(click);
       disabled.removeGroup?.(click);
     }

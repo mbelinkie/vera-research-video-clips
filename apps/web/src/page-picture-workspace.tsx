@@ -124,6 +124,7 @@ export function PagePictureWorkspace({
   onBack,
   canWrite,
   onEdited,
+  headReadFailed,
 }: {
   page: DisplayPage | null;
   title: string;
@@ -132,6 +133,7 @@ export function PagePictureWorkspace({
   onBack(): void;
   canWrite: boolean;
   onEdited(): void;
+  headReadFailed: boolean;
 }) {
   // A read of a newer head is not permission to replace the displayed
   // receipt. Adopt a candidate only after its exact scoped raster decodes.
@@ -306,6 +308,7 @@ export function PagePictureWorkspace({
     !!page &&
     sameDisplayedHead(active, page) &&
     !failure &&
+    !headReadFailed &&
     (!latest || !hasConflictingSavedHead(active, latest));
   const unavailableControls =
     unavailable +
