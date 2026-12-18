@@ -101,14 +101,14 @@ frame above it matches the design. Both are listed for the Producer in #262.
 
 The six Add a source regions with an app side (RS-DF-12, #255:
 `research.add.link`, `research.add.typed`, and the whole-overlay
-`research.add.{link,typed}.{1280,1024}`) are measured and stay `pending`.
-The dialog matches structurally (0 structure differences), but every pixel
-that differs comes from outside it, measured on 2026-12-09:
+`research.add.{link,typed}.{1280,1024}`) stay `pending`. In the historical
+2026-12-09 measurement, the dialog matched structurally (0 structure
+differences), and the pixel differences were attributed to:
 
-- **The frame behind the modal.** The whole-overlay regions include the r14
-  app frame under the 70% backdrop, and the r14 top bar draws over the top
-  65 px of the 760 px Typed dialog. The app does not have that frame yet
-  (RS-DF-10, #253), and r14's top bar is superseded by shell r1.
+- **The frame behind the modal.** The whole-overlay regions included the r14
+  app frame under the 70% backdrop, and the r14 top bar drew over the top
+  65 px of the 760 px Typed dialog in the December 9 comparison. This is
+  historical Typed context, not a description of the current hosted frame.
 - **The review page's sub-pixel offset.** The r14 review page puts `#F1280`
   and `#F1024` at y = 938.265625 and 1760.265625, so the dialog lands at a different
   fraction of a pixel than in a real 1280×800 or 1024×768 window. Borders
@@ -119,15 +119,16 @@ that differs comes from outside it, measured on 2026-12-09:
 Each is listed for the Producer in the RS-DF-12 PR; none is in
 `exceptions.json`.
 
-**Add Link remeasurement (2026-12-14, after #372).** The hosted app now
-mounts the shell r2 frame. The preceding 2026-12-09 measurement describes the
-older frame, not today's Link baseline. Against r14, the whole-overlay Link
-regions differ by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
+**Historical Add Link remeasurement (2026-12-14, after #372).** The hosted
+app mounted the shell r2 frame for this comparison. The preceding 2026-12-09
+measurement describes the older frame. Neither measurement is a current Link
+baseline; fresh measurement is pending in #601. Against r14, the whole-overlay
+Link regions differed by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
 with four structure differences at each size: the Link field's four focused
-border colors. The 480×387 dialog alone differs by 6,325 pixels at each size,
-with zero structure differences. The focus-Link route has matching focus and
-ARIA but still differs by 6,325 and 6,331 pixels, respectively. The design
-self-captures are identical. Frame/backdrop, review-page pixel-grid and corner
+border colors. The 480×387 dialog alone differed by 6,325 pixels at each size,
+with zero structure differences. The focus-Link route had matching focus and
+ARIA but still differed by 6,325 and 6,331 pixels, respectively. The design
+self-captures were identical. Frame/backdrop, review-page pixel-grid and corner
 differences remain pending; the focused-border difference is measured, not
 approved. All three Link regions remain `pending`, with no new exception.
 This measurement does not revise the Typed or File evidence.
