@@ -2139,6 +2139,52 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
   }
 });
 
+test("605 long-list fidelity retains exact state, crop, sizes and lock semantics", () => {
+  for (const state of ["members-20", "members-long", "members-owner-long"]) {
+    const id = "research.account." + state;
+    const region = inputs.regions.regions.find((r) => r.id === id);
+    assert.ok(region, id);
+    // Pending until CI's fidelity job shows these states match (#605 → #516).
+    assert.equal(region.status, "pending", id);
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    assert.equal(region.authority, "tl1104-shell-r2");
+    assert.deepEqual(region.reference, {
+      design: "tl1104-shell-r2",
+      entry: "default",
+    });
+    assert.equal(region.app.state, state);
+    assert.equal(region.app.selector, '[data-pop="settings"]');
+    assert.deepEqual(region.routes, []);
+    for (const viewport of region.viewports) {
+      const resolved = regionAt(region, viewport);
+      assert.equal(resolved.design.selector, '[data-pop="settings"]');
+      assert.equal(resolved.design.frame, "[data-frame]");
+      assert.deepEqual(resolved.design.setup.at(-1), {
+        action: "select",
+        value: state,
+        target: { selector: "[data-hstate]" },
+      });
+      const [width, height] = viewport.split("x").map(Number);
+      assert.deepEqual(appContentViewport(region, viewport), { width, height });
+      const result = {
+        region: id,
+        viewport,
+        status: region.status,
+        selfCheck: { pass: true, summary: "0 px" },
+        app: { pass: false },
+      };
+      assert.deepEqual(blockingFailures([result]), []);
+      assert.deepEqual(blockingFailures([{ ...result, status: "locked" }]), [
+        `${id} at ${viewport}: locked region no longer matches its design`,
+      ]);
+      assert.deepEqual(
+        blockingFailures([{ ...result, app: { pass: true } }]),
+        [],
+      );
+    }
+  }
+});
+
 test("538 routes each shell state to its own design roster and persona", async () => {
   const { shellCode, shellProjectId } =
     await import("./visual-fidelity-capture.mjs");
@@ -2197,7 +2243,11 @@ test("538 reaches real pending, invitation and removal states using approved sam
   };
   for (const [state, project, wait] of [
     ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
-    ["members-pending", "ordinary-pending", /Invitation pending/],
+    [
+      "members-pending",
+      "ordinary-pending",
+      /\[data-mem-row\] >> text=Invitation pending \{"exact":true\}/,
+    ],
   ]) {
     const page = recordingPage();
     await APP_STATE_OPENERS[state](page, app);
@@ -2234,6 +2284,13 @@ test("538 reaches real pending, invitation and removal states using approved sam
       '[data-pop="settings"] >> role=button {"name":"Invite","exact":true}',
     ]);
     assert.ok(page.waited.at(-1).endsWith(wait));
+    if (state === "members-invite-sent") {
+      assert.ok(
+        page.waited.includes(
+          '[data-pop="settings"] >> [data-mem-row] >> text=Invitation pending {"exact":true}',
+        ),
+      );
+    }
   }
   const remove = recordingPage();
   await APP_STATE_OPENERS["members-remove"](remove, app);
