@@ -6,6 +6,7 @@ import {
   SourceSnapshotRowSchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
+  OwnProjectMembershipSchema,
   ProjectKeywordCatalogSchema,
   PublishedEnglishTranscriptSchema,
   YouTubeSourceDetailsSchema,
@@ -54,10 +55,14 @@ describe("offline production fixture route model", () => {
         ?.projectId,
     ).toBe(projectId);
     expect(
-      ProjectMemberSummarySchema.parse(
+      OwnProjectMembershipSchema.parse(
         (json(scope + "/my-membership") as { membership: unknown }).membership,
       ),
-    ).toMatchObject({ projectId, userId: expect.any(String) });
+    ).toMatchObject({
+      projectId,
+      userId: expect.any(String),
+      admissionEpoch: 1,
+    });
     expect(json(scope + "/clips")).toEqual([]);
     expect(SourceCountsSchema.parse(json(scope + "/source-counts"))).toEqual({
       visible: 2000,

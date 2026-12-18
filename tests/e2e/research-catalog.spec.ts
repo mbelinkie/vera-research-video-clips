@@ -426,6 +426,7 @@ async function research(
             userId: sessionUserId,
             role: options.role ?? (options.reader ? "viewer" : "owner"),
             version: 1,
+            admissionEpoch: 1,
             createdAt: now,
             updatedAt: now,
           },
