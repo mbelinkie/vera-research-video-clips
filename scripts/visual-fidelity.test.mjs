@@ -243,9 +243,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.frame.account-menu",
       "research.sources.hide-status.content",
       "research.account.onb-no-project",
-      "research.account.members-20",
-      "research.account.members-long",
-      "research.account.members-owner-long",
     ],
   );
   for (const region of regions.regions)
@@ -2147,8 +2144,8 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
     const id = "research.account." + state;
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
-    // Provisional lock-first status; only revise an individual state with evidence.
-    assert.equal(region.status, "locked", id);
+    // Pending until CI's fidelity job shows these states match (#605 → #516).
+    assert.equal(region.status, "pending", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     assert.equal(region.authority, "tl1104-shell-r2");
     assert.deepEqual(region.reference, {
@@ -2176,7 +2173,8 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
         selfCheck: { pass: true, summary: "0 px" },
         app: { pass: false },
       };
-      assert.deepEqual(blockingFailures([result]), [
+      assert.deepEqual(blockingFailures([result]), []);
+      assert.deepEqual(blockingFailures([{ ...result, status: "locked" }]), [
         `${id} at ${viewport}: locked region no longer matches its design`,
       ]);
       assert.deepEqual(

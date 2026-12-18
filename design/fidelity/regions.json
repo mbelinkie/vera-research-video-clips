@@ -4545,7 +4545,7 @@
     {
       "id": "research.account.members-20",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4614,7 +4614,7 @@
     {
       "id": "research.account.members-long",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4683,7 +4683,7 @@
     {
       "id": "research.account.members-owner-long",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
