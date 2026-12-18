@@ -5494,7 +5494,9 @@ test.describe("Research #276 live arrivals", () => {
   test("open still source receives a collaborator crop without resetting selected still or draft", async ({
     browser,
   }) => {
-    const p = await sharedProject(browser);
+    // The duplicate-invite case also consumes Alice’s per-account quota.
+    // Use Bob’s budget here; Alice remains an independent invited editor.
+    const p = await sharedProject(browser, 2, "bob");
     try {
       const [a, b] = p.actors as [Actor, Actor];
       const parent = accepted<SharedItem>(
@@ -5518,7 +5520,7 @@ test.describe("Research #276 live arrivals", () => {
           p.root + "/stills/" + parent.id + "/crop",
           "POST",
           {
-            title: "Bob retained crop",
+            title: "Alice retained crop",
             idempotencyKey: randomUUID(),
             crop: { x: 0, y: 0, width: 0.5, height: 0.5 },
           },
@@ -5530,9 +5532,9 @@ test.describe("Research #276 live arrivals", () => {
         createdBy: b.id,
       });
       const savedAt = Date.now();
-      const arrived = list.getByRole("button", { name: /Bob retained crop/ });
+      const arrived = list.getByRole("button", { name: /Alice retained crop/ });
       await expect(arrived).toBeVisible({ timeout: 10_000 });
-      await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
+      await expect(arrived).toHaveAccessibleDescription(/saved by alice/i, {
         timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
       });
       const arrivalMs = Date.now() - savedAt;
