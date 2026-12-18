@@ -624,6 +624,8 @@ export function WebPageWorkspace({
                     : undefined
               }
               onBack={onBackToSources}
+              onEdited={() => setRetry((n) => n + 1)}
+              headReadFailed={!!page.error}
             />
           )}
         </div>

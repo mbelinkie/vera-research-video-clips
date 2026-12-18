@@ -4,6 +4,8 @@ import { liftedCode } from "./page-workspace-code.generated.ts";
 import {
   hasConflictingSavedHead,
   hasNewerSavedPage,
+  validPageGroupName,
+  type DisplayPageEdit,
   type DisplayPage,
   type DisplayPageRevision,
 } from "../page-workspace-data.ts";
@@ -109,6 +111,13 @@ type Data = {
   onRegion?: (groupId: string, regionId: string) => void;
   onSpotlight?: () => void;
   onLatest?: () => void;
+  editBusy?: boolean;
+  rename?: { groupId: string; name: string } | undefined;
+  onRename?: (groupId: string, name: string) => void;
+  onRenameChange?: (name: string) => void;
+  onRenameCancel?: () => void;
+  onMoveNew?: (groupId: string, regionId: string) => void;
+  onEdit?: (edit: DisplayPageEdit) => void;
 };
 
 export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
@@ -129,6 +138,13 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     !!data.page &&
     !!data.latestPage &&
     hasConflictingSavedHead(data.page, data.latestPage);
+  const canEditGroups =
+    canWrite &&
+    hasPic &&
+    !changed &&
+    !conflict &&
+    !data.editBusy &&
+    !!data.onEdit;
   const addRegionIdle = canWrite && hasPic;
   const matchingEmpty = addRegionIdle && groups.length === 0 && !conflict;
   const selected = groups.find((group) => group.id === data.selectedGroup);
@@ -137,6 +153,18 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
   const cards: LiftedPageWorkspaceProps["cards"] = groups.map((group) => {
     const open = data.openGroups?.includes(group.id) ?? false;
     const summary = groupSummary(group.regions);
+    const renaming = canEditGroups && data.rename?.groupId === group.id;
+    const renameVal = renaming ? data.rename!.name : "";
+    const renameValid =
+      validPageGroupName(renameVal.trim()) && renameVal.trim() !== group.name;
+    const renameSave = () => {
+      if (renaming && renameValid)
+        data.onEdit?.({
+          kind: "rename_group",
+          groupId: group.id,
+          name: renameVal.trim(),
+        });
+    };
     return {
       id: group.id,
       name: group.name,
@@ -155,20 +183,38 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
         summary +
         (open ? ". Collapse." : ". Expand to see its regions."),
       open,
-      renaming: false,
-      renameVal: "",
-      renameSet: undefined,
-      renameKey: undefined,
-      renameErrOn: false,
-      renameErr: "",
-      renameSave: undefined,
-      renameOff: true,
-      renameSaveStyle: "",
-      renameCancel: undefined,
+      renaming,
+      renameVal,
+      renameSet: renaming
+        ? (event) => data.onRenameChange?.(event.target.value)
+        : undefined,
+      renameKey: renaming
+        ? (event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              renameSave();
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              data.onRenameCancel?.();
+            }
+          }
+        : undefined,
+      renameErrOn: renaming && !validPageGroupName(renameVal.trim()),
+      renameErr: "Enter a name (1–200 characters).",
+      renameSave: renaming ? renameSave : undefined,
+      renameOff: !renameValid,
+      renameSaveStyle:
+        "height:26px;padding:0 9px;border:1px solid #c49b50;border-radius:5px;background:#c49b50;color:#14171c;font:600 11.5px/1 Inter,sans-serif;cursor:pointer",
+      renameCancel: renaming ? data.onRenameCancel : undefined,
       none: !group.regions.length,
-      renameOpen: undefined,
+      renameOpen: canEditGroups
+        ? () => data.onRename?.(group.id, group.name)
+        : undefined,
       renameAria: "Rename group " + group.name,
-      removeGroup: undefined,
+      removeGroup: canEditGroups
+        ? () => data.onEdit?.({ kind: "remove_group", groupId: group.id })
+        : undefined,
       rmAria: "Remove group " + group.name,
       cardStyle:
         "display:grid;border:1px solid " +
@@ -195,9 +241,32 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
           moveOpts: groups
             .filter((g) => g.id !== group.id)
             .map((g) => ({ id: g.id, label: g.name })),
-          move: () => {},
+          move: canEditGroups
+            ? (event) => {
+                const toGroupId = event.target.value;
+                if (toGroupId === "__new")
+                  data.onMoveNew?.(group.id, region.id);
+                else if (
+                  toGroupId !== group.id &&
+                  groups.some((g) => g.id === toGroupId)
+                )
+                  data.onEdit?.({
+                    kind: "move_region",
+                    groupId: group.id,
+                    regionId: region.id,
+                    toGroupId,
+                  });
+              }
+            : () => {},
           moveAria: "Move region to another group: " + text,
-          remove: () => {},
+          remove: canEditGroups
+            ? () =>
+                data.onEdit?.({
+                  kind: "remove_region",
+                  groupId: group.id,
+                  regionId: region.id,
+                })
+            : undefined,
           removeAria: "Remove region: " + text,
           rowStyle:
             "display:grid;gap:5px;min-width:0;padding:6px;border-radius:6px;border:1px solid transparent;background:transparent",
