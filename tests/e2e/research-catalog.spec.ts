@@ -4394,6 +4394,14 @@ for (const viewport of [
       await expect(
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
+      await logged
+        .locator("[data-lq]")
+        .filter({ hasText: manual })
+        .getByRole("button", { name: "View in Library", exact: true })
+        .click();
+      const detail = page.getByRole("region", { name: "Library item detail" });
+      await expect(detail).toContainText(manual);
+      expect(writes).toEqual([`/cloud-api/api/projects/${projectId}/items`]);
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
@@ -4573,6 +4581,7 @@ for (const viewport of [
     let empty = false;
     let refused = false;
     let badRaster = true;
+    let missingRaster = false;
     let pageReads = 0;
     const raster = await sharp({
       create: { width: 1200, height: 2400, channels: 3, background: "#f9f8f5" },
@@ -4658,6 +4667,7 @@ for (const viewport of [
         const revision = Number(url.pathname.split("/").at(-2));
         expect(url.searchParams.get("revisionHash")).toBe(digest(revision));
         rasterReads.push(revision);
+        if (missingRaster) return route.fulfill({ status: 404, json: {} });
         return route.fulfill({
           contentType: "image/png",
           body: badRaster ? wrongRaster : raster,
@@ -4793,7 +4803,9 @@ for (const viewport of [
       "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
     );
     badRaster = false;
-    await latestButton.click();
+    await panel
+      .getByRole("button", { name: "Try picture again", exact: true })
+      .click();
     await expect(
       panel.getByRole("button", { name: /^Saved group 3, 1 region · 1 box/ }),
     ).toBeVisible();
@@ -4900,6 +4912,24 @@ for (const viewport of [
     await expect(
       page.getByRole("button", { name: "A fixture article", exact: true }),
     ).toBeVisible();
+    missingRaster = true;
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    await expect(
+      panel.getByText("The exact saved Page revision was not found.", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Try picture again" }),
+    ).toHaveCount(0);
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toHaveCount(0);
     expect(pageWrites).toEqual([]);
     expect(sent).toEqual([]);
   });
@@ -7033,23 +7063,17 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     await expect(rail.getByRole("button", { name: "Mute" })).toHaveText("Vol");
     await expect.poll(player).toMatchObject({ volume: 35, muted: false });
 
-    // Capture Frame now marks an actual range; the former hover-only controls
-    // must no longer report that they are unavailable.
+    // This fixture has no ready transcript. The transport stays usable,
+    // but capture cannot open a draft or silently write a clip.
     const tools = rail.locator('[data-f="tools"]');
     await expect(tools).toHaveCount(0);
     const markIn = rail.getByRole("button", { name: "Mark In at playhead" });
-    await scrub.press("Home");
-    await markIn.click();
-    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
-      "0:00.0",
+    await expect(markIn).toHaveAttribute("aria-disabled", "true");
+    await markIn.focus();
+    await expect(rail.getByRole("tooltip")).toHaveText(
+      "Open a ready transcript to mark a clip.",
     );
-    await scrub.press("ArrowRight");
-    await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
-    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
-      "0:05.0",
-    );
-    await expect(tools.getByRole("button", { name: /Preview/ })).toBeEnabled();
-    await tools.getByRole("button", { name: "Clear" }).click();
+    await markIn.press("Enter");
     await expect(tools).toHaveCount(0);
 
     // "2 moments ↓" goes to the saved moments; a moment seeks the transport.
@@ -7910,36 +7934,68 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     withTranscript: boolean,
     fixture = transcript,
     signedIn = false,
+    captureFixture?: { durationMs: number; playerDuration: number },
   ) {
-    await research(
+    const state = await research(
       page,
-      signedIn
-        ? {
-            attribution: {
-              browserSession: true,
-              roster: async (scope) => [
-                {
-                  projectId: scope,
-                  userId,
-                  role: "owner",
-                  version: 1,
-                  createdAt: now,
-                  updatedAt: now,
-                  user: {
-                    id: userId,
-                    handle: "fixture",
-                    displayName: "Fixture Owner",
+      captureFixture
+        ? { desktop: true, quoteSaveFailures: 1 }
+        : signedIn
+          ? {
+              attribution: {
+                browserSession: true,
+                roster: async (scope) => [
+                  {
+                    projectId: scope,
+                    userId,
+                    role: "owner",
+                    version: 1,
+                    createdAt: now,
+                    updatedAt: now,
+                    user: {
+                      id: userId,
+                      handle: "fixture",
+                      displayName: "Fixture Owner",
+                    },
                   },
-                },
-              ],
-            },
-          }
-        : {},
+                ],
+              },
+            }
+          : {},
     );
+    if (captureFixture) {
+      const source = state.sources.find((source) => source.id === videoId)!;
+      Object.assign(source.details, { durationMs: captureFixture.durationMs });
+      await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+        route.fulfill({
+          json: {
+            sourceId: videoId,
+            title: "A fixture video",
+            reason: null,
+            moments: [
+              {
+                id: id(901),
+                timecodeMs: 103_000,
+                note: "Street ambience",
+                authorId: userId,
+                authorName: "Fixture Researcher",
+                createdAt: now,
+              },
+            ],
+            url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          },
+        }),
+      );
+    }
     await page.route("https://www.youtube.com/iframe_api", (route) =>
       route.fulfill({
         contentType: "application/javascript",
-        body: youtubeApiStub,
+        body: captureFixture
+          ? youtubeApiStub.replace(
+              "getDuration(){return 600}",
+              `getDuration(){return ${captureFixture.playerDuration}}`,
+            )
+          : youtubeApiStub,
       }),
     );
     if (withTranscript) {
@@ -7974,6 +8030,99 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
   const focusOnBody = (page: Page) =>
     page.evaluate(() => document.activeElement === document.body);
+
+  test("RS-DF-24 capture uses recorded duration and locks exact uncertain log draft", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true, transcript, false, {
+      durationMs: 600_000,
+      playerDuration: 0,
+    });
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const markIn = rail.getByRole("button", { name: "Mark In at playhead" });
+    const markOut = rail.getByRole("button", { name: "Mark Out at playhead" });
+    const scrub = rail.getByRole("slider", { name: "Seek" });
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(scrub).toHaveAttribute("aria-valuemax", "600");
+    await expect(markIn).not.toHaveAttribute("aria-disabled", "true");
+    await markIn.click();
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:00.0",
+    );
+    await scrub.press("ArrowRight");
+    await markOut.click();
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "0:05.0",
+    );
+    await tools.getByRole("button", { name: "Clear" }).click();
+    const transcriptText = column.getByRole("document", {
+      name: /^Transcript\./,
+    });
+    await transcriptText.focus();
+    await transcriptText.press("Shift+ArrowRight");
+    await transcriptText.press("Shift+ArrowRight");
+    const input = tools.getByRole("textbox", { name: /^In time/ });
+    const output = tools.getByRole("textbox", { name: /^Out time/ });
+    const log = tools.getByRole("button", { name: /Log clip/ });
+    await expect(input).toHaveValue("0:14.0");
+    await expect(output).toHaveValue("0:14.55");
+    await expect(log).toBeEnabled();
+    const writes: unknown[] = [];
+    await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (writes.length === 1) return route.fulfill({ status: 503, json: {} });
+      const item = LibraryItemSchema.parse({
+        id: id(993),
+        projectId,
+        sourceId: videoId,
+        kind: "clip",
+        createdBy: userId,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        topics: [],
+        notes: "",
+        content: { startMs: 14000, endMs: 14550, text: "We measured" },
+      });
+      return route.fulfill({ status: 201, json: item });
+    });
+    await log.click();
+    await expect(
+      rail.getByText(
+        "Retry the unchanged clip to reconcile the previous save.",
+      ),
+    ).toBeVisible();
+    await expect(markIn).toHaveAttribute("aria-disabled", "true");
+    await expect(markOut).toHaveAttribute("aria-disabled", "true");
+    const start = rail.locator('[data-f="startclip"]').first();
+    await expect(start).toHaveAttribute("aria-disabled", "true");
+    await start.focus();
+    await expect(rail.getByRole("tooltip")).toHaveText(
+      "Retry the unchanged clip before starting another.",
+    );
+    await start.press("Enter");
+    await expect(
+      rail
+        .getByRole("status")
+        .filter({
+          hasText: "Retry the unchanged clip before starting another.",
+        }),
+    ).toBeVisible();
+    await markIn.focus();
+    await markIn.press("Enter");
+    await expect(input).toHaveValue("0:14.0");
+    await expect(output).toHaveValue("0:14.55");
+    expect(writes).toHaveLength(1);
+    // Keep the same uncertain idempotency key and payload on explicit retry.
+    await log.click();
+    await expect(
+      rail.getByText("Logged to Research fixture. No export was requested."),
+    ).toBeVisible();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+  });
 
   test("shows the transcript, plays from a chosen word and searches it", async ({
     page,
@@ -9486,6 +9635,142 @@ for (const desktop of [false, true]) {
   });
 }
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-DF-24 Add existing Why retains a refused draft and saves exact source at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sent } = await research(page);
+    const text = "Inspect the canopy evidence";
+    const writes: unknown[] = [];
+    let saved = false;
+    await page.route(
+      `**/api/projects/${projectId}/sources/${videoId}/reason`,
+      async (route) => {
+        const request = route.request();
+        if (request.method() === "PATCH") {
+          writes.push(request.postDataJSON());
+          if (writes.length === 1)
+            return route.fulfill({ status: 503, json: {} });
+          saved = true;
+        } else expect(request.method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            projectId,
+            sourceId: videoId,
+            reasonVersion: saved ? 1 : 0,
+            reason: saved
+              ? {
+                  text,
+                  updatedBy: userId,
+                  updatedByName: "Fixture Researcher",
+                  updatedAt: now,
+                }
+              : null,
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/M7lc1UVf-VE");
+    await add.getByLabel(/^Why this\?/).fill(text);
+    expect(writes).toEqual([]);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "A fixture video" }),
+    ).toBeVisible();
+    const why = page.getByRole("dialog", { name: "Why this source is here" });
+    const field = why.getByRole("textbox");
+    await expect(field).toHaveValue(text);
+    await expect(
+      page.locator("[data-why-status]").getByRole("alert"),
+    ).toBeVisible();
+    await field.press("Escape");
+    await expect(field).toHaveValue(text);
+    await expect(
+      why.getByRole("button", { name: "Save", exact: true }),
+    ).toBeEnabled();
+    await why.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.locator('[data-f="why"]')).toContainText(text);
+    expect(writes).toEqual([
+      { reason: text, expectedReasonVersion: 0 },
+      { reason: text, expectedReasonVersion: 0 },
+    ]);
+    expect(addedSources).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  test(`RS-DF-24 Add web page attaches Why only to verified created identity at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sources } = await research(page);
+    const sourceId = id(951);
+    const text = "Compare the policy with the video";
+    const writes: unknown[] = [];
+    await page.route(
+      `**/api/projects/${projectId}/sources/${sourceId}/reason`,
+      async (route) => {
+        expect(sources.some((source) => source.id === sourceId)).toBe(true);
+        if (route.request().method() === "PATCH") {
+          writes.push(route.request().postDataJSON());
+        } else expect(route.request().method()).toBe("GET");
+        const saved = writes.length > 0;
+        return route.fulfill({
+          json: {
+            projectId,
+            sourceId,
+            reasonVersion: saved ? 1 : 0,
+            reason: saved
+              ? {
+                  text,
+                  updatedBy: userId,
+                  updatedByName: "Fixture Researcher",
+                  updatedAt: now,
+                }
+              : null,
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const url = "https://example.org/why-fixture";
+    await add.getByLabel("Link", { exact: true }).fill(url);
+    await add.getByLabel(/^Why this\?/).fill(text);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(page.getByLabel("Web page URL")).toHaveValue(url);
+    await expect(
+      page.getByLabel("Why this source?", { exact: true }),
+    ).toHaveValue(text);
+    expect(addedSources).toEqual([]);
+    expect(writes).toEqual([]);
+    await page
+      .getByRole("button", { name: "Add web page", exact: true })
+      .click();
+    await expect(page.getByLabel("Web page URL")).toHaveCount(0);
+    await expect(page.locator('[data-f="why"]')).toContainText(text);
+    expect(addedSources).toHaveLength(1);
+    expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
+  });
+}
+
 test("an unmatched YouTube link prepares batch inputs without creating a job", async ({
   page,
 }) => {
@@ -9523,6 +9808,144 @@ test("an unmatched YouTube link prepares batch inputs without creating a job", a
     page.getByRole("region", { name: "Source workspace" }),
   ).toHaveCount(0);
   expect(writes).toEqual([]);
+});
+
+test("RS-DF-24 admitted batch retries exact Why handoff without creating twice", async ({
+  page,
+}) => {
+  const { sources, addedSources } = await research(page);
+  const sourceId = id(990);
+  const batchId = id(991);
+  const itemId = id(992);
+  const canonicalUrl = "https://www.youtube.com/watch?v=abcdefghijk";
+  const text = "A new exact video reason";
+  let creates = 0;
+  let reads = 0;
+  const writes: unknown[] = [];
+  const source = LibrarySourceSchema.parse({
+    id: sourceId,
+    projectId,
+    kind: "youtube",
+    version: 1,
+    bibliography: { title: confirmed("Admitted fixture video") },
+    sourceIdentity: {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: "abcdefghijk",
+      canonicalUrl,
+    },
+    details: {},
+  });
+  await page.route(`**/api/projects/${projectId}/videos/preflight`, (route) => {
+    const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+      route.request().postDataJSON(),
+    );
+    expect(inputs).toEqual([canonicalUrl]);
+    return route.fulfill({
+      json: {
+        projectId,
+        options,
+        items: inputs.map((input, inputIndex) => ({
+          input,
+          inputIndex,
+          status: "ready",
+          processingNeed: "transcription",
+        })),
+        summary: {
+          total: 1,
+          ready: 1,
+          existingTranscripts: 0,
+          duplicates: 0,
+          unsupported: 0,
+          metadataFailed: 0,
+        },
+      },
+    });
+  });
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      creates++;
+      const { inputs, name } = route.request().postDataJSON();
+      expect(inputs).toEqual([canonicalUrl]);
+      const receipt = processingBatch(projectId, [
+        {
+          ...processingItem(sourceId, itemId, "queued", 1, batchId),
+          input: canonicalUrl,
+          youtubeVideoId: "abcdefghijk",
+          canonicalUrl,
+        },
+      ]);
+      sources.unshift(source);
+      return route.fulfill({
+        status: 201,
+        json: { ...receipt, batch: { ...receipt.batch, name } },
+      });
+    },
+  );
+  await page.route(
+    `**/api/projects/${projectId}/sources/${sourceId}`,
+    (route) => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return reads === 1
+        ? route.fulfill({ status: 503, json: {} })
+        : route.fulfill({ json: source });
+    },
+  );
+  await page.route(
+    `**/api/projects/${projectId}/sources/${sourceId}/reason`,
+    (route) => {
+      if (route.request().method() === "PATCH")
+        writes.push(route.request().postDataJSON());
+      else expect(route.request().method()).toBe("GET");
+      return route.fulfill({
+        json: {
+          projectId,
+          sourceId,
+          reasonVersion: writes.length ? 1 : 0,
+          reason: writes.length
+            ? {
+                text,
+                updatedBy: userId,
+                updatedByName: "Fixture Researcher",
+                updatedAt: now,
+              }
+            : null,
+        },
+      });
+    },
+  );
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  const add = catalog.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+  await add.getByLabel(/^Why this\?/).fill(text);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  const bulk = catalog.getByRole("dialog", { name: "Add a source — Bulk add" });
+  await expect(
+    bulk.getByLabel("Why this source? (shared after admission)"),
+  ).toHaveValue(text);
+  await bulk.getByRole("button", { name: "Preflight 1" }).click();
+  await bulk.getByRole("button", { name: "Create batch" }).click();
+  await expect(bulk.getByRole("alert")).toContainText("Batch created.");
+  await expect(
+    bulk.getByRole("button", { name: "Create batch" }),
+  ).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(bulk).toBeVisible();
+  expect(creates).toBe(1);
+  expect(writes).toEqual([]);
+  await bulk.getByRole("button", { name: "Retry linking Why" }).click();
+  await expect(bulk).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(text);
+  expect(creates).toBe(1);
+  expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
+  expect(addedSources).toEqual([]);
 });
 
 test("bulk add reviews the exact draft inside Sources before creating", async ({
@@ -9683,6 +10106,38 @@ test("desktop frame switches authorized projects and opens scoped Members and ac
   await expect(account.getByLabel("New project name")).toBeVisible();
   await account.getByRole("button", { name: "Close", exact: true }).click();
   await expect(header.locator("[data-acct-btn]")).toBeFocused();
+});
+
+test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  const deferred = header.locator('[data-mode="authoring"]');
+  await expect(deferred).toHaveAttribute("aria-disabled", "true");
+  await deferred.focus();
+  await expect(header.getByRole("tooltip")).toHaveText("Coming later");
+  expect(
+    await deferred.evaluate((link) =>
+      link.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      ),
+    ),
+  ).toBe(false);
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
+  const home = header.getByRole("link", { name: "VERA home" });
+  await home.click();
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toHaveCount(0);
+  const picker = page.getByLabel("Active project", { exact: true });
+  await expect(picker).toHaveValue("");
+  await picker.selectOption(projectId);
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
 });
 
 test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({

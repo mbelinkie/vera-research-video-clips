@@ -41,7 +41,10 @@ import {
   projectPath,
 } from "./research-library-data.ts";
 import { useResearchRead } from "./research-refresh.ts";
-import { captureTransportRefusal } from "./lifted/video-transport-values.ts";
+import {
+  captureTransportRefusal,
+  transportDurationMs,
+} from "./lifted/video-transport-values.ts";
 import { VideoTransport } from "./video-transport.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 
@@ -316,9 +319,8 @@ function ScopedYouTubeSourceView({
   const sourceViewRef = useRef<HTMLElement>(null);
   const [storedDraft, setDraft] = useState<CaptureDraft>(emptyCaptureDraft);
   const [momentDraftRevision, setMomentDraftRevision] = useState(0);
-  const [actualDuration, setActualDuration] = useState<number | undefined>(
-    durationMs,
-  );
+  const [reportedDuration, setReportedDuration] = useState<number>();
+  const actualDuration = transportDurationMs(reportedDuration, durationMs);
   const [previewing, setPreviewing] = useState(false);
   const [captureNotice, setCaptureNotice] = useState("");
   const captureLocked = useRef(false);
@@ -682,7 +684,8 @@ function ScopedYouTubeSourceView({
                         setMark(bound, ms);
                       },
                       refusal: transportRefusal,
-                      duration: setActualDuration,
+                      refuse: setCaptureNotice,
+                      duration: setReportedDuration,
                       previewing: setPreviewing,
                       previewRef,
                     }

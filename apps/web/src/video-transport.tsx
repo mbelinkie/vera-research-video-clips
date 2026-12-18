@@ -88,6 +88,7 @@ export function VideoTransport({
     | {
         marks: CaptureMarks;
         refusal?: string | undefined;
+        refuse(reason: string): void;
         activeMomentId?: string | undefined;
         startMoment(moment: RailMoment): boolean;
         mark(bound: CaptureBound, ms: number): void;
@@ -204,10 +205,7 @@ export function VideoTransport({
   const onCaptureDuration = capture?.duration;
   const onCapturePreview = capture?.previewing;
   const previewRef = capture?.previewRef;
-  useEffect(
-    () => onCaptureDuration?.(total > 0 ? Math.round(total * 1000) : undefined),
-    [onCaptureDuration, total],
-  );
+  useEffect(() => onCaptureDuration?.(playerMs), [onCaptureDuration, playerMs]);
   useEffect(
     () => onCapturePreview?.(range?.id === "capture-draft"),
     [onCapturePreview, range],
@@ -249,9 +247,13 @@ export function VideoTransport({
     },
     state,
     {
-      ...(capture && !refusal
+      ...(capture
         ? {
             mark: (bound: CaptureBound) => {
+              if (refusal) {
+                capture.refuse(refusal);
+                return;
+              }
               pause();
               capture.mark(bound, Math.round(state.ph * 1000));
             },
@@ -326,9 +328,13 @@ export function VideoTransport({
         onCue(timecodeMs);
         say(`Cued to ${momentTime(timecodeMs)}, paused.`);
       },
-      ...(capture && !refusal
+      ...(capture
         ? {
             start: (moment: RailMoment) => {
+              if (refusal) {
+                capture.refuse(refusal);
+                return;
+              }
               if (!capture.startMoment(moment)) return;
               pause();
               onCue(moment.timecodeMs);

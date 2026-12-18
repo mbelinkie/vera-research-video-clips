@@ -6,6 +6,7 @@ import {
   initialTransport,
   scrubKeyTarget,
   transportTotal,
+  transportDurationMs,
   videoTransportValues,
   type TransportActions,
 } from "./video-transport-values.ts";
@@ -37,6 +38,16 @@ describe("video transport model", () => {
     expect(transportTotal(undefined, 862_000)).toBe(862);
     expect(transportTotal(undefined, undefined)).toBe(0);
     expect(transportTotal(0, 862_000)).toBe(862);
+  });
+
+  it("uses the recorded duration immediately until a valid player duration arrives", () => {
+    expect(transportDurationMs(undefined, 862_000)).toBe(862_000);
+    expect(transportDurationMs(0, 862_000)).toBe(862_000);
+    expect(transportDurationMs(Infinity, 862_000)).toBe(862_000);
+    expect(transportDurationMs(861_520, 862_000)).toBe(861_520);
+    expect(transportDurationMs(undefined, undefined)).toBeUndefined();
+    expect(transportTotal(Infinity, 862_000)).toBe(862);
+    expect(transportTotal(undefined, NaN)).toBe(0);
   });
 
   it("keeps a seek inside the video", () => {

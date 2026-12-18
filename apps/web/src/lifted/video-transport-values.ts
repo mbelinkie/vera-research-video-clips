@@ -72,13 +72,22 @@ export type TransportActions = {
   scrubRef: RefObject<HTMLDivElement | null>;
 };
 
+/** Use the recorded duration until the player supplies a valid duration. */
+export function transportDurationMs(
+  playerMs: number | undefined,
+  sourceMs: number | undefined,
+): number | undefined {
+  const valid = (ms: number | undefined): ms is number =>
+    ms !== undefined && Number.isFinite(ms) && ms > 0;
+  return valid(playerMs) ? playerMs : valid(sourceMs) ? sourceMs : undefined;
+}
+
 /** The length, in seconds: the player's once it reports one, else the source's. */
 export function transportTotal(
   playerMs: number | undefined,
   sourceMs: number | undefined,
 ) {
-  const ms = playerMs && playerMs > 0 ? playerMs : (sourceMs ?? 0);
-  return ms > 0 ? ms / 1_000 : 0;
+  return (transportDurationMs(playerMs, sourceMs) ?? 0) / 1_000;
 }
 
 /** A seek stays inside the video (only the start is known without a length). */
