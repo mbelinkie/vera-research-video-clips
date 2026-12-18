@@ -2,7 +2,7 @@ import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-me
 import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join as joinPath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Pool } from "pg";
@@ -50,7 +50,9 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         throw new Error("A brand-new empty test database is required");
       }
       // Apply #307 to real historical rows, not only a fresh empty schema.
-      const migrationDir = mkdtempSync(join(tmpdir(), "vera307-pg-migration-"));
+      const migrationDir = mkdtempSync(
+        joinPath(tmpdir(), "vera307-pg-migration-"),
+      );
       const migrations = fileURLToPath(
         new URL("../../db-cloud/migrations/", import.meta.url),
       );
@@ -58,7 +60,10 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       try {
         for (const file of readdirSync(migrations)) {
           if (/^\d+_.+\.sql$/u.test(file) && file < upgrade)
-            copyFileSync(join(migrations, file), join(migrationDir, file));
+            copyFileSync(
+              joinPath(migrations, file),
+              joinPath(migrationDir, file),
+            );
         }
         await runCloudMigrations(first, migrationDir);
         const historicalProject = randomUUID();
@@ -91,7 +96,10 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             [randomUUID(), historicalProject, id, historicalOwner],
           );
         }
-        copyFileSync(join(migrations, upgrade), join(migrationDir, upgrade));
+        copyFileSync(
+          joinPath(migrations, upgrade),
+          joinPath(migrationDir, upgrade),
+        );
         expect(await runCloudMigrations(first, migrationDir)).toEqual([
           "0089_membership_open_join_block",
         ]);
