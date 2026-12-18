@@ -7986,18 +7986,31 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           },
         }),
       );
+      await page.route("https://www.youtube-nocookie.com/embed/**", (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><script>
+            window.addEventListener("message", ({ data, source, origin }) => {
+              const message = JSON.parse(data);
+              const reply = (value) => source.postMessage(JSON.stringify(value), origin);
+              if (message.event === "listening") {
+                reply({ event: "onReady", info: { duration: ${captureFixture.playerDuration} } });
+              }
+              if (message.event === "command" && message.func === "seekTo") {
+                reply({ info: { currentTime: message.args[0] } });
+              }
+            });
+          </script>`,
+        }),
+      );
+    } else {
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: youtubeApiStub,
+        }),
+      );
     }
-    await page.route("https://www.youtube.com/iframe_api", (route) =>
-      route.fulfill({
-        contentType: "application/javascript",
-        body: captureFixture
-          ? youtubeApiStub.replace(
-              "getDuration(){return 600}",
-              `getDuration(){return ${captureFixture.playerDuration}}`,
-            )
-          : youtubeApiStub,
-      }),
-    );
     if (withTranscript) {
       await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
         route.fulfill({
@@ -8098,7 +8111,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(markOut).toHaveAttribute("aria-disabled", "true");
     const start = rail.locator('[data-f="startclip"]').first();
     await expect(start).toHaveAttribute("aria-disabled", "true");
-    await start.focus();
+    await start.hover();
     await expect(rail.getByRole("tooltip")).toHaveText(
       "Retry the unchanged clip before starting another.",
     );
