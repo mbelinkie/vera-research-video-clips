@@ -783,6 +783,17 @@ export function ResearchProject({
               onBackToSources={onCloseSource}
               onLogged={bump}
               onCaptureCrop={chooseCaptureCrop}
+              onViewInLibrary={(item) => {
+                if (
+                  tab !== "sources" ||
+                  item.projectId !== projectId ||
+                  item.sourceId !== source.id ||
+                  item.kind !== "quote"
+                )
+                  return;
+                setLibraryTarget({ request, item });
+                onOpenLibrary();
+              }}
               onManualQuote={(quote) => {
                 if (
                   !canWrite ||

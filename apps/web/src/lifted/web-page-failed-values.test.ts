@@ -10,6 +10,7 @@ import type { WebPageQuote } from "./web-page-article-values.ts";
 import {
   webPageFailedHeadValues,
   webPageFailedValues,
+  failedArticleControlReason,
 } from "./web-page-failed-values.ts";
 import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
 
@@ -188,4 +189,20 @@ it("shows the same confirmed shared note and invokes the supplied popover toggle
   });
   head.oWhyToggle?.({} as never);
   expect(toggle).toHaveBeenCalledOnce();
+});
+
+it("explains the unmounted extraction and original actions but permits exact Library navigation", () => {
+  expect(failedArticleControlReason("retry", true, true)).toContain(
+    "same-source",
+  );
+  expect(failedArticleControlReason("original", true, true)).toContain(
+    "original",
+  );
+  expect(failedArticleControlReason("library", false, true)).toBeUndefined();
+  expect(failedArticleControlReason("edit", false, true)).toContain(
+    "Read-only",
+  );
+  expect(failedArticleControlReason("library", true, false)).toContain(
+    "unavailable",
+  );
 });

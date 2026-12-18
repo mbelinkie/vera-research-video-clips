@@ -32,6 +32,24 @@ export type FailedValuesData = {
   onViewInLibrary?(quote: WebPageQuote): void;
 };
 
+/** There is no same-source article extraction retry endpoint in the mounted workflow.
+ * The import route reuses a source without replacing its extraction. */
+export function failedArticleControlReason(
+  control: "retry" | "original" | "library" | "edit",
+  canWrite: boolean,
+  hasLibrary: boolean,
+): string | undefined {
+  if (control === "retry")
+    return "No same-source extraction retry is available. Type a quote instead.";
+  if (control === "original")
+    return "Opening the original is not wired in this view.";
+  if (control === "library" && !hasLibrary)
+    return "Library navigation is unavailable for this quote.";
+  if (control === "edit" && !canWrite)
+    return "Read-only — you cannot edit quotes in this project.";
+  return undefined;
+}
+
 export function webPageFailedValues(
   data: FailedValuesData,
 ): LiftedWebPageFailedProps {

@@ -14,6 +14,7 @@ import {
   hasConflictingSavedHead,
   hasNewerSavedPage,
   pageRasterPath,
+  canRetryPageRaster,
   matchesPageRaster,
   readSourcePage,
   editDisplayedPage,
@@ -678,4 +679,34 @@ describe("Page picture group edits", () => {
       ).toEqual(receipt);
     }
   });
+});
+
+it("admits a failed raster retry only for the pinned Page and its exact selected revision", () => {
+  const page = DisplayPageSchema.parse(saved);
+  expect(canRetryPageRaster(page, page, true, false)).toBe(true);
+  expect(canRetryPageRaster(page, page, false, false)).toBe(false);
+  expect(canRetryPageRaster(page, page, true, true)).toBe(false);
+  expect(
+    canRetryPageRaster(page, { ...page, sourceId: projectId }, true, false),
+  ).toBe(false);
+  expect(
+    canRetryPageRaster(
+      page,
+      {
+        ...page,
+        head: { ...page.head, revisionHash: "sha256:" + "b".repeat(64) },
+      },
+      true,
+      false,
+    ),
+  ).toBe(false);
+  const nextHead = { revision: 3, revisionHash: "sha256:" + "b".repeat(64) };
+  const next = DisplayPageSchema.parse({
+    ...saved,
+    head: nextHead,
+    revision: { ...saved.revision, ...nextHead },
+  });
+  expect(canRetryPageRaster(page, next, true, false)).toBe(true);
+  expect(canRetryPageRaster(next, page, true, false)).toBe(false);
+  expect(canRetryPageRaster(null, page, true, false)).toBe(false);
 });
