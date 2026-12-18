@@ -47,6 +47,9 @@ export type VideoSourceHeadData = {
     | null
     | undefined;
   compact: boolean;
+  canEdit?: boolean;
+  busy?: boolean;
+  needsReload?: boolean;
 };
 
 /** "14:22", or "2:41:07" from an hour on, as the design writes lengths. */
@@ -71,6 +74,13 @@ export function videoSourceHeadValues(
   state: VideoSourceHeadState,
   update: (next: VideoSourceHeadState) => void,
   onBack: () => void,
+  actions?: {
+    toggle(): void;
+    edit(): void;
+    change(value: string): void;
+    cancel(): void;
+    save(): void;
+  },
 ): LiftedVideoSourceHeadProps {
   const reason = data.reason ?? null;
   const has = Boolean(reason?.text);
@@ -81,7 +91,9 @@ export function videoSourceHeadValues(
         attr: `Last edited by ${reason.updatedByName} · ${shortDay(reason.updatedAt)}`,
       }
     : { who: "", full: "", attr: "" };
-  const close = () => update({ ...state, editing: false, open: has });
+  const canEdit = data.canEdit !== false && !data.busy && !data.needsReload;
+  const close =
+    actions?.cancel ?? (() => update({ ...state, editing: false, open: has }));
   return {
     backLabel: "Sources",
     onBack,
@@ -94,13 +106,15 @@ export function videoSourceHeadValues(
     whyLabel: has ? "Why added" : "+ Why this?",
     hasWhy: has,
     why,
-    toggleWhy: () =>
-      update({
-        open: !state.open,
-        editing: false,
-        draft: has ? why.full : "",
-        over: false,
-      }),
+    toggleWhy:
+      actions?.toggle ??
+      (() =>
+        update({
+          open: !state.open,
+          editing: false,
+          draft: has ? why.full : "",
+          over: false,
+        })),
     whyOpenAttr: state.open ? "true" : "false",
     whyAria: has
       ? `Why added, by ${why.who}: ${why.full}. ${why.attr}`
@@ -108,12 +122,19 @@ export function videoSourceHeadValues(
     whyChipStyle: design.whyChipStyle({ commentOpen: state.open }),
     whyOpen: state.open,
     whyReading: state.open && has && !state.editing,
-    whyEditing: state.open && (!has || state.editing),
-    // Editing the note needs a web write path for it (Not available yet).
-    startWhyEdit: () => undefined,
+    whyEditing:
+      state.open && (state.editing || (!has && data.canEdit !== false)),
+    startWhyEdit: () => {
+      if (canEdit) actions?.edit();
+    },
     whyDraft: state.draft,
     setWhyDraft: (event: ChangeEvent<HTMLTextAreaElement>) => {
+      if (!canEdit) return;
       const value = event.target.value;
+      if (actions) {
+        actions.change(value);
+        return;
+      }
       update({
         ...state,
         draft: value.slice(0, WHY_LIMIT),
@@ -133,8 +154,9 @@ export function videoSourceHeadValues(
       whyOver: state.over,
       whyDraft: state.draft,
     }),
-    // Saving needs the same write path (Not available yet).
-    saveWhy: () => undefined,
+    saveWhy: () => {
+      if (canEdit && state.open && (state.editing || !has)) actions?.save();
+    },
     cancelWhy: close,
     whyWrap: design.whyWrap(data.compact),
   };

@@ -10,6 +10,7 @@ import {
   BatchOptionsSchema,
   type BatchPreflightResponse,
   type CloudTranslationConsent,
+  type CreateTranscriptionBatchResponse,
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
 import {
@@ -40,6 +41,7 @@ export function SourceBulkIntakePanel({
   onDraftChange,
   onClose,
   onCreated,
+  singleReasonDraft,
 }: {
   request: ResearchRequest;
   projectId: string;
@@ -48,7 +50,12 @@ export function SourceBulkIntakePanel({
   policy?: BulkIntakePolicy;
   onDraftChange?(text: string): void;
   onClose(): void;
-  onCreated(): void;
+  onCreated(
+    response: CreateTranscriptionBatchResponse,
+    signal: AbortSignal,
+  ): void | Promise<void>;
+  /** A Why draft belongs to this one confirmed input, not to a batch. */
+  singleReasonDraft?: string | undefined;
 }) {
   const [text, setText] = useState(initialInputs);
   const [name, setName] = useState("Research batch");
@@ -96,6 +103,7 @@ export function SourceBulkIntakePanel({
   const validInputs = BatchInputListSchema.safeParse(inputs).success;
   const validName = name.trim().length > 0 && name.trim().length <= 160;
   function changeText(next: string) {
+    if (singleReasonDraft) return;
     setText(next);
     setReview(undefined);
     onDraftChange?.(next);
@@ -120,7 +128,7 @@ export function SourceBulkIntakePanel({
         if (!controller.signal.aborted && current.current === key)
           setReview({ key, result });
       } else if (reviewed) {
-        await createBulkSources(
+        const receipt = await createBulkSources(
           request,
           projectId,
           name,
@@ -131,7 +139,7 @@ export function SourceBulkIntakePanel({
         );
         if (!controller.signal.aborted && current.current === key) {
           onDraftChange?.("");
-          onCreated();
+          await onCreated(receipt, controller.signal);
         }
       }
     } catch (error) {
@@ -154,7 +162,14 @@ export function SourceBulkIntakePanel({
     }
   }
   async function loadCsv(file: File | undefined) {
-    if (!file || !canWrite || operation.current || uncertain) return;
+    if (
+      !file ||
+      !canWrite ||
+      operation.current ||
+      uncertain ||
+      singleReasonDraft
+    )
+      return;
     const controller = new AbortController();
     operation.current = controller;
     setBusy("csv");
@@ -218,6 +233,7 @@ export function SourceBulkIntakePanel({
               ref={inputRef}
               rows={5}
               value={text}
+              readOnly={!!singleReasonDraft}
               onChange={(event) => changeText(event.target.value)}
             />
           </label>
@@ -225,6 +241,7 @@ export function SourceBulkIntakePanel({
             Import CSV
             <input
               type="file"
+              disabled={!!singleReasonDraft}
               accept=".csv,text/csv"
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
@@ -361,6 +378,12 @@ export function SourceBulkIntakePanel({
               </tbody>
             </table>
           </div>
+        )}
+        {singleReasonDraft && (
+          <label>
+            Why this source? (shared after admission)
+            <textarea readOnly value={singleReasonDraft} />
+          </label>
         )}
         {message && (
           <p role="alert">

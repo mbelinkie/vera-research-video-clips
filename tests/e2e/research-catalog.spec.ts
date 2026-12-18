@@ -3330,20 +3330,13 @@ for (const viewport of [
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(dialog.getByLabel("Article title · required")).toHaveValue("");
     await dialog.getByRole("tab", { name: "Link", exact: true }).click();
-    // Why this? is the Why added note: no web write path yet, so it is
-    // read-only and says so only on hover or focus.
+    // Editing the shared Why draft is local until an explicit source add.
     const why = dialog.getByLabel(/^Why this\?/);
+    await expect(why).toBeEditable();
+    await why.fill("A draft that must not be saved on cancel");
+    await expect(why).toHaveValue("A draft that must not be saved on cancel");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await why.focus();
-    await expect(why).not.toBeEditable();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    const link = dialog.getByLabel("Link", { exact: true });
-    await link.focus();
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await why.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await page.mouse.move(2, 2);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    expect(writes).toEqual([]);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(add).toBeFocused();

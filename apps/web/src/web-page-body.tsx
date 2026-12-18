@@ -20,6 +20,8 @@ import type { LibrarySource } from "@research-video/contracts";
 
 import { LiftedWebPageBody } from "./lifted/web-page-body.generated.tsx";
 import { LiftedWebPageFailedHead } from "./lifted/web-page-failed-head.generated.tsx";
+import { useWhyControls, WhyStatus } from "./video-source-head.tsx";
+import type { SourceReasonHead } from "./source-reason.ts";
 import { webPageFailedHeadValues } from "./lifted/web-page-failed-values.ts";
 import {
   initialArticle,
@@ -332,38 +334,113 @@ export function WebPageFailedHead({
   title,
   kind,
   onBack,
+  head,
 }: {
   title: string;
   kind: string;
   onBack(): void;
+  head: SourceReasonHead;
 }) {
-  const [tip, setTip] = useState<{ left: number; top: number }>();
-  const root = useRef<HTMLDivElement>(null);
-  // The Why this? note has no write path for web pages (Not available yet).
-  const pointTo = (event: SyntheticEvent) => {
-    const control = (event.target as Element).closest?.('[data-f="why"]');
-    const frame = root.current?.getBoundingClientRect();
-    if (!control || !frame) return setTip(undefined);
-    const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
-  };
-  return (
+  const { controller, state } = head;
+  const root = useWhyControls(head);
+  const reason = state.confirmed?.reason;
+  const disabled =
+    !controller.canWrite || state.busy || !state.confirmed || state.needsReload;
+  const popover = state.open ? (
     <div
-      ref={root}
-      className="video-source-frame"
-      onPointerOver={pointTo}
-      onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
+      data-f="whypop"
+      role="dialog"
+      aria-label="Why this source is here"
+      style={{
+        position: "absolute",
+        top: 34,
+        left: 0,
+        zIndex: 30,
+        width: 360,
+        maxWidth: "calc(100vw - 40px)",
+        boxSizing: "border-box",
+        display: "grid",
+        gap: 9,
+        padding: "12px 14px",
+        border: "1px solid #2f3540",
+        borderRadius: 8,
+        background: "#171a20",
+        boxShadow: "0 12px 28px rgb(0 0 0 / 40%)",
+      }}
     >
-      <LiftedWebPageFailedHead
-        {...webPageFailedHeadValues(title, kind, onBack)}
-      />
-      {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Not available yet
-        </span>
+      <strong
+        style={{ color: "#e0c58e", fontSize: 10, textTransform: "uppercase" }}
+      >
+        Why this?
+      </strong>
+      {!state.editing && reason && (
+        <>
+          <p style={{ margin: 0 }}>{reason.text}</p>
+          <span>
+            Last edited by {reason.updatedByName} ·{" "}
+            {new Intl.DateTimeFormat("en-GB", {
+              day: "numeric",
+              month: "short",
+            }).format(new Date(reason.updatedAt))}
+          </span>
+          <button
+            type="button"
+            data-f="whyedit"
+            disabled={disabled}
+            onClick={controller.edit}
+          >
+            Edit
+          </button>
+        </>
       )}
+      {state.editing && (
+        <>
+          <textarea
+            data-f="whytext"
+            rows={4}
+            aria-label="Why this source is here, optional, shared with the project"
+            value={state.draft}
+            readOnly={!controller.canWrite || state.busy}
+            onChange={(event) => controller.change(event.target.value)}
+          />
+          <span aria-live="polite">
+            {state.over
+              ? "200-character limit. The extra text wasn’t added."
+              : `${state.draft.length} / 200`}
+          </span>
+          <div className="action-row">
+            <button
+              type="button"
+              data-f="whysave"
+              disabled={disabled}
+              onClick={() => void controller.save()}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              disabled={state.busy}
+              onClick={controller.cancel}
+            >
+              Cancel
+            </button>
+          </div>
+          <span>Shared with the project. Leave empty to remove.</span>
+        </>
+      )}
+      <WhyStatus head={head} />
+    </div>
+  ) : null;
+  return (
+    <div ref={root} className="video-source-frame">
+      <LiftedWebPageFailedHead
+        {...webPageFailedHeadValues(title, kind, onBack, {
+          reason,
+          open: state.open,
+          toggle: controller.toggle,
+          popover,
+        })}
+      />
     </div>
   );
 }
