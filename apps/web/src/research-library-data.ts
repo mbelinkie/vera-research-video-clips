@@ -4,6 +4,7 @@ import {
   CatalogRevisionSchema,
   DeleteQuoteRequestSchema,
   LibraryItemSchema,
+  LibrarySeenResponseSchema,
   LibrarySourceSchema,
   SourceSnapshotRowSchema,
   ItemSnapshotRowSchema,
@@ -118,6 +119,16 @@ export const researchPageSize = 30;
 
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;
+}
+
+/** One write per Library visit; do not poll or retry an ambiguous receipt. */
+export function markLibrarySeen(request: ResearchRequest, projectId: string) {
+  return readResearch(
+    request,
+    `${projectPath(projectId)}/library/seen`,
+    LibrarySeenResponseSchema,
+    { method: "POST" },
+  );
 }
 
 export function verifySource(
