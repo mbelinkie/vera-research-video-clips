@@ -18,6 +18,7 @@ import {
   listPages,
   retainPageRaster,
   readPageRaster,
+  readPageCaptureMetadata,
   type ConfirmedPageRaster,
 } from "./library-pages.ts";
 import type {
@@ -751,6 +752,28 @@ export class ProjectLibrary {
   async listPages(actor: Actor, projectId: string, input: unknown) {
     await this.authorizeRead(actor, projectId);
     return listPages(this.db, projectId, input);
+  }
+  async getSourcePageWithCaptureMetadata(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    const [page] = await this.listPages(actor, projectId, {
+      sourceId,
+      limit: 1,
+    });
+    if (!page) return null;
+    // Use the returned immutable receipt even if the head advances meanwhile.
+    // The source filter and validated revision must agree before the lookup.
+    if (page.sourceId !== sourceId)
+      throw new CatalogNotFoundError("Page not found.");
+    const captureMetadata = await readPageCaptureMetadata(
+      this.db,
+      projectId,
+      sourceId,
+      page.revision.capture,
+    );
+    return { ...page, captureMetadata };
   }
   async getPageRevision(
     actor: Actor,

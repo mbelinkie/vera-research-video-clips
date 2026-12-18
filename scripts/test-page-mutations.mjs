@@ -37,8 +37,8 @@ const legacyCases = [
   [
     "source identity",
     storage,
-    "AND source_id=$2 AND capture_id=$3",
-    "AND $2::uuid IS NOT NULL AND capture_id=$3",
+    "SELECT * FROM library_page_captures WHERE project_id=$1 AND source_id=$2 AND capture_id=$3",
+    "SELECT * FROM library_page_captures WHERE project_id=$1 AND $2::uuid IS NOT NULL AND capture_id=$3",
     catalog,
     tests.catalog,
   ],

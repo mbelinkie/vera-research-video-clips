@@ -53,13 +53,38 @@ describe("saved Page display data", () => {
     const result = await readSourcePage(request, projectId, sourceId, signal);
     expect(result?.revision.groups[0]?.name).toBe("Actual group");
     expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/sources/${sourceId}/page`,
+      `/api/projects/${projectId}/sources/${sourceId}/page?includeCaptureMetadata=1`,
       { signal },
       undefined,
     );
     expect(pageRasterPath(result!)).toBe(
       `/api/projects/${projectId}/pages/${pageId}/revisions/2/raster?revisionHash=${encodeURIComponent(hash)}`,
     );
+  });
+  it("keeps only valid capture-bound confirmation metadata and accepts legacy receipts", async () => {
+    const captureMetadata = {
+      captureId,
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    };
+    const result = await readSourcePage(
+      async () => Response.json({ ...saved, captureMetadata }),
+      projectId,
+      sourceId,
+      new AbortController().signal,
+    );
+    expect(result).toEqual({ ...saved, captureMetadata });
+    expect(DisplayPageSchema.parse(saved)).toEqual(saved);
+    for (const invalid of [
+      { ...captureMetadata, captureId: groupId },
+      { ...captureMetadata, confirmedAt: "2026-11-20" },
+      { ...captureMetadata, confirmedAt: "not a date" },
+      { ...captureMetadata, confirmedAt: "2026-11-20T14:05:00" },
+    ]) {
+      expect(
+        DisplayPageSchema.safeParse({ ...saved, captureMetadata: invalid })
+          .success,
+      ).toBe(false);
+    }
   });
   it("requires the exact decoded native raster dimensions", () => {
     const page = DisplayPageSchema.parse(saved);

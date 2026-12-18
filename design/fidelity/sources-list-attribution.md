@@ -124,3 +124,99 @@ a matching value by its index offset, and a remaining mismatch by the field
 or layout change above. Count the element-count difference once. This
 preserves the gate total without adding differences revealed only by
 matching paths.
+
+### Attribute an existing saved report (no capture)
+
+Extract the Linux CI `design-fidelity` artifact and run the read-only CLI
+with the directory containing `report.json` (or the explicit JSON file):
+
+```sh
+node scripts/report-sources-structure-attribution.mjs /path/to/design-fidelity
+```
+
+The output is JSON, ordered by desktop/Web region and viewport. Each measured
+pair has the original `reportedTotal`, `retained` report examples, `analyzed`
+entries, `unretained` count, `coverage`, named `counts`, and up to 40
+`unknownExamples`. Missing and unmeasured pairs have explicit reasons.
+The Book control is not included. A valid failed fidelity report is diagnostic
+input, not a successful fidelity gate. Malformed input or no measured default
+pair exits nonzero.
+
+Ordinary reports can classify the element-count check and the narrow root
+height/16 px width observations. Every other retained difference is
+unexplained; omitted differences are also included in `counts.unexplained`,
+not estimated from the sample. The sum of counts equals the reported total.
+`unexplainedRetained` counts analyzed-but-unclassified entries, separate from
+`unretained`. Complete coverage means all original entries were analyzed,
+not that every cause was identified.
+
+If independently retained full structures are available, supply them explicitly:
+
+```sh
+node scripts/report-sources-structure-attribution.mjs /path/to/report.json --structures /path/to/structures.json
+```
+
+The companion is version 1 JSON with a `results` array. Each entry is keyed by
+the exact region and viewport and has the original collector arrays as
+`design` and `app`. For example, a minimal synthetic single-root pair is:
+
+```json
+{
+  "schemaVersion": 1,
+  "results": [
+    {
+      "region": "research.sources.list.desktop",
+      "viewport": "1280x800",
+      "design": [
+        {
+          "path": "div",
+          "tag": "div",
+          "role": "",
+          "text": "",
+          "aria": {},
+          "box": { "x": 0, "y": 0, "width": 1280, "height": 715 },
+          "style": {}
+        }
+      ],
+      "app": [
+        {
+          "path": "div",
+          "tag": "div",
+          "role": "",
+          "text": "",
+          "aria": {},
+          "box": { "x": 0, "y": 0, "width": 1264, "height": 964 },
+          "style": {}
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use actual full arrays, not reconstructed elements, for real evidence. The CLI
+validates unique preorder paths and collector value shapes, recomputes
+`compareStructure` with an unlimited difference list, and requires identical
+element counts, difference count and serialized retained prefix. Unsupported
+exceptions, missing roots, wrong or duplicate pairs and mismatched companions
+are errors. A companion can cover a subset of measured pairs; the others retain
+ordinary report-only coverage. No artifacts are modified.
+
+For full arrays, row identity requires one Sources list per side and the same
+unique ordered title-button strings. Known title, duration, subtitle, status,
+date, Library and thumbnail slots are corroborated within each corresponding
+row. The five historical offset groups require the named row and observed
+missing note/moment or specific image-to-icon subtree, the expected cumulative
+net offset, and matching remaining prefix paths. Actual field rules require
+the corresponding observed text or geometry pattern; hearing duration takes
+precedence over general row width, and an empty status cell is not a missing
+badge. Ambiguous shapes, unrecognized property changes and unsupported offsets
+remain unexplained. Only original comparator entries are counted.
+
+The historical tables above were computed from full structures during the
+one-off #517 investigation. The normal CI writer does not persist those arrays
+or the full difference list. The CLI neither generates new browser captures
+nor hard-codes the historical totals. Without the original complete arrays,
+the historical named counts cannot be independently reproduced from ordinary
+saved reports alone; even with arrays, conservative rules may leave unknowns
+rather than forcing the historical grouping.

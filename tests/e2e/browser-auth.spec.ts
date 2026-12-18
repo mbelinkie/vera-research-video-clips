@@ -30,14 +30,11 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "profile538"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number];
 
-async function signIn(
-  context: BrowserContext,
-  code: FakeCode,
-  displayName: string = code,
-) {
+async function completeLogin(context: BrowserContext, code: FakeCode) {
   // A fake IdP with a nonresolving DNS name cannot be reliably intercepted
   // after an HTTP 303 navigation. The browser context's request client shares
   // cookies with its pages: retain the real login transaction, then complete
@@ -59,6 +56,15 @@ async function signIn(
   await page.goto(
     `/cloud-api/auth/callback?state=${encodeURIComponent(url.searchParams.get("state")!)}&code=${code}`,
   );
+  return page;
+}
+
+async function signIn(
+  context: BrowserContext,
+  code: FakeCode,
+  displayName: string = code,
+) {
+  const page = await completeLogin(context, code);
   const profileName = page.getByLabel("Your name");
   if (!(await session(context)).registered) {
     await expect(profileName).toBeVisible();
@@ -110,6 +116,132 @@ async function signOut(page: Page) {
     await account.click();
     await page.getByRole("menuitem", { name: /^Sign out/ }).click();
   } else await page.getByRole("button", { name: "Sign out" }).click();
+}
+
+for (const viewport of [
+  { width: 1278, height: 768 },
+  { width: 1022, height: 736 },
+]) {
+  test(`Research #567 signed-out tracking and keyboard login (${viewport.width})`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const heldSession = deferred();
+    try {
+      const page = await context.newPage();
+      const panel = page.locator("[data-signin]");
+      const heading = panel.getByRole("heading", { level: 1 });
+      const expectTitle = async (title: string) => {
+        await expect(heading).toHaveText(title);
+        await expect(heading).toHaveCSS("letter-spacing", "normal");
+        await expect(heading).toHaveCSS("font-size", "21px");
+        await expect(page.getByLabel("Target project")).toHaveCount(0);
+      };
+      // Delay the real unsigned session read, rather than manufacturing
+      // a checking screen or substituting a component fixture.
+      await page.route("**/cloud-api/api/session", async (route) => {
+        await heldSession.promise;
+        await route.continue();
+      });
+      await page.goto("/");
+      await expect(panel.getByRole("status")).toHaveText(
+        "Checking your invitation…",
+      );
+      await expectTitle("Sign in to VERA");
+      await expect(panel.getByRole("button")).toHaveCount(0);
+      await expect(panel.getByText(/Accounts are by invitation/)).toBeVisible();
+      heldSession.release();
+
+      const signInButton = panel.getByRole("button", {
+        name: "Sign in",
+        exact: true,
+      });
+      await expect(signInButton).toBeVisible();
+      await expectTitle("Sign in to VERA");
+      await expect(panel.getByRole("status")).toHaveCount(0);
+      await expect(panel.getByText(/Accounts are by invitation/)).toBeVisible();
+      expect((await session(context)).authenticated).toBe(false);
+
+      // Keep the real login transaction and callback, replacing only
+      // the synthetic external IdP redirect (which cannot resolve in CI).
+      let loginRequests = 0;
+      await context.route(
+        "**/cloud-api/auth/login?returnTo=*",
+        async (route) => {
+          loginRequests++;
+          expect(
+            new URL(route.request().url()).searchParams.get("returnTo"),
+          ).toBe("/");
+          const initial = await context.request.get(route.request().url(), {
+            maxRedirects: 0,
+          });
+          expect(initial.status()).toBe(303);
+          const provider = new URL(initial.headers().location!);
+          expect(provider.origin).toBe("https://idp.example");
+          const state = provider.searchParams.get("state");
+          expect(state).toBeTruthy();
+          await route.fulfill({
+            status: 303,
+            headers: {
+              location:
+                "/cloud-api/auth/callback?state=" +
+                encodeURIComponent(state!) +
+                "&code=unknown",
+            },
+          });
+        },
+      );
+      const expectKeyboardFocus = async (button: Locator) => {
+        await page.keyboard.press("Tab");
+        await expect(button).toBeFocused();
+        await expect(button).toHaveCSS("outline-style", "solid");
+        await expect(button).toHaveCSS("outline-width", "2px");
+        await expect(button).toHaveCSS("outline-offset", "2px");
+        await expect(button).toHaveCSS("outline-color", "rgb(196, 155, 80)");
+      };
+      await expectKeyboardFocus(signInButton);
+      await page.keyboard.press("Enter");
+
+      const retry = panel.getByRole("button", {
+        name: "Try again",
+        exact: true,
+      });
+      await expect(retry).toBeVisible();
+      await expectTitle("Sign-in didn’t finish");
+      await expect(
+        panel.getByText(
+          "Sign-in could not be completed. If you expected access, ask the person who invited you.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(panel.getByRole("status")).toHaveCount(0);
+      await expect(panel.getByText(/Accounts are by invitation/)).toHaveCount(
+        0,
+      );
+      expect((await session(context)).authenticated).toBe(false);
+      expect(loginRequests).toBe(1);
+
+      await expectKeyboardFocus(retry);
+      const secondFailure = page.waitForEvent(
+        "framenavigated",
+        (frame) =>
+          frame === page.mainFrame() &&
+          new URL(frame.url()).searchParams.get("signin") === "failed",
+      );
+      await page.keyboard.press("Space");
+      await secondFailure;
+      await expect(retry).toBeVisible();
+      await expectTitle("Sign-in didn’t finish");
+      expect(loginRequests).toBe(2);
+      expect((await session(context)).authenticated).toBe(false);
+    } finally {
+      heldSession.release();
+      await context.close();
+    }
+  });
 }
 
 test("RS-DF-22 real refused callback and retry never expose account data", async ({
@@ -249,6 +381,45 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
         await api(context, "/cloud-api/api/projects/" + project.id + "/members")
       ).status(),
     ).toBe(403);
+  } finally {
+    await context.close();
+  }
+});
+
+test("538 unregistered profile can sign out without creating a profile", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await completeLogin(context, "profile538");
+    const initial = await session(context);
+    expect(initial).toMatchObject({ authenticated: true, registered: false });
+    await expect(page.getByLabel("Your name")).toBeVisible();
+    await page.getByLabel("Your name").fill("");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "Enter the name others will see.",
+    );
+    const signout = page.getByRole("button", { name: "Sign out", exact: true });
+    await expect(signout).toHaveAttribute("data-acct-signout", "1");
+    await signout.click();
+    await expect(
+      page.getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Your name")).toHaveCount(0);
+    expect(await session(context)).toMatchObject({
+      authenticated: false,
+      registered: false,
+    });
+    expect(
+      (await context.request.get("/cloud-api/api/projects")).status(),
+    ).toBe(401);
+    const again = await completeLogin(context, "profile538");
+    expect(await session(context)).toMatchObject({
+      authenticated: true,
+      registered: false,
+    });
+    await expect(again.getByLabel("Your name")).toBeVisible();
   } finally {
     await context.close();
   }

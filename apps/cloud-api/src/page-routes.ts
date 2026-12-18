@@ -19,6 +19,9 @@ import type { CloudApiDependencies } from "./app.ts";
 const root = "/api/projects/:projectId";
 const Project = z.object({ projectId: z.uuid() });
 const Source = Project.extend({ sourceId: z.uuid() });
+const SourcePageQuery = z.object({
+  includeCaptureMetadata: z.literal("1").optional(),
+});
 const Page = Project.extend({ pageId: z.uuid() });
 const Revision = Page.extend({
   revision: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -113,7 +116,11 @@ export function registerPageRoutes(
   app.get(root + "/sources/:sourceId/page", async (request, reply) => {
     const { projectId, sourceId } = Source.parse(request.params);
     reply.header("cache-control", "private, no-store");
-    const pages = await lib.listPages(await authenticate(request), projectId, {
+    const actor = await authenticate(request);
+    const query = SourcePageQuery.parse(request.query);
+    if (query.includeCaptureMetadata === "1")
+      return lib.getSourcePageWithCaptureMetadata(actor, projectId, sourceId);
+    const pages = await lib.listPages(actor, projectId, {
       sourceId,
       limit: 1,
     });
