@@ -87,6 +87,7 @@ export function VideoTransport({
   capture?:
     | {
         marks: CaptureMarks;
+        refusal?: string | undefined;
         activeMomentId?: string | undefined;
         startMoment(moment: RailMoment): boolean;
         mark(bound: CaptureBound, ms: number): void;
@@ -116,6 +117,22 @@ export function VideoTransport({
   const [box, setBox] = useState<Box>();
   const [tip, setTip] = useState<{ left: number; top: number }>();
   const total = transportTotal(playerMs, durationMs);
+  const refusal =
+    capture?.refusal ??
+    (!capture
+      ? "Open a ready transcript to mark a clip."
+      : total <= 0
+        ? "Choose a known video duration."
+        : undefined);
+  const captureSelector =
+    '[data-f="startclip"], [data-f="markin"], [data-f="markout"]';
+  useLayoutEffect(() => {
+    for (const control of rail.current?.querySelectorAll(captureSelector) ??
+      []) {
+      if (refusal) control.setAttribute("aria-disabled", "true");
+      else control.removeAttribute("aria-disabled");
+    }
+  });
 
   const onTimeChange = useCallback(
     (ms: number) => {
@@ -232,7 +249,7 @@ export function VideoTransport({
     },
     state,
     {
-      ...(capture
+      ...(capture && !refusal
         ? {
             mark: (bound: CaptureBound) => {
               pause();
@@ -309,7 +326,7 @@ export function VideoTransport({
         onCue(timecodeMs);
         say(`Cued to ${momentTime(timecodeMs)}, paused.`);
       },
-      ...(capture
+      ...(capture && !refusal
         ? {
             start: (moment: RailMoment) => {
               if (!capture.startMoment(moment)) return;
@@ -327,10 +344,9 @@ export function VideoTransport({
     },
   );
 
-  // "Not available yet" shows only while a control that is not wired yet is
-  // hovered or focused.
+  // Explain the actual capture prerequisite on hover or focus.
   const pointTo = (event: SyntheticEvent) => {
-    if (capture) return setTip(undefined);
+    if (!refusal) return setTip(undefined);
     const control = (event.target as Element).closest?.(
       '[data-f="startclip"], [data-f="markin"], [data-f="markout"]',
     );
@@ -385,7 +401,7 @@ export function VideoTransport({
           className="not-available-tip"
           style={{ left: tip.left, top: tip.top }}
         >
-          Not available yet
+          {refusal}
         </span>
       )}
     </aside>

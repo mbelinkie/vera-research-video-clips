@@ -41,6 +41,7 @@ import {
   projectPath,
 } from "./research-library-data.ts";
 import { useResearchRead } from "./research-refresh.ts";
+import { captureTransportRefusal } from "./lifted/video-transport-values.ts";
 import { VideoTransport } from "./video-transport.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 
@@ -321,8 +322,10 @@ function ScopedYouTubeSourceView({
   const [previewing, setPreviewing] = useState(false);
   const [captureNotice, setCaptureNotice] = useState("");
   const captureLocked = useRef(false);
+  const [transportLocked, setTransportLocked] = useState(false);
   const setCaptureLocked = useCallback((locked: boolean) => {
     captureLocked.current = locked;
+    setTransportLocked(locked);
   }, []);
   const previewRef = useRef<
     ((range?: { startMs: number; endMs: number }) => boolean) | undefined
@@ -380,9 +383,23 @@ function ScopedYouTubeSourceView({
     );
     setDraft((current) => draftWithMark(current, bound, ms));
   };
+  const transportRefusal = captureTransportRefusal(
+    !!captureTranscript,
+    !!captureLog?.canWrite,
+    transportLocked,
+    (actualDuration ?? 0) / 1000,
+  );
+  const currentTransportRefusal = () =>
+    captureTransportRefusal(
+      !!captureTranscript,
+      !!captureLog?.canWrite,
+      captureLocked.current,
+      (actualDuration ?? 0) / 1000,
+    );
   const startMoment = (moment: RailMoment): boolean => {
-    if (captureLocked.current) {
-      setCaptureNotice("Retry the unchanged clip before starting another.");
+    const refusal = currentTransportRefusal();
+    if (refusal) {
+      setCaptureNotice(refusal);
       return false;
     }
     const next = draftFromMoment(moment, actualDuration);
@@ -656,7 +673,15 @@ function ScopedYouTubeSourceView({
                       marks,
                       activeMomentId: draft.momentId,
                       startMoment,
-                      mark: setMark,
+                      mark: (bound, ms) => {
+                        const refusal = currentTransportRefusal();
+                        if (refusal) {
+                          setCaptureNotice(refusal);
+                          return;
+                        }
+                        setMark(bound, ms);
+                      },
+                      refusal: transportRefusal,
                       duration: setActualDuration,
                       previewing: setPreviewing,
                       previewRef,

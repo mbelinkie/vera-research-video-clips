@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   clampSeek,
+  captureTransportRefusal,
   initialTransport,
   scrubKeyTarget,
   transportTotal,
@@ -214,4 +215,25 @@ it("shows a zero In, selected Out and range, and calls real mark actions", () =>
   expect(values(initialTransport, { total: 0, marks: { inMs: 0 } }).hasIn).toBe(
     false,
   );
+});
+
+it("refuses unmounted, read-only, frozen and unknown-length capture without disabling playback", () => {
+  expect(captureTransportRefusal(false, true, false, 5)).toContain(
+    "transcript",
+  );
+  expect(captureTransportRefusal(true, false, false, 5)).toContain("Read-only");
+  expect(captureTransportRefusal(true, true, true, 5)).toContain(
+    "unchanged clip",
+  );
+  expect(captureTransportRefusal(true, true, false, 0)).toContain("duration");
+  expect(captureTransportRefusal(true, true, false, 5)).toBeUndefined();
+  const mark = vi.fn();
+  const handlers = { ...actions(), mark };
+  values(initialTransport, { total: 0 }, handlers).markIn?.({} as never);
+  expect(mark).not.toHaveBeenCalled();
+  values(initialTransport, {}, handlers).markIn?.({} as never);
+  values({ ...initialTransport, ph: 862 }, {}, handlers).markOut?.({} as never);
+  expect(mark.mock.calls).toEqual([["in"], ["out"]]);
+  values({ ...initialTransport, ph: 863 }, {}, handlers).markOut?.({} as never);
+  expect(mark).toHaveBeenCalledTimes(2);
 });

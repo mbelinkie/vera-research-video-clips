@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { canSwitchDesktopProject } from "./desktop-project-switch.ts";
+import {
+  canSwitchDesktopProject,
+  canGoDesktopHome,
+  shouldResumeDesktopProject,
+} from "./desktop-project-switch.ts";
 
 describe("desktop title project switch admission", () => {
   const projects = [{ id: "first" }, { id: "second" }];
@@ -23,4 +27,13 @@ describe("desktop title project switch admission", () => {
       canSwitchDesktopProject(returnVisit, returnVisit, projects, "first"),
     ).toBe(true);
   });
+});
+
+it("admits Home only from the current lifetime and suppresses recency for explicit Home", () => {
+  const scope = {};
+  expect(canGoDesktopHome(scope, scope)).toBe(true);
+  expect(canGoDesktopHome(scope, {})).toBe(false);
+  expect(shouldResumeDesktopProject("account", "account")).toBe(false);
+  expect(shouldResumeDesktopProject("account", "other")).toBe(true);
+  expect(shouldResumeDesktopProject("account", undefined)).toBe(true);
 });
