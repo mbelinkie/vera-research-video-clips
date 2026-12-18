@@ -134,6 +134,9 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         await admin.query(
           `ALTER FUNCTION public.lock_authoring_membership(uuid, uuid) OWNER TO ${lockOwner}`,
         );
+        await admin.query(
+          `ALTER FUNCTION public.lock_authoring_memberships(uuid, uuid[]) OWNER TO ${lockOwner}`,
+        );
         await admin.query(`REVOKE CREATE ON SCHEMA public FROM ${lockOwner}`);
         await admin.query(
           "UPDATE users SET admission_disabled = true WHERE id = $1",
@@ -147,8 +150,17 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             [lockProject.id, owner.userId],
           ),
         ).rejects.toMatchObject({ code: "42501" });
+        await expect(
+          runtimePool.query(
+            "SELECT * FROM public.lock_authoring_memberships($1, $2)",
+            [lockProject.id, [owner.userId]],
+          ),
+        ).rejects.toMatchObject({ code: "42501" });
         await admin.query(
           `GRANT EXECUTE ON FUNCTION public.lock_authoring_membership(uuid, uuid) TO ${runtime}`,
+        );
+        await admin.query(
+          `GRANT EXECUTE ON FUNCTION public.lock_authoring_memberships(uuid, uuid[]) TO ${runtime}`,
         );
         const authority = await runtimePool.connect();
         try {
@@ -195,6 +207,35 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
               ).rows,
             ).toEqual([]);
           }
+          expect(
+            (
+              await authority.query(
+                "SELECT * FROM public.lock_authoring_memberships($1, $2)",
+                [lockProject.id, [otherTarget.userId, target.userId, owner.userId]],
+              )
+            ).rows,
+          ).toEqual([
+            {
+              user_id: owner.userId,
+              stored_role: "owner",
+              generation: ownerMembership!.version,
+              admission_generation: "0",
+            },
+          ]);
+          await expect(
+            second.query(
+              "SELECT id FROM users WHERE id = $1 FOR UPDATE NOWAIT",
+              [target.userId],
+            ),
+          ).rejects.toMatchObject({ code: "55P03" });
+          await authority.query("SAVEPOINT invalid_participants");
+          await expect(
+            authority.query(
+              "SELECT * FROM public.lock_authoring_memberships($1, $2)",
+              [lockProject.id, [owner.userId, owner.userId]],
+            ),
+          ).rejects.toMatchObject({ code: "P0001" });
+          await authority.query("ROLLBACK TO SAVEPOINT invalid_participants");
           await authority.query("SAVEPOINT no_private_columns");
           await expect(
             authority.query("SELECT external_subject FROM public.users"),
@@ -242,6 +283,9 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             const escapedOwner = originalOwner.replaceAll('"', '""');
             await admin.query(
               `ALTER FUNCTION public.lock_authoring_membership(uuid, uuid) OWNER TO "${escapedOwner}"`,
+            );
+            await admin.query(
+              `ALTER FUNCTION public.lock_authoring_memberships(uuid, uuid[]) OWNER TO "${escapedOwner}"`,
             );
             await admin.query(`DROP OWNED BY ${runtime}, ${lockOwner}`);
             await admin.query(`DROP ROLE ${runtime}, ${lockOwner}`);
