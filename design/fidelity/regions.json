@@ -4821,7 +4821,7 @@
     {
       "id": "research.account.members-invite-sent",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5097,7 +5097,7 @@
     {
       "id": "research.account.members-remove",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5373,7 +5373,7 @@
     {
       "id": "research.account.members-hand-ownership",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5442,7 +5442,7 @@
     {
       "id": "research.account.members-conflict",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5580,7 +5580,7 @@
     {
       "id": "research.account.members-open-to-join",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
