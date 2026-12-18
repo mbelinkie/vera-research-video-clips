@@ -2243,7 +2243,11 @@ test("538 reaches real pending, invitation and removal states using approved sam
   };
   for (const [state, project, wait] of [
     ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
-    ["members-pending", "ordinary-pending", /Invitation pending/],
+    [
+      "members-pending",
+      "ordinary-pending",
+      /\[data-mem-row\] >> text=Invitation pending \{"exact":true\}/,
+    ],
   ]) {
     const page = recordingPage();
     await APP_STATE_OPENERS[state](page, app);
@@ -2280,6 +2284,13 @@ test("538 reaches real pending, invitation and removal states using approved sam
       '[data-pop="settings"] >> role=button {"name":"Invite","exact":true}',
     ]);
     assert.ok(page.waited.at(-1).endsWith(wait));
+    if (state === "members-invite-sent") {
+      assert.ok(
+        page.waited.includes(
+          '[data-pop="settings"] >> [data-mem-row] >> text=Invitation pending {"exact":true}',
+        ),
+      );
+    }
   }
   const remove = recordingPage();
   await APP_STATE_OPENERS["members-remove"](remove, app);

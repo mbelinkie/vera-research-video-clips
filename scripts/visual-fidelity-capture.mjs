@@ -1330,6 +1330,9 @@ async function openShellMembers(page, app, state) {
   await page.locator("[data-gear]").click();
   const panel = page.locator('[data-pop="settings"]');
   await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
+  const pendingBadge = panel
+    .locator("[data-mem-row]")
+    .getByText("Invitation pending", { exact: true });
   const invite = async (address, role) => {
     await panel.getByLabel("Email address to invite").fill(address);
     await panel.getByLabel("Role for the invitation").selectOption(role);
@@ -1348,11 +1351,11 @@ async function openShellMembers(page, app, state) {
         .waitFor(APP_WAIT);
       break;
     case "members-pending":
-      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      await pendingBadge.waitFor(APP_WAIT);
       break;
     case "members-invite-sent":
       await invite("noor.haddad@harborlights.org", "E");
-      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      await pendingBadge.waitFor(APP_WAIT);
       await panel.locator("[data-mem-status]").waitFor(APP_WAIT);
       break;
     case "members-no-account-admin":
