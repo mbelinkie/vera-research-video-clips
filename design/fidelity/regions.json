@@ -4264,7 +4264,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1783 structure differences; 1024x768: 10111 px changed (3.009226%), 1783 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7350 px / 1782 structure; 1024x768 7386 px / 1782 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-producer-view",
@@ -4333,7 +4333,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-editor-view",
@@ -4816,7 +4816,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 11425 px changed (3.400298%), 2115 structure differences; 1024x768: 11505 px changed (3.424107%), 2115 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7905 px / 2097 structure; 1024x768 7935 px / 2097 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-invite-sent",
@@ -5092,7 +5092,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1953 structure differences; 1024x768: 10111 px changed (3.009226%), 1953 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7351 px / 1952 structure; 1024x768 7387 px / 1952 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-remove",
@@ -5368,7 +5368,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-hand-ownership",
