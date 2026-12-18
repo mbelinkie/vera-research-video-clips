@@ -414,6 +414,24 @@ describe("versioned Members commands", () => {
     expect(onCommand).not.toHaveBeenCalled();
   });
 
+  it("never opens a role confirmation or sends a command for the protected owner", () => {
+    for (const selfUserId of ["alex", "mira"]) {
+      const onUi = vi.fn();
+      const onCommand = vi.fn();
+      const owner = projectSettingsValues(
+        input({ selfUserId, onUi, onCommand }),
+      )
+        .memGroups.flatMap((g) => g.rows)
+        .find((r) => r.k === "alex")!;
+      expect(owner.ctl).toBe(false);
+      for (const value of ["P", "E", "R", "V"]) {
+        owner.setRole?.({ target: { value } } as never);
+      }
+      expect(onUi).not.toHaveBeenCalled();
+      expect(onCommand).not.toHaveBeenCalled();
+    }
+  });
+
   it("does not send commands for readers or duplicate submissions while busy", () => {
     const onCommand = vi.fn();
     for (const over of [{ selfUserId: "dana" }, { busy: true }]) {
