@@ -5037,6 +5037,303 @@ for (const { width, height } of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`#632 Members first invite and keyboard at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      const page = await signIn(context, "alice");
+      const project = await json<{ id: string }>(
+        await api(context, accessListPath, "POST", {
+          name: `First invite ${width} ${randomUUID().slice(0, 8)}`,
+        }),
+      );
+      const base = `${accessListPath}/${project.id}`;
+      await page.reload();
+      await openProjectInUi(page, project.id);
+      const panel = await openMembers(page);
+      await expect(panel.locator("[data-mem-summary]")).toHaveText(
+        "Only you so far. Invite someone by email.",
+      );
+      await expect(panel.locator("[data-mem-row]")).toHaveCount(1);
+      await expect(panel.locator("[data-mem-name]")).toHaveText("alice (you)");
+      await expect(panel.locator("[data-mem-email]")).toHaveText(
+        "alice@example.test",
+      );
+      await expect(panel.locator("[data-mem-right]")).toHaveText(
+        "Owner · can’t be removed or demoted",
+      );
+      await expect(
+        panel.locator("[data-mem-role], [data-mem-menu-btn]"),
+      ).toHaveCount(0);
+      await expect(panel.getByText("Invitation pending")).toHaveCount(0);
+      await expect(panel.getByLabel("Email address to invite")).toHaveValue("");
+      await expect(panel.getByLabel("Role for the invitation")).toHaveValue(
+        "R",
+      );
+      await expect(panel.locator("[data-own-pick]")).toBeDisabled();
+      await expect(panel.locator("[data-own-go]")).toBeDisabled();
+      await expect(panel.locator("[data-own-pick]")).toContainText(
+        "No other Producers",
+      );
+      await expect(panel).toBeInViewport({ ratio: 1 });
+      const close = panel.locator("[data-set-close]");
+      await cycleDialogKeys(page, [
+        close,
+        ...["members", "pace", "delivery"].map((section) =>
+          panel.locator(`[data-set-nav="${section}"]`),
+        ),
+        panel.getByLabel("Email address to invite"),
+        panel.getByLabel("Role for the invitation"),
+        panel.getByRole("button", { name: "Invite", exact: true }),
+        panel.locator("[data-otj-box]"),
+      ]);
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(page.locator("[data-gear]")).toBeFocused();
+      expect(
+        await json<Member[]>(await api(context, base + "/members")),
+      ).toEqual([
+        expect.objectContaining({ role: "owner", displayName: "alice" }),
+      ]);
+      expect(await json(await api(context, base + "/invitations"))).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`#632 Members real refusal and self confirmations at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts = await Promise.all(
+      ["owner", "producer", "editor"].map(() =>
+        browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width, height },
+        }),
+      ),
+    );
+    const [ownerContext, producerContext, editorContext] = contexts as [
+      BrowserContext,
+      BrowserContext,
+      BrowserContext,
+    ];
+    try {
+      const owner = await signIn(ownerContext, "alice");
+      const producer = await signIn(producerContext, "bob");
+      const editor = await signIn(editorContext, "carol");
+      const name = `Members ${width} ${randomUUID().slice(0, 8)}`;
+      const project = await json<{ id: string }>(
+        await api(ownerContext, accessListPath, "POST", { name }),
+      );
+      const base = `${accessListPath}/${project.id}`;
+      const membersPath = base + "/members";
+      const invitationsPath = base + "/invitations";
+      for (const [context, email, role] of [
+        [producerContext, "bob@example.test", "administrator"],
+        [editorContext, "carol@example.test", "editor"],
+      ] as const) {
+        const invitation = await json<{ id: string; version: number }>(
+          await api(ownerContext, membersPath + "/by-email", "POST", {
+            email,
+            role,
+            idempotencyKey: randomUUID(),
+          }),
+        );
+        expect(
+          (
+            await api(
+              context,
+              "/cloud-api/api/project-invitations/" + invitation.id,
+              "PATCH",
+              {
+                decision: "accept",
+                expectedVersion: invitation.version,
+                idempotencyKey: randomUUID(),
+              },
+            )
+          ).status(),
+        ).toBe(200);
+      }
+      const roster = await json<Member[]>(await api(ownerContext, membersPath));
+      const invitations = await json(await api(ownerContext, invitationsPath));
+      const self = roster.find((member) => member.role === "administrator")!;
+      expect(self.displayName).toBe("bob");
+      const memberWrites: string[] = [];
+      producer.on("request", (request) => {
+        if (
+          request.method() !== "GET" &&
+          request.method() !== "HEAD" &&
+          new URL(request.url()).pathname.startsWith(base + "/")
+        )
+          memberWrites.push(
+            request.method() + " " + new URL(request.url()).pathname,
+          );
+      });
+      for (const [page, identity] of [
+        [owner, "Producer · Owner"],
+        [producer, "Producer"],
+      ] as const) {
+        await page.reload();
+        await openProjectInUi(page, project.id);
+        const panel = await openMembers(page);
+        await expect(
+          panel.getByText("You: " + identity, { exact: true }),
+        ).toBeVisible();
+        await expect(panel.locator("[data-mem-summary]")).toHaveText(
+          "3 members · 3 can write the script",
+        );
+        const email = panel.getByLabel("Email address to invite");
+        const role = panel.getByLabel("Role for the invitation");
+        const missing = `missing-${randomUUID()}@example.test`;
+        await email.fill(missing);
+        await role.selectOption("R");
+        const [refusal] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.request().method() === "POST" &&
+              new URL(response.url()).pathname === membersPath + "/by-email",
+          ),
+          email.press("Enter"),
+        ]);
+        expect(refusal.status()).toBe(404);
+        expect(refusal.request().postDataJSON()).toMatchObject({
+          email: missing,
+          role: "researcher",
+        });
+        const error = panel.getByRole("alert");
+        await expect(error).toHaveText(
+          "No account is available to share with at this address. Ask the person to sign in and complete their profile.",
+        );
+        await expect(error).toBeInViewport({ ratio: 1 });
+        await expect(email).toHaveAttribute("aria-invalid", "true");
+        await expect(email).toHaveAttribute("aria-describedby", "inv-err");
+        await expect(email).toHaveValue(missing);
+        await expect(role).toHaveValue("R");
+        await expect(panel.locator("[data-mem-status]")).toHaveCount(0);
+        await expect(panel.locator("[data-mem-row]")).toHaveCount(3);
+        await expect(panel.getByText("Invitation pending")).toHaveCount(0);
+        expect(await json(await api(ownerContext, membersPath))).toEqual(
+          roster,
+        );
+        expect(await json(await api(ownerContext, invitationsPath))).toEqual(
+          invitations,
+        );
+        await page.keyboard.press("Escape");
+        await expect(panel).toHaveCount(0);
+        await expect(page.locator("[data-gear]")).toBeFocused();
+      }
+      expect(memberWrites).toEqual(["POST " + membersPath + "/by-email"]);
+      memberWrites.length = 0;
+      const panel = await openMembers(producer);
+      const pane = panel.locator("[data-scroll]");
+      const row = panel.locator(`[data-mem-row="${self.userId}"]`);
+      const role = row.getByLabel("Role for bob");
+      await expect(panel.locator("#inv-err")).toHaveCount(0);
+      await expect(role).toHaveValue("P");
+      const windowScroll = () =>
+        producer.evaluate(() => [window.scrollX, window.scrollY]);
+      const beforeScroll = await windowScroll();
+      // Scroll the real pane and check each confirmation's controls rather
+      // than merely asserting that the offscreen DOM exists.
+      const confirm = panel.getByRole("group", {
+        name: "Confirm",
+        exact: true,
+      });
+      async function checkConfirmation(
+        label: string,
+        color: string,
+        copy: string,
+      ) {
+        await expect(confirm).toHaveCount(1);
+        await expect(row.locator("[data-mem-confirm] > span")).toHaveText(copy);
+        await expect(role).toHaveValue("P");
+        const ok = confirm.getByRole("button", { name: label, exact: true });
+        const cancel = confirm.getByRole("button", {
+          name: "Cancel",
+          exact: true,
+        });
+        await cancel.scrollIntoViewIfNeeded();
+        await expect(ok).toBeInViewport({ ratio: 1 });
+        await expect(cancel).toBeInViewport({ ratio: 1 });
+        await expect(ok).toHaveCSS("background-color", color);
+        const bounds = await pane.boundingBox();
+        const buttons = await cancel.boundingBox();
+        expect(bounds).not.toBeNull();
+        expect(buttons).not.toBeNull();
+        expect(buttons!.y).toBeGreaterThanOrEqual(bounds!.y);
+        expect(buttons!.y + buttons!.height).toBeLessThanOrEqual(
+          bounds!.y + bounds!.height + 1,
+        );
+        expect(await windowScroll()).toEqual(beforeScroll);
+        expect(memberWrites).toEqual([]);
+        expect(await json(await api(ownerContext, membersPath))).toEqual(
+          roster,
+        );
+        await ok.focus();
+        await producer.keyboard.press("Tab");
+        await expect(cancel).toBeFocused();
+        await producer.keyboard.press("Enter");
+        await expect(confirm).toHaveCount(0);
+        await expect(role).toHaveValue("P");
+        expect(memberWrites).toEqual([]);
+      }
+      await role.selectOption("E");
+      await checkConfirmation(
+        "Change my role",
+        "rgb(196, 155, 80)",
+        "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.",
+      );
+      const menu = row.getByRole("button", { name: "More actions for bob" });
+      await menu.click();
+      await row.getByRole("menuitem", { name: /Leave project/ }).click();
+      await checkConfirmation(
+        "Leave project",
+        "rgb(42, 26, 28)",
+        `Leave “${name}”? You lose access at once. A Producer would have to add you again.`,
+      );
+      await role.selectOption("E");
+      await expect(confirm).toBeVisible();
+      await producer.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(producer.locator("[data-gear]")).toBeFocused();
+      const reopened = await openMembers(producer);
+      await expect(reopened.locator("[data-mem-confirm]")).toHaveCount(0);
+      await expect(reopened.getByLabel("Role for bob")).toHaveValue("P");
+      expect(memberWrites).toEqual([]);
+      expect(await json(await api(ownerContext, membersPath))).toEqual(roster);
+      expect(await json(await api(ownerContext, invitationsPath))).toEqual(
+        invitations,
+      );
+      await editor.reload();
+      await openProjectInUi(editor, project.id);
+      const readerPanel = await openMembers(editor);
+      await expect(readerPanel.getByText("You: Editor")).toBeVisible();
+      await expect(readerPanel.locator("[data-mem-row]")).toHaveCount(3);
+      await expect(
+        readerPanel.locator(
+          "[data-invite], [data-mem-role], [data-mem-menu-btn]",
+        ),
+      ).toHaveCount(0);
+      await expect(readerPanel.locator("[data-mem-email]")).toHaveText([
+        "",
+        "",
+        "",
+      ]);
+      const readerRoster = await json<Record<string, unknown>[]>(
+        await api(editorContext, membersPath),
+      );
+      for (const member of readerRoster)
+        expect(member).not.toHaveProperty("verifiedEmail");
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
+
   test(`RS-DF-10 dialog New project keyboard and name at ${width}x${height}`, async ({
     browser,
   }) => {
