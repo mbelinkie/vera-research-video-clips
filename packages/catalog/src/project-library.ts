@@ -47,6 +47,7 @@ import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
   LibraryItemSchema,
+  LibrarySeenResponseSchema,
   LocalVideoTranscriptSchema,
   LocalVideoDimensionsRepairSchema,
   type LocalVideoDimensionsRepair,
@@ -526,7 +527,7 @@ export class ProjectLibrary {
     query: ItemSnapshotQuery,
   ) {
     await this.authorizeRead(actor, projectId);
-    return readLibraryItemSnapshot(this.db, projectId, query);
+    return readLibraryItemSnapshot(this.db, projectId, query, actor.userId);
   }
   async sourceCounts(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
@@ -860,9 +861,45 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
   }
+  async markLibrarySeen(actor: Actor, projectId: string) {
+    await this.authorizeRead(actor, projectId);
+    // Insert first so simultaneous first visits serialize on the unique key.
+    // Subsequent visits lock the existing marker until its replacement commits.
+    return catalogTransaction(this.db, async (tx) => {
+      const key = [projectId, actor.userId];
+      const initial = this.now().toISOString();
+      const inserted = await tx.query(
+        `INSERT INTO library_member_seen(project_id,user_id,seen_at)
+         VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING seen_at`,
+        [...key, initial],
+      );
+      if (inserted.rows.length)
+        return LibrarySeenResponseSchema.parse({
+          previousSeenAt: null,
+          seenAt: initial,
+        });
+      const {
+        rows: [previous],
+      } = await tx.query<{ seen_at: Date | string }>(
+        `SELECT seen_at FROM library_member_seen
+         WHERE project_id=$1 AND user_id=$2 FOR UPDATE`,
+        key,
+      );
+      if (!previous) throw new Error("Library visit marker disappeared.");
+      const previousSeenAt = new Date(previous.seen_at).toISOString();
+      const seenAt = new Date(
+        Math.max(Date.parse(previousSeenAt), this.now().getTime()),
+      ).toISOString();
+      await tx.query(
+        `UPDATE library_member_seen SET seen_at=$3 WHERE project_id=$1 AND user_id=$2`,
+        [...key, seenAt],
+      );
+      return LibrarySeenResponseSchema.parse({ previousSeenAt, seenAt });
+    });
+  }
   async listItems(actor: Actor, projectId: string, input: ItemListQuery) {
     await this.authorizeRead(actor, projectId);
-    return listLibraryItems(this.db, projectId, input);
+    return listLibraryItems(this.db, projectId, input, actor.userId);
   }
   async itemChanges(
     actor: Actor,
@@ -878,6 +915,7 @@ export class ProjectLibrary {
       query,
       known,
       id,
+      actor.userId,
     );
     if (id && !rows.length)
       throw new CatalogNotFoundError("Library item not found.");
