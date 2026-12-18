@@ -3612,7 +3612,7 @@
     {
       "id": "research.account.signin-welcome",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -3677,12 +3677,12 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Main CI run 50298814168 (af00d424): 57 px and 0 structure differences at each size on the previous content canvas; changed pixels were confined to the simulated frame's lower rounded corners. #616 uses the nominal browser canvas; pending fresh measurement."
+      "note": "Locked by #616: PR CI Design fidelity run 50312437324 (f1dbdce6) measured 0 px and 0 structure differences at 1280x800 and 1024x768 on the nominal browser canvas (app and design both 1280x800 / 1024x768)."
     },
     {
       "id": "research.account.signin-returning",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -3747,7 +3747,7 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Main CI run 50298814168 (af00d424): 57 px and 0 structure differences at each size on the previous content canvas; changed pixels were confined to the simulated frame's lower rounded corners. #616 uses the nominal browser canvas; pending fresh measurement."
+      "note": "Locked by #616: PR CI Design fidelity run 50312437324 (f1dbdce6) measured 0 px and 0 structure differences at 1280x800 and 1024x768 on the nominal browser canvas (app and design both 1280x800 / 1024x768)."
     },
     {
       "id": "research.account.signin-failed",
