@@ -866,6 +866,15 @@ export class ProjectLibrary {
     // Insert first so simultaneous first visits serialize on the unique key.
     // Subsequent visits lock the existing marker until its replacement commits.
     return catalogTransaction(this.db, async (tx) => {
+      // A concurrent membership removal cannot commit between this read
+      // authorization and the marker write. No project write role is required.
+      const member = await tx.query<{ role: ProjectRole }>(
+        `SELECT m.role FROM project_members m
+         JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
+         FOR SHARE OF m`,
+        [projectId, actor.userId, actor.externalSubject],
+      );
+      requirePermission(member.rows[0]?.role, "read");
       const key = [projectId, actor.userId];
       const initial = this.now().toISOString();
       const inserted = await tx.query(
