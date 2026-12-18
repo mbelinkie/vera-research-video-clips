@@ -2280,6 +2280,33 @@ for (const fixture of [
           .toBe(true);
       }
       const creatorName = (await session(creator)).user!.displayName;
+      const creatorProject = await json<{ id: string }>(
+        await api(creator, "/cloud-api/api/projects", "POST", {
+          name: "RS307 creator " + randomUUID(),
+          kind: "personal",
+        }),
+      );
+      await creatorPage.reload();
+      await openProjectInUi(creatorPage, creatorProject.id);
+      const creatorPanel = await openMembers(creatorPage);
+      await creatorPanel
+        .getByLabel("Email address to invite")
+        .fill("missing307@example.test");
+      await creatorPanel
+        .getByRole("button", { name: "Invite", exact: true })
+        .click();
+      await expect(creatorPanel.locator("#inv-err")).toHaveText(
+        "There’s no VERA account for missing307@example.test, so no invitation was sent. Create the account in Amazon Cognito, then invite again.",
+      );
+      expect(
+        await json(
+          await api(
+            creator,
+            "/cloud-api/api/projects/" + creatorProject.id + "/invitations",
+          ),
+        ),
+      ).toEqual([]);
+
       const ownerPage = await signIn(owner, fixture.owner);
       const producerPage = await signIn(producer, fixture.producer);
       const guestPage = await completeLogin(guest, fixture.guest);
