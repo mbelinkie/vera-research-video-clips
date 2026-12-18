@@ -2298,31 +2298,136 @@ test("538 reaches real pending, invitation and removal states using approved sam
   assert.match(remove.waited.at(-1), /data-mem-confirm/);
 });
 
-test("537 sign-in welcome uses the TL1104 content canvas at both frame sizes", () => {
-  const region = inputs.regions.regions.find(
-    (r) => r.id === "research.account.signin-welcome",
-  );
-  assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-  assert.equal(region.design.frame, "[data-frame]");
-  assert.deepEqual(region.design.window, { width: 1600, height: 1000 });
-  assert.equal(region.design.selector, "[data-signin]");
-  assert.equal(region.app.selector, "[data-signin]");
-  assert.equal(region.app.state, "signin-welcome");
-  assert.deepEqual(region.app.contentViewport, {
-    "1280x800": { width: 1280 - 2, height: 800 - 2 - 30 },
-    "1024x768": { width: 1024 - 2, height: 768 - 2 - 30 },
-  });
-});
-
-test("537 only the six full account roots opt into the content canvas", () => {
+test("616 five sign-in regions use the nominal browser canvas, not simulated chrome", () => {
   const states = [
     "signin-welcome",
     "signin-returning",
     "signin-failed",
+    "signin-session-expired",
     "signin-unavailable",
-    "onb-new-account",
-    "onb-empty-name",
   ];
+  const regions = inputs.regions.regions;
+  assert.deepEqual(
+    regions
+      .filter((r) => r.design.browserViewport !== undefined)
+      .map((r) => r.id)
+      .sort(),
+    states.map((state) => "research.account." + state).sort(),
+  );
+  for (const state of states) {
+    const region = regions.find((r) => r.id === "research.account." + state);
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    assert.equal(region.design.browserViewport, true);
+    assert.equal(region.design.frame, "[data-frame]");
+    assert.deepEqual(region.design.window, { width: 1600, height: 1000 });
+    assert.equal(
+      region.design.selector,
+      state === "signin-session-expired" ? "[data-app]" : "[data-signin]",
+    );
+    assert.equal(region.app.selector, "[data-signin]");
+    assert.equal(region.app.state, state);
+    assert.equal(region.app.contentViewport, undefined);
+    for (const viewport of region.viewports) {
+      const [width, height] = viewport.split("x").map(Number);
+      assert.deepEqual(
+        appContentViewport(regionAt(region, viewport), viewport),
+        { width, height },
+      );
+      assert.equal(region.design.setup[viewport].at(-1).value, state);
+    }
+  }
+});
+
+test("616 browser canvas mode cannot be applied to another region or paired with a reduced viewport", () => {
+  const { references, regions } = inputs;
+  const welcome = (map) =>
+    map.regions.find((r) => r.id === "research.account.signin-welcome");
+  for (const mutate of [
+    (map) => {
+      welcome(map).design.browserViewport = false;
+    },
+    (map) => {
+      welcome(map).design.frame = "[data-app]";
+    },
+    (map) => {
+      welcome(map).design.selector = "[data-frame]";
+    },
+    (map) => {
+      welcome(map).app.selector = null;
+    },
+    (map) => {
+      welcome(map).app.state = "signin-returning";
+    },
+    (map) => {
+      welcome(map).app.contentViewport = {
+        "1280x800": { width: 1278, height: 768 },
+        "1024x768": { width: 1022, height: 736 },
+      };
+    },
+    (map) => {
+      map.regions.find(
+        (r) => r.id === "research.account.onb-new-account",
+      ).design.browserViewport = true;
+    },
+  ]) {
+    const map = clone(regions);
+    mutate(map);
+    assert.throws(() => validateRegionMap(map, references), /browserViewport/);
+  }
+});
+
+test("616 browser frame setup touches only simulated chrome and requires the full canvas", async () => {
+  const { configureSigninBrowserFrame, assertSigninBrowserFrame } =
+    await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.account.signin-welcome",
+  );
+  const styles = [];
+  const boxes = new Map();
+  const page = {
+    addStyleTag: async ({ content }) => styles.push(content),
+    locator: (selector) => ({ boundingBox: async () => boxes.get(selector) }),
+  };
+  const unmodified = {
+    ...region,
+    design: { ...region.design, browserViewport: undefined },
+  };
+  await configureSigninBrowserFrame(page, unmodified);
+  await assertSigninBrowserFrame(page, unmodified, "1280x800");
+  assert.deepEqual(styles, []);
+  await configureSigninBrowserFrame(page, region);
+  assert.equal(styles.length, 1);
+  assert.match(styles[0], /\[data-frame\]\s*\{/);
+  assert.match(styles[0], /border: 0 !important/);
+  assert.match(styles[0], /border-radius: 0 !important/);
+  assert.match(
+    styles[0],
+    /\[data-frame\] > div:has\(> \[data-path\]\) \{ display: none !important; \}/,
+  );
+  assert.doesNotMatch(styles[0], /data-signin|data-app|data-notice/);
+  for (const viewport of region.viewports) {
+    const [width, height] = viewport.split("x").map(Number);
+    const box = { x: 10, y: 300, width, height };
+    for (const selector of ["[data-frame]", "[data-app]", "[data-signin]"])
+      boxes.set(selector, box);
+    await assertSigninBrowserFrame(page, region, viewport);
+    for (const invalid of [
+      null,
+      { ...box, width: width - 2 },
+      { ...box, height: height - 32 },
+      { ...box, y: box.y + 1 },
+    ]) {
+      boxes.set("[data-signin]", invalid);
+      await assert.rejects(
+        () => assertSigninBrowserFrame(page, region, viewport),
+        /must fill the nominal frame/,
+      );
+    }
+  }
+});
+
+test("537 only the two profile onboarding roots retain the reduced content canvas", () => {
+  const states = ["onb-new-account", "onb-empty-name"];
   const expected = {
     "1280x800": { width: 1278, height: 768 },
     "1024x768": { width: 1022, height: 736 },
@@ -2344,10 +2449,7 @@ test("537 only the six full account roots opt into the content canvas", () => {
     );
     if (state) {
       assert.equal(region.app.state, state);
-      assert.equal(
-        region.design.selector,
-        state.startsWith("signin-") ? "[data-signin]" : "[data-onb]",
-      );
+      assert.equal(region.design.selector, "[data-onb]");
       assert.equal(region.app.selector, region.design.selector);
       assert.deepEqual(region.app.contentViewport, expected);
     }
@@ -2368,7 +2470,7 @@ test("537 rejects incomplete, extraneous and invalid app content viewport geomet
     "1024x768": { width: 1022, height: 736 },
   };
   const welcome = (map) =>
-    map.regions.find((r) => r.id === "research.account.signin-welcome");
+    map.regions.find((r) => r.id === "research.account.onb-new-account");
   for (const value of [
     null,
     [],
@@ -2417,7 +2519,7 @@ test("537 rejects incomplete, extraneous and invalid app content viewport geomet
   );
 });
 
-test("537 real app opener sizes the fresh signed-out context before clock and navigation", async () => {
+test("616 real app opener sizes the fresh signed-out context before clock and navigation", async () => {
   const { openApp } = await import("./visual-fidelity-capture.mjs");
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.signin-welcome",
@@ -2462,7 +2564,7 @@ test("537 real app opener sizes the fresh signed-out context before clock and na
       "context",
       "route",
       "page",
-      ["viewport", region.app.contentViewport[viewport]],
+      ["viewport", appContentViewport(region, viewport)],
       "clock",
       ["goto", origin],
       ["wait", "button", { name: "Sign in", exact: true }],
@@ -2471,12 +2573,12 @@ test("537 real app opener sizes the fresh signed-out context before clock and na
   }
 });
 
-test("RS-DF-22 captures the in-project expiry notice against the signed-out app", () => {
+test("616 captures the full in-project expiry canvas against the signed-out app", () => {
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.signin-session-expired",
   );
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-  assert.equal(region.design.selector, '[data-notice="expired"]');
+  assert.equal(region.design.selector, "[data-app]");
   for (const viewport of region.viewports) {
     assert.equal(
       region.design.setup[viewport].at(-1).value,

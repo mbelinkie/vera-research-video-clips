@@ -373,13 +373,28 @@ nominal viewport, no larger than that frame. The gate sets that browser
 viewport **before** the real app state opener. Otherwise it uses the nominal
 size. The nominal keys, design setup, capture selectors and raw comparisons
 remain unchanged; this is capture configuration, not an accepted-size
-exception or a crop/mask. Only the four regular sign-in and two profile
-onboarding regions use it initially. State-book overviews, members, the
-in-project expiry notice versus signed-out screen, and the first-project
-card retain their existing configuration. The real onboarding Sign out
+exception or a crop/mask. Only the two profile onboarding regions still use
+it. State-book overviews, members and the first-project card retain their
+existing configuration. The real onboarding Sign out
 control remains present inside the main; any root-size or other differences
 must still be reported, not normalized away. Lock only after measured matches
 at both sizes.
+
+**Full browser sign-in canvas (#616).** The five named sign-in regions opt
+into `design.browserViewport: true`. The review frame keeps its designed
+1280 × 800 / 1024 × 768 dimensions, but its simulated titlebar, border,
+rounded window clipping and shadow are removed for these captures only. The
+real browser opens at the same nominal size. The gate requires the design
+frame, its app canvas and the selected region to share that exact geometry.
+This does not modify the locked design files, other region captures, app
+content or raw pixel/structure comparisons. Main CI run 50298814168
+confirmed the previous four reduced captures had equal geometry but
+remaining differences; welcome and returning differed by 57 pixels at the
+simulated frame's bottom corners alone. The expiry design depicts a notice
+over a project, so its full app canvas is compared against the real signed-out
+Research screen, without concealing the differing workspace or changing the
+real session-expiry behavior. All five remain pending until fresh evidence
+at both sizes establishes which can be locked.
 
 An exception (`exceptions.json`):
 

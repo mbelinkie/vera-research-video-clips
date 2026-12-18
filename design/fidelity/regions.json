@@ -3622,6 +3622,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3673,14 +3674,10 @@
       },
       "app": {
         "state": "signin-welcome",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. #567 normal title tracking corrected; pending fresh exact Linux comparison at both sizes."
+      "note": "Main CI run 50298814168 (af00d424): 57 px and 0 structure differences at each size on the previous content canvas; changed pixels were confined to the simulated frame's lower rounded corners. #616 uses the nominal browser canvas; pending fresh measurement."
     },
     {
       "id": "research.account.signin-returning",
@@ -3695,6 +3692,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3746,14 +3744,10 @@
       },
       "app": {
         "state": "signin-returning",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. #567 normal title tracking corrected; pending fresh exact Linux comparison at both sizes."
+      "note": "Main CI run 50298814168 (af00d424): 57 px and 0 structure differences at each size on the previous content canvas; changed pixels were confined to the simulated frame's lower rounded corners. #616 uses the nominal browser canvas; pending fresh measurement."
     },
     {
       "id": "research.account.signin-failed",
@@ -3768,6 +3762,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3819,14 +3814,10 @@
       },
       "app": {
         "state": "signin-failed",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 6528 px changed (0.67%), 6 structure differences; 1024x768: 6528 px changed (0.87%), 6 structure differences. #567 normal title tracking corrected; real neutral refusal copy deliberately differs from the reference. Pending fresh exact Linux comparison at both sizes."
+      "note": "Main CI run 50298814168 (af00d424): 4607 px and 2 structure differences at each size on the previous content canvas. Real neutral refusal copy deliberately differs from the reference. #616 uses the nominal browser canvas; pending fresh measurement."
     },
     {
       "id": "research.account.signin-session-expired",
@@ -3839,8 +3830,9 @@
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "[data-notice=\"expired\"]",
+        "selector": "[data-app]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3895,7 +3887,7 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Local Chromium 156 at both sizes measured a 560×230 expiry notice over the TL1104 project. Research hides the workspace and shows a full signed-out page (1280×800 or 1024×768). Visual differences and locking are tracked in #516 per #265, criterion 5."
+      "note": "Main CI run 50298814168 (af00d424) compared a 560×230 design notice with the full signed-out app at both sizes. #616 captures the whole design app canvas including the notice instead. Research still hides the protected workspace; the design's in-project recovery is different. Pending fresh measurement."
     },
     {
       "id": "research.account.signin-unavailable",
@@ -3910,6 +3902,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3961,14 +3954,10 @@
       },
       "app": {
         "state": "signin-unavailable",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 18183 px changed (1.85%), 23 structure differences; 1024x768: 18183 px changed (2.42%), 23 structure differences. Pending: polish follow-up."
+      "note": "Main CI run 50298814168 (af00d424): 18183 px and 23 structure differences at each size on the previous content canvas. #616 uses the nominal browser canvas; pending fresh measurement."
     },
     {
       "id": "research.account.onb-new-account",
