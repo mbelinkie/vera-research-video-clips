@@ -26,27 +26,29 @@ for (const viewport of [
     });
     const lines = createInterface({ input: host.stdout });
     try {
-      const app = await new Promise<{ origin: string; code: string }>(
-        (resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error(`Synthetic host not ready: ${stderr}`)),
-            120_000,
-          );
-          host.once("error", (error) => {
-            clearTimeout(timer);
-            reject(error);
-          });
-          host.once("exit", (code) => {
-            clearTimeout(timer);
-            reject(new Error(`Synthetic host exited ${code}: ${stderr}`));
-          });
-          lines.on("line", (line) => {
-            if (!line.startsWith("FIDELITY_APP_READY ")) return;
-            clearTimeout(timer);
-            resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length)));
-          });
-        },
-      );
+      const app = await new Promise<{
+        origin: string;
+        code: string;
+        sampleProject: string;
+      }>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`Synthetic host not ready: ${stderr}`)),
+          120_000,
+        );
+        host.once("error", (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+        host.once("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`Synthetic host exited ${code}: ${stderr}`));
+        });
+        lines.on("line", (line) => {
+          if (!line.startsWith("FIDELITY_APP_READY ")) return;
+          clearTimeout(timer);
+          resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length)));
+        });
+      });
       const allowed = new URL(app.origin).host;
       await context.route(/^https?:\/\//, (route) =>
         new URL(route.request().url()).host === allowed
@@ -83,7 +85,11 @@ for (const viewport of [
             response.request().method() === "GET"
           );
         }),
-        page.goto(app.origin),
+        (async () => {
+          // Sign-in lands on Home; open the seeded sample project from it.
+          await page.goto(app.origin);
+          await page.locator(`[data-popen="${app.sampleProject}"]`).click();
+        })(),
       ]);
       expect(initialSources.status()).toBe(200);
       expect(await initialSources.finished()).toBeNull();

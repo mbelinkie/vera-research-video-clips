@@ -89,5 +89,15 @@ export async function renderPanel(element: ReactNode) {
     await unmount();
     throw error;
   }
-  return { host, find, button, click, type, unmount };
+  return {
+    host,
+    find,
+    button,
+    click,
+    type,
+    unmount,
+    rerender: async (next: ReactNode) => {
+      await act(async () => root.render(next));
+    },
+  };
 }

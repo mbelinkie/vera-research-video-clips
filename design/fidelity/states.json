@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's header is governed by TL1104 shell r2 (`tl1104-shell-r2`, locked 2026-12-10), which supersedes r14 and r5 for the header only (Producer, 2026-12-07); its `tl1104.*` states are the TL state book's own (same ids, same harness steps, 1024 reached with the harness's size button); `app` is the app state that reproduces it, or null while the app has none. RS-DF-22 enrolls TL1104 sign-in, onboarding and Members presets; unsupported cross-mode states retain app:null. No new region is locked until paired evidence is reviewed.",
+  "note": "The Research reference state book (RS-DF-02, #250). Each state is reached with the design's own controls: the r14 review page's jump keys and Desktop / Web switch (the same list as its State map), and the r5 states from Timeline DF-02 (TL #1110). No design file is edited. `frame` and `setup` are per viewport where the design shows each width in its own frame. `region` lists the RS-DF tickets whose regions the state shows (RS-DF-10 to RS-DF-21, and RS-DF-23 for Pages). RS-DF-10's header is governed by TL1104 shell r2 (`tl1104-shell-r2`, locked 2026-12-10), which supersedes r14 and r5 for the header only (Producer, 2026-12-07); its `tl1104.*` states are the TL state book's own (same ids, same harness steps, 1024 reached with the harness's size button); `app` is the app state that reproduces it, or null while the app has none. RS-DF-22 enrolls TL1104 sign-in, onboarding and Members presets; unsupported cross-mode states retain app:null. No new region is locked until paired evidence is reviewed. DF-66 enrolls the approved Home and New project harness presets; home-offline is design-only because a lost browser session must hide account data and use the account-unavailable screen. Loading has no approved harness preset and is covered in browser tests.",
   "states": [
     {
       "id": "research-r14.desktop.failed",
@@ -2063,8 +2063,8 @@
           }
         ]
       },
-      "app": "new-project",
-      "region": ["RS-DF-10"]
+      "app": "new-blank",
+      "region": ["RS-DF-10", "DF-66"]
     },
     {
       "id": "tl1104.signin-welcome",
@@ -4444,6 +4444,799 @@
       },
       "app": "members-open-to-join",
       "region": ["RS-DF-22"]
+    },
+    {
+      "id": "tl1104.home-few",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "A few projects",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-few",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-few",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-few",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-first-run",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "First run, no projects",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-first-run",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-first-run",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-first-run",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-many",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "25 projects",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-many",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-many",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-many",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-long-name",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "Very long project name",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-long-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-long-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-long-name",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-viewer-row",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "Viewer row (focused)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-viewer-row",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-viewer-row",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-viewer-row",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-researcher-row",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "Researcher row (focused)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-researcher-row",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-researcher-row",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-researcher-row",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-load-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "List failed to load",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-load-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-load-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-load-failed",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-offline",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "Offline",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-offline",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-offline",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": null,
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-rollout-gated",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "Rollout-gated account (Jonah)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-rollout-gated",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-rollout-gated",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-rollout-gated",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.home-members-popup",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 Home",
+      "name": "Members popup · long names (open)",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-members-popup",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Home",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "home-members-popup",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "home-members-popup",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.new-empty-name",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 New project",
+      "name": "Empty name",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-empty-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-empty-name",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "new-empty-name",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.new-name-taken",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 New project",
+      "name": "Name already used by one of your projects",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-name-taken",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-name-taken",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "new-name-taken",
+      "region": ["DF-66"]
+    },
+    {
+      "id": "tl1104.new-create-failed",
+      "design": "tl1104-shell-r2",
+      "entry": "default",
+      "screen": "TL1104 New project",
+      "name": "Create failed",
+      "governing": "tl1104-shell-r2",
+      "viewports": ["1280x800", "1024x768"],
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "alignFrame": true,
+      "setup": {
+        "1280x800": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-create-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "New project",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "new-create-failed",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          }
+        ]
+      },
+      "app": "new-create-failed",
+      "region": ["DF-66"]
     }
   ]
 }

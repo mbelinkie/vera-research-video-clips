@@ -8,6 +8,16 @@ import {
   type AccountFailure,
 } from "./account-state.ts";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
+import {
+  useHomeRosters,
+  projectAfterList,
+  admittedProject,
+  homeMemberAdmitted,
+} from "./research-home-access.ts";
+import {
+  newProjectCheck,
+  ProjectCreationError,
+} from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
@@ -29,7 +39,6 @@ import {
   useProjectAccess,
   type ProjectAccessScope,
 } from "./research-project-access.ts";
-import { z } from "zod";
 import ReactDOM from "react-dom/client";
 
 import {
@@ -46,6 +55,7 @@ import {
   ExportRequestSchema,
   ProjectRoleSchema,
   ProjectSchema,
+  ProjectSummarySchema,
   PublishedClipEvidenceTracksSchema,
   CreateHostedClipCandidateRequestSchema,
   languagesEquivalent,
@@ -53,6 +63,7 @@ import {
   type ClipCandidate,
   type NormalizedTranscript,
   type Project,
+  type ProjectSummary,
   type TranscriptSelection,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -228,6 +239,11 @@ function App() {
     status: "loaded" | "failed";
   }>();
   const projectRead = useRef(0);
+  const homeOpen = useRef(0);
+  const renewalSelection = useRef("");
+  const projectCreate = useRef(new Map<string, { generation: number }>());
+  // Only memory-local retry markers, keyed by the submitting registered user.
+  const uncertainCreates = useRef(new Set<string>());
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
@@ -251,7 +267,13 @@ function App() {
       : undefined;
 
   function openSourceReceipt(nextProjectId: string, sourceId: string) {
-    if (!accountScope.current(generation)) return;
+    if (
+      !accountScope.current(generation) ||
+      (browserMode &&
+        !explicitFixture &&
+        currentSettingsProject.current !== nextProjectId)
+    )
+      return;
     const receipt = parseYouTubeSourceReceipt(
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
@@ -304,6 +326,12 @@ function App() {
         bulkDraft.current = undefined;
         modalBulkDraft.current = undefined;
       }
+      renewalSelection.current = keepBulkDraft
+        ? currentSettingsProject.current
+        : "";
+      currentSettingsProject.current = link?.projectId ?? "";
+      latestProjects.current = [];
+      homeOpen.current++;
       latestLinkedScope.current = undefined;
       setResearchTab("sources");
       setProjects([]);
@@ -603,7 +631,12 @@ function App() {
       }
     }
   }
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projects, setProjects] = useState<
+    (Project &
+      Partial<Pick<ProjectSummary, "currentUserRole" | "memberCount">>)[]
+  >([]);
+  const latestProjects = useRef(projects);
+  latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
     () => sourceReceipt?.projectId ?? "",
   );
@@ -625,7 +658,13 @@ function App() {
             ...init.headers,
           },
         },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        {
+          authorization,
+          csrfToken,
+          onUnavailable: (reason) => {
+            if (accountScope.current(generation)) loseSession(reason);
+          },
+        },
       );
       if (!accountScope.current(generation))
         throw new Error("Account changed.");
@@ -644,16 +683,17 @@ function App() {
     const active = () =>
       accountScope.current(generation) && projectRead.current === read;
     try {
-      const loaded = ProjectSchema.and(
-        z.object({ currentUserRole: ProjectRoleSchema.optional() }),
-      )
-        .array()
-        .parse(await accountRequest("/api/projects"));
+      const loaded = ProjectSummarySchema.array().parse(
+        await accountRequest("/api/projects"),
+      );
       if (!active()) return;
+      latestProjects.current = loaded;
       setProjects(loaded);
       const draft = expiredDraft.current;
       if (draft?.userId === sessionUserId) {
         if (loaded.some((project) => project.id === draft.projectId)) {
+          renewalSelection.current = "";
+          currentSettingsProject.current = draft.projectId;
           setProjectId(draft.projectId);
           setUrl(draft.request.canonicalUrl);
           setVideoId(draft.request.videoId);
@@ -665,18 +705,51 @@ function App() {
         // another project.
         expiredDraft.current = undefined;
       }
-      // Restore pasted links only after the renewed account regains the project.
-      const draftProject = modalBulkDraft.current?.text
-        ? modalBulkDraft.current.projectId
-        : bulkDraft.current?.text
-          ? bulkDraft.current.projectId
-          : "";
-      setProjectId((current) => {
-        const preferred = current || draftProject;
-        return loaded.some((project) => project.id === preferred)
-          ? preferred
-          : (loaded[0]?.id ?? "");
-      });
+      // An empty selection is explicit Home intent. Only a same-account
+      // renewal may restore a previously selected project, after admission.
+      const previous = currentSettingsProject.current;
+      const restored = renewalSelection.current;
+      renewalSelection.current = "";
+      const next = projectAfterList(
+        loaded,
+        previous,
+        restored,
+        explicitFixture,
+      );
+      if (next !== previous) {
+        currentSettingsProject.current = next;
+        latestTranscriptScope.current = "";
+        latestActionScope.current = "";
+        selectedScope.current = undefined;
+        homeOpen.current++;
+        setProjectId(next);
+      }
+      const retired = previous || restored;
+      if (!next && retired) {
+        setLoadRequest(undefined);
+        setResolvedTranscript(undefined);
+        setSelection(undefined);
+        setVideoId(undefined);
+        setUrl("");
+        setResearchTab("sources");
+        setSourceReceipt(undefined);
+        setTabCounts(undefined);
+        setClipActionMessage(undefined);
+        setReusedImmediateSource(undefined);
+        setReloadNotice(undefined);
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete("projectId");
+        nextUrl.searchParams.delete("sourceId");
+        window.history.replaceState(
+          {},
+          "",
+          nextUrl.pathname + nextUrl.search + nextUrl.hash,
+        );
+        if (bulkDraft.current?.projectId === retired)
+          bulkDraft.current = undefined;
+        if (modalBulkDraft.current?.projectId === retired)
+          modalBulkDraft.current = undefined;
+      }
       setProjectLoad({ generation, status: "loaded" });
     } catch {
       if (active()) setProjectLoad({ generation, status: "failed" });
@@ -730,20 +803,20 @@ function App() {
           },
         );
         if (!response.ok) throw new Error("Unable to load projects.");
-        const loaded = ProjectSchema.and(
-          z.object({ currentUserRole: ProjectRoleSchema.optional() }),
-        )
-          .array()
-          .parse(await response.json());
+        const loaded = ProjectSummarySchema.array().parse(
+          await response.json(),
+        );
         if (!active()) return;
+        latestProjects.current = loaded;
         setProjects(loaded);
+        setProjectLoad({ generation, status: "loaded" });
         setLinkedList({ scope: linkedScope, status: "loaded" });
       } catch {
         if (active()) setLinkedList({ scope: linkedScope, status: "unknown" });
       }
     })();
     return () => controller.abort();
-  }, [linkedScope, authorization, csrfToken, loseSession]);
+  }, [linkedScope, authorization, csrfToken, loseSession, generation]);
   const projectAccess = linkedScope
     ? linkedProjectAccess(
         membershipAccess,
@@ -1335,6 +1408,7 @@ function App() {
       const project = {
         ...ProjectSchema.parse(payload),
         currentUserRole: "owner" as const,
+        memberCount: 1,
       };
       setProjects((current) => [
         ...current.filter((candidate) => candidate.id !== project.id),
@@ -1718,6 +1792,9 @@ function App() {
     // A header switch opens another project's workspace, not the old
     // transcript URL in that project. Never rehydrate a private
     // legacy selection or issue an implicit source request there.
+    homeOpen.current++;
+    expiredDraft.current = undefined;
+    renewalSelection.current = "";
     currentSettingsProject.current = nextProjectId;
     latestTranscriptScope.current = "";
     latestActionScope.current = "";
@@ -1735,10 +1812,79 @@ function App() {
     setLastSeekMs(undefined);
     setSeekNotApplied(false);
     setSelection(undefined);
+    setSelectionError(undefined);
+    setClipActionMessage(undefined);
+    setClipActionBusy(false);
+    setLoggedClipId(undefined);
+    setLoggedExportRequestId(undefined);
+    setClipNotes("");
+    setClipTags("");
+    setTabCounts(undefined);
     setError(undefined);
     setConfirmedSourceRights(undefined);
     setExportOnlyRequestId(undefined);
     setProjectId(nextProjectId);
+  }
+  const homeProjects = useMemo(
+    () =>
+      projects.flatMap((project) => {
+        const summary = ProjectSummarySchema.safeParse(project);
+        return summary.success ? [summary.data] : [];
+      }),
+    [projects],
+  );
+  const homeStatus =
+    projectLoad?.generation === generation
+      ? projectLoad.status === "loaded"
+        ? "ready"
+        : "failed"
+      : "loading";
+  const atHome =
+    browserMode &&
+    !explicitFixture &&
+    !linkedBootstrapOwned &&
+    (!activeProject || homeStatus !== "ready");
+  const rosters = useHomeRosters(
+    atHome && homeStatus === "ready" ? homeProjects : undefined,
+    sessionUserId,
+    generation,
+    accountRequest,
+  );
+  async function openHomeProject(id: string) {
+    if (
+      !accountScope.current(generation) ||
+      currentSettingsProject.current ||
+      latestLinkedScope.current ||
+      !admittedProject(latestProjects.current, id)
+    )
+      return;
+    const attempt = ++homeOpen.current;
+    const read = projectRead.current;
+    const active = () =>
+      accountScope.current(generation) &&
+      homeOpen.current === attempt &&
+      projectRead.current === read &&
+      !currentSettingsProject.current &&
+      !latestLinkedScope.current &&
+      admittedProject(latestProjects.current, id);
+    if (!sessionUserId) return;
+    try {
+      const payload = await accountRequest(
+        `/api/projects/${encodeURIComponent(id)}/my-membership`,
+      );
+      if (!active()) return;
+      const listed = latestProjects.current.find(
+        (project) => project.id === id,
+      );
+      if (
+        !homeMemberAdmitted(payload, id, sessionUserId, listed?.currentUserRole)
+      )
+        throw new Error("Project access could not be verified.");
+      setResearchTab("sources");
+      openFreshProject(id);
+    } catch {
+      if (active()) await refreshAccountProjects();
+    }
   }
   const projectActionScope = useMemo(
     () => ({ generation, projectId }),
@@ -1757,7 +1903,7 @@ function App() {
             if (
               !accountScope.current(generation) ||
               currentSettingsProject.current !== activeProject.id ||
-              !projects.some((project) => project.id === nextProjectId)
+              !admittedProject(latestProjects.current, nextProjectId)
             )
               return;
             openFreshProject(nextProjectId);
@@ -1803,6 +1949,20 @@ function App() {
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
           setResearchTab(tab);
         }}
+        {...(!explicitFixture
+          ? {
+              onGoHome: () => {
+                if (
+                  accountScope.current(generation) &&
+                  currentSettingsProject.current === activeProject.id
+                ) {
+                  setResearchTab("sources");
+                  openFreshProject("");
+                  void refreshAccountProjects();
+                }
+              },
+            }
+          : {})}
         onSyncRetry={() => window.location.reload()}
         onSignOut={() => void signOut()}
       />
@@ -1813,51 +1973,149 @@ function App() {
     currentProjectScope: () => boolean = () => true,
   ) {
     const scope = linkedScope;
+    const navigation = homeOpen.current;
     const active = () =>
       accountScope.current(generation) &&
       latestLinkedScope.current === scope &&
+      homeOpen.current === navigation &&
       currentProjectScope();
-    if (!active()) throw new Error("Account or project changed.");
+    if (!active() || !sessionUserId || projectCreate.current.has(sessionUserId))
+      throw new Error(
+        "Account or project changed or creation is already pending.",
+      );
     const parsed = CreateProjectRequestSchema.parse(command);
-    const response = await cloudFetch(
-      "/cloud-api/api/projects",
-      {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(parsed),
-      },
-      {
-        authorization,
-        csrfToken,
-        onUnavailable: (reason?: AccountFailure) => {
-          if (active()) loseSession(reason);
-        },
-      },
+    const ownNames = (list: readonly { id: string; name: string }[]) =>
+      list
+        .filter(
+          (project) =>
+            !(projectAccess === "denied" && project.id === scope?.projectId),
+        )
+        .map((project) => project.name);
+    const error = newProjectCheck(
+      parsed.name,
+      ownNames(latestProjects.current),
+      parsed.description,
     );
-    const payload = await response.json().catch(() => undefined);
-    if (!response.ok) throw new Error("Unable to create project.");
-    const project = {
-      ...ProjectSchema.parse(payload),
-      currentUserRole: "owner" as const,
-    };
-    if (!active()) return;
-    projectRead.current++;
-    setProjectLoad({ generation, status: "loaded" });
-    // The design opens the new project in Research.
-    setResearchTab("sources");
-    setProjects((current) => [
-      ...current.filter(
-        (candidate) =>
-          candidate.id !== project.id &&
-          !(projectAccess === "denied" && candidate.id === scope?.projectId),
-      ),
-      project,
-    ]);
-    openFreshProject(project.id);
+    if (error) throw new ProjectCreationError(error);
+    const operation = { generation };
+    projectCreate.current.set(sessionUserId, operation);
+    const retryKey = JSON.stringify([sessionUserId, parsed.name.toLowerCase()]);
+    try {
+      // The existing create endpoint is not idempotent. A lost response may
+      // have committed. Read the admitted list before another POST of that name.
+      if (uncertainCreates.current.has(retryKey)) {
+        let listed: ProjectSummary[];
+        try {
+          listed = ProjectSummarySchema.array().parse(
+            await accountRequest("/api/projects"),
+          );
+        } catch {
+          throw new ProjectCreationError("unknown");
+        }
+        if (!active()) throw new ProjectCreationError("unknown");
+        if (newProjectCheck(parsed.name, ownNames(listed)) === "taken") {
+          throw new ProjectCreationError("taken");
+        }
+        uncertainCreates.current.delete(retryKey);
+      }
+      if (!active()) throw new Error("Account or project changed.");
+      // Until a definitive response arrives, this attempt is uncertain.
+      uncertainCreates.current.add(retryKey);
+      let project: ProjectSummary;
+      try {
+        const response = await cloudFetch(
+          "/cloud-api/api/projects",
+          {
+            method: "POST",
+            headers: {
+              accept: "application/json",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(parsed),
+          },
+          {
+            authorization,
+            csrfToken,
+            onUnavailable: (reason) => {
+              if (active()) loseSession(reason);
+            },
+          },
+        );
+        const payload = await response.json().catch(() => undefined);
+        if (!response.ok) {
+          if (response.status >= 400 && response.status < 500) {
+            uncertainCreates.current.delete(retryKey);
+            throw new ProjectCreationError("failed");
+          }
+          throw new ProjectCreationError("unknown");
+        }
+        // The catalog atomically inserts the project and its owner membership.
+        project = {
+          ...ProjectSchema.parse(payload),
+          currentUserRole: "owner",
+          memberCount: 1,
+        };
+        uncertainCreates.current.delete(retryKey);
+      } catch (error) {
+        if (error instanceof ProjectCreationError && error.reason === "failed")
+          throw error;
+        // Keep the dialog draft; retry reconciles the admitted list first.
+        throw new ProjectCreationError("unknown");
+      }
+      if (!active()) throw new Error("Account or project changed.");
+      projectRead.current++;
+      setProjectLoad({ generation, status: "loaded" });
+      const next = [
+        ...latestProjects.current.filter(
+          (candidate) =>
+            candidate.id !== project.id &&
+            !(projectAccess === "denied" && candidate.id === scope?.projectId),
+        ),
+        project,
+      ];
+      latestProjects.current = next;
+      setProjects(next);
+      setResearchTab("sources");
+      openFreshProject(project.id);
+    } finally {
+      if (projectCreate.current.get(sessionUserId) === operation)
+        projectCreate.current.delete(sessionUserId);
+    }
   }
+
+  const plannedDowntimeAccount =
+    session?.authenticated && session.user && session.plannedDowntime ? (
+      <PlannedDowntimeAccount
+        key={session.user.id}
+        projection={session.plannedDowntime}
+        save={async (command) => {
+          const updated = await savePlannedDowntime(command, {
+            authorization,
+            csrfToken,
+            onUnavailable: (reason) => {
+              if (accountScope.current(generation)) loseSession(reason);
+            },
+          });
+          if (!accountScope.current(generation)) return;
+          sessionRead.current++;
+          setSession((current) =>
+            current?.authenticated &&
+            current.user?.id === session.user?.id &&
+            current.csrfToken === session.csrfToken
+              ? { ...current, plannedDowntime: updated }
+              : current,
+          );
+        }}
+      />
+    ) : null;
+  const plannedDowntimeBanner =
+    session?.authenticated && session.user && session.plannedDowntime ? (
+      <PlannedDowntimeBanner
+        key={session.user.id}
+        userId={session.user.id}
+        projection={session.plannedDowntime}
+      />
+    ) : null;
 
   if (browserMode && !session?.authenticated) {
     const polishSignIn =
@@ -1932,54 +2190,39 @@ function App() {
       />
     );
   }
-  if (
-    browserMode &&
-    session?.authenticated &&
-    session.registered &&
-    !linkedBootstrapOwned &&
-    !explicitFixture
-  ) {
-    if (
-      projectLoad?.generation !== generation ||
-      projectLoad.status !== "loaded"
-    ) {
-      return (
-        <div className="research-frame-page">
-          <LiftedVeraSignin
-            {...signInValues("checking", () => {})}
-            {...(projectLoad?.generation === generation &&
-            projectLoad.status === "failed"
-              ? {
-                  siTitle: "Your projects didn’t load",
-                  siBody: "VERA didn’t respond. Try again.",
-                  siBtnOn: true,
-                  siBtn: "Try again",
-                  siChecking: false,
-                  siFootOn: false,
-                  siGo: () => void refreshAccountProjects(),
-                }
-              : {
-                  siTitle: "Loading your projects",
-                  siBody: "Checking your project access…",
-                  siChecking: false,
-                  siFootOn: false,
-                })}
-          />
-        </div>
-      );
-    }
-    if (!projects.length)
-      return (
-        <FirstProjectPage
-          key={generation}
-          name={session.user.displayName}
-          busy={sessionBusy}
-          onSignOut={() => void signOut()}
-          onCreate={createProjectFromHeader}
-          request={accountRequest}
-          onRefresh={refreshAccountProjects}
-        />
-      );
+  if (atHome && session?.authenticated && session.registered) {
+    return (
+      <FirstProjectPage
+        key={generation}
+        name={session.user.displayName}
+        busy={sessionBusy}
+        onSignOut={() => void signOut()}
+        onCreate={(command) =>
+          createProjectFromHeader(
+            command,
+            () => !currentSettingsProject.current && !latestLinkedScope.current,
+          )
+        }
+        request={accountRequest}
+        onRefresh={refreshAccountProjects}
+        projects={homeProjects}
+        status={homeStatus}
+        rosters={rosters}
+        onOpen={(id) => void openHomeProject(id)}
+        onBeginCreate={() => {
+          homeOpen.current++;
+        }}
+        accountNotice={plannedDowntimeBanner}
+        accountControls={
+          session.plannedDowntime?.canManage || sessionIssue ? (
+            <div className="session-panel" role="status">
+              {plannedDowntimeAccount}
+              {sessionIssue && <p role="alert">{sessionIssue}</p>}
+            </div>
+          ) : null
+        }
+      />
+    );
   }
   if (unresolvedLinkedProject && projectAccess !== "denied") {
     return (
@@ -2003,9 +2246,13 @@ function App() {
               <button
                 type="button"
                 onClick={() => {
-                  closeSourceReceipt();
-                  setLinkedBootstrapOwned(false);
-                  setProjectId("");
+                  if (
+                    !accountScope.current(generation) ||
+                    latestLinkedScope.current !== linkedScope
+                  )
+                    return;
+                  setResearchTab("sources");
+                  openFreshProject("");
                 }}
               >
                 Go to your projects
@@ -2032,15 +2279,20 @@ function App() {
           .map((project) => project.name)}
         signOutBusy={sessionBusy}
         onGoHome={() => {
-          // "Your projects": leave the link and open the member's own.
-          closeSourceReceipt();
+          // "Your projects": leave the denied link, never select another project.
+          if (
+            !accountScope.current(generation) ||
+            latestLinkedScope.current !== linkedScope
+          )
+            return;
           setResearchTab("sources");
+          openFreshProject("");
           const own = projects.filter(
             (project) => project.id !== linkedProjectId,
           );
+          latestProjects.current = own;
           setProjects(own);
           setProjectLoad({ generation, status: "loaded" });
-          setProjectId(own[0]?.id ?? "");
         }}
         onSignOut={() => void signOut()}
         onCreateProject={createProjectFromHeader}
@@ -2067,28 +2319,7 @@ function App() {
                 </button>
               </>
             )}
-            {session.user && session.plannedDowntime && (
-              <PlannedDowntimeAccount
-                key={session.user.id}
-                projection={session.plannedDowntime}
-                save={async (command) => {
-                  const updated = await savePlannedDowntime(command, {
-                    authorization,
-                    csrfToken,
-                    onUnavailable: loseSession,
-                  });
-                  if (!accountScope.current(generation)) return;
-                  sessionRead.current++;
-                  setSession((current) =>
-                    current?.authenticated &&
-                    current.user?.id === session.user?.id &&
-                    current.csrfToken === session.csrfToken
-                      ? { ...current, plannedDowntime: updated }
-                      : current,
-                  );
-                }}
-              />
-            )}
+            {plannedDowntimeAccount}
             {sessionIssue && <p role="alert">{sessionIssue}</p>}
           </div>
         )}
@@ -2101,16 +2332,7 @@ function App() {
           </div>
         </header>
       )}
-      {browserMode &&
-        session?.authenticated &&
-        session.user &&
-        session.plannedDowntime && (
-          <PlannedDowntimeBanner
-            key={session.user.id}
-            userId={session.user.id}
-            projection={session.plannedDowntime}
-          />
-        )}
+      {browserMode && plannedDowntimeBanner}
 
       {managedResearch && managedIssue && (
         <div className="session-panel" role="alert">
