@@ -1,3 +1,4 @@
+import { readSourceReason, writeSourceReason } from "./source-reason.ts";
 import {
   insertPdfAsset,
   pdfDigest,
@@ -61,6 +62,8 @@ import {
   type CreateItemRequest,
   type CreateSourceDiscussionComment,
   type UpdateSourceRequest,
+  UpdateSourceReasonRequestSchema,
+  type UpdateSourceReasonRequest,
   type UpdateItemRequest,
   type CreateTranscriptClipItemRequest,
   type CatalogKnownRows,
@@ -476,6 +479,29 @@ export class ProjectLibrary {
   async getSource(actor: Actor, projectId: string, id: string) {
     await this.authorizeRead(actor, projectId);
     return readLibrarySource(this.db, projectId, id);
+  }
+  async getSourceReason(actor: Actor, projectId: string, id: string) {
+    await this.authorizeRead(actor, projectId);
+    return readSourceReason(this.db, projectId, id);
+  }
+  async updateSourceReason(
+    actor: Actor,
+    projectId: string,
+    id: string,
+    input: UpdateSourceReasonRequest,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      const { reason, expectedReasonVersion } =
+        UpdateSourceReasonRequestSchema.parse(input);
+      return writeSourceReason(
+        tx,
+        projectId,
+        id,
+        actor.userId,
+        reason,
+        expectedReasonVersion,
+      );
+    });
   }
   async listSources(actor: Actor, projectId: string, input: SourceListQuery) {
     await this.authorizeRead(actor, projectId);

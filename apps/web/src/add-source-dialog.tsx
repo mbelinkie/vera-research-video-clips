@@ -12,13 +12,18 @@ import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   LibraryItemSchema,
   LibrarySourceSchema,
+  type CreateTranscriptionBatchResponse,
 } from "@research-video/contracts";
 import { desktopBridge } from "./api-client.ts";
 import {
   LocalFileAddController,
   stagedFilePicker,
 } from "./local-file-add-controller.ts";
-import { findYouTubeSource } from "./source-route.ts";
+import {
+  attachSourceReason,
+  type PendingSourceReason,
+} from "./source-reason.ts";
+import { findYouTubeSource, matchingYouTubeSource } from "./source-route.ts";
 import {
   SourceBulkIntakePanel,
   type BulkIntakePolicy,
@@ -47,6 +52,7 @@ import {
   type TypedQuoteDraft,
 } from "./typed-quote-model.ts";
 import {
+  getResearchSource,
   jsonWrite,
   projectPath,
   readResearch,
@@ -325,6 +331,49 @@ export function AddFileWebPanel({
   );
 }
 
+export async function resolveAddedVideo(
+  request: ResearchRequest,
+  projectId: string,
+  url: string,
+  batch: CreateTranscriptionBatchResponse,
+  signal: AbortSignal,
+) {
+  const canonical = normalizeYouTubeUrl(url);
+  const item = batch.items[0];
+  if (
+    batch.batch.projectId !== projectId ||
+    batch.items.length !== 1 ||
+    !item ||
+    item.inputIndex !== 0 ||
+    item.batchId !== batch.batch.id ||
+    item.canonicalUrl !== canonical.canonicalUrl ||
+    (item.sourceIdentity &&
+      (item.sourceIdentity.provider !== "youtube" ||
+        item.sourceIdentity.providerMediaId !== canonical.videoId ||
+        item.sourceIdentity.canonicalUrl !== canonical.canonicalUrl)) ||
+    !item.catalogVideoId ||
+    (batch.captureReceipt &&
+      batch.captureReceipt.sourceId !== item.catalogVideoId)
+  )
+    throw new Error(
+      "The admitted video could not be verified. Your Why draft has not been saved.",
+    );
+  const source = await getResearchSource(
+    request,
+    projectId,
+    item.catalogVideoId,
+    signal,
+  );
+  if (
+    !source ||
+    !matchingYouTubeSource([source], projectId, canonical.canonicalUrl)
+  )
+    throw new Error(
+      "The admitted source does not match this video. Your Why draft has not been saved.",
+    );
+  return source;
+}
+
 export function AddSourceDialog({
   request,
   projectId,
@@ -351,9 +400,14 @@ export function AddSourceDialog({
   onBulkDraftChange?(text: string): void;
   onBatchCreated(): void;
   onClose(): void;
-  onLaunch(action: AddAction, url: string): void;
+  onLaunch(action: AddAction, url: string, why?: string): void;
   /** `another`: Save and add another, which continues in the source's panel. */
-  onSaved(id?: string, quote?: QuoteItem, another?: boolean): void;
+  onSaved(
+    id?: string,
+    quote?: QuoteItem,
+    another?: boolean,
+    pendingWhy?: PendingSourceReason,
+  ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<AddKind>("link");
@@ -363,8 +417,18 @@ export function AddSourceDialog({
   const [locationKind, setLocationKind] = useState<AddLocationKind>("Page");
   const [url, setUrl] = useState("");
   const [bulk, setBulk] = useState<string>();
-  function openBulk(inputs: string) {
+  const [why, setWhy] = useState("");
+  const [whyOver, setWhyOver] = useState(false);
+  const [singleReasonDraft, setSingleReasonDraft] = useState<string>();
+  function openBulk(inputs: string, note?: string) {
     if (!canWrite) return;
+    if (why.trim() && !note) {
+      setError(
+        "A Why note belongs to one video or web page. Submit a single link first, or clear the note before bulk adding.",
+      );
+      return;
+    }
+    setSingleReasonDraft(note);
     setBulk(inputs);
     onBulkDraftChange?.(inputs);
   }
@@ -443,10 +507,10 @@ export function AddSourceDialog({
       '[data-f="add-typed"] [role="radio"]',
     ) ?? [])
       field.disabled = !!existingSourceId || busy || !canWrite;
-    // Why this? is the Why added note, which has no web write path yet.
-    const why = root.current?.querySelector("textarea[data-f='addwhy']");
-    if (why instanceof HTMLTextAreaElement) why.readOnly = true;
-  }, [kind, typedKind, existingSourceId, busy, canWrite]);
+    const whyField = root.current?.querySelector("textarea[data-f='addwhy']");
+    if (whyField instanceof HTMLTextAreaElement)
+      whyField.readOnly = !canWrite || busy || kind !== "link";
+  }, [kind, typedKind, existingSourceId, busy, canWrite, url]);
   useLayoutEffect(() => {
     if (!canWrite) operation.current?.abort();
   }, [canWrite]);
@@ -465,8 +529,17 @@ export function AddSourceDialog({
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      if (target.source) onSaved(target.source.id);
-      else openBulk(target.canonicalUrl);
+      if (target.source) {
+        const pending = await attachSourceReason(
+          request,
+          projectId,
+          target.source.id,
+          why,
+          controller.signal,
+        );
+        if (!controller.signal.aborted)
+          onSaved(target.source.id, undefined, undefined, pending);
+      } else openBulk(target.canonicalUrl, why.trim() || undefined);
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(
@@ -485,11 +558,18 @@ export function AddSourceDialog({
       void launchYouTube();
       return;
     }
+    if (why.trim() && action !== "web") {
+      setError(
+        "Clear the Why draft before adding a source that does not support shared notes.",
+      );
+      return;
+    }
     dispatchAddAction(
       canWrite,
       busy || !!operation.current || (action === "file" && fileBusy),
       action,
-      onLaunch,
+      (next, link) =>
+        onLaunch(next, link, next === "web" ? why.trim() : undefined),
       linkHandoffUrl(action, url),
     );
   }
@@ -507,6 +587,12 @@ export function AddSourceDialog({
         setSearch(url.trim());
         setError("");
       } else launch(action);
+      return;
+    }
+    if (why.trim()) {
+      setError(
+        "Clear the Why draft on the Link tab before adding a different source.",
+      );
       return;
     }
     if (kind === "file") {
@@ -572,8 +658,8 @@ export function AddSourceDialog({
     busy: busy || (kind === "file" && fileBusy),
     canChooseFile,
     url,
-    why: "",
-    whyOver: false,
+    why,
+    whyOver,
     typedKind,
     source,
     quote,
@@ -610,7 +696,12 @@ export function AddSourceDialog({
     onUrl: (next) => {
       if (!operation.current) setUrl(next);
     },
-    onWhy: () => {},
+    onWhy: (next, over) => {
+      if (canWrite && !busy && !operation.current && kind === "link") {
+        setWhy(next);
+        setWhyOver(over);
+      }
+    },
     onSourceField: (field, value) => {
       if (!busy && !existingSourceId) {
         setSource((current) => ({ ...current, [field]: value }));
@@ -652,10 +743,18 @@ export function AddSourceDialog({
         )
         ?.focus();
   }, [search]);
-  // "Not available yet" shows only while Why this? is hovered or focused.
+  useLayoutEffect(() => {
+    const button = root.current?.querySelector('[data-f="add-open-desktop"]');
+    button?.setAttribute("aria-disabled", "true");
+    button?.setAttribute(
+      "aria-description",
+      "Open VERA Desktop directly to add local files.",
+    );
+  });
+  // There is no registered browser-to-desktop launch workflow in this view.
   const pointTo = (event: SyntheticEvent) => {
     const why = (event.target as Element).closest?.(
-      '[data-f="addwhy"], [data-f="add-open-desktop"]',
+      '[data-f="add-open-desktop"]',
     );
     const frame = root.current?.getBoundingClientRect();
     if (!why || !frame) return undefined;
@@ -704,9 +803,29 @@ export function AddSourceDialog({
           {...(bulkPolicy ? { policy: bulkPolicy } : {})}
           {...(onBulkDraftChange ? { onDraftChange: onBulkDraftChange } : {})}
           onClose={close}
-          onCreated={() => {
+          singleReasonDraft={singleReasonDraft}
+          onCreated={async (receipt, signal) => {
             onBatchCreated();
-            close();
+            if (!singleReasonDraft) {
+              close();
+              return;
+            }
+            const admitted = await resolveAddedVideo(
+              request,
+              projectId,
+              bulk,
+              receipt,
+              signal,
+            );
+            const pending = await attachSourceReason(
+              request,
+              projectId,
+              admitted.id,
+              singleReasonDraft,
+              signal,
+            );
+            if (!signal.aborted)
+              onSaved(admitted.id, undefined, undefined, pending);
           }}
         />
       ) : (
@@ -791,6 +910,11 @@ export function AddSourceDialog({
                   {...values}
                   whyHelp={<LiftedAddSourceWhyHelp />}
                 />
+                {kind !== "link" && (
+                  <p>
+                    Shared Why notes are available for video and web page links.
+                  </p>
+                )}
                 {kind === "typed" && (
                   <div className="research-add-actions">
                     <button
@@ -845,7 +969,7 @@ export function AddSourceDialog({
           className="not-available-tip"
           style={{ left: tip.left, top: tip.top }}
         >
-          Not available yet
+          Open VERA Desktop directly to add local files.
         </span>
       )}
     </div>

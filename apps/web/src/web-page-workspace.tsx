@@ -45,6 +45,7 @@ import { useProjectKeywords } from "./video-transcript-records.ts";
 import { LiftedWebPageFailed } from "./lifted/web-page-failed.generated.tsx";
 import {
   webPageFailedValues,
+  failedArticleControlReason,
   type FailedValuesData,
 } from "./lifted/web-page-failed-values.ts";
 
@@ -56,38 +57,61 @@ import {
 } from "./still-workspace-values.ts";
 import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 
-const unavailableFailedControls =
-  '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4';
+const failedControls =
+  '[data-f="retry-extract"], .lift-web-page-failed-1, .lift-web-page-failed-4, [data-f="lq-edit"]';
 
 function FailedArticle({
   root,
   ...data
 }: FailedValuesData & { root: React.RefObject<HTMLDivElement | null> }) {
-  const [tip, setTip] = useState<{ left: number; top: number }>();
-  // The generated prototype does not expose disabled/tooltip props. Preserve
-  // the lifted controls, but communicate that their absent actions are inert.
-  const selector = data.canWrite
-    ? unavailableFailedControls
-    : unavailableFailedControls + ', [data-f="lq-edit"]';
-  // As the design, they look enabled; a viewer's edit buttons are disabled.
+  const [tip, setTip] = useState<{
+    left: number;
+    top: number;
+    reason: string;
+  }>();
+  // The lift has no disabled props for these prototype controls.
+  const reasonFor = (control: Element) =>
+    failedArticleControlReason(
+      control.matches('[data-f="retry-extract"]')
+        ? "retry"
+        : control.matches(".lift-web-page-failed-1")
+          ? "original"
+          : control.matches(".lift-web-page-failed-4")
+            ? "library"
+            : "edit",
+      data.canWrite,
+      !!data.onViewInLibrary,
+    );
   useLayoutEffect(() => {
-    for (const button of root.current?.querySelectorAll("button") ?? []) {
-      if (!data.canWrite && button.matches('[data-f="lq-edit"]'))
-        button.setAttribute("aria-disabled", "true");
+    for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
+      if (reasonFor(button)) button.setAttribute("aria-disabled", "true");
       else button.removeAttribute("aria-disabled");
     }
   });
   function pointTo(event: SyntheticEvent) {
-    const control = (event.target as Element).closest(selector);
+    const control = (event.target as Element).closest(failedControls);
     const frame = root.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+    const reason = reasonFor(control);
+    if (!reason) return setTip(undefined);
+    setTip({
+      left: box.left - frame.left,
+      top: box.bottom - frame.top + 6,
+      reason,
+    });
   }
   return (
     <div
       ref={root}
       className="web-page-body-frame"
+      onClickCapture={(event) => {
+        const control = (event.target as Element).closest(failedControls);
+        if (control && reasonFor(control)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
       onFocus={pointTo}
@@ -95,8 +119,12 @@ function FailedArticle({
     >
       <LiftedWebPageFailed {...webPageFailedValues(data)} />
       {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Not available yet
+        <span
+          role="tooltip"
+          className="not-available-tip"
+          style={{ left: tip.left, top: tip.top }}
+        >
+          {tip.reason}
         </span>
       )}
     </div>
@@ -115,6 +143,7 @@ export function WebPageWorkspace({
   onBackToSources,
   onLogged,
   onManualQuote,
+  onViewInLibrary,
   onCaptureCrop,
   recentQuote,
   comments,
@@ -129,6 +158,7 @@ export function WebPageWorkspace({
   onBackToSources(): void;
   onLogged(): void;
   onManualQuote(quote?: Quote): void;
+  onViewInLibrary?(quote: Quote): void;
   onCaptureCrop?(target?: CaptureCropTarget): void;
   recentQuote?: Quote | undefined;
   comments?: ReactNode;
@@ -552,11 +582,16 @@ export function WebPageWorkspace({
             source={source}
             quotes={quotes.data ?? []}
             quotesLoaded={!!quotes.data}
-            canWrite={canWrite}
+            canWrite={canWrite && !quotes.refused}
             userId={userId}
             memberName={memberName}
-            onTypeQuote={() => onManualQuote()}
-            onEditQuote={onManualQuote}
+            onTypeQuote={() => {
+              if (canWrite && !quotes.refused) onManualQuote();
+            }}
+            onEditQuote={(quote) => {
+              if (canWrite && !quotes.refused) onManualQuote(quote);
+            }}
+            {...(onViewInLibrary && !quotes.refused ? { onViewInLibrary } : {})}
           />
         )}
       </div>

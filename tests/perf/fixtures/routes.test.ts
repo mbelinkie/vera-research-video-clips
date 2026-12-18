@@ -134,6 +134,12 @@ describe("offline production fixture route model", () => {
         json(scope + "/sources/" + videoId + "/youtube-details"),
       ).sourceId,
     ).toBe(videoId);
+    expect(json(scope + "/sources/" + videoId + "/reason")).toEqual({
+      projectId,
+      sourceId: videoId,
+      reasonVersion: 0,
+      reason: null,
+    });
     expect(
       PublishedEnglishTranscriptSchema.parse(
         json(scope + "/transcripts/english/" + providerMediaId),

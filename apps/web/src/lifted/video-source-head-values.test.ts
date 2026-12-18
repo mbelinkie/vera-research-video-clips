@@ -113,3 +113,45 @@ describe("video source head values", () => {
     });
   });
 });
+
+it("wires edit and save while guarding viewer and busy state", () => {
+  const actions = {
+    toggle: vi.fn(),
+    edit: vi.fn(),
+    change: vi.fn(),
+    cancel: vi.fn(),
+    save: vi.fn(),
+  };
+  const open = { ...closedHead, open: true, editing: true, draft: "Draft" };
+  const data = {
+    title: "Page",
+    kindLine: "Web page",
+    reason,
+    compact: false,
+    canEdit: true,
+  };
+  const values = videoSourceHeadValues(data, open, vi.fn(), vi.fn(), actions);
+  values.startWhyEdit?.({} as never);
+  values.saveWhy?.({} as never);
+  values.setWhyDraft?.({ target: { value: "New" } } as never);
+  expect(actions.edit).toHaveBeenCalledOnce();
+  expect(actions.save).toHaveBeenCalledOnce();
+  expect(actions.change).toHaveBeenCalledWith("New");
+  for (const flags of [
+    { canEdit: false },
+    { busy: true },
+    { needsReload: true },
+  ]) {
+    const guarded = videoSourceHeadValues(
+      { ...data, ...flags },
+      open,
+      vi.fn(),
+      vi.fn(),
+      actions,
+    );
+    guarded.startWhyEdit?.({} as never);
+    guarded.saveWhy?.({} as never);
+  }
+  expect(actions.edit).toHaveBeenCalledOnce();
+  expect(actions.save).toHaveBeenCalledOnce();
+});

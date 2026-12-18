@@ -10,6 +10,7 @@ import {
   BatchOptionsSchema,
   type BatchPreflightResponse,
   type CloudTranslationConsent,
+  type CreateTranscriptionBatchResponse,
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
 import {
@@ -20,6 +21,7 @@ import {
 } from "./csv-import.ts";
 import {
   bulkInputs,
+  bulkAdmissionAction,
   createBulkSources,
   preflightBulkSources,
 } from "./source-bulk-intake.ts";
@@ -40,6 +42,7 @@ export function SourceBulkIntakePanel({
   onDraftChange,
   onClose,
   onCreated,
+  singleReasonDraft,
 }: {
   request: ResearchRequest;
   projectId: string;
@@ -48,7 +51,12 @@ export function SourceBulkIntakePanel({
   policy?: BulkIntakePolicy;
   onDraftChange?(text: string): void;
   onClose(): void;
-  onCreated(): void;
+  onCreated(
+    response: CreateTranscriptionBatchResponse,
+    signal: AbortSignal,
+  ): void | Promise<void>;
+  /** A Why draft belongs to this one confirmed input, not to a batch. */
+  singleReasonDraft?: string | undefined;
 }) {
   const [text, setText] = useState(initialInputs);
   const [name, setName] = useState("Research batch");
@@ -57,7 +65,13 @@ export function SourceBulkIntakePanel({
   const [priority, setPriority] = useState("normal");
   const [csv, setCsv] = useState<CsvImportDocument>();
   const [column, setColumn] = useState("");
-  const [busy, setBusy] = useState<"preflight" | "create" | "csv">();
+  const [busy, setBusy] = useState<
+    "preflight" | "create" | "handoff" | "csv"
+  >();
+  const [admission, setAdmission] = useState<{
+    key: object;
+    receipt: CreateTranscriptionBatchResponse;
+  }>();
   const [message, setMessage] = useState("");
   const [uncertain, setUncertain] = useState(false);
   const [review, setReview] = useState<{
@@ -91,24 +105,35 @@ export function SourceBulkIntakePanel({
     setBusy(undefined);
     setReview(undefined);
   }, [request, projectId, canWrite]);
+  const nextAction = bulkAdmissionAction(admission, key);
   const reviewed = review?.key === key ? review.result : undefined;
   const eligible = Boolean(reviewed && reviewed.paidEstimate?.fits !== false);
   const validInputs = BatchInputListSchema.safeParse(inputs).success;
   const validName = name.trim().length > 0 && name.trim().length <= 160;
   function changeText(next: string) {
+    if (singleReasonDraft) return;
     setText(next);
     setReview(undefined);
     onDraftChange?.(next);
   }
-  async function perform(action: "preflight" | "create") {
-    if (!canWrite || operation.current || !validInputs || uncertain) return;
+  async function perform(action: "preflight" | "create" | "handoff") {
+    if (!canWrite || operation.current || uncertain) return;
+    if (
+      action === "handoff"
+        ? nextAction !== "handoff"
+        : nextAction !== "create" || !validInputs
+    )
+      return;
     if (action === "create" && (!reviewed || !eligible || !validName)) return;
     const controller = new AbortController();
     operation.current = controller;
     setBusy(action);
     setMessage("");
+    let accepted = action === "handoff";
     try {
-      if (action === "preflight") {
+      if (action === "handoff" && admission) {
+        await onCreated(admission.receipt, controller.signal);
+      } else if (action === "preflight") {
         setReview(undefined);
         const result = await preflightBulkSources(
           request,
@@ -120,7 +145,7 @@ export function SourceBulkIntakePanel({
         if (!controller.signal.aborted && current.current === key)
           setReview({ key, result });
       } else if (reviewed) {
-        await createBulkSources(
+        const receipt = await createBulkSources(
           request,
           projectId,
           name,
@@ -130,18 +155,25 @@ export function SourceBulkIntakePanel({
           controller.signal,
         );
         if (!controller.signal.aborted && current.current === key) {
+          accepted = true;
+          setAdmission({ key, receipt });
+          setReview(undefined);
           onDraftChange?.("");
-          onCreated();
+          await onCreated(receipt, controller.signal);
         }
       }
     } catch (error) {
       if (!controller.signal.aborted && current.current === key) {
+        const detail =
+          error instanceof Error ? error.message : "Unable to prepare sources.";
         setMessage(
-          error instanceof Error ? error.message : "Unable to prepare sources.",
+          accepted
+            ? `Batch created. ${detail} Retry linking the Why note without creating another batch.`
+            : detail,
         );
         // Named batch creation is not server-idempotent. A lost receipt must
         // not be retried automatically or via the same confirmation.
-        if (action === "create") {
+        if (action === "create" && !accepted) {
           setUncertain(true);
           setReview(undefined);
         }
@@ -154,7 +186,15 @@ export function SourceBulkIntakePanel({
     }
   }
   async function loadCsv(file: File | undefined) {
-    if (!file || !canWrite || operation.current || uncertain) return;
+    if (
+      !file ||
+      !canWrite ||
+      operation.current ||
+      uncertain ||
+      admission ||
+      singleReasonDraft
+    )
+      return;
     const controller = new AbortController();
     operation.current = controller;
     setBusy("csv");
@@ -185,12 +225,18 @@ export function SourceBulkIntakePanel({
       }
     }
   }
-  const disabled = !canWrite || Boolean(busy) || uncertain;
+  const disabled =
+    !canWrite || Boolean(busy) || uncertain || Boolean(admission);
   return (
     <div
       className="research-bulk-overlay"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && busy === "create") {
+        if (
+          event.key === "Escape" &&
+          (busy === "create" ||
+            busy === "handoff" ||
+            (admission && singleReasonDraft))
+        ) {
           event.preventDefault();
           event.stopPropagation();
         }
@@ -218,6 +264,7 @@ export function SourceBulkIntakePanel({
               ref={inputRef}
               rows={5}
               value={text}
+              readOnly={!!singleReasonDraft}
               onChange={(event) => changeText(event.target.value)}
             />
           </label>
@@ -225,6 +272,7 @@ export function SourceBulkIntakePanel({
             Import CSV
             <input
               type="file"
+              disabled={!!singleReasonDraft}
               accept=".csv,text/csv"
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
@@ -362,6 +410,12 @@ export function SourceBulkIntakePanel({
             </table>
           </div>
         )}
+        {singleReasonDraft && (
+          <label>
+            Why this source? (shared after admission)
+            <textarea readOnly value={singleReasonDraft} />
+          </label>
+        )}
         {message && (
           <p role="alert">
             {message}
@@ -373,15 +427,32 @@ export function SourceBulkIntakePanel({
           <p role="status">
             {busy === "create"
               ? "Creating batch…"
-              : busy === "preflight"
-                ? "Checking inputs…"
-                : "Reading CSV…"}
+              : busy === "handoff"
+                ? "Linking Why to the admitted source…"
+                : busy === "preflight"
+                  ? "Checking inputs…"
+                  : "Reading CSV…"}
           </p>
         )}
         <div className="action-row">
-          <button type="button" disabled={busy === "create"} onClick={onClose}>
-            Cancel
+          <button
+            type="button"
+            disabled={busy === "create" || busy === "handoff"}
+            onClick={onClose}
+          >
+            {admission && singleReasonDraft
+              ? "Discard unsaved Why and close"
+              : "Cancel"}
           </button>
+          {nextAction === "handoff" && singleReasonDraft && (
+            <button
+              type="button"
+              disabled={!canWrite || !!busy}
+              onClick={() => void perform("handoff")}
+            >
+              Retry linking Why
+            </button>
+          )}
           <button
             type="button"
             className="primary-action"

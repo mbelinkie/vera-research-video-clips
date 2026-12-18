@@ -34,6 +34,7 @@ import {
   AudioAssetManifestSchema,
   StillAssetManifestSchema,
   type LibraryItem,
+  type LibrarySort,
   type LibrarySource,
   type SourceKind,
 } from "@research-video/contracts";
@@ -78,6 +79,7 @@ import { LiftedLibraryView } from "./lifted/library-view.generated.tsx";
 import {
   liftedLibraryViewValues,
   notAvailableControls,
+  libraryUnavailableReason,
   type LibraryFilters,
 } from "./lifted/library-view-values.ts";
 import { LiftedSourcesListWithHideStatus } from "./lifted/sources-list-hide-status.generated.tsx";
@@ -149,6 +151,7 @@ type Filters = {
   logger: string;
   exportStatus: string;
   page: number;
+  sort: LibrarySort;
 };
 const emptyFilters: Filters = {
   kind: "",
@@ -157,6 +160,7 @@ const emptyFilters: Filters = {
   logger: "",
   exportStatus: "",
   page: 0,
+  sort: "new",
 };
 
 type QuotePersonEditor = (
@@ -364,7 +368,7 @@ export function ResearchCatalog({
     limit: String(researchPageSize),
     offset: String(filters.page * researchPageSize),
   });
-  if (sources) params.set("sort", "recent");
+  params.set("sort", sources ? "recent" : filters.sort);
   params.set(
     "hidden",
     (sources ? listingHidden : libHidden) ? "only" : "exclude",
@@ -564,7 +568,10 @@ export function ResearchCatalog({
     setSelectedItemId("");
   }
   // The Library toolbar's filters (r14 applyLib): a new view starts at page 1.
-  function filterLibrary(patch: Partial<LibraryFilters>, focusSearch = false) {
+  function filterLibrary(
+    patch: Partial<LibraryFilters & { sort: LibrarySort }>,
+    focusSearch = false,
+  ) {
     onLibraryTargetHandled?.();
     setTargetError("");
     setShowArrival(undefined);
@@ -602,15 +609,31 @@ export function ResearchCatalog({
       element.dataset.libraryUnavailable = "true";
     }
   });
-  const [tip, setTip] = useState<{ left: number; top: number }>();
-  // "Not available yet" shows only while a control that is not wired yet is
-  // hovered or focused.
+  const [tip, setTip] = useState<{
+    left: number;
+    top: number;
+    reason: string;
+  }>();
+  // Deferred and refused controls explain their respective reasons.
   const pointTo = (event: SyntheticEvent) => {
     const control = (event.target as Element).closest?.(notWired);
     const frame = viewRef.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+    const kind = control.matches('[data-f="act-new"]')
+      ? "new"
+      : control.matches('[data-f="act-mine"]')
+        ? "mine"
+        : control.matches('[data-f="mi-delete"]')
+          ? "delete"
+          : control.matches('[data-f="qp-edit"]')
+            ? "edit"
+            : "menu";
+    setTip({
+      left: box.left - frame.left,
+      top: box.bottom - frame.top + 6,
+      reason: libraryUnavailableReason(kind, canWrite),
+    });
   };
 
   const sourceRows = sources
@@ -855,7 +878,13 @@ export function ResearchCatalog({
     }
     const found = targetRead.data;
     if (!found) return;
-    if (filtered || libHidden !== found.hidden || filters.page !== found.page) {
+    // Exact-target navigation locates in the default newest-first order.
+    if (
+      filtered ||
+      filters.sort !== "new" ||
+      libHidden !== found.hidden ||
+      filters.page !== found.page
+    ) {
       setQuery("");
       setLibHidden(found.hidden);
       setFilters({ ...emptyFilters, page: found.page });
@@ -889,6 +918,7 @@ export function ResearchCatalog({
     filtered,
     libHidden,
     filters.page,
+    filters.sort,
     itemRows,
     error,
     compact,
@@ -973,6 +1003,7 @@ export function ResearchCatalog({
     });
     setFocusTarget("");
     if (!itemRows?.some((item) => item.id === target.id)) {
+      // Arrival snapshots keep the default newest-first order, independent of sort.
       const page = arrivalPage(snapshot, target.id, researchPageSize);
       if (page === undefined) return;
       setQuery("");
@@ -998,7 +1029,12 @@ export function ResearchCatalog({
       const page = arrivalPage(snapshot, id, researchPageSize);
       if (page === undefined) {
         setShowArrival(undefined);
-      } else if (filtered || libHidden || filters.page !== page) {
+      } else if (
+        filtered ||
+        libHidden ||
+        filters.sort !== "new" ||
+        filters.page !== page
+      ) {
         setQuery("");
         setLibHidden(false);
         setFilters({ ...emptyFilters, page });
@@ -1024,6 +1060,7 @@ export function ResearchCatalog({
     filtered,
     libHidden,
     filters.page,
+    filters.sort,
     refused,
     snapshotRead.refused,
   ]);
@@ -1264,6 +1301,10 @@ export function ResearchCatalog({
             {...liftedLibraryViewValues({
               filters,
               searchText: query,
+              sort: filters.sort,
+              onSort: (sort) => {
+                if (sort !== filters.sort) filterLibrary({ sort });
+              },
               userId,
               loggerName: (id) => memberName(id) || "a member",
               total: itemTotal,
@@ -1491,7 +1532,7 @@ export function ResearchCatalog({
               className="not-available-tip"
               style={{ left: tip.left, top: tip.top }}
             >
-              Not available yet
+              {tip.reason}
             </span>
           )}
         </div>

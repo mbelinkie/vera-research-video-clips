@@ -13,3 +13,16 @@ export function canSwitchDesktopProject(
     scope === currentScope && projects.some((project) => project.id === nextId)
   );
 }
+
+/** Home is a scoped navigation, not a project or account mutation. */
+export function canGoDesktopHome(scope: object, currentScope: object): boolean {
+  return scope === currentScope;
+}
+
+/** Explicit Home wins over automatic recency for the current account. */
+export function shouldResumeDesktopProject(
+  userId: string,
+  homeUserId: string | undefined,
+): boolean {
+  return userId !== homeUserId;
+}

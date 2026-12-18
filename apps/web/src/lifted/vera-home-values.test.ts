@@ -50,7 +50,10 @@ test("611 lists Viewer and owner using verified metadata; no invented activity o
     owner: false,
     rNew: false,
     rWho: "Last update unavailable",
-    aNA: true,
+    aNA: false,
+    aSeen: true,
+    aWho: "Coming later",
+    aLine: "Coming later",
     writers: [],
     readers: "2 members · Roster unavailable",
   });
