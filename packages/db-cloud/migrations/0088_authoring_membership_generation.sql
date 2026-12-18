@@ -1,3 +1,14 @@
+-- The migration runner also supports isolated catalog schemas for integration
+-- tests. Resolve the catalog schema once at migration time and qualify every
+-- reference in the installed functions; never consult the caller's search_path
+-- at runtime. Production installs the reviewed public.* definitions.
+DO $install_authority$
+DECLARE catalog_schema text := pg_catalog.current_schema();
+BEGIN
+  IF catalog_schema IS NULL THEN
+    RAISE EXCEPTION 'Catalog schema is unavailable';
+  END IF;
+  EXECUTE pg_catalog.replace($authority_ddl$
 -- TL#1256: lock-only authority entry point. Shared-mode role provisioning
 -- must install the reviewed owner and column ACLs before granting EXECUTE.
 -- Standalone Research migrations never create cluster roles or expose it.
@@ -116,3 +127,6 @@ END $$;
 REVOKE ALL ON FUNCTION public.refuse_membership_truncate() FROM PUBLIC;
 CREATE TRIGGER refuse_membership_truncate BEFORE TRUNCATE ON public.project_members
 FOR EACH STATEMENT EXECUTE FUNCTION public.refuse_membership_truncate();
+$authority_ddl$, 'public.', pg_catalog.quote_ident(catalog_schema) || '.');
+END;
+$install_authority$;
