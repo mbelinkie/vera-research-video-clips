@@ -18,6 +18,7 @@ export type LiftedVeraOnboardingProps = {
   onbDesc: ComponentProps<"input">["aria-describedby"];
   onbStyle: string;
   onbErr: unknown;
+  onbErrText: ReactNode;
   onbTitle: ReactNode;
   onbCan: ReactNode;
   onbBtn: ReactNode;
@@ -32,6 +33,7 @@ export function LiftedVeraOnboarding({
   onbDesc,
   onbStyle,
   onbErr,
+  onbErrText,
   onbTitle,
   onbCan,
   onbBtn,
@@ -95,7 +97,7 @@ export function LiftedVeraOnboarding({
                 "margin-top:-8px;font:600 12px/1.45 Inter,sans-serif;color:#f6d4d4",
               )}
             >
-              {"Enter the name others will see."}
+              {fill(onbErrText)}
             </span>
           </>
         ) : null}

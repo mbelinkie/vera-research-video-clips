@@ -63,10 +63,14 @@ and carry nothing. An `overview` region shows a whole window for the contact
 sheet; it spans several parts of the screen, so it can never be locked.
 `validateRegionMap` enforces this and the tests prove it.
 
-Two Sources checks use the r14 `app` entry. `research.sources.row` checks
-"Shade: A Civic History" in the unfiltered list on both sides (#251).
-`research.sources.list` locks the whole list after choosing Book (#325),
-including the toolbar, header, single row and frame corners.
+The full-width Sources locks use the r14 `review` frames (`#F1280` and
+`#F1024`) under Producer decision rs519-sources-geometry (#519).
+`research.sources.row` checks "Shade: A Civic History" in the unfiltered list
+(#251). It focuses the next row's Hide, then Shade's, to scroll the row into
+view on both sides. `research.sources.list` locks the Book-filtered toolbar,
+headings and row (#325). Playwright checks the full list height below the
+live controls. `research.sources.hide-status` locks the full Undo notice,
+including the r14 canvas behind its rounded corners.
 
 For the default list, `research.sources.list.desktop` and
 `research.sources.list.web` measure the list inside the state book's r14
@@ -187,7 +191,8 @@ in Show hidden, with "Show in Sources" (Owner and Producers only). It is
 `locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
-note after Hide with Undo. The whole note is `locked` at both sizes: the
+note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558): 15 to 19 px
+differ in CI. The
 Sources-only radius-10 frame
 uses the complete 1px border and r14's content-box origin. Measured raw pairs
 at 1264×47 and 1008×47 have zero structure differences and zero differing

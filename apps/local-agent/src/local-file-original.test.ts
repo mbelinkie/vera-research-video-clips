@@ -272,6 +272,94 @@ function gateCheck(original: Awaited<ReturnType<typeof openOriginal>>) {
   return boundary;
 }
 
+it("caches a completed verification even when its owner disconnects", async () => {
+  const location = await pickedLocation(path);
+  const first = await openOriginal(location);
+  const second = await openOriginal(location);
+  const disconnect = new AbortController();
+  const reason = new Error("completed owner disconnected");
+  const firstRead = vi.spyOn(first.file, "read");
+  const secondRead = vi.spyOn(second.file, "read");
+  const completed = vi.fn(() => disconnect.abort(reason));
+  try {
+    // This callback runs only after the real digest and final check fulfill.
+    await expect(
+      hashOriginal(first, disconnect.signal, {
+        afterOwnerVerification: completed,
+      }),
+    ).rejects.toBe(reason);
+    expect(completed).toHaveBeenCalledOnce();
+    expect(firstRead).toHaveBeenCalledOnce();
+    expect(await hashOriginal(second)).toEqual(identity);
+    expect(secondRead).not.toHaveBeenCalled();
+  } finally {
+    disconnect.abort();
+    await Promise.all([first.file.close(), second.file.close()]);
+  }
+});
+
+it("an old cancelled owner cannot remove its replacement verification", async () => {
+  const location = await pickedLocation(path);
+  const first = await openOriginal(location);
+  const second = await openOriginal(location);
+  const third = await openOriginal(location);
+  const fourth = await openOriginal(location);
+  const disconnect = new AbortController();
+  const reason = new Error("old owner disconnected");
+  const firstRead = gateRead(first);
+  const secondRead = gateRead(second);
+  const cleanup = gate();
+  const thirdRead = vi.spyOn(third.file, "read");
+  const fourthRead = vi.spyOn(fourth.file, "read");
+  const a = Promise.allSettled([
+    hashOriginal(first, disconnect.signal, {
+      beforeOwnerCleanup: () => cleanup.pause(),
+    }),
+  ]);
+  let b: Promise<PromiseSettledResult<typeof identity>[]> | undefined;
+  let c: Promise<PromiseSettledResult<typeof identity>[]> | undefined;
+  try {
+    await withinDeadline(firstRead.entered);
+    b = Promise.allSettled([hashOriginal(second)]);
+    expect(secondRead.spy).not.toHaveBeenCalled();
+    disconnect.abort(reason);
+    firstRead.release();
+    await withinDeadline(cleanup.entered);
+    await withinDeadline(secondRead.entered);
+    cleanup.release();
+    expectAborted(await withinDeadline(a), reason);
+    // B has read once but cannot publish. C must join B, not read independently.
+    c = Promise.allSettled([hashOriginal(third)]);
+    expect(thirdRead).not.toHaveBeenCalled();
+    secondRead.release();
+    expect(await withinDeadline(b)).toEqual([
+      { status: "fulfilled", value: identity },
+    ]);
+    expect(await withinDeadline(c)).toEqual([
+      { status: "fulfilled", value: identity },
+    ]);
+    expect(firstRead.spy).toHaveBeenCalledOnce();
+    expect(secondRead.spy).toHaveBeenCalledOnce();
+    expect(thirdRead).not.toHaveBeenCalled();
+    expect(await hashOriginal(fourth)).toEqual(identity);
+    expect(fourthRead).not.toHaveBeenCalled();
+  } finally {
+    disconnect.abort();
+    firstRead.release();
+    cleanup.release();
+    secondRead.release();
+    await a;
+    await b;
+    await c;
+    await Promise.all([
+      first.file.close(),
+      second.file.close(),
+      third.file.close(),
+      fourth.file.close(),
+    ]);
+  }
+});
+
 it("stops after the first cold read and lets a live waiter hash every chunk", async () => {
   const { location, expected } = await coldFile();
   const first = await openOriginal(location);
@@ -299,6 +387,25 @@ it("stops after the first cold read and lets a live waiter hash every chunk", as
     read.release();
     await interrupted;
     await waiting;
+    await Promise.all([first.file.close(), second.file.close()]);
+  }
+});
+
+it("does not cache a cold digest when final verification rejects", async () => {
+  const { location, expected } = await coldFile();
+  const first = await openOriginal(location);
+  const second = await openOriginal(location);
+  const failure = new OriginalUnavailable();
+  const firstRead = vi.spyOn(first.file, "read");
+  const secondRead = vi.spyOn(second.file, "read");
+  const check = vi.spyOn(first, "check").mockRejectedValueOnce(failure);
+  try {
+    await expect(hashOriginal(first)).rejects.toBe(failure);
+    expect(firstRead).toHaveBeenCalledTimes(4);
+    expect(check).toHaveBeenCalledOnce();
+    expect(await hashOriginal(second)).toEqual(expected);
+    expect(secondRead).toHaveBeenCalledTimes(4);
+  } finally {
     await Promise.all([first.file.close(), second.file.close()]);
   }
 });

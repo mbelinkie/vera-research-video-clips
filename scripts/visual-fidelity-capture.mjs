@@ -33,6 +33,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   regionAt,
+  validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
 
@@ -567,7 +568,7 @@ async function imagesReady(page) {
  * finish the same way every time, then wait until the region paints the same
  * twice running.
  */
-export async function settle(page, selector, diagnostics) {
+export async function settle(page, selector, diagnostics, beforeScreenshot) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
@@ -581,6 +582,7 @@ export async function settle(page, selector, diagnostics) {
     for (const entry of [selector].flat()) await blockBox(page, entry);
   if (diagnostics) await diagnostics.snapshot(page, "layer-promoted");
   await page.waitForTimeout(250);
+  await beforeScreenshot?.();
   let previous = await screenshotRegion(page, selector);
   diagnostics?.shot(previous, 0);
   for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -720,14 +722,71 @@ export async function pauseClock(page) {
   }
 }
 
+// Only these presets open a confirmation or status deep in the Members pane.
+// Playwright's real clicks scroll to the control; design preset application does not.
+const MEMBER_CONFIRMATION_CAPTURES = new Set([
+  "members-remove",
+  "members-hand-ownership",
+  "members-conflict",
+  "members-open-to-join",
+  "members-invite-sent",
+  "members-leave",
+  "members-self-demote",
+]);
+
+export async function membersCaptureScroll(page, state, target) {
+  if (!MEMBER_CONFIRMATION_CAPTURES.has(state)) return undefined;
+  if (target !== undefined && (!Number.isFinite(target) || target < 0))
+    throw new Error("Invalid design members scroll position");
+  const pane = page.locator('[data-pop="settings"] [data-scroll="1"]');
+  await pane.waitFor({ state: "visible", timeout: 30_000 });
+  const actual = await pane.evaluate((element, top) => {
+    if (top !== undefined) {
+      const focus = element.ownerDocument.activeElement;
+      element.scrollTop = top;
+      if (element.ownerDocument.activeElement !== focus)
+        throw new Error("Members capture scroll changed focus");
+    }
+    return element.scrollTop;
+  }, target);
+  if (target !== undefined && actual !== target)
+    throw new Error(
+      `Members capture scroll mismatch: expected ${target}, got ${actual}`,
+    );
+  return actual;
+}
+
 /** One side (design or app) in its state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport, diagnostics) {
+async function captureSide(
+  page,
+  region,
+  side,
+  viewport,
+  diagnostics,
+  designScroll,
+) {
   const selector =
     side === "design"
       ? (region.design.selector ?? null)
       : (region.app.selector ?? null);
   await pauseClock(page);
-  const settled = await settle(page, selector, diagnostics);
+  const state = region.app?.state;
+  const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
+  if (normalize && designScroll === undefined)
+    throw new Error("Missing design members scroll position");
+  const settled = await settle(
+    page,
+    selector,
+    diagnostics,
+    normalize
+      ? () => membersCaptureScroll(page, state, designScroll)
+      : undefined,
+  );
+  const membersScroll = await membersCaptureScroll(page, state);
+  if (normalize && membersScroll !== designScroll)
+    throw new Error(
+      `Members capture scroll changed during capture: expected ${designScroll}, got ${membersScroll}`,
+    );
   if (diagnostics) await diagnostics.snapshot(page, "settled");
   const base = {
     stable: settled.stable,
@@ -762,7 +821,90 @@ async function captureSide(page, region, side, viewport, diagnostics) {
     }
     routes.push({ name: route.name, steps });
   }
-  return { base, routes };
+  return { base, routes, membersScroll };
+}
+
+// Use the locked design's documented preview prop bridge. The only inputs
+// from the map are enumerated fixture names, not arbitrary props or scripts.
+export async function applyPageWorkspacePreset(page, region) {
+  const preset = region.design.pageWorkspacePreset;
+  if (preset === undefined) return;
+  validatePageWorkspacePreset(
+    region.id,
+    preset,
+    region.reference.design,
+    region.reference.entry,
+    region.authority,
+  );
+  await page.evaluate((name) => {
+    const root = window.__dcRootName();
+    const scenario =
+      name === "capture-failed"
+        ? "nocap"
+        : name === "grouped-spotlight"
+          ? "ok"
+          : "recap";
+    const props = { scenario, startView: "pic", startN: 1 };
+    if (name !== "capture-failed") {
+      // The component's own sample() provides the locked groups and regions.
+      // Model the embedding parent's save callback, as the reference app does:
+      // the real Use as revision action supplies the new snapshot and revision.
+      // The save callback makes the component use its embedded 100% height.
+      // Supply the preview runtime's own dc-import host sizing prop, not a
+      // DOM/style patch to the locked component. Standalone direct previews
+      // already use 100vh, while an unsized embedded host collapses to its strip.
+      props.__hostStyle = { height: "100vh" };
+      props.title = "The block where the shade came back";
+      props.page = { id: "P-0412", pg: { rev: 1, snap: null } };
+      props.onSavePage = ({ snap, sum, rev, layout, supplied }) => {
+        props.page = {
+          ...props.page,
+          pg: { ...props.page.pg, snap, sum, rev, layout, supplied },
+        };
+        window.__dcSetProps(root, props);
+      };
+    }
+    window.__dcSetProps(root, props);
+  }, preset);
+}
+
+// Do not silently capture a default preview if a named preset failed to mount
+// or its actual design controls did not reach the requested state.
+async function assertPageWorkspacePreset(page, preset) {
+  const visible = { state: "visible", timeout: 30_000 };
+  const hidden = { ...visible, state: "hidden" };
+  switch (preset) {
+    case "capture-failed":
+      await page.locator('[data-f="nopic"]').waitFor(visible);
+      await page.locator('[data-f="page"]').waitFor(hidden);
+      break;
+    case "grouped-spotlight":
+      await page.locator('[data-cardbtn="g1"]').waitFor(visible);
+      await page.locator('[data-cardbtn="g2"]').waitFor(visible);
+      await page
+        .locator('[data-f="spot"][aria-pressed="true"]')
+        .waitFor(visible);
+      await page.locator('[data-f="mask"]').waitFor(visible);
+      break;
+    case "changed-since-review":
+      await page.locator('[data-f="recapbanner"]').waitFor(visible);
+      await page.locator('[data-f="review"]').waitFor(visible);
+      await page
+        .locator('[data-f="savestate"]')
+        .filter({ hasText: "revision 1" })
+        .waitFor(visible);
+      break;
+    case "reviewed":
+      await page.locator('[data-f="recapbanner"]').waitFor(hidden);
+      await page.locator('[data-f="reviewlist"]').waitFor(hidden);
+      await page
+        .locator('[data-f="savestate"]')
+        .filter({ hasText: "revision 2" })
+        .waitFor(visible);
+      await page.locator('[data-cardbtn="g1"]').waitFor(visible);
+      await page.locator('[data-cardbtn="g2"]').waitFor(hidden);
+      break;
+  }
 }
 
 /**
@@ -807,6 +949,13 @@ export async function openDesign(
     `${repositoryUrl(server.baseUrl, path.join(REPOSITORY_ROOT, design.source.root, entry))}${region.design.query ?? ""}`,
     { waitUntil: "load" },
   );
+  if (region.design.pageWorkspacePreset !== undefined) {
+    // The preview bridge boots asynchronously after its React dependencies.
+    await page
+      .locator('[data-ws="page"]')
+      .waitFor({ state: "visible", timeout: 30_000 });
+    await applyPageWorkspacePreset(page, region);
+  }
   const shell = design.id === "tl1104-shell-r2";
   if (shell) {
     // The review controls above the frame can end on a fractional row.
@@ -837,6 +986,7 @@ export async function openDesign(
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
+  await assertPageWorkspacePreset(page, region.design.pageWorkspacePreset);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
@@ -916,10 +1066,56 @@ async function openWebPage(page, app, title, { selector }) {
 // saved Page instead and report the remaining mismatch, never substitute the
 // grouped design state. Supplemental modes use separate isolated hosts.
 export function pageFixtureModeForState(state) {
-  return state === "source-page-workspace" ? "empty" : undefined;
+  switch (state) {
+    case "source-page-workspace":
+      return "empty";
+    case "source-page-workspace-failed":
+      return "failed";
+    case "source-page-workspace-grouped-spotlight":
+    case "source-page-workspace-reviewed":
+    case "source-page-workspace-changed-since-review":
+      return "grouped";
+    default:
+      return undefined;
+  }
+}
+
+// APIRequestContext writes do not necessarily emit browser request events.
+export function mutatesPageFixture(state) {
+  return (
+    state === "source-page-workspace-reviewed" ||
+    state === "source-page-workspace-changed-since-review"
+  );
+}
+
+export function needsFreshApp(state, currentMode, changed) {
+  return (
+    changed ||
+    mutatesPageFixture(state) ||
+    pageFixtureModeForState(state) !== currentMode
+  );
+}
+
+// Mark dirty before opening: an exception after the API write must not leak
+// a modified fixture into the next capture, even without a request event.
+export async function openIsolatedApp(state, freshApp, markChanged, open) {
+  await freshApp(state);
+  if (mutatesPageFixture(state)) markChanged();
+  return open();
 }
 
 export async function openPageWorkspace(page, app, mode = "empty") {
+  invariant(
+    [
+      "empty",
+      "failed",
+      "grouped",
+      "grouped-spotlight",
+      "newer",
+      "latest",
+    ].includes(mode),
+    "unknown Page opener mode",
+  );
   await openWebPage(page, app, /^The block where the shade came back/, {
     selector: '[data-text="1"]',
   });
@@ -931,31 +1127,68 @@ export async function openPageWorkspace(page, app, mode = "empty") {
     '.research-page-workspace [data-f="picwrap"]',
   );
   await workspace.waitFor(APP_WAIT);
+  const picture = workspace.getByRole("img", { name: "Saved page picture" });
+  const revenue = workspace.getByRole("button", { name: /^Revenue figures,/ });
+  const updated = workspace.getByRole("button", {
+    name: /^Updated revenue figures,/,
+  });
+  const latest = workspace.getByRole("button", {
+    name: "View latest saved revision",
+  });
+  const spot = workspace.locator('[data-f="spot"]');
+  const hidden = { ...APP_WAIT, state: "hidden" };
   if (mode === "failed") {
+    await picture.waitFor(hidden);
     await workspace
       .getByRole("button", { name: "Try picture again" })
       .waitFor(APP_WAIT);
   } else {
     // The app renders this img only after decoding and checking native dimensions.
-    await workspace
-      .getByRole("img", { name: "Saved page picture" })
-      .waitFor(APP_WAIT);
-    if (mode === "grouped" || mode === "newer")
-      await workspace
-        .getByRole("button", { name: /Revenue figures/ })
-        .waitFor(APP_WAIT);
+    await picture.waitFor(APP_WAIT);
+    if (mode !== "empty") await revenue.waitFor(APP_WAIT);
   }
-  if (mode === "newer") {
+  if (mode === "grouped-spotlight") {
+    await workspace
+      .getByRole("button", { name: /^Top comment,/ })
+      .waitFor(APP_WAIT);
+    await revenue.click();
+    await spot.click();
+    await workspace
+      .locator('[data-f="spot"][aria-pressed="true"]')
+      .waitFor(APP_WAIT);
+    await workspace
+      .getByText(
+        "Spotlight preview of Revenue figures: what the video will show. Click elsewhere or press Escape to return to outlines.",
+        { exact: true },
+      )
+      .waitFor(APP_WAIT);
+    await workspace
+      .locator("svg mask")
+      .waitFor({ ...APP_WAIT, state: "attached" });
+  }
+  if (mode === "newer" || mode === "latest") {
     // A second real authenticated API operation advances the saved head while
     // the mounted reader remains pinned. No route interception or app stubs.
     const fixture = app.pageFixture;
-    invariant(fixture, "newer Page evidence requires the grouped fixture host");
+    invariant(
+      fixture?.projectId &&
+        fixture.pageId &&
+        fixture.groupId &&
+        Number.isInteger(fixture.head?.revision) &&
+        fixture.head.revision > 0 &&
+        typeof fixture.head.revisionHash === "string" &&
+        fixture.head.revisionHash.length > 0,
+      "newer Page evidence requires the grouped fixture host and exact head",
+    );
     const session = await page.request.get(
       app.origin + "/cloud-api/api/session",
     );
     invariant(session.ok(), "fixture session unavailable");
     const { csrfToken } = await session.json();
-    invariant(typeof csrfToken === "string", "fixture CSRF unavailable");
+    invariant(
+      typeof csrfToken === "string" && csrfToken.length > 0,
+      "fixture CSRF unavailable",
+    );
     const result = await page.request.post(
       `${app.origin}/cloud-api/api/projects/${fixture.projectId}/pages/${fixture.pageId}/edits`,
       {
@@ -972,9 +1205,19 @@ export async function openPageWorkspace(page, app, mode = "empty") {
       },
     );
     invariant(result.ok(), `fixture Page edit failed (${result.status()})`);
-    await workspace
-      .getByRole("button", { name: "View latest saved revision" })
-      .waitFor(APP_WAIT);
+    await latest.waitFor(APP_WAIT);
+    if (mode === "latest") {
+      await latest.click();
+      await updated.waitFor(APP_WAIT);
+      await picture.waitFor(APP_WAIT);
+      await revenue.waitFor(hidden);
+      await latest.waitFor(hidden);
+    } else {
+      await picture.waitFor(APP_WAIT);
+      await updated.waitFor(hidden);
+      await revenue.waitFor(APP_WAIT);
+      await latest.waitFor(APP_WAIT);
+    }
   }
 }
 
@@ -1047,7 +1290,6 @@ export function installDesktopFileCaptureBridge(origin) {
 // RS-DF-22 captures use independent admissions; all ordinary frame captures
 // retain their original account and sample project.
 const SHELL_CODES = {
-  "members-20": "shell-long-owner",
   "members-long": "shell-long-owner",
   "members-owner-long": "shell-long-owner",
   "members-producer-view": "shell-producer",
@@ -1062,45 +1304,60 @@ const SHELL_CODES = {
   "onb-empty-name": "shell-new",
   "onb-no-project": "shell-no-project",
 };
-function shellCode(state) {
+export function shellCode(state) {
   if (state.startsWith("signin-"))
     return state === "signin-session-expired" ? "shell-owner" : null;
   return SHELL_CODES[state] ?? "shell-owner";
 }
+export function shellProjectId(app, state) {
+  const key =
+    {
+      "members-first-invite": "firstProject",
+      "members-20": "largeProject",
+      "members-owner-long": "longProject",
+      "members-long": "longPendingProject",
+      "members-pending": "pendingProject",
+    }[state] ?? "shellProject";
+  invariant(app[key], `missing shell fixture project: ${key}`);
+  return app[key];
+}
 async function openShellMembers(page, app, state) {
   await page.goto(app.origin);
-  const projectId =
-    state === "members-first-invite"
-      ? app.firstProject
-      : ["members-20", "members-long", "members-owner-long"].includes(state)
-        ? app.largeProject
-        : app.shellProject;
+  const projectId = shellProjectId(app, state);
   const picker = page.getByLabel("Target project");
   await picker.waitFor(APP_WAIT);
   await picker.selectOption(projectId);
   await page.locator("[data-gear]").click();
   const panel = page.locator('[data-pop="settings"]');
   await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
-  const invite = async (address) => {
+  const invite = async (address, role) => {
     await panel.getByLabel("Email address to invite").fill(address);
-    await panel.getByLabel("Role for the invitation").selectOption("E");
+    await panel.getByLabel("Role for the invitation").selectOption(role);
     await panel.getByRole("button", { name: "Invite", exact: true }).click();
   };
   switch (state) {
     case "members-long":
+      // The real app collapses the researcher group after six rows and
+      // appends pending invitations. Wait for the group count, not the
+      // hidden invitation row; leave the approved collapsed state intact.
+      await panel
+        .getByRole("list", {
+          name: "Researchers · 11 · 1 pending",
+          exact: true,
+        })
+        .waitFor(APP_WAIT);
+      break;
     case "members-pending":
-    case "members-invite-sent":
-      await invite("shell-invitee@example.test");
       await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      if (state === "members-pending" || state === "members-long") {
-        await panel.locator("[data-set-close]").click();
-        await page.locator("[data-gear]").click();
-        await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      }
+      break;
+    case "members-invite-sent":
+      await invite("noor.haddad@harborlights.org", "E");
+      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      await panel.locator("[data-mem-status]").waitFor(APP_WAIT);
       break;
     case "members-no-account-admin":
     case "members-no-account-producer":
-      await invite("jordan.pike@example.test");
+      await invite("jordan.pike@gmail.com", "R");
       await panel.locator("#inv-err").waitFor(APP_WAIT);
       break;
     case "members-make-producer":
@@ -1117,7 +1374,7 @@ async function openShellMembers(page, app, state) {
         .getByRole("button", {
           name:
             "More actions for " +
-            (state === "members-leave" ? "Mira Chen" : "Wren Ortiz"),
+            (state === "members-leave" ? "Mira Chen" : "Wren Okafor"),
         })
         .click();
       await panel
@@ -1330,6 +1587,15 @@ export const APP_STATE_OPENERS = {
       .waitFor(APP_WAIT);
   },
   "source-page-workspace": (page, app) => openPageWorkspace(page, app),
+  "source-page-workspace-failed": (page, app) =>
+    openPageWorkspace(page, app, "failed"),
+  "source-page-workspace-grouped-spotlight": (page, app) =>
+    openPageWorkspace(page, app, "grouped-spotlight"),
+  // Closest real saved-head states, not candidate recapture approval.
+  "source-page-workspace-reviewed": (page, app) =>
+    openPageWorkspace(page, app, "latest"),
+  "source-page-workspace-changed-since-review": (page, app) =>
+    openPageWorkspace(page, app, "newer"),
   // The design's web page article (r14 s4, jump article): its clean text.
   "source-article": (page, app) =>
     openWebPage(page, app, /^The block where the shade came back/, {
@@ -1857,7 +2123,7 @@ export async function runGate({
   /** A capture changed the sample records (e.g. hid a source): replace the host. */
   async function freshApp(state) {
     const mode = pageFixtureModeForState(state);
-    if (!appChanged && mode === appFixtureMode) return;
+    if (!needsFreshApp(state, appFixtureMode, appChanged)) return;
     await appContext?.close();
     await app?.stop();
     appContext = undefined;
@@ -1892,15 +2158,18 @@ export async function runGate({
           viewportName,
           diagnostics,
         );
-        renders.push(
-          await captureSide(
-            opened.page,
-            region,
-            "design",
-            viewportName,
-            diagnostics,
-          ),
+        const render = await captureSide(
+          opened.page,
+          region,
+          "design",
+          viewportName,
+          diagnostics,
         );
+        if (renders.length && renders[0].membersScroll !== render.membersScroll)
+          throw new Error(
+            `Design members scroll changed between renders: ${renders[0].membersScroll} vs ${render.membersScroll}`,
+          );
+        renders.push(render);
       } catch (error) {
         reachError = `the design could not be rendered: ${errorLine(error)}`;
       } finally {
@@ -1997,13 +2266,21 @@ export async function runGate({
         let opened;
         let appCapture;
         try {
-          await freshApp(region.app.state);
-          opened = await openApp(appContext, app, region, viewportName);
+          opened = await openIsolatedApp(
+            region.app.state,
+            freshApp,
+            () => {
+              appChanged = true;
+            },
+            () => openApp(appContext, app, region, viewportName),
+          );
           appCapture = await captureSide(
             opened.page,
             region,
             "app",
             viewportName,
+            undefined,
+            renders[0].membersScroll,
           );
         } finally {
           await opened?.page.close().catch(() => undefined);
@@ -2027,6 +2304,14 @@ export async function runGate({
         );
         return {
           measured: true,
+          ...(appCapture.membersScroll !== undefined
+            ? {
+                membersScroll: {
+                  design: renders.map((render) => render.membersScroll),
+                  app: appCapture.membersScroll,
+                },
+              }
+            : {}),
           pass: comparison.pass,
           summary: comparison.pass ? "identical" : summarize(comparison),
           pixels: comparison.pixels,
