@@ -27,6 +27,7 @@ const video = "packages/media/src/video.ts";
 const clock = "packages/media/src/video-clock.ts";
 const rangeTest = "packages/media/src/video.test.ts";
 const clockTest = "packages/media/src/video-clock.test.ts";
+const clockIntegrityTest = "packages/media/src/video-clock-integrity.test.ts";
 const pathTest = "packages/media/src/media-path.test.ts";
 const cases = [
   [
@@ -41,10 +42,19 @@ const cases = [
   [
     "decode errors fail closed",
     clock,
-    clockTest,
-    "does not certify a truncated faststart source",
+    clockIntegrityTest,
+    "does not certify when the decoder reports a fatal error",
     '      "-xerror",\n',
     "",
+    /expected .* to be undefined/s,
+  ],
+  [
+    "truncated MP4 box extents fail closed even on successful decode",
+    clock,
+    clockIntegrityTest,
+    "does not certify truncated finite MP4 boxes even when decoding succeeds",
+    "if (!(await hasCompleteMp4Boxes(input.sourcePath, input.signal))) return;",
+    "if (false) return;",
     /expected .* to be undefined/s,
   ],
   [
@@ -123,6 +133,9 @@ function green(suite, name, stage) {
   }
 }
 try {
+  // Retain the original real-FFmpeg baseline as well as deterministic
+  // mutation assertions that are independent of the installed decoder.
+  green(clockTest, "does not certify a truncated faststart source", "Baseline");
   for (const [label, file, suite, name, before, after, failure] of cases) {
     const original = readFileSync(file, "utf8");
     if (original.split(before).length !== 2)
@@ -152,8 +165,9 @@ try {
     green(suite, name, "Restored");
     console.log("RESTORED: " + label);
   }
+  green(clockTest, "does not certify a truncated faststart source", "Restored");
   if (status()) throw Error("Mutation restoration left dirty checkout");
-  console.log("All six media guard mutations rejected and restored.");
+  console.log("All seven media guard mutations rejected and restored.");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

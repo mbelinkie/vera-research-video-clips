@@ -53,3 +53,40 @@ describe("Sources row added date", () => {
     }
   });
 });
+
+describe("ordinary Sources row subtitles", () => {
+  it.each([true, false])(
+    "renders saved metadata and fallback at wide=%s",
+    (wide) => {
+      for (const [input, expected] of [
+        [
+          {
+            ...row,
+            sub: "Uploaded by you",
+            listSub: "Uploaded by you · 2400 × 1600",
+          },
+          "Uploaded by you · 2400 × 1600",
+        ],
+        [
+          {
+            ...row,
+            sub: "youtube.com · added by Jun Park",
+            listSub: "youtube.com · Spanish captions · added by Jun Park",
+          },
+          "youtube.com · Spanish captions · added by Jun Park",
+        ],
+        [
+          { ...row, sub: "R. Okafor · Riverside Press, 2019" },
+          "R. Okafor · Riverside Press, 2019",
+        ],
+      ] as const) {
+        const r = liftedSourceRowValues(input, { ...options, wide });
+        expect(r.sub).toBe(expected);
+        const markup = renderToStaticMarkup(
+          createElement(LiftedSourceRow, { r, sWide: wide, sNarrow: !wide }),
+        );
+        expect(markup).toContain(expected);
+      }
+    },
+  );
+});

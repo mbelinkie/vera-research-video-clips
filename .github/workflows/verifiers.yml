@@ -98,6 +98,9 @@ jobs:
           test "$(git rev-parse --abbrev-ref HEAD)" = HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           npm ci
+          if [[ "$VERIFIER_GROUP" == mutations ]]; then
+            npx --no-install playwright install --with-deps chromium
+          fi
           status="$(git status --porcelain --untracked-files=all)"
           test -z "$status"
           export VERA_GATE_EXECUTION="github:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_JOB}:${VERIFIER_GROUP}:${EXPECTED_SHA}"

@@ -5,6 +5,7 @@ import type { DisplayPage } from "../page-workspace-data.ts";
 import { LiftedPageWorkspace } from "./page-workspace.generated.tsx";
 import {
   groupSummary,
+  pagePictureSubtitle,
   pageWorkspaceValues,
   rasterSize,
   regionRects,
@@ -55,6 +56,105 @@ function saved(revision = 2, digest = "a"): DisplayPage {
 const picture = createElement("img", { alt: "Actual raster" });
 
 describe("Page picture values", () => {
+  it("uses the r5 empty writer rail, real confirmation and Sources back label", () => {
+    const page = {
+      ...saved(1),
+      captureMetadata: {
+        captureId: "capture",
+        confirmedAt: "2026-11-20T14:05:00.000Z",
+      },
+    };
+    page.revision.groups = [];
+    const values = pageWorkspaceValues({
+      title: "Article",
+      page,
+      pictureState: "ready",
+      canWrite: true,
+    });
+    expect(values).toMatchObject({
+      backLabel: "Sources",
+      idleHead: "Add a region",
+      addPageOn: true,
+      savedOn: false,
+      listOn: true,
+      picLine: "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    });
+    const markup = renderToStaticMarkup(
+      createElement(LiftedPageWorkspace, values),
+    );
+    expect(markup).toContain("Add Page to Library");
+    expect(markup).toContain(
+      "Logs this picture as one Page, with or without highlights. Confirming a first region also adds it.",
+    );
+    expect(values.addPage).toBeUndefined();
+    expect(values.idleHint).toBe(
+      "Select words or draw a box on the page picture, then choose a group and confirm. The page stays fully visible.",
+    );
+    expect(markup).not.toContain("Page · all changes saved");
+    expect(
+      pageWorkspaceValues({
+        title: "Article",
+        page,
+        pictureState: "ready",
+        canWrite: false,
+      }),
+    ).toMatchObject({
+      idleHead: "Highlight groups",
+      addPageOn: false,
+      savedOn: false,
+    });
+  });
+
+  it("keeps legacy and mismatched confirmation metadata truthful", () => {
+    const page = saved();
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    page.captureMetadata = {
+      captureId: "different",
+      confirmedAt: "2026-11-20T14:05:00Z",
+    };
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    page.captureMetadata = { captureId: "capture", confirmedAt: "invalid" };
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    page.captureMetadata.confirmedAt = "2026-11-21T00:05:00.000Z";
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · Picture confirmed, 21 Nov 2026, 00:05 UTC",
+    );
+    expect(pagePictureSubtitle(page, "unavailable")).toBe(
+      "Page picture unavailable · revision 2",
+    );
+    expect(pagePictureSubtitle(page, "loading")).toBe(
+      "Loading saved page picture…",
+    );
+    expect(pagePictureSubtitle(null, undefined)).toBe("No page picture");
+  });
+
+  it("keeps the conflict warning in a saved empty Page", () => {
+    const page = saved();
+    page.revision.groups = [];
+    const values = pageWorkspaceValues({
+      title: "Article",
+      page,
+      latestPage: saved(2, "b"),
+      pictureState: "ready",
+    });
+    expect(values).toMatchObject({
+      addPageOn: false,
+      savedOn: true,
+      listOn: true,
+    });
+    expect(values.saveNote).toContain("Conflicting saved revision identity");
+    const markup = renderToStaticMarkup(
+      createElement(LiftedPageWorkspace, values),
+    );
+    expect(markup).toContain("Conflicting saved revision identity");
+  });
+
   it("renders real catalog groups and the saved revision, not prototype content", () => {
     const values = pageWorkspaceValues({
       title: "Actual source",
@@ -75,6 +175,13 @@ describe("Page picture values", () => {
     expect(markup).not.toContain("Fairmount");
     expect(markup).not.toContain("Desktop capture");
     expect(markup).not.toContain("P-0412");
+    expect(values).toMatchObject({
+      idleHead: "Add a region",
+      listOn: true,
+      addPageOn: false,
+      savedOn: true,
+      picLine: "Page picture · revision 3",
+    });
     expect(values.usesOn).toBe(false);
     expect(values.spotPressed).toBe(false);
     expect(values.wordsPressed).toBe(true);
@@ -93,7 +200,14 @@ describe("Page picture values", () => {
       page: saved(),
       pictureState: "loading",
     });
+    expect(absent).toMatchObject({
+      idleOn: false,
+      addPageOn: false,
+      savedOn: false,
+    });
     expect(loading).toMatchObject({
+      idleHead: "Highlight groups",
+      addPageOn: false,
       prepOn: true,
       hasPic: false,
       noPic: false,
@@ -108,6 +222,8 @@ describe("Page picture values", () => {
       spotlight: true,
     });
     expect(failed).toMatchObject({
+      idleHead: "Highlight groups",
+      addPageOn: false,
       prepOn: false,
       hasPic: false,
       noPic: true,
@@ -126,6 +242,15 @@ describe("Page picture values", () => {
     const onLatest = () => {};
     const page = saved();
     const latestPage = saved(3, "b");
+    page.captureMetadata = {
+      captureId: "capture",
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    };
+    latestPage.revision.capture.captureId = "latest-capture";
+    latestPage.captureMetadata = {
+      captureId: "latest-capture",
+      confirmedAt: "2026-12-17T08:10:00.000Z",
+    };
     latestPage.revision.capture.width = 200;
     latestPage.revision.groups = [];
     const values = pageWorkspaceValues({
@@ -144,6 +269,16 @@ describe("Page picture values", () => {
       startReview: onLatest,
       reviewing: false,
     });
+    expect(values.picLine).toBe(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
+    expect(
+      pageWorkspaceValues({
+        title: "Article",
+        page: latestPage,
+        pictureState: "ready",
+      }).picLine,
+    ).toBe("Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC");
     expect(values.recaptureMessage).toContain("Saved revision 3");
     expect(values.saveStateText).toContain("revision 2");
     expect(values.cards).toHaveLength(1);
@@ -182,7 +317,13 @@ describe("Page picture values", () => {
     const values = pageWorkspaceValues({ ...data, pictureState: "ready" });
     values.cards[0]!.regions[0]!.pick?.({} as never);
     expect(onRegion).toHaveBeenCalledWith("real-group", "b");
-    expect(values.canEdit).toBe(false);
+    expect(values).toMatchObject({
+      canEdit: false,
+      idleHead: "Highlight groups",
+      addPageOn: false,
+      savedOn: false,
+      listOn: true,
+    });
     expect(
       pageWorkspaceValues({ ...data, pictureState: "unavailable" }).cards[0]!
         .regions[0]!.pick,

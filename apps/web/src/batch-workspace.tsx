@@ -6,6 +6,7 @@ import {
   type BatchScope,
   type BatchInputsRequest,
 } from "./source-batch-handoff.ts";
+import { BatchReadOrder } from "./batch-read-order.ts";
 import { z } from "zod";
 import {
   useCallback,
@@ -156,6 +157,9 @@ export function BatchWorkspace({
       ? "Refresh your projects."
       : "Connect with a development session credential to load your projects.",
   );
+  const readOrder = useRef(new BatchReadOrder()).current;
+  const currentScope = useRef(batchScope);
+  currentScope.current = batchScope;
   const currentContext = useRef<ProjectContext>({ projectId, authorization });
   if (
     currentContext.current.projectId !== projectId ||
@@ -354,18 +358,39 @@ export function BatchWorkspace({
     }
   }
 
+  async function fetchBatch(targetProjectId: string, batchId: string) {
+    const payload = await request(
+      `/api/projects/${targetProjectId}/transcription-batches/${batchId}`,
+    );
+    const parsed = CreateTranscriptionBatchResponseSchema.parse(payload);
+    if (
+      parsed.batch.projectId !== targetProjectId ||
+      parsed.batch.id !== batchId
+    )
+      throw new Error("Batch does not match the selected project or request.");
+    return parsed;
+  }
+
   async function refreshProject(
     targetProjectId = projectId,
     preferredBatchId = selectedBatchId,
+    poll = false,
   ) {
-    if (!targetProjectId || !authorization) return;
-    const expectedAuth = authorization;
+    if (
+      !targetProjectId ||
+      !authorization ||
+      currentScope.current !== batchScope
+    )
+      return;
+    const read = readOrder.begin(batchScope, poll);
+    if (!read) return;
+    const current = () => readOrder.current(read, currentScope.current);
     try {
       const [listed, inbox] = await Promise.all([
         request(`/api/projects/${targetProjectId}/transcription-batches`),
         request(`/api/projects/${targetProjectId}/review-inbox`),
       ]);
-      if (!sameContext(targetProjectId, expectedAuth)) return;
+      if (!current()) return;
       const parsedList = TranscriptionBatchListResponseSchema.parse(listed);
       const parsedInbox = ReviewInboxResponseSchema.parse(inbox);
       if (
@@ -374,48 +399,50 @@ export function BatchWorkspace({
         )
       )
         throw new Error("Batch list does not match the selected project.");
-      setBatchList(parsedList);
-      setReviewItems(parsedInbox.items);
-      setReviewProjectId(targetProjectId);
       const selectedId =
         parsedList.batches.find((entry) => entry.batch.id === preferredBatchId)
           ?.batch.id ?? parsedList.batches[0]?.batch.id;
-      if (selectedId) await loadBatch(targetProjectId, selectedId);
-      else {
-        setSelectedBatch(undefined);
-        setSelectedBatchId("");
-      }
+      // List and review progress remain useful even when detail fails to load.
+      setBatchList(parsedList);
+      setReviewItems(parsedInbox.items);
+      setReviewProjectId(targetProjectId);
+      const detail = selectedId
+        ? await fetchBatch(targetProjectId, selectedId)
+        : undefined;
+      if (!current()) return;
+      setSelectedBatch(detail);
+      setSelectedBatchId(selectedId ?? "");
     } catch (error) {
-      if (sameContext(targetProjectId, expectedAuth))
-        setMessage(errorMessage(error));
+      if (current()) setMessage(errorMessage(error));
+    } finally {
+      readOrder.finish(read);
     }
   }
 
   async function loadBatch(targetProjectId: string, batchId: string) {
-    const expectedAuth = authorization;
-    const payload = await request(
-      `/api/projects/${targetProjectId}/transcription-batches/${batchId}`,
-    );
-    if (!sameContext(targetProjectId, expectedAuth)) return;
-    const parsed = CreateTranscriptionBatchResponseSchema.parse(payload);
-    if (
-      parsed.batch.projectId !== targetProjectId ||
-      parsed.batch.id !== batchId
-    )
-      throw new Error("Batch does not match the selected project or request.");
-    setSelectedBatch(parsed);
-    setSelectedBatchId(batchId);
+    const read = readOrder.begin(batchScope)!;
+    const current = () => readOrder.current(read, currentScope.current);
+    try {
+      const parsed = await fetchBatch(targetProjectId, batchId);
+      if (!current()) return;
+      setSelectedBatch(parsed);
+      setSelectedBatchId(batchId);
+    } catch (error) {
+      if (current()) setMessage(errorMessage(error));
+    } finally {
+      readOrder.finish(read);
+    }
   }
 
   useEffect(() => {
     if (!projectId || !authorization) return;
-    void refreshProject(projectId);
+    void refreshProject(projectId, selectedBatchId, true);
     const timer = window.setInterval(
-      () => void refreshProject(projectId),
+      () => void refreshProject(projectId, selectedBatchId, true),
       5_000,
     );
     return () => window.clearInterval(timer);
-  }, [projectId, authorization, selectedBatchId]);
+  }, [projectId, authorization, selectedBatchId, batchScope]);
 
   const requestOptions = {
     targetLanguage: "en",
@@ -583,6 +610,7 @@ export function BatchWorkspace({
     action: TranscriptionBatchControlRequest["action"],
   ) {
     if (!projectId || !selectedBatch) return;
+    const batchId = selectedBatch.batch.id;
     setBusy(true);
     try {
       const payload = await request(
@@ -595,12 +623,20 @@ export function BatchWorkspace({
           }),
         },
       );
-      setSelectedBatch(CreateTranscriptionBatchResponseSchema.parse(payload));
+      if (currentScope.current !== batchScope) return;
+      const controlled = CreateTranscriptionBatchResponseSchema.parse(payload);
+      if (
+        controlled.batch.projectId !== projectId ||
+        controlled.batch.id !== batchId
+      )
+        throw new Error("Batch control does not match the selected batch.");
+      setSelectedBatch(controlled);
       setMessage("Batch control applied.");
-      await refreshProject(projectId);
+      await refreshProject(projectId, batchId);
     } catch (error) {
+      if (currentScope.current !== batchScope) return;
       setMessage(errorMessage(error));
-      await refreshProject(projectId);
+      await refreshProject(projectId, batchId);
     } finally {
       setBusy(false);
     }
@@ -612,9 +648,11 @@ export function BatchWorkspace({
     setBusy(true);
     try {
       const result = await cancelBatchItem(request, projectId, batchId, item);
+      if (currentScope.current !== batchScope) return;
       setMessage(result.message);
       await refreshProject(projectId, batchId);
     } catch (error) {
+      if (currentScope.current !== batchScope) return;
       setMessage(errorMessage(error));
       await refreshProject(projectId, batchId);
     } finally {

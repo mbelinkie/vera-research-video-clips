@@ -234,7 +234,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.local-files.web",
       "research.source.web-page.article",
       "research.source.web-page.failed",
-      "research.sources.hide-status",
       "research.sources.hidden-row",
       "research.frame.row1",
       "research.frame.row2",
@@ -273,6 +272,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
   const lockedNoApp = clone(regions);
   lockedNoApp.regions[2].kind = "region";
   lockedNoApp.regions[2].status = "locked";
+  lockedNoApp.regions[2].app = null;
   assert.throws(
     () => validateRegionMap(lockedNoApp, references),
     /must have an app side/,
@@ -293,7 +293,7 @@ test("a region may take its design selector and setup per viewport", () => {
   );
   // A region given once for every viewport resolves unchanged.
   const row = regions.regions.find(
-    (region) => region.id === "research.sources.row",
+    (region) => region.id === "research.sources.hide-status.content",
   );
   assert.deepEqual(regionAt(row, "1024x768").design, {
     ...row.design,
@@ -939,27 +939,38 @@ test("every app state has an opener, and every opener a state", async () => {
 function recordingPage() {
   const waited = [];
   const actions = [];
+  const events = [];
   let picked = false;
   const locator = (chain) => ({
     getByRole: (role, options) =>
-      locator([...chain, `role=${role} ${JSON.stringify(options ?? {})}`]),
+      locator([
+        ...chain,
+        `role=${role} ${JSON.stringify(options ?? {}, (_key, value) => (value instanceof RegExp ? value.toString() : value))}`,
+      ]),
     locator: (selector) => locator([...chain, selector]),
+    getByLabel: (label) => locator([...chain, `label=${label}`]),
+    fill: async (value) => actions.push([chain.join(" >> "), "fill", value]),
+    selectOption: async (value) =>
+      actions.push([chain.join(" >> "), "selectOption", value]),
     getByText: (text, options) =>
       locator([...chain, `text=${text} ${JSON.stringify(options ?? {})}`]),
     first: () => locator([...chain, "first"]),
     click: async () => {
       actions.push(chain.join(" >> "));
+      events.push(["click", chain.at(-1)]);
       if (chain.at(-1).includes("File from this Mac")) picked = true;
     },
     isDisabled: async () => !picked,
     isEnabled: async () => picked,
-    waitFor: async () => {
+    waitFor: async (options) => {
       waited.push(chain.join(" >> "));
+      events.push([options?.state ?? "visible", chain.at(-1)]);
     },
   });
   return {
     waited,
     actions,
+    events,
     goto: async () => actions.push("goto"),
     evaluate: async (fn, origin) => actions.push([fn.name, origin]),
     ...locator([]),
@@ -1552,11 +1563,11 @@ test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
   assert.equal(region.app?.state, "add");
 });
 
-test("the whole hide note is locked without masking its corners (RS-DF-20, #263)", () => {
+test("the hide note text is locked and the whole note is measured, without masking its corners (RS-DF-20, #263)", () => {
   const { regions, exceptions } = inputs;
   const byId = (id) => regions.regions.find((region) => region.id === id);
   const whole = byId("research.sources.hide-status");
-  assert.equal(whole.status, "locked");
+  assert.equal(whole.status, "pending");
   assert.deepEqual(whole.viewports, ["1280x800", "1024x768"]);
   const content = byId("research.sources.hide-status.content");
   assert.equal(content.status, "locked");
@@ -1813,8 +1824,9 @@ test("RS-DF-23 opens the real Page picture and isolates its seed without locking
   const failed = recordingPage();
   await openPageWorkspace(failed, app, "failed");
   assert.match(failed.waited.at(-1), /Try picture again/);
-  assert.ok(
-    failed.waited.every((entry) => !entry.includes("Saved page picture")),
+  assert.deepEqual(
+    failed.events.filter(([, entry]) => entry.includes("Saved page picture")),
+    [["hidden", 'role=img {"name":"Saved page picture"}']],
   );
 });
 
@@ -1857,6 +1869,240 @@ test("RS-DF-23 newer-head evidence makes an authenticated exact-head edit after 
   assert.match(page.waited.at(-1), /View latest saved revision/);
 });
 
+test("#536 app fixture modes and mutation isolation cover every new state", async () => {
+  const {
+    APP_STATE_OPENERS,
+    pageFixtureModeForState,
+    mutatesPageFixture,
+    needsFreshApp,
+  } = await import("./visual-fidelity-capture.mjs");
+  for (const [suffix, mode, mutates] of [
+    ["", "empty", false],
+    ["-failed", "failed", false],
+    ["-grouped-spotlight", "grouped", false],
+    ["-reviewed", "grouped", true],
+    ["-changed-since-review", "grouped", true],
+  ]) {
+    const state = "source-page-workspace" + suffix;
+    assert.equal(typeof APP_STATE_OPENERS[state], "function");
+    assert.equal(pageFixtureModeForState(state), mode);
+    assert.equal(mutatesPageFixture(state), mutates);
+    assert.equal(needsFreshApp(state, mode, false), mutates);
+    assert.equal(needsFreshApp(state, mode, true), true);
+    assert.equal(needsFreshApp(state, undefined, false), true);
+  }
+  assert.equal(pageFixtureModeForState("library"), undefined);
+  assert.equal(needsFreshApp("library", undefined, false), false);
+  assert.equal(needsFreshApp("library", "grouped", false), true);
+  assert.equal(
+    needsFreshApp("source-page-workspace-grouped-spotlight", "grouped", true),
+    true,
+  );
+});
+
+test("#536 marks mutating captures dirty before an opener can fail", async () => {
+  const { openIsolatedApp, needsFreshApp } =
+    await import("./visual-fidelity-capture.mjs");
+  for (const suffix of [
+    "reviewed",
+    "changed-since-review",
+    "grouped-spotlight",
+  ]) {
+    const state = "source-page-workspace-" + suffix;
+    const events = [];
+    let dirty = false;
+    await assert.rejects(
+      openIsolatedApp(
+        state,
+        async (actual) => {
+          assert.equal(actual, state);
+          events.push("fresh");
+        },
+        () => {
+          dirty = true;
+          events.push("dirty");
+        },
+        async () => {
+          events.push("open");
+          throw new Error("capture failed");
+        },
+      ),
+      /capture failed/,
+    );
+    const mutating = suffix !== "grouped-spotlight";
+    assert.deepEqual(
+      events,
+      mutating ? ["fresh", "dirty", "open"] : ["fresh", "open"],
+    );
+    assert.equal(
+      needsFreshApp(
+        "source-page-workspace-grouped-spotlight",
+        "grouped",
+        dirty,
+      ),
+      mutating,
+    );
+  }
+});
+
+test("#536 failed and grouped Spotlight openers await distinct actual UI outcomes", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = { origin: "https://127.0.0.1:1" };
+  const failed = recordingPage();
+  await APP_STATE_OPENERS["source-page-workspace-failed"](failed, app);
+  assert.deepEqual(failed.events.slice(-2), [
+    ["hidden", 'role=img {"name":"Saved page picture"}'],
+    ["visible", 'role=button {"name":"Try picture again"}'],
+  ]);
+  const grouped = recordingPage();
+  await APP_STATE_OPENERS["source-page-workspace-grouped-spotlight"](
+    grouped,
+    app,
+  );
+  assert.deepEqual(grouped.events.slice(-8), [
+    ["visible", 'role=img {"name":"Saved page picture"}'],
+    ["visible", 'role=button {"name":"/^Revenue figures,/"}'],
+    ["visible", 'role=button {"name":"/^Top comment,/"}'],
+    ["click", 'role=button {"name":"/^Revenue figures,/"}'],
+    ["click", '[data-f="spot"]'],
+    ["visible", '[data-f="spot"][aria-pressed="true"]'],
+    [
+      "visible",
+      'text=Spotlight preview of Revenue figures: what the video will show. Click elsewhere or press Escape to return to outlines. {"exact":true}',
+    ],
+    ["attached", "svg mask"],
+  ]);
+});
+
+function pageEditFixture({
+  sessionOk = true,
+  csrfToken = "fixture-token",
+  editOk = true,
+} = {}) {
+  const page = recordingPage();
+  const app = {
+    origin: "https://127.0.0.1:1",
+    pageFixture: {
+      projectId: "p",
+      pageId: "page",
+      groupId: "g",
+      head: { revision: 5, revisionHash: "hash" },
+    },
+  };
+  page.request = {
+    get: async (url) => {
+      assert.equal(url, app.origin + "/cloud-api/api/session");
+      assert.deepEqual(page.events.slice(-2), [
+        ["visible", 'role=img {"name":"Saved page picture"}'],
+        ["visible", 'role=button {"name":"/^Revenue figures,/"}'],
+      ]);
+      page.events.push(["GET", "session"]);
+      return { ok: () => sessionOk, json: async () => ({ csrfToken }) };
+    },
+    post: async (url, options) => {
+      assert.equal(
+        url,
+        app.origin + "/cloud-api/api/projects/p/pages/page/edits",
+      );
+      assert.deepEqual(options, {
+        headers: { origin: app.origin, "x-vera-csrf": csrfToken },
+        data: {
+          expected: app.pageFixture.head,
+          edit: {
+            kind: "rename_group",
+            groupId: "g",
+            name: "Updated revenue figures",
+          },
+          idempotencyKey: "fidelity-page-newer-head",
+        },
+      });
+      page.events.push(["POST", "edit"]);
+      return { ok: () => editOk, status: () => (editOk ? 200 : 409) };
+    },
+  };
+  return { page, app };
+}
+
+test("#536 changed stays pinned while reviewed explicitly adopts the newer saved head", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const latest = 'role=button {"name":"View latest saved revision"}';
+  const oldGroup = 'role=button {"name":"/^Revenue figures,/"}';
+  const newGroup = 'role=button {"name":"/^Updated revenue figures,/"}';
+  const picture = 'role=img {"name":"Saved page picture"}';
+  for (const [state, tail] of [
+    [
+      "changed-since-review",
+      [
+        ["visible", picture],
+        ["hidden", newGroup],
+        ["visible", oldGroup],
+        ["visible", latest],
+      ],
+    ],
+    [
+      "reviewed",
+      [
+        ["click", latest],
+        ["visible", newGroup],
+        ["visible", picture],
+        ["hidden", oldGroup],
+        ["hidden", latest],
+      ],
+    ],
+  ]) {
+    const { page, app } = pageEditFixture();
+    await APP_STATE_OPENERS["source-page-workspace-" + state](page, app);
+    assert.deepEqual(page.events.slice(-(tail.length + 3)), [
+      ["GET", "session"],
+      ["POST", "edit"],
+      ["visible", latest],
+      ...tail,
+    ]);
+  }
+});
+
+test("#536 saved-head opener refuses missing receipt, bad session, CSRF and failed CAS", async () => {
+  const { APP_STATE_OPENERS, openPageWorkspace } =
+    await import("./visual-fidelity-capture.mjs");
+  const open = APP_STATE_OPENERS["source-page-workspace-reviewed"];
+  for (const [options, error, posts] of [
+    [{ sessionOk: false }, /session unavailable/, 0],
+    [{ csrfToken: "" }, /CSRF unavailable/, 0],
+    [{ csrfToken: null }, /CSRF unavailable/, 0],
+    [{ editOk: false }, /Page edit failed \(409\)/, 1],
+  ]) {
+    const { page, app } = pageEditFixture(options);
+    await assert.rejects(open(page, app), error);
+    assert.equal(
+      page.events.filter(([event]) => event === "POST").length,
+      posts,
+    );
+    assert.ok(
+      page.events.every(
+        ([, target]) => !target.includes("View latest saved revision"),
+      ),
+    );
+  }
+  for (const head of [
+    undefined,
+    { revision: 0, revisionHash: "hash" },
+    { revision: 5, revisionHash: "" },
+  ]) {
+    const { page, app } = pageEditFixture();
+    app.pageFixture.head = head;
+    await assert.rejects(open(page, app), /exact head/);
+    assert.ok(
+      page.events.every(([event]) => event !== "GET" && event !== "POST"),
+    );
+  }
+  const { page, app } = pageEditFixture();
+  await assert.rejects(
+    openPageWorkspace(page, app, "typo"),
+    /unknown Page opener mode/,
+  );
+  assert.deepEqual(page.events, []);
+});
+
 test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and real app region registrations", async () => {
   const { regions } = await loadFidelityInputs();
   const book = JSON.parse(
@@ -1890,6 +2136,108 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
   )) {
     assert.ok(region.app);
   }
+});
+
+test("538 routes each shell state to its own design roster and persona", async () => {
+  const { shellCode, shellProjectId } =
+    await import("./visual-fidelity-capture.mjs");
+  const app = {
+    shellProject: "ordinary",
+    largeProject: "normal-20",
+    longProject: "long-20",
+    pendingProject: "ordinary-pending",
+    longPendingProject: "long-pending",
+    firstProject: "owner-only",
+  };
+  const cases = [
+    ["members-owner", "shell-owner", "ordinary"],
+    ["members-20", "shell-owner", "normal-20"],
+    ["members-long", "shell-long-owner", "long-pending"],
+    ["members-owner-long", "shell-long-owner", "long-20"],
+    ["members-pending", "shell-owner", "ordinary-pending"],
+    ["members-first-invite", "shell-owner", "owner-only"],
+    ["members-producer-view", "shell-producer", "ordinary"],
+    ["members-editor-view", "shell-editor", "ordinary"],
+    ["members-researcher-view", "shell-researcher", "ordinary"],
+    ["members-viewer", "shell-viewer", "ordinary"],
+    ["members-invite-sent", "shell-owner", "ordinary"],
+    ["members-no-account-admin", "shell-owner", "ordinary"],
+    ["members-no-account-producer", "shell-producer", "ordinary"],
+    ["members-make-producer", "shell-owner", "ordinary"],
+    ["members-remove", "shell-owner", "ordinary"],
+    ["members-self-demote", "shell-producer", "ordinary"],
+    ["members-leave", "shell-producer", "ordinary"],
+    ["members-owner-protected", "shell-producer", "ordinary"],
+    ["members-hand-ownership", "shell-owner", "ordinary"],
+    ["members-conflict", "shell-owner", "ordinary"],
+    ["members-open-to-join", "shell-owner", "ordinary"],
+  ];
+  for (const [state, code, project] of cases) {
+    assert.equal(shellCode(state), code, state);
+    assert.equal(shellProjectId(app, state), project, state);
+  }
+  assert.throws(
+    () => shellProjectId({}, "members-long"),
+    /missing shell fixture project/,
+  );
+  assert.equal(shellCode("onb-empty-name"), "shell-new");
+  assert.equal(shellCode("onb-no-project"), "shell-no-project");
+  assert.equal(shellCode("signin-welcome"), null);
+  assert.equal(shellCode("signin-session-expired"), "shell-owner");
+});
+
+test("538 reaches real pending, invitation and removal states using approved sample targets", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const app = {
+    origin: "https://127.0.0.1:1",
+    shellProject: "ordinary",
+    longPendingProject: "long-pending",
+    pendingProject: "ordinary-pending",
+  };
+  for (const [state, project, wait] of [
+    ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
+    ["members-pending", "ordinary-pending", /Invitation pending/],
+  ]) {
+    const page = recordingPage();
+    await APP_STATE_OPENERS[state](page, app);
+    assert.deepEqual(page.actions, [
+      "goto",
+      ["label=Target project", "selectOption", project],
+      "[data-gear]",
+    ]);
+    assert.match(page.waited.at(-1), wait);
+  }
+  for (const [state, address, role, wait] of [
+    [
+      "members-invite-sent",
+      "noor.haddad@harborlights.org",
+      "E",
+      "[data-mem-status]",
+    ],
+    ["members-no-account-admin", "jordan.pike@gmail.com", "R", "#inv-err"],
+    ["members-no-account-producer", "jordan.pike@gmail.com", "R", "#inv-err"],
+  ]) {
+    const page = recordingPage();
+    await APP_STATE_OPENERS[state](page, app);
+    assert.deepEqual(page.actions.slice(3), [
+      [
+        '[data-pop="settings"] >> label=Email address to invite',
+        "fill",
+        address,
+      ],
+      [
+        '[data-pop="settings"] >> label=Role for the invitation',
+        "selectOption",
+        role,
+      ],
+      '[data-pop="settings"] >> role=button {"name":"Invite","exact":true}',
+    ]);
+    assert.ok(page.waited.at(-1).endsWith(wait));
+  }
+  const remove = recordingPage();
+  await APP_STATE_OPENERS["members-remove"](remove, app);
+  assert.match(remove.actions[3], /More actions for Wren Okafor/);
+  assert.match(remove.waited.at(-1), /data-mem-confirm/);
 });
 
 test("537 sign-in welcome uses the TL1104 content canvas at both frame sizes", () => {
@@ -2169,4 +2517,724 @@ test("423 diagnostic captures bounded paint evidence and exact screenshot hashes
     { stage: "settled", message: "closed page" },
   ]);
   assert.equal(screenshot.toString(), "original screenshot");
+});
+
+test("538 confirmation capture reads design and sets only the settings scroll pane", async () => {
+  const { membersCaptureScroll } =
+    await import("./visual-fidelity-capture.mjs");
+  const actions = [];
+  const focus = {};
+  const element = { scrollTop: 143, ownerDocument: { activeElement: focus } };
+  const page = {
+    locator(selector) {
+      actions.push(selector);
+      return {
+        async waitFor(options) {
+          actions.push(options.state);
+        },
+        async evaluate(fn, target) {
+          return fn(element, target);
+        },
+      };
+    },
+  };
+  for (const state of [
+    "members-remove",
+    "members-hand-ownership",
+    "members-conflict",
+    "members-open-to-join",
+    "members-invite-sent",
+    "members-leave",
+    "members-self-demote",
+  ]) {
+    element.scrollTop = 143;
+    assert.equal(await membersCaptureScroll(page, state), 143);
+    assert.equal(await membersCaptureScroll(page, state, 27), 27);
+    assert.equal(element.ownerDocument.activeElement, focus);
+    assert.deepEqual(actions.splice(0), [
+      '[data-pop="settings"] [data-scroll="1"]',
+      "visible",
+      '[data-pop="settings"] [data-scroll="1"]',
+      "visible",
+    ]);
+  }
+  for (const state of [
+    "members-owner",
+    "members-make-producer",
+    "onb-empty-name",
+    "members-unknown",
+  ]) {
+    assert.equal(await membersCaptureScroll(page, state, 0), undefined);
+    assert.deepEqual(actions, []);
+  }
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", -1),
+    /Invalid design members scroll/,
+  );
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", NaN),
+    /Invalid design members scroll/,
+  );
+  Object.defineProperty(element, "scrollTop", { get: () => 10, set: () => {} });
+  await assert.rejects(
+    membersCaptureScroll(page, "members-conflict", 27),
+    /expected 27, got 10/,
+  );
+});
+
+test("538 delivery report rejects unmeasured pending states, missing scroll, and unrecorded exact members locks", async () => {
+  const { inspectMembersFidelity, MEMBERS_FIDELITY_REGIONS } =
+    await import("./verify-members-fidelity.mjs");
+  assert.equal(MEMBERS_FIDELITY_REGIONS.length, 23);
+  const confirmations = new Set(
+    [
+      "remove",
+      "hand-ownership",
+      "conflict",
+      "open-to-join",
+      "invite-sent",
+      "leave",
+      "self-demote",
+    ].map((state) => "research.account.members-" + state),
+  );
+  const results = MEMBERS_FIDELITY_REGIONS.flatMap((region) =>
+    ["1280x800", "1024x768"].map((viewport) => ({
+      region,
+      viewport,
+      status: "pending",
+      selfCheck: { pass: true },
+      app: {
+        measured: true,
+        pass: false,
+        structure: { differenceCount: 123 },
+        ...(confirmations.has(region)
+          ? { membersScroll: { app: 27, design: [27, 27, 27] } }
+          : {}),
+      },
+    })),
+  );
+  const inspect = () => inspectMembersFidelity({ results });
+  assert.equal(inspect().rows.length, 46);
+  assert.deepEqual(inspect().failures, []);
+  const conflict = results.find((r) => r.region.endsWith("members-conflict"));
+  conflict.app.membersScroll.app = 0;
+  assert.match(
+    inspect().failures.join("\n"),
+    /confirmation scroll not evidenced/,
+  );
+  conflict.app.membersScroll.app = 27;
+  conflict.app.measured = false;
+  assert.match(inspect().failures.join("\n"), /missing or failed measurement/);
+  conflict.app.measured = true;
+  for (const result of results.filter((r) =>
+    r.region.endsWith("members-owner"),
+  )) {
+    result.app.pass = true;
+  }
+  assert.match(
+    inspect().failures.join("\n"),
+    /exact at both viewports; review and lock/,
+  );
+  for (const result of results.filter((r) =>
+    r.region.endsWith("members-owner"),
+  )) {
+    result.status = "locked";
+  }
+  assert.deepEqual(inspect().failures, []);
+});
+
+test("#536 registers each Page preset at both sizes, without locking the overview", async () => {
+  const { APP_STATES } = await import("./visual-fidelity.mjs");
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const variants = [
+    "capture-failed",
+    "grouped-spotlight",
+    "reviewed",
+    "changed-since-review",
+  ];
+  for (const suffix of variants) {
+    const id = "research-r5-workspace." + suffix;
+    const app =
+      "source-page-workspace-" +
+      (suffix === "capture-failed" ? "failed" : suffix);
+    const state = book.states.find((s) => s.id === id);
+    assert.ok(state, id);
+    assert.ok(APP_STATES.has(app), app);
+    assert.equal(state.app, app);
+    assert.equal(state.governing, "research-pages-r5");
+    assert.equal(state.pageWorkspacePreset, suffix);
+    assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
+    const region = inputs.regions.regions.find(
+      (r) => r.id === "research.page.workspace." + suffix,
+    );
+    assert.ok(region, suffix);
+    assert.equal(region.kind, "region");
+    assert.equal(region.status, "pending");
+    assert.equal(region.app.state, app);
+    assert.equal(region.authority, "research-pages-r5");
+    assert.deepEqual(region.reference, {
+      design: "research-pages-r5",
+      entry: "page-workspace",
+    });
+    assert.equal(region.design.pageWorkspacePreset, suffix);
+    assert.deepEqual(region.viewports, state.viewports);
+    assert.deepEqual(region.design.setup, state.setup);
+    for (const vp of state.viewports) {
+      const expanded = inputs.regions.regions.find(
+        (r) => r.id === "state." + id + "." + vp,
+      );
+      assert.ok(expanded, vp);
+      assert.equal(expanded.app.state, app);
+      assert.equal(expanded.kind, "overview");
+      assert.equal(expanded.status, "pending");
+      assert.deepEqual(expanded.reference, region.reference);
+      assert.equal(regionAt(expanded, vp).design.pageWorkspacePreset, suffix);
+      assert.deepEqual(
+        regionAt(expanded, vp).design.setup,
+        region.design.setup,
+      );
+    }
+  }
+  const overview = inputs.regions.regions.find(
+    (r) => r.id === "research.pages.page-workspace",
+  );
+  assert.equal(overview.kind, "overview");
+  assert.equal(overview.status, "pending");
+  assert.deepEqual(overview.app, {
+    state: "source-page-workspace",
+    selector: null,
+  });
+  assert.equal(overview.design.pageWorkspacePreset, undefined);
+  const defaultState = book.states.find(
+    (s) => s.id === "research-r5-workspace.default",
+  );
+  assert.equal(defaultState.pageWorkspacePreset, undefined);
+  assert.equal(defaultState.app, "source-page-workspace");
+});
+
+test("#536 Page preview presets reject unknown values and other reference entries", async () => {
+  const book = JSON.parse(
+    await readFile(
+      path.join(REPOSITORY_ROOT, FIDELITY_DIRECTORY, "states.json"),
+      "utf8",
+    ),
+  );
+  const baseState = book.states.find(
+    (s) => s.id === "research-r5-workspace.default",
+  );
+  const baseRegion = inputs.regions.regions.find(
+    (r) => r.id === "research.page.workspace",
+  );
+  for (const preset of ["arbitrary", null, { scenario: "recap" }]) {
+    assert.throws(
+      () =>
+        stateBookRegions(
+          {
+            schemaVersion: 1,
+            states: [{ ...baseState, pageWorkspacePreset: preset }],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+    assert.throws(
+      () =>
+        validateRegionMap(
+          {
+            schemaVersion: 1,
+            regions: [
+              {
+                ...baseRegion,
+                design: { ...baseRegion.design, pageWorkspacePreset: preset },
+              },
+            ],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+  }
+  for (const candidate of [
+    { ...baseState, entry: "default" },
+    book.states.find((s) => s.design !== "research-pages-r5"),
+  ]) {
+    assert.throws(
+      () =>
+        stateBookRegions(
+          {
+            schemaVersion: 1,
+            states: [{ ...candidate, pageWorkspacePreset: "reviewed" }],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+  }
+  for (const candidate of [
+    { ...baseRegion, reference: { ...baseRegion.reference, entry: "default" } },
+    inputs.regions.regions.find(
+      (r) => r.reference.design !== "research-pages-r5",
+    ),
+  ]) {
+    assert.throws(
+      () =>
+        validateRegionMap(
+          {
+            schemaVersion: 1,
+            regions: [
+              {
+                ...candidate,
+                design: {
+                  ...candidate.design,
+                  pageWorkspacePreset: "reviewed",
+                },
+              },
+            ],
+          },
+          inputs.references,
+        ),
+      /Page workspace preset/,
+    );
+  }
+});
+
+test("#536 preview bridge uses only fixed reference props and real save callback", async () => {
+  const { applyPageWorkspacePreset } =
+    await import("./visual-fidelity-capture.mjs");
+  const captures = [];
+  const fakePage = {
+    async evaluate(fn, preset) {
+      runInNewContext(`(${fn.toString()})(preset)`, {
+        preset,
+        window: {
+          __dcRootName: () => "PageWorkspace",
+          __dcSetProps: (root, props) => captures.push({ root, ...props }),
+        },
+      });
+    },
+  };
+  const region = (suffix) =>
+    inputs.regions.regions.find(
+      (r) => r.id === "research.page.workspace" + (suffix ? "." + suffix : ""),
+    );
+  await applyPageWorkspacePreset(fakePage, region());
+  assert.equal(captures.length, 0);
+  for (const [suffix, scenario] of [
+    ["capture-failed", "nocap"],
+    ["grouped-spotlight", "ok"],
+    ["changed-since-review", "recap"],
+    ["reviewed", "recap"],
+  ]) {
+    await applyPageWorkspacePreset(fakePage, region(suffix));
+    const props = captures.at(-1);
+    assert.equal(props.root, "PageWorkspace");
+    assert.equal(props.scenario, scenario);
+    assert.equal(props.startView, "pic");
+    if (suffix === "capture-failed") {
+      assert.equal(props.page, undefined);
+      assert.equal(props.onSavePage, undefined);
+      assert.equal(props.__hostStyle, undefined);
+    } else {
+      assert.equal(props.__hostStyle.height, "100vh");
+      assert.equal(props.page.id, "P-0412");
+      assert.equal(props.page.pg.rev, 1);
+      assert.equal(props.page.pg.snap, null);
+    }
+  }
+  const before = captures.at(-1);
+  const snap = { regions: [], groups: [] };
+  before.onSavePage({
+    snap,
+    sum: { n: 0 },
+    rev: 2,
+    layout: "r2",
+    supplied: false,
+  });
+  const after = captures.at(-1);
+  assert.equal(after.page.pg.rev, 2);
+  assert.equal(after.page.pg.snap, snap);
+  assert.equal(after.scenario, before.scenario);
+  assert.equal(after.startN, before.startN);
+  assert.equal(before.page.pg.rev, 1);
+  await assert.rejects(
+    applyPageWorkspacePreset(fakePage, {
+      ...region("reviewed"),
+      authority: "research-r14",
+    }),
+    /Page workspace preset/,
+  );
+});
+
+test("#536 acceptance rejects green pending reports without real measurements and repeat evidence", async () => {
+  const { pageFidelityRows, verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  const rows = pageFidelityRows();
+  assert.equal(rows.length, 18);
+  assert.equal(pageFidelityRows(true).length, 10);
+  const report = {
+    pass: true,
+    designRenders: 3,
+    results: rows.map((r) => ({
+      ...r,
+      status: "pending",
+      selfCheck: {
+        pass: true,
+        renders: 3,
+        repeats: [{ pass: true }, { pass: true }],
+      },
+      app: {
+        measured: true,
+        stable: true,
+        pass: false,
+        pixels: { geometryMatch: false },
+        structure: { differenceCount: 3 },
+      },
+    })),
+  };
+  assert.equal(verifyPageFidelityRows(report).length, 18);
+  for (const [change, message] of [
+    [(r) => r.results.pop(), /expected one result/],
+    [(r) => r.results.push(r.results[0]), /expected one result/],
+    [
+      (r) => {
+        r.results[0].app.measured = false;
+      },
+      /not measured/,
+    ],
+    [
+      (r) => {
+        r.results[0].selfCheck.repeats.pop();
+      },
+      /incomplete repeats/,
+    ],
+    [
+      (r) => {
+        r.results[0].app.stable = false;
+      },
+      /did not settle/,
+    ],
+    [
+      (r) => {
+        r.results[0].status = "locked";
+      },
+      /not pending/,
+    ],
+  ]) {
+    const mutant = clone(report);
+    change(mutant);
+    assert.throws(() => verifyPageFidelityRows(mutant), message);
+  }
+});
+
+function pageReportFixture(targeted = false) {
+  const variants = [
+    "capture-failed",
+    "grouped-spotlight",
+    "reviewed",
+    "changed-since-review",
+  ];
+  return {
+    pass: true,
+    designRenders: 3,
+    results: ["1280x800", "1024x768"].flatMap((viewport) =>
+      [
+        "research.pages.page-workspace",
+        ...variants.map((v) => "research.page.workspace." + v),
+        ...(targeted
+          ? []
+          : variants.map(
+              (v) => "state.research-r5-workspace." + v + "." + viewport,
+            )),
+      ].map((region) => ({
+        region,
+        viewport,
+        status: "pending",
+        selfCheck: {
+          pass: true,
+          renders: 3,
+          repeats: [{ pass: true }, { pass: true }],
+        },
+        app: {
+          measured: true,
+          stable: true,
+          pass: false,
+          pixels: { geometryMatch: false },
+          structure: { differenceCount: 3 },
+        },
+      })),
+    ),
+  };
+}
+
+test("#570 reports every partial capture by exact region and viewport", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  const report = pageReportFixture();
+  const missing1 = "research.pages.page-workspace at 1280x800";
+  const missing2 = "state.research-r5-workspace.reviewed.1024x768 at 1024x768";
+  const duplicate = "research.page.workspace.grouped-spotlight at 1024x768";
+  const sole = "research.page.workspace.changed-since-review at 1280x800";
+  const label = (row) => row.region + " at " + row.viewport;
+  report.results = report.results.filter(
+    (row) => ![missing1, missing2].includes(label(row)),
+  );
+  const row = report.results.find((row) => label(row) === duplicate);
+  report.results.push({
+    ...row,
+    app: { measured: false, captureFailed: true, reason: "capture timed out" },
+  });
+  report.results.find((row) => label(row) === sole).app = {
+    measured: false,
+    reason: "app skipped (--no-app)",
+  };
+  assert.throws(
+    () => verifyPageFidelityRows(report),
+    (error) => {
+      const lines = error.message.split("\n");
+      const lineFor = (pair) =>
+        lines.find((line) => line.startsWith(pair + ":")) ?? "";
+      assert.match(
+        lineFor(missing1),
+        /missing result.*found 0.*no matching capture reason/,
+      );
+      assert.match(lineFor(missing2), /missing result.*found 0/);
+      assert.match(
+        lineFor(duplicate),
+        /duplicate results.*found 2.*capture timed out/,
+      );
+      assert.match(lineFor(sole), /app skipped \(--no-app\)/);
+      return true;
+    },
+  );
+});
+
+test("#570 preserves the independent full and targeted expected pairs and original rows", async () => {
+  const { pageFidelityRows, verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  for (const targeted of [false, true]) {
+    const report = pageReportFixture(targeted);
+    const expected = [...report.results];
+    assert.equal(expected.length, targeted ? 10 : 18);
+    assert.deepEqual(
+      pageFidelityRows(targeted),
+      expected.map(({ region, viewport }) => ({ region, viewport })),
+    );
+    report.results.reverse();
+    report.results.push({
+      region: "research.page.workspace",
+      viewport: "1280x800",
+      status: "locked",
+    });
+    const before = clone(report);
+    const actual = verifyPageFidelityRows(report, targeted);
+    assert.equal(actual.length, expected.length);
+    actual.forEach((row, i) => assert.equal(row, expected[i]));
+    assert.deepEqual(report, before);
+  }
+  assert.equal(verifyPageFidelityRows(pageReportFixture(), true).length, 10);
+  assert.throws(
+    () => verifyPageFidelityRows(pageReportFixture(true)),
+    (error) => {
+      assert.equal(
+        error.message
+          .split("\n")
+          .filter((line) => line.includes("missing result")).length,
+        8,
+      );
+      return true;
+    },
+  );
+});
+
+test("#570 counts all exact duplicates and preserves distinct capture reasons despite gate failure", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  const report = pageReportFixture();
+  report.pass = false;
+  report.failures = ["unrelated locked row failed", "", null];
+  const missing = report.results.shift();
+  // A row at the wrong viewport cannot satisfy the missing pair; this state ID
+  // includes a viewport, so its identity still requires the separate field.
+  const state = report.results.find(
+    (row) => row.region === "state.research-r5-workspace.reviewed.1280x800",
+  );
+  state.viewport = "1024x768";
+  const duplicate = report.results.find(
+    (row) =>
+      row.region === "research.page.workspace.capture-failed" &&
+      row.viewport === "1024x768",
+  );
+  report.results.push(
+    { ...duplicate, app: { measured: false, reason: "capture timed out" } },
+    {
+      ...duplicate,
+      selfCheck: { pass: false, summary: "design failed to render" },
+      app: { measured: false, reason: "capture timed out" },
+    },
+    { ...duplicate, app: { measured: false, reason: "app not started" } },
+  );
+  assert.throws(
+    () => verifyPageFidelityRows(report),
+    (error) => {
+      const lines = error.message.split("\n");
+      assert.match(error.message, /fidelity gate failed/);
+      assert.match(error.message, /gate failure: unrelated locked row failed/);
+      const missingLine = lines.find((line) =>
+        line.startsWith(missing.region + " at " + missing.viewport + ":"),
+      );
+      assert.match(missingLine, /missing result.*found 0/);
+      assert.doesNotMatch(missingLine, /unrelated locked row failed/);
+      assert.match(
+        error.message,
+        /state\.research-r5-workspace\.reviewed\.1280x800 at 1280x800: missing result/,
+      );
+      const duplicateLine = lines.find((line) =>
+        line.startsWith(duplicate.region + " at " + duplicate.viewport + ":"),
+      );
+      assert.match(
+        duplicateLine,
+        /duplicate results.*found 4.*capture timed out.*design failed to render.*app not started/,
+      );
+      assert.equal(duplicateLine.match(/capture timed out/g).length, 1);
+      assert.ok(lines.indexOf(missingLine) < lines.indexOf(duplicateLine));
+      return true;
+    },
+  );
+  const failed = pageReportFixture();
+  failed.pass = false;
+  assert.throws(() => verifyPageFidelityRows(failed), /fidelity gate failed/);
+});
+
+test("#570 malformed report envelopes identify the invalid field or row index", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  for (const value of [null, undefined, [], 42, "report"]) {
+    assert.throws(
+      () => verifyPageFidelityRows(value),
+      /malformed fidelity report: expected an object/,
+    );
+  }
+  for (const [change, message] of [
+    [(r) => delete r.results, /results must be an array/],
+    [(r) => (r.results = null), /results must be an array/],
+    [(r) => (r.results = {}), /results must be an array/],
+    [(r) => (r.pass = "true"), /pass must be boolean/],
+    [(r) => delete r.pass, /pass must be boolean/],
+    [(r) => (r.designRenders = 2), /expected three design renders/],
+    [(r) => delete r.designRenders, /report.designRenders must be 3/],
+    [(r) => (r.results[2] = null), /results\[2\].*region and viewport strings/],
+    [(r) => (r.results[2] = []), /results\[2\].*region and viewport strings/],
+    [
+      (r) => (r.results[2].region = " "),
+      /results\[2\].*region and viewport strings/,
+    ],
+    [
+      (r) => (r.results[2].viewport = 1280),
+      /results\[2\].*region and viewport strings/,
+    ],
+  ]) {
+    const report = pageReportFixture();
+    change(report);
+    assert.throws(() => verifyPageFidelityRows(report), message);
+  }
+});
+
+test("#570 malformed expected evidence and capture failures retain the pair and real reasons", async () => {
+  const { verifyPageFidelityRows } =
+    await import("./verify-page-fidelity-report.mjs");
+  for (const [change, message] of [
+    [(r) => (r.selfCheck = null), /malformed selfCheck/],
+    [
+      (r) =>
+        (r.selfCheck = {
+          pass: false,
+          summary: "design could not be rendered",
+        }),
+      /design not repeatable.*design could not be rendered/,
+    ],
+    [
+      (r) => {
+        r.selfCheck = { pass: false, summary: "design unavailable" };
+        r.app = {
+          measured: false,
+          reason: "the design side failed, so the app was not measured",
+        };
+      },
+      /design not repeatable.*the design side failed.*design unavailable/,
+    ],
+    [(r) => (r.selfCheck.renders = 2), /incomplete renders/],
+    [(r) => delete r.selfCheck.repeats, /malformed selfCheck.repeats/],
+    [(r) => (r.selfCheck.repeats = {}), /malformed selfCheck.repeats/],
+    [(r) => (r.selfCheck.repeats[1] = null), /failed repeat/],
+    [(r) => (r.selfCheck.repeats[1].pass = "true"), /failed repeat/],
+    [(r) => (r.selfCheck.repeats[1].pass = false), /failed repeat/],
+    [(r) => (r.app = null), /not measured.*malformed app/],
+    [
+      (r) =>
+        (r.app = { measured: false, reason: "not reachable in the app yet" }),
+      /not measured.*not reachable in the app yet/,
+    ],
+    [(r) => (r.app = { measured: false }), /not measured/],
+    [(r) => (r.app = { measured: false, reason: " " }), /not measured/],
+    [(r) => (r.app.measured = "true"), /not measured/],
+    [(r) => (r.app.stable = "true"), /did not settle/],
+    [(r) => (r.app.pixels = true), /missing metrics/],
+    [(r) => (r.app.pixels = []), /missing metrics/],
+    [(r) => (r.app.structure = null), /missing metrics/],
+    [(r) => (r.app.structure.differenceCount = "3"), /missing metrics/],
+  ]) {
+    const report = pageReportFixture();
+    const row = report.results[0];
+    change(row);
+    assert.throws(
+      () => verifyPageFidelityRows(report),
+      (error) => {
+        const line = error.message
+          .split("\n")
+          .find((line) =>
+            line.startsWith(row.region + " at " + row.viewport + ":"),
+          );
+        assert.ok(line, error.message);
+        assert.match(line, message);
+        assert.ok(!(error instanceof TypeError));
+        return true;
+      },
+    );
+  }
+});
+
+test("#570 CLI identifies missing and malformed report.json before reading images", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const directory = await mkdtemp(path.join(tmpdir(), "vera-page-report-"));
+  const reportPath = path.join(directory, "report.json");
+  const verifier = path.join(
+    REPOSITORY_ROOT,
+    "scripts",
+    "verify-page-fidelity-report.mjs",
+  );
+  try {
+    for (const contents of [undefined, "{invalid"]) {
+      if (contents !== undefined) await writeFile(reportPath, contents);
+      const result = spawnSync(process.execPath, [verifier, directory], {
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.ok(
+        result.stderr.includes("Cannot read fidelity report " + reportPath),
+        result.stderr,
+      );
+      assert.match(
+        result.stderr,
+        contents === undefined ? /ENOENT/ : /SyntaxError/,
+      );
+      assert.equal(result.stdout, "");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

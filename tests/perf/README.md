@@ -102,3 +102,40 @@ startup reference is added: the existing overall JS (2,387,755), CSS (13,139),
 five timings, original reference identity/environment and +25% tolerance are
 unchanged. The startup limit is 436,533.75 bytes; the overall JS limit remains
 2,984,693.75 bytes.
+
+## Live catalog refresh comparison (#491)
+
+Run `npm run test:perf:refresh` separately on the same isolated Linux runner as
+`npm run test:perf`. It uses the existing production-preview route allowlist,
+a distinct 300-source/300-quote fixture, and five fresh contexts each for Sources,
+Library and narrowed Library. After the first authoritative snapshot and visible
+list settle, the Playwright page clock advances one polling interval per sample
+to run the existing reader timers together. Each context measures a warm
+baseline, an unchanged tick, and a tick after one collaborator addition. The
+pre-optimization benchmark required every full snapshot page, including the
+terminal empty page. The optimized benchmark requires each complete atomic
+compact snapshot, including the narrowed Library snapshot, and rejects any
+passive 100-row full-catalog walk. Both use the exact displayed first-page
+identities, correct counts, and the Library arrival notice. The benchmark
+reports all project request paths, full/compact row counts, exact UTF-8 JSON
+payload bytes, and real elapsed time from the first request through the
+completed list and two paint frames. The timing excludes the quiet boundary
+check unless further traffic is observed.
+
+The `REFRESH COST` JSON contains the raw samples; `REFRESH COMPARISON` contains
+the nine median/max summaries and the exact limits derived from the unmodified
+#481 baseline. #481 did not measure refresh itself: its Sources-filter metric
+plus the committed tolerance is the engineering comparison for warm list work;
+the cold Sources limit is also reported for context. A median above the filter
+limit is a failing comparison requiring changed-only refresh work. Do not
+rebaseline #481 or interpret synthetic local browser results as real backend
+latency. Retain the logs, runner environment, exact SHA and measured values in
+the PR. If no production refresh code changes, the same measured mechanism is
+both the before and candidate mechanism; otherwise rerun the identical workload.
+
+The first completed pre-optimization receipt (SHA
+`5dfda582b4698499060d83d5a73d7bb6be0b2d39`) showed repeated full catalog
+bodies in all nine scenarios. Its raw timestamps also showed independently
+scheduled project readers spanning more than one polling interval. The reported
+wall span includes scheduling delays after the first request. Use the raw row
+and byte totals when comparing that receipt with the current benchmark.

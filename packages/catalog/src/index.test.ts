@@ -10305,6 +10305,382 @@ describe("project-video language decisions", () => {
   });
 });
 
+async function completedNamedBatch555() {
+  const database = await createCatalogTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  const catalog = new SharedProjectCatalog(database, store);
+  const actor = authorityActor("completed-named-batch-555");
+  await catalog.registerUser(actor, "Fixture owner");
+  const project = await catalog.createProject(actor, {
+    name: "Completed named batch fixture",
+  });
+  const preference = await catalog.getProjectSourceCaptions(actor, project.id);
+  expect(
+    await catalog.updateProjectSourceCaptions(actor, project.id, {
+      preferred: false,
+      expectedVersion: preference.version,
+      idempotencyKey: randomUUID(),
+    }),
+  ).toMatchObject({ preferred: false });
+  const item = {
+    inputIndex: 0,
+    input: "https://youtu.be/M7lc1UVf-VE",
+    status: "ready" as const,
+    processingNeed: "transcription" as const,
+    youtubeVideoId: "M7lc1UVf-VE",
+    canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+    title: "Fixture video",
+    sourceLanguage: "en",
+  };
+  const options = {
+    targetLanguage: "en",
+    transcriptionProfile: "default",
+    sourcePolicy: "prefer-existing" as const,
+    executionLocation: "local" as const,
+    priority: "normal" as const,
+  };
+  const created = await catalog.createTranscriptionBatch(actor, {
+    projectId: project.id,
+    name: "Named web batch",
+    options,
+    items: [item],
+  });
+  const first = created.items[0]!;
+  expect(first.state).toBe("queued");
+  const claimed = await catalog.claimTranscriptionJob(actor, "local", 120);
+  expect(claimed?.job.id).toBe(first.jobId);
+  const payload = TranscriptionJobPayloadSchema.parse(claimed!.job.payload);
+  const lineageId = randomUUID();
+  const grant = await catalog.createClaimedTranscriptUpload(
+    actor,
+    claimed!.job.id,
+    claimed!.lease.attempt,
+    {
+      lineageId,
+      version: 1,
+      artifactTypes: ["english-normalized", "english-srt"],
+    },
+  );
+  const artifacts: TranscriptManifest["artifacts"] = [];
+  for (const type of ["english-normalized", "english-srt"] as const) {
+    const target = grant.targets.find((entry) => entry.type === type)!;
+    const bytes = new TextEncoder().encode(
+      type === "english-srt"
+        ? "1\n00:00:00,000 --> 00:00:01,000\nFixture\n"
+        : JSON.stringify({ fixture: true }),
+    );
+    const stored = await catalog.uploadClaimedTranscriptArtifact(
+      actor,
+      claimed!.job.id,
+      grant.uploadId,
+      {
+        attempt: claimed!.lease.attempt,
+        type,
+        objectKey: target.objectKey,
+        contentType:
+          type === "english-srt" ? "application/x-subrip" : "application/json",
+        bytes,
+        sha256: digest(bytes),
+      },
+    );
+    artifacts.push({
+      type,
+      objectKey: stored.objectKey,
+      objectVersionId: stored.objectVersionId,
+      byteSize: stored.byteSize,
+      sha256: stored.sha256,
+    });
+  }
+  const transcriptVersionId = randomUUID();
+  const manifest: TranscriptManifest = {
+    schemaVersion: 1,
+    id: transcriptVersionId,
+    projectId: project.id,
+    catalogVideoId: first.catalogVideoId!,
+    videoId: item.youtubeVideoId,
+    lineageId,
+    version: 1,
+    sourceLanguage: "en",
+    targetLanguage: "en",
+    timingPrecision: "cue",
+    provider: "fixture",
+    normalizationSchemaVersion: 1,
+    jobId: claimed!.job.id,
+    createdBy: actor.userId,
+    createdAt: new Date().toISOString(),
+    ...(payload.languageDecision
+      ? { languageDecision: payload.languageDecision }
+      : {}),
+    artifacts,
+  };
+  const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  const manifestTarget = grant.targets.find(
+    (candidate) => candidate.type === "manifest",
+  )!;
+  const stored = await store.put({
+    key: manifestTarget.objectKey,
+    bytes: manifestBytes,
+    contentType: "application/json",
+    sha256: digest(manifestBytes),
+  });
+  const finalized = await catalog.finalizeTranscript(
+    actor,
+    {
+      uploadId: grant.uploadId,
+      idempotencyKey: `finalize:${transcriptVersionId}`,
+      manifest: {
+        type: "manifest",
+        objectKey: stored.key,
+        objectVersionId: stored.versionId,
+        byteSize: manifestBytes.byteLength,
+        sha256: stored.sha256,
+      },
+    },
+    { jobId: claimed!.job.id, attempt: claimed!.lease.attempt },
+  );
+  expect(finalized.transcriptVersionId).toBe(transcriptVersionId);
+  expect(
+    (await catalog.getTranscriptionBatch(actor, project.id, created.batch.id))
+      .items[0],
+  ).toMatchObject({
+    state: "ready_for_review",
+    activeTranscriptVersionId: transcriptVersionId,
+  });
+  expect(
+    (await database.query("SELECT state FROM jobs WHERE id=$1", [first.jobId]))
+      .rows,
+  ).toEqual([{ state: "complete" }]);
+  const active = await catalog.getActiveTranscript(
+    actor,
+    project.id,
+    first.catalogVideoId!,
+  );
+  expect(active.transcriptVersionId).toBe(transcriptVersionId);
+  return {
+    database,
+    catalog,
+    actor,
+    project,
+    item,
+    options,
+    created,
+    first,
+    transcriptVersionId,
+  };
+}
+
+describe("finished named batch Chrome intake (#555)", () => {
+  it("reuses the completed project transcript without a new Chrome job", async () => {
+    const {
+      database,
+      catalog,
+      actor,
+      project,
+      item,
+      options,
+      created,
+      first,
+      transcriptVersionId,
+    } = await completedNamedBatch555();
+    const jobs = async () =>
+      (
+        await database.query(
+          "SELECT id, state, idempotency_key FROM jobs WHERE project_id=$1 AND kind='transcription' ORDER BY id",
+          [project.id],
+        )
+      ).rows;
+    const admissions = async () =>
+      (
+        await database.query(
+          "SELECT job_id FROM pilot_transcription_admission_events WHERE project_id=$1 ORDER BY job_id",
+          [project.id],
+        )
+      ).rows;
+    const beforeJobs = await jobs();
+    const beforeAdmissions = await admissions();
+    expect(beforeJobs).toHaveLength(1);
+    expect(beforeJobs[0]).toMatchObject({ id: first.jobId, state: "complete" });
+    expect(beforeAdmissions).toHaveLength(1);
+    const request = {
+      projectId: project.id,
+      name: "Immediate review",
+      options: {
+        ...options,
+        sourcePolicy: "force-generate" as const,
+        priority: "high" as const,
+      },
+      items: [{ ...item, input: item.canonicalUrl }],
+      chromeRequestId: randomUUID(),
+      submissionComment: "Fresh Chrome note",
+      timecodeMs: 1234,
+    };
+    const capture = await catalog.createTranscriptionBatch(actor, request);
+    expect(
+      await jobs(),
+      "completed Chrome must not insert another transcription job",
+    ).toEqual(beforeJobs);
+    expect(await admissions()).toEqual(beforeAdmissions);
+    expect(capture.batch.id).not.toBe(created.batch.id);
+    expect(capture.batch.sourcePolicy).toBe("force-generate");
+    expect(capture.captureReceipt).toEqual({
+      sourceId: first.catalogVideoId,
+      sourceDisposition: "reused",
+    });
+    expect(capture.items[0]).toMatchObject({
+      catalogVideoId: first.catalogVideoId,
+      status: "existing-transcript",
+      processingNeed: "reuse-shared",
+      state: "ready_for_review",
+      activeTranscriptVersionId: transcriptVersionId,
+      sourceDisposition: "reused",
+    });
+    expect(capture.items[0]!.jobId).toBeUndefined();
+    expect(capture.items[0]!.idempotencyKey).toBeUndefined();
+    expect(
+      (
+        await catalog.getActiveTranscript(
+          actor,
+          project.id,
+          first.catalogVideoId!,
+        )
+      ).transcriptVersionId,
+    ).toBe(transcriptVersionId);
+    const replay = await catalog.createTranscriptionBatch(actor, request);
+    expect(replay.batch.id).toBe(capture.batch.id);
+    expect(replay.captureReceipt).toEqual(capture.captureReceipt);
+    expect(
+      (await catalog.getTranscriptionBatch(actor, project.id, created.batch.id))
+        .items[0],
+    ).toMatchObject({
+      state: "ready_for_review",
+      activeTranscriptVersionId: transcriptVersionId,
+      jobId: first.jobId,
+    });
+    expect(await jobs()).toEqual(beforeJobs);
+    expect(await admissions()).toEqual(beforeAdmissions);
+    expect(
+      (
+        await database.query(
+          "SELECT source_id, comment, timecode_ms::text AS timecode_ms FROM chrome_video_submissions WHERE project_id=$1 AND request_id=$2",
+          [project.id, request.chromeRequestId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        source_id: first.catalogVideoId,
+        comment: "Fresh Chrome note",
+        timecode_ms: "1234",
+      },
+    ]);
+  });
+
+  it("still queues explicit web force generation after a completed transcript", async () => {
+    const {
+      database,
+      catalog,
+      actor,
+      project,
+      item,
+      options,
+      first,
+      transcriptVersionId,
+    } = await completedNamedBatch555();
+    const explicit = await catalog.createTranscriptionBatch(actor, {
+      projectId: project.id,
+      name: "Explicit regeneration",
+      options: { ...options, sourcePolicy: "force-generate" },
+      items: [item],
+    });
+    expect(explicit.items[0], "explicit force must queue").toMatchObject({
+      catalogVideoId: first.catalogVideoId,
+      status: "ready",
+      processingNeed: "transcription",
+      state: "queued",
+    });
+    expect(explicit.items[0]!.jobId, "explicit force must queue").toBeTruthy();
+    expect(explicit.items[0]!.jobId).not.toBe(first.jobId);
+    expect(
+      (
+        await database.query(
+          "SELECT id, state FROM jobs WHERE project_id=$1 AND kind='transcription' ORDER BY id",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual(
+      expect.arrayContaining([
+        { id: first.jobId, state: "complete" },
+        { id: explicit.items[0]!.jobId, state: "queued" },
+      ]),
+    );
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+          [project.id],
+        )
+      ).rows,
+    ).toHaveLength(2);
+    expect(
+      (
+        await catalog.getActiveTranscript(
+          actor,
+          project.id,
+          first.catalogVideoId!,
+        )
+      ).transcriptVersionId,
+    ).toBe(transcriptVersionId);
+  });
+
+  it("does not reuse an active transcript from another project", async () => {
+    const {
+      database,
+      catalog,
+      actor,
+      project,
+      item,
+      options,
+      first,
+      transcriptVersionId,
+    } = await completedNamedBatch555();
+    const other = await catalog.createProject(actor, { name: "Other project" });
+    const capture = await catalog.createTranscriptionBatch(actor, {
+      projectId: other.id,
+      name: "Immediate review",
+      options: { ...options, sourcePolicy: "force-generate", priority: "high" },
+      items: [item],
+      chromeRequestId: randomUUID(),
+    });
+    expect(
+      capture.items[0],
+      "foreign transcript must not be reused",
+    ).toMatchObject({
+      status: "ready",
+      state: "queued",
+      processingNeed: "transcription",
+    });
+    expect(capture.items[0]!.catalogVideoId).toBe(first.catalogVideoId);
+    expect(capture.items[0]!.activeTranscriptVersionId).toBeUndefined();
+    expect(capture.items[0]!.jobId).toBeTruthy();
+    expect(capture.items[0]!.jobId).not.toBe(first.jobId);
+    expect(
+      (
+        await database.query("SELECT project_id, state FROM jobs WHERE id=$1", [
+          capture.items[0]!.jobId,
+        ])
+      ).rows,
+    ).toEqual([{ project_id: other.id, state: "queued" }]);
+    expect(
+      (
+        await catalog.getActiveTranscript(
+          actor,
+          project.id,
+          first.catalogVideoId!,
+        )
+      ).transcriptVersionId,
+    ).toBe(transcriptVersionId);
+  });
+});
+
 describe("claimed transcript finalization", () => {
   it("atomically activates the version, completes the claimed job, and readies linked items", async () => {
     const database = await createCatalogTestDatabase();

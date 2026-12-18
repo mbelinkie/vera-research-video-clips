@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { requireNativeAssertions } from "./native-postgres-verifier.mjs";
-import { discover } from "./run-verifiers.mjs";
+import { discover, selectVerifiers } from "./run-verifiers.mjs";
 import {
   requireSourceDedupBrowserReport,
   sourceDedupBrowserTitle,
@@ -59,6 +59,32 @@ test("native source dedup is registered and requires the exact passing assertion
     mutate(bad);
     assert.throws(() => requireNativeAssertions(bad, [{ file, title }]));
   }
+});
+
+test("source dedup mutation verifier is registered and selectable only in the mutation group", () => {
+  const { scripts } = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url)),
+  );
+  const name = "test:source-dedup:mutations";
+  const registration = { name, group: "mutations" };
+  assert.equal(scripts[name], "node scripts/verify-source-dedup-mutations.mjs");
+  assert.equal(Object.hasOwn(scripts, "verify:source-dedup-mutations"), false);
+  assert.deepEqual(
+    discover(scripts).filter((row) => row.name === name),
+    [registration],
+  );
+  assert.deepEqual(
+    selectVerifiers(scripts, ["--group", "mutations"]).filter(
+      (row) => row.name === name,
+    ),
+    [registration],
+  );
+  assert.ok(
+    !selectVerifiers(scripts, ["--group", "postgres"]).some(
+      (row) => row.name === name,
+    ),
+  );
+  assert.deepEqual(selectVerifiers(scripts, ["--only", name]), [registration]);
 });
 
 test("browser result guard rejects empty, skipped, wrong or flaky named results", () => {
