@@ -41,6 +41,7 @@ export type VeraHeaderInput = {
   /** Counts the app has loaded; a missing count shows blank. */
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
+  onGoHome?(): void;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   ui?: VeraHeaderUi;
@@ -101,7 +102,10 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
     hdrProj: !input.home,
     isRes: !input.home,
     isAuth: false,
-    goHome: prevent as AnchorClick,
+    goHome: (event) => {
+      prevent(event);
+      input.onGoHome?.();
+    },
     openNew: input.home ? () => input.home?.onNew() : undefined,
     navStyle:
       "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;row-gap:6px;column-gap:8px;padding:" +

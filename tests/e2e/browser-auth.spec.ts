@@ -36,6 +36,12 @@ type FakeCode =
   | "onboarding573wide"
   | "onboarding573compact"
   | "profile538"
+  | "home611ownerwide"
+  | "home611viewerwide"
+  | "home611ownercompact"
+  | "home611viewercompact"
+  | "home611old"
+  | "home611new"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number];
 
@@ -283,11 +289,30 @@ function signedInAs(page: Page, name: string) {
     .or(page.getByRole("button", { name: `Account: ${name}`, exact: true }));
 }
 
+// Root now deliberately stays on Home. Test setup explicitly opens the
+// authorized project; already-open workspaces use the existing switcher.
+async function openProjectInUi(page: Page, id: string) {
+  const row = page.locator(`[data-popen="${id}"]`);
+  const switcher = page.getByLabel("Target project");
+  await expect(row.or(switcher)).toBeVisible();
+  if (await row.isVisible()) await row.click();
+  else if ((await switcher.inputValue()) !== id)
+    await switcher.selectOption(id);
+  await expect(switcher).toHaveValue(id);
+}
+
 async function createProjectInUi(page: Page, name: string) {
   const first = page.locator("[data-home-empty]");
+  const homeNew = page.locator("[data-newp-btn]");
   const legacy = page.getByLabel("Create a project");
   const switcher = page.getByLabel("Target project");
-  await expect(first.or(legacy).or(switcher).first()).toBeVisible();
+  await expect(
+    first
+      .or(page.getByRole("table", { name: "Your projects" }))
+      .or(legacy)
+      .or(switcher)
+      .first(),
+  ).toBeVisible();
   if (await legacy.isVisible()) {
     await legacy.fill(name);
     await page
@@ -296,6 +321,7 @@ async function createProjectInUi(page: Page, name: string) {
   } else {
     if (await first.isVisible())
       await first.getByRole("button", { name: "New project" }).click();
+    else if (await homeNew.isVisible()) await homeNew.click();
     else await switcher.selectOption("__new_project__");
     const dialog = page.getByRole("dialog", { name: "New project" });
     await dialog.getByLabel("Name", { exact: true }).fill(name);
@@ -494,7 +520,7 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
       await api(context, "/cloud-api/api/projects", "POST", { name }),
     );
     await page.reload();
-    await page.getByLabel("Target project").selectOption(project.id);
+    await openProjectInUi(page, project.id);
     await expect(page.getByLabel("Target project")).toHaveValue(project.id);
     await page.route("**/cloud-api/api/session", (route) =>
       route.fulfill({
@@ -511,7 +537,7 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
     await page.unroute("**/cloud-api/api/session");
     await page.getByRole("button", { name: "Try now" }).click();
     await expect(signedInAs(page, "alice")).toBeVisible();
-    await page.getByLabel("Target project").selectOption(project.id);
+    await openProjectInUi(page, project.id);
     const { videoId } = await json<{ videoId: string }>(
       await api(
         context,
@@ -790,7 +816,7 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
       legacyClipListReads.push(path);
   });
   await page.reload();
-  await page.getByLabel("Target project").selectOption(project.id);
+  await openProjectInUi(page, project.id);
   await expect(page.getByRole("region", { name: "Project tools" })).toHaveCount(
     0,
   );
@@ -1223,7 +1249,7 @@ test("protected 401 recovery: replacement cannot see the retired private project
       return route.fulfill(unauthorized);
     });
     await page.goto("/");
-    await expect(page.getByLabel("Target project")).toHaveValue(created.id);
+    await openProjectInUi(page, created.id);
     await expect(signedInAs(page, "alice")).toBeVisible();
     const before = reads;
     await signOut(page);
@@ -1635,7 +1661,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     }
 
     await editor.reload();
-    await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(editor, projectId);
     const editorMembership = await json<{ membership: Member }>(
       await api(
         editorContext,
@@ -1738,7 +1764,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     });
     expect(editorClipPayload?.clip).not.toHaveProperty("englishText");
     await owner.reload();
-    await expect(owner.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(owner, projectId);
     await expect(
       owner.getByRole("heading", { name: "Clip queue" }),
     ).toHaveCount(0);
@@ -1779,7 +1805,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     // Viewer can read own membership and project clips but cannot mutate
     // membership or append a project record.
     await viewer.reload();
-    await expect(viewer.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(viewer, projectId);
     await openPublishedTranscript(viewer, videoId);
     expect((await api(viewerContext, evidencePath)).status()).toBe(200);
     const viewerDownload = await api(viewerContext, transcriptUrl);
@@ -2249,7 +2275,7 @@ test("hosted translated publication logging uses native, English and preferred e
         exports.push(path);
     });
     await page.reload();
-    await page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(page, projectId);
     await setPreference("en");
     const first = await publish("translated");
     await openPublishedTranscript(page, first.videoId);
@@ -2437,7 +2463,7 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
     const log = tools.getByRole("button", { name: /Log clip/ });
     const open = async (sourceId: string, expected: string) => {
       await page.reload();
-      await page.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(page, project.id);
       await page
         .getByRole("navigation", { name: "Research" })
         .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -2674,7 +2700,7 @@ async function sharedProject(
     }
     for (const actor of actors) {
       await actor.page.reload();
-      await actor.page.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(actor.page, project.id);
     }
     return {
       actors,
@@ -3079,7 +3105,8 @@ test("signed-in Sources owns typed source search, offline types and saved pictur
   try {
     const actor = p.actors[0]!;
     const page = actor.page;
-    await page.goto("/?projectId=" + p.id);
+    await page.goto("/");
+    await openProjectInUi(page, p.id);
     const sources = page.getByRole("region", { name: "Research sources" });
     const editor = page.getByRole("region", { name: "Typed quotes" });
     const add = sources.getByRole("button", { name: "+ Add source" });
@@ -3726,6 +3753,7 @@ test.describe("Research #274 native PostgreSQL", () => {
       const [quote] = await paged<SharedItem>(a, p.root + "/items");
       expect(quote?.content.text).toBe("Original quoted words");
       await b.page.reload();
+      await openProjectInUi(b.page, p.id);
       for (const actor of [a, b]) {
         await actor.page
           .getByRole("button", { name: "Original quoted words", exact: true })
@@ -4412,7 +4440,7 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
         "POST",
       ),
     );
-    await expect(guest.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(guest, projectId);
     await openPublishedTranscript(guest, videoId);
     await selectTranscriptRange(guest);
     await guest.getByRole("button", { name: "Queue / log only" }).click();
@@ -4461,7 +4489,7 @@ test("an admin's planned downtime control stays below the VERA header", async ({
       }),
     );
     await page.reload();
-    await page.getByLabel("Target project").selectOption(project.id);
+    await openProjectInUi(page, project.id);
     const header = page.locator("[data-product-nav]");
     await expect(header).toBeVisible();
     const options = page.getByRole("button", { name: "Account options" });
@@ -4626,9 +4654,10 @@ for (const allowed of [false, true]) {
             await page
               .getByRole("button", { name: "Go to your projects" })
               .click();
-            await expect(page.locator("[data-toptitle]")).toHaveText(
-              own[0]!.name,
-            );
+            await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+            await expect(
+              page.locator(`[data-prow="${own[0]!.id}"]`),
+            ).toContainText(own[0]!.name);
           }
           await expect(page).not.toHaveURL(/projectId=|sourceId=/);
           expect(targetReads).toEqual([]);
@@ -4924,10 +4953,16 @@ for (const sameActor of [true, false]) {
         ).toBeVisible();
       } else {
         await expect(signedInAs(page, "bob")).toBeVisible();
-        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+        await expect(page.locator(`[data-prow="${own[0]!.id}"]`)).toContainText(
+          own[0]!.name,
+        );
         await releaseOldLinkResponses(page);
         await expect(signedInAs(page, "bob")).toBeVisible();
-        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+        await expect(page.locator(`[data-prow="${own[0]!.id}"]`)).toContainText(
+          own[0]!.name,
+        );
         await expect(page.getByText(name, { exact: true })).toHaveCount(0);
         expect(reads).toEqual([]);
       }
@@ -5203,7 +5238,7 @@ for (const { width, height } of [
       // Auto-connect can select the first project during reload, so register
       // the observer before reload as well as before explicit selection.
       await owner.reload();
-      await owner.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(owner, project.id);
       const catalog = await catalogResponse;
       expect(catalog.status()).toBe(200);
       expect(await catalog.finished()).toBeNull();
@@ -5324,7 +5359,7 @@ for (const { width, height } of [
 
       // An Editor may read the roster, not change member roles.
       await member.reload();
-      await member.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(member, project.id);
       const memberGear = member.locator("[data-gear]");
       await memberGear.click();
       const memberPanel = member.getByRole("dialog", {
@@ -5417,7 +5452,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     });
     await page.route("https://www.youtube.com/**", (route) => route.abort());
     await page.reload();
-    await page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(page, projectId);
     await page
       .getByRole("navigation", { name: "Research" })
       .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -5492,7 +5527,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       content: { startMs: 0, endMs: 750 },
     });
     await page.reload();
-    await page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(page, projectId);
     await page
       .getByRole("navigation", { name: "Research" })
       .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -5713,7 +5748,7 @@ for (const viewport of [
 test.describe("Research #276 live arrivals", () => {
   test.describe.configure({ timeout: 120_000 });
   async function openSource(actor: Actor, projectId: string, title: string) {
-    await actor.page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(actor.page, projectId);
     await actor.page
       .getByRole("navigation", { name: "Research" })
       .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -6122,7 +6157,7 @@ test.describe("Research #276 live arrivals", () => {
         await publishStill274(a, p.root, "Live still", randomUUID()),
         201,
       );
-      await a.page.getByLabel("Target project").selectOption(p.id);
+      await openProjectInUi(a.page, p.id);
       await a.page
         .getByRole("navigation", { name: "Research" })
         .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -6182,4 +6217,498 @@ test.describe("Research #276 live arrivals", () => {
       await p.close();
     }
   });
+});
+
+test("611 registered Home lists real projects, opens an explicit row and creates a project", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const name = "Home existing " + randomUUID();
+  const existing = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", { name }),
+  );
+  await page.reload();
+  const home = page.getByRole("main", { name: "Your projects" });
+  await expect(
+    home.getByRole("table", { name: "Your projects" }),
+  ).toBeVisible();
+  await expect(home.locator(`[data-prow="${existing.id}"]`)).toContainText(
+    name,
+  );
+  await home.locator(`[data-popen="${existing.id}"]`).click();
+  await expect(page.getByLabel("Target project")).toHaveValue(existing.id);
+  await page.locator("[data-vera-home]").click();
+  await expect(home).toBeVisible();
+  await page.locator("[data-newp-btn]").click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const newName = "Home created " + randomUUID();
+  await dialog.getByLabel("Name", { exact: true }).fill(newName);
+  const response = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === "/cloud-api/api/projects" &&
+      r.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  const createdResponse = await response;
+  expect(createdResponse.status()).toBe(201);
+  const created = (await createdResponse.json()) as { id: string };
+  await expect(page.getByLabel("Target project")).toHaveValue(created.id);
+  const listed = await json<
+    Array<{
+      id: string;
+      name: string;
+      currentUserRole: string;
+      memberCount: number;
+    }>
+  >(await api(context, "/cloud-api/api/projects"));
+  expect(listed).toContainEqual(
+    expect.objectContaining({
+      id: created.id,
+      name: newName,
+      currentUserRole: "owner",
+      memberCount: 1,
+    }),
+  );
+  await page.locator("[data-vera-home]").click();
+  await expect(home.locator(`[data-prow="${created.id}"]`)).toHaveCount(1);
+});
+
+for (const [width, height] of [
+  [1280, 800],
+  [1024, 768],
+] as const) {
+  test(`611 Home list, search, role and revoked row admission at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const ownerContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    const viewerContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      const ownerCode =
+        width === 1280 ? "home611ownerwide" : "home611ownercompact";
+      const viewerCode =
+        width === 1280 ? "home611viewerwide" : "home611viewercompact";
+      const owner = await signIn(ownerContext, ownerCode);
+      const viewer = await signIn(viewerContext, viewerCode);
+      const prefix = "Home search " + randomUUID();
+      const projects: { id: string; name: string }[] = [];
+      for (let i = 0; i < 25; i++) {
+        projects.push(
+          await json<{ id: string; name: string }>(
+            await api(ownerContext, accessListPath, "POST", {
+              name: prefix + " " + String(25 - i).padStart(2, "0"),
+              description: prefix + " description " + i,
+            }),
+          ),
+        );
+      }
+      const target = projects[0]!;
+      const invitation = await json<{ id: string; version: number }>(
+        await api(
+          ownerContext,
+          `${accessListPath}/${target.id}/members/by-email`,
+          "POST",
+          {
+            email: viewerCode + "@example.test",
+            role: "viewer",
+            idempotencyKey: randomUUID(),
+          },
+        ),
+      );
+      await owner.reload();
+      await viewer.reload();
+      const home = owner.getByRole("main", { name: "Your projects" });
+      const table = home.getByRole("table", { name: "Your projects" });
+      await expect(table).toBeVisible();
+      await expect(owner.getByLabel("Target project")).toHaveCount(0);
+      const query = home.getByRole("searchbox", { name: "Search projects" });
+      await query.fill(prefix);
+      const rows = table.locator("[data-prow]");
+      await expect(rows).toHaveCount(25);
+      await home.locator("[data-home-sort]").selectOption("name");
+      await expect(rows.first()).toHaveAttribute("data-prow", projects[24]!.id);
+      await expect(rows.last()).toHaveAttribute("data-prow", target.id);
+      await query.fill(prefix + " description 3");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toHaveAttribute("data-prow", projects[3]!.id);
+      await query.fill("no such project " + randomUUID());
+      await expect(rows).toHaveCount(0);
+      await home.getByRole("button", { name: "Clear search" }).click();
+      await expect(query).toHaveValue("");
+      await query.fill(prefix);
+      await home.locator("[data-home-sort]").selectOption("updated");
+      const summaries = await json<
+        Array<{ id: string; updatedAt: string; name: string }>
+      >(await api(ownerContext, accessListPath));
+      const ordered = summaries
+        .filter((p) => projects.some((item) => item.id === p.id))
+        .sort(
+          (a, b) =>
+            Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id),
+        );
+      await expect
+        .poll(() =>
+          rows.evaluateAll((els) =>
+            els.map((el) => el.getAttribute("data-prow")),
+          ),
+        )
+        .toEqual(ordered.map((p) => p.id));
+      const viewerRow = viewer.locator(`[data-prow="${target.id}"]`);
+      await expect(viewerRow).toHaveCount(0); // pending invitations are not membership
+      expect(
+        (
+          await api(
+            viewerContext,
+            "/cloud-api/api/project-invitations/" + invitation.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      await viewer.reload();
+      await expect(viewerRow).toContainText("Viewer");
+      await expect(viewerRow).toContainText("Last update unavailable");
+      const members = viewerRow.getByRole("button", {
+        name: /Members of .*1 can write, 1 more/,
+      });
+      await members.focus();
+      const tooltip = viewerRow.getByRole("tooltip");
+      await expect(tooltip).toContainText(ownerCode);
+      await expect(tooltip).toContainText(viewerCode);
+      await expect(tooltip).not.toContainText("@example.test");
+      await viewer.keyboard.press("Escape");
+      await expect(tooltip).toHaveCount(0);
+      await viewerRow.locator("[data-popen]").focus();
+      await viewer.keyboard.press("Enter");
+      await expect(viewer.getByLabel("Target project")).toHaveValue(target.id);
+      await viewer.locator("[data-vera-home]").click();
+      await expect(viewerRow).toBeVisible();
+      await expect(members).toBeVisible();
+      const roster = await json<Member[]>(
+        await api(ownerContext, `${accessListPath}/${target.id}/members`),
+      );
+      const bob = roster.find((member) => member.role === "viewer")!;
+      expect(
+        (
+          await api(
+            ownerContext,
+            `${accessListPath}/${target.id}/members/${bob.userId}`,
+            "DELETE",
+            {
+              expectedVersion: bob.version,
+            },
+          )
+        ).status(),
+      ).toBe(204);
+      // The already displayed row is stale. A fresh self-membership denial
+      // must not open it or silently select an unrelated project.
+      const reads = watchLinkedReads(viewer, target.id);
+      const denied = viewer.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname ===
+          `${accessListPath}/${target.id}/my-membership`,
+      );
+      await viewerRow.locator("[data-popen]").click();
+      expect((await denied).ok()).toBe(false);
+      await expect(viewerRow).toHaveCount(0);
+      await expect(
+        viewer.getByRole("main", { name: "Your projects" }),
+      ).toBeVisible();
+      await expect(viewer.getByLabel("Target project")).toHaveCount(0);
+      expect(reads).toEqual([]);
+    } finally {
+      await ownerContext.close();
+      await viewerContext.close();
+    }
+  });
+}
+
+test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const name = "Home privacy " + randomUUID();
+  const project = await json<{ id: string }>(
+    await api(context, accessListPath, "POST", { name }),
+  );
+  const hold = deferred();
+  const requested = deferred();
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      requested.release();
+      await hold.promise;
+      await route.fulfill({
+        status: 500,
+        json: { error: { code: "internal_error" } },
+      });
+    });
+    await page.reload();
+    await requested.promise;
+    const home = page.getByRole("main", { name: "Your projects" });
+    await expect(home.getByRole("status")).toContainText(
+      "Loading your projects",
+    );
+    await expect(home.getByRole("table")).toHaveCount(0);
+    await expect(home.locator("[data-home-empty]")).toHaveCount(0);
+    hold.release();
+    await expect(
+      home.getByRole("heading", { name: "Your projects didn’t load" }),
+    ).toBeVisible();
+    await expect(home.getByRole("table")).toHaveCount(0);
+    await page.unroute("**" + accessListPath);
+    await home.getByRole("button", { name: "Try again" }).click();
+    await expect(home.locator(`[data-prow="${project.id}"]`)).toContainText(
+      name,
+    );
+    await page.route("**" + accessListPath, (route) =>
+      route.fulfill({
+        status: 502,
+        contentType: "text/html",
+        body: "Gateway unavailable",
+      }),
+    );
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "VERA is unavailable" }),
+    ).toBeVisible();
+    await expect(home).toHaveCount(0);
+    await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+    await expect(page.locator("[data-mcell]")).toHaveCount(0);
+  } finally {
+    hold.release();
+  }
+});
+
+test("611 Home dialog validates, retains a failed draft and reconciles uncertain create without duplicate POST", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const original = "Home duplicate " + randomUUID();
+  await json(await api(context, accessListPath, "POST", { name: original }));
+  await page.reload();
+  const home = page.getByRole("main", { name: "Your projects" });
+  await expect(home.getByRole("table")).toBeVisible();
+  const trigger = page.locator("[data-newp-btn]");
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const name = dialog.locator("[data-np-name]");
+  const description = dialog.locator("[data-np-desc]");
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  const hold = deferred();
+  const requested = deferred();
+  let posts = 0;
+  let mode: "reject" | "uncertain" = "reject";
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      posts++;
+      expect(route.request().headers()["x-vera-csrf"]).toBe(
+        (await session(context)).csrfToken,
+      );
+      if (mode === "reject") {
+        requested.release();
+        await hold.promise;
+        return route.fulfill({
+          status: 400,
+          json: { error: { code: "invalid_request" } },
+        });
+      }
+      // The server really commits; the client receives an ambiguous response.
+      const actual = await route.fetch();
+      expect(actual.status()).toBe(201);
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: "unavailable" } },
+      });
+    });
+    await trigger.click();
+    await expect(name).toBeFocused();
+    await cycleDialogKeys(page, [name, description, cancel, create]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await create.click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "Enter a name for the project.",
+    );
+    await name.fill(" " + original.toUpperCase() + " ");
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "You already have a project called",
+    );
+    await name.fill("x".repeat(161));
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "160 characters or fewer",
+    );
+    const newName = "Home new " + randomUUID();
+    await name.fill("  " + newName + "  ");
+    await description.fill("x".repeat(2001));
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "2,000 characters or fewer",
+    );
+    expect(posts).toBe(0);
+    await description.fill("  Synthetic description  ");
+    await create.click();
+    await requested.promise;
+    await create.click();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    expect(posts).toBe(1);
+    hold.release();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "nothing was created",
+    );
+    await expect(name).toHaveValue("  " + newName + "  ");
+    await expect(description).toHaveValue("  Synthetic description  ");
+    mode = "uncertain";
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText("couldn’t confirm");
+    expect(posts).toBe(2);
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "You already have a project called",
+    );
+    expect(posts).toBe(2);
+    const listed = await json<
+      Array<{
+        id: string;
+        name: string;
+        description: string;
+        currentUserRole: string;
+      }>
+    >(await api(context, accessListPath));
+    const matching = listed.filter((p) => p.name === newName);
+    expect(matching).toHaveLength(1);
+    expect(matching[0]).toMatchObject({
+      description: "Synthetic description",
+      currentUserRole: "owner",
+    });
+    await cancel.click();
+    await page.reload();
+    await expect(
+      home.locator(`[data-prow="${matching[0]!.id}"]`),
+    ).toBeVisible();
+  } finally {
+    hold.release();
+  }
+});
+
+test("611 late real Home roster and create responses cannot cross an account change", async ({
+  browser,
+}) => {
+  const oldContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const newContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(oldContext, "home611old");
+    await signIn(newContext, "home611new");
+    const oldName = "Old Home " + randomUUID();
+    const newName = "New Home " + randomUUID();
+    const createdName = "Old pending create " + randomUUID();
+    const oldProject = await json<{ id: string }>(
+      await api(oldContext, accessListPath, "POST", { name: oldName }),
+    );
+    const newProject = await json<{ id: string }>(
+      await api(newContext, accessListPath, "POST", { name: newName }),
+    );
+    await page.addInitScript(
+      ({ rosterPath, listPath }) => {
+        const realFetch = window.fetch.bind(window);
+        const seen = new Set<string>();
+        let release!: () => void;
+        const wait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const held: HeldLinkResponses = { received: [], released: 0, release };
+        Object.assign(window, { heldLinkResponses: held });
+        window.fetch = async (input, init) => {
+          const url = new URL(
+            input instanceof Request ? input.url : String(input),
+            location.href,
+          );
+          const path = url.pathname;
+          const method =
+            init?.method ?? (input instanceof Request ? input.method : "GET");
+          if (
+            url.origin !== location.origin ||
+            seen.has(path) ||
+            !(
+              (path === rosterPath && method === "GET") ||
+              (path === listPath && method === "POST")
+            )
+          )
+            return realFetch(input, init);
+          seen.add(path);
+          // Deliver real already-completed responses even after the old scope aborts.
+          const response = await realFetch(input, { ...init, signal: null });
+          held.received.push({ path, status: response.status });
+          await wait;
+          held.released++;
+          return response;
+        };
+      },
+      {
+        rosterPath: `${accessListPath}/${oldProject.id}/members`,
+        listPath: accessListPath,
+      },
+    );
+    await page.reload();
+    const home = page.getByRole("main", { name: "Your projects" });
+    await expect(home.locator(`[data-prow="${oldProject.id}"]`)).toContainText(
+      oldName,
+    );
+    await page.locator("[data-newp-btn]").click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Name", { exact: true }).fill(createdName);
+    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (
+            window as unknown as { heldLinkResponses: HeldLinkResponses }
+          ).heldLinkResponses.received
+            .map((item) => item.status)
+            .sort(),
+        ),
+      )
+      .toEqual([200, 201]);
+    // The create did happen on the old account; the response has not reached React.
+    const oldList = await json<Array<{ id: string; name: string }>>(
+      await api(oldContext, accessListPath),
+    );
+    expect(oldList.filter((p) => p.name === createdName)).toHaveLength(1);
+    await oldContext.addCookies(await newContext.cookies());
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(signedInAs(page, "home611new")).toBeVisible();
+    await expect(home.locator(`[data-prow="${newProject.id}"]`)).toContainText(
+      newName,
+    );
+    await expect(dialog).toHaveCount(0);
+    await releaseOldLinkResponses(page);
+    await expect(home.locator(`[data-prow="${newProject.id}"]`)).toBeVisible();
+    await expect(page.getByText(oldName, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(createdName, { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel("Target project")).toHaveCount(0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    const newList = await json<Array<{ id: string; name: string }>>(
+      await api(newContext, accessListPath),
+    );
+    expect(newList.map((p) => p.id)).toEqual([newProject.id]);
+  } finally {
+    await oldContext.close();
+    await newContext.close();
+  }
 });

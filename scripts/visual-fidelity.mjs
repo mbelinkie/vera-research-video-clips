@@ -473,6 +473,20 @@ export async function verifyReferences(
 const STEP_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
 /** App states the gate can open; scripts/visual-fidelity-capture.mjs opens each. */
 export const APP_STATES = new Set([
+  "home-few",
+  "home-first-run",
+  "home-many",
+  "home-long-name",
+  "home-viewer-row",
+  "home-researcher-row",
+  "home-load-failed",
+  "home-rollout-gated",
+  "home-members-popup",
+  "new-blank",
+  "new-empty-name",
+  "new-name-taken",
+  "new-create-failed",
+
   "signin-welcome",
   "signin-returning",
   "signin-failed",
@@ -1052,7 +1066,13 @@ export function stateBookRegions(book, references) {
     invariant(
       Array.isArray(state.region) &&
         state.region.length > 0 &&
-        state.region.every((ticket) => /^RS-DF-\d+$/.test(ticket)),
+        state.region.every(
+          (ticket) =>
+            /^RS-DF-\d+$/.test(ticket) ||
+            (ticket === "DF-66" &&
+              state.design === "tl1104-shell-r2" &&
+              /^tl1104\.(home-|new-)/.test(state.id)),
+        ),
       `${label}: region must list the RS-DF tickets whose regions it shows`,
     );
     invariant(

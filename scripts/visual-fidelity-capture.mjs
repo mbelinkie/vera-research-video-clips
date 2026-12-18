@@ -1048,6 +1048,9 @@ const APP_WAIT = { state: "visible", timeout: 30_000 };
 async function openSources(page, app, search = "") {
   await page.goto(`${app.origin}/${search}`, { waitUntil: "load" });
   await page
+    .getByRole("link", { name: /^Open Urban Heat Research in Research/ })
+    .click();
+  await page
     .getByRole("region", { name: "Research sources" })
     .waitFor(APP_WAIT);
 }
@@ -1080,6 +1083,13 @@ export function pageFixtureModeForState(state) {
   }
 }
 
+export function appFixtureModeForState(state) {
+  if (["home-many", "home-long-name", "home-members-popup"].includes(state))
+    return state;
+  if (state !== "new-project" && /^(home-|new-)/.test(state)) return "home-few";
+  return pageFixtureModeForState(state);
+}
+
 // APIRequestContext writes do not necessarily emit browser request events.
 export function mutatesPageFixture(state) {
   return (
@@ -1092,7 +1102,7 @@ export function needsFreshApp(state, currentMode, changed) {
   return (
     changed ||
     mutatesPageFixture(state) ||
-    pageFixtureModeForState(state) !== currentMode
+    appFixtureModeForState(state) !== currentMode
   );
 }
 
@@ -1303,6 +1313,9 @@ const SHELL_CODES = {
   "onb-new-account": "shell-new",
   "onb-empty-name": "shell-new",
   "onb-no-project": "shell-no-project",
+  "home-first-run": "shell-home-empty",
+  "home-rollout-gated": "shell-editor",
+  "home-members-popup": "shell-long-owner",
 };
 export function shellCode(state) {
   if (state.startsWith("signin-"))
@@ -1324,9 +1337,8 @@ export function shellProjectId(app, state) {
 async function openShellMembers(page, app, state) {
   await page.goto(app.origin);
   const projectId = shellProjectId(app, state);
-  const picker = page.getByLabel("Target project");
-  await picker.waitFor(APP_WAIT);
-  await picker.selectOption(projectId);
+  await page.locator(`[data-popen="${projectId}"]`).click();
+  await page.getByLabel("Target project").waitFor(APP_WAIT);
   await page.locator("[data-gear]").click();
   const panel = page.locator('[data-pop="settings"]');
   await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
@@ -1455,6 +1467,7 @@ async function openShellAccount(page, app, state) {
   }
   await page.goto(app.origin);
   if (state === "signin-session-expired") {
+    await page.locator(`[data-popen="${shellProjectId(app, state)}"]`).click();
     await page.locator("[data-gear]").waitFor(APP_WAIT);
     await page.context().clearCookies();
     await page.clock.fastForward(31_000);
@@ -1483,7 +1496,94 @@ async function openShellAccount(page, app, state) {
   }
 }
 
+// Reach real Home via the signed-in browser, never by replacing successful
+// list/roster responses. Failure cases inject only a definite error.
+async function openShellHome(page, app, state) {
+  if (state === "home-load-failed")
+    await page.route("**/cloud-api/api/projects", (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: '{"error":"Synthetic list failure"}',
+      }),
+    );
+  if (state === "new-create-failed")
+    await page.route("**/cloud-api/api/projects", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({
+            status: 400,
+            contentType: "application/json",
+            body: '{"error":"Synthetic create failure"}',
+          })
+        : route.continue(),
+    );
+  await page.goto(app.origin);
+  if (state === "home-load-failed") {
+    await page
+      .getByRole("heading", { name: "Your projects didn’t load" })
+      .waitFor(APP_WAIT);
+    return;
+  }
+  if (state === "home-first-run") {
+    await page.locator("[data-home-empty]").waitFor(APP_WAIT);
+    return;
+  }
+  const home = page.getByRole("main", { name: "Your projects" });
+  await home.getByRole("table", { name: "Your projects" }).waitFor(APP_WAIT);
+  invariant(app.homeProjects?.harbor, "missing Home fixture projects");
+  // Wait for real scoped roster responses, including the last row of many.
+  for (const id of Object.values(app.homeProjects)) {
+    const row = home.locator(`[data-prow="${id}"]`);
+    // The rollout account belongs only to Harbor and Tidal.
+    if (
+      state === "home-rollout-gated" &&
+      ![app.homeProjects.harbor, app.homeProjects.tidal].includes(id)
+    )
+      continue;
+    await row
+      .getByRole("button", { name: /can write, .* more/ })
+      .waitFor(APP_WAIT);
+  }
+  if (state === "home-viewer-row" || state === "home-researcher-row")
+    await home
+      .locator(
+        `[data-popen="${app.homeProjects[state === "home-viewer-row" ? "river" : "ferry"]}"]`,
+      )
+      .focus();
+  if (state === "home-members-popup")
+    await home.locator(`[data-mcell="${app.homeProjects.harbor}"]`).focus();
+  if (state.startsWith("new-") && state !== "new-project") {
+    await page.locator("[data-newp-btn]").click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    const name = dialog.locator("[data-np-name]");
+    await name.waitFor(APP_WAIT);
+    if (state === "new-blank") return;
+    if (state === "new-name-taken") await name.fill("Tidal Survey Shorts");
+    if (state === "new-create-failed")
+      await name.fill("Breakwater Night Shoot");
+    await dialog.locator("[data-np-create]").click();
+    await dialog.getByRole("alert").waitFor(APP_WAIT);
+  }
+}
+
 export const APP_STATE_OPENERS = {
+  "home-few": (page, app) => openShellHome(page, app, "home-few"),
+  "home-first-run": (page, app) => openShellHome(page, app, "home-first-run"),
+  "home-many": (page, app) => openShellHome(page, app, "home-many"),
+  "home-long-name": (page, app) => openShellHome(page, app, "home-long-name"),
+  "home-viewer-row": (page, app) => openShellHome(page, app, "home-viewer-row"),
+  "home-researcher-row": (page, app) =>
+    openShellHome(page, app, "home-researcher-row"),
+  "home-load-failed": (page, app) =>
+    openShellHome(page, app, "home-load-failed"),
+  "home-rollout-gated": (page, app) =>
+    openShellHome(page, app, "home-rollout-gated"),
+  "home-members-popup": (page, app) =>
+    openShellHome(page, app, "home-members-popup"),
+  "new-empty-name": (page, app) => openShellHome(page, app, "new-empty-name"),
+  "new-name-taken": (page, app) => openShellHome(page, app, "new-name-taken"),
+  "new-create-failed": (page, app) =>
+    openShellHome(page, app, "new-create-failed"),
   "signin-welcome": (page, app) =>
     openShellAccount(page, app, "signin-welcome"),
   "signin-returning": (page, app) =>
@@ -1626,12 +1726,13 @@ export const APP_STATE_OPENERS = {
       .first()
       .waitFor(APP_WAIT);
   },
-  // TL1104 r2 New project (dark), opened from that page's header.
+  // TL1104 r2 New project (dark), opened from the actual Home header.
   "new-project": async (page, app) => {
     await openNotMember(page, app);
     await page.locator("[data-newp-btn]").click();
     await page.locator('[data-pop="newp"] [data-np-name]').waitFor(APP_WAIT);
   },
+  "new-blank": (page, app) => openShellHome(page, app, "new-blank"),
   // The Sources toolbar's Add a source dialog, open on Link.
   add: async (page, app) => {
     await openSources(page, app);
@@ -1676,7 +1777,9 @@ export const APP_STATE_OPENERS = {
 };
 
 export async function openApp(appContext, app, region, viewportName) {
-  const shell = /^(members-|signin-|onb-)/.test(region.app.state);
+  const shell =
+    region.app.state !== "new-project" &&
+    /^(members-|signin-|onb-|home-|new-)/.test(region.app.state);
   const context = shell
     ? await newAppContext(
         appContext.browser(),
@@ -2125,7 +2228,7 @@ export async function runGate({
 
   /** A capture changed the sample records (e.g. hid a source): replace the host. */
   async function freshApp(state) {
-    const mode = pageFixtureModeForState(state);
+    const mode = appFixtureModeForState(state);
     if (!needsFreshApp(state, appFixtureMode, appChanged)) return;
     await appContext?.close();
     await app?.stop();

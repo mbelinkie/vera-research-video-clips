@@ -202,6 +202,8 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
               pageErrors.push(`HTTP ${response.status()} ${response.url()}`);
           });
           await page.goto(PERF_ORIGIN);
+          // Sign-in lands on Home; open the measured project from it.
+          await page.locator(`[data-popen="${projectId}"]`).click();
           await expectView(page, "sources", false, fixture);
           await expect
             .poll(

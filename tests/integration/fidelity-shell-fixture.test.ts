@@ -7,6 +7,7 @@ import {
   fixtureIdentity,
   fixtureIdentityForSubject,
   seedShellFixture,
+  seedHomeFixture,
 } from "../fidelity/shell-fixture.ts";
 
 // Independent expectations from the approved TL1104 shell r2 PPL, BASE,
@@ -68,6 +69,7 @@ it("pins known callback and refresh identities, without accepting arbitrary subj
     ["shell-theo", "theo.osei@harbormuseum.org"],
     ["shell-invitee", "noor.haddad@harborlights.org"],
     ["shell-no-project", "shell-no-project@example.test"],
+    ["shell-home-empty", "home-empty@example.test"],
     ["shell-new", "shell-new@example.test"],
   ] as const) {
     const identity = fixtureIdentity(code);
@@ -229,3 +231,93 @@ it("seeds all approved shell rosters with real invitations, roles and verified e
     await db.close();
   }
 });
+
+it.each([
+  "home-few",
+  "home-many",
+  "home-long-name",
+  "home-members-popup",
+] as const)(
+  "611 seeds %s using isolated real project membership and no fabricated activity",
+  async (mode) => {
+    const db = await createMigratedCloudTestDatabase();
+    try {
+      let tick = 0;
+      const now = () =>
+        new Date(Date.parse("2026-12-04T15:00:00Z") + 60_000 * tick++);
+      const catalog = new SharedProjectCatalog(
+        db,
+        new MemoryTranscriptObjectStore(),
+        now,
+      );
+      const projects = await seedHomeFixture(catalog, now, mode);
+      const actor = async (code: string) => {
+        const user = await catalog.findUserByVerifiedSubject(
+          fixtureIdentity(code).subject,
+        );
+        if (!user) throw new Error("Missing fixture account: " + code);
+        return { userId: user.id, externalSubject: user.externalSubject };
+      };
+      const owner = await actor(
+        mode === "home-members-popup" ? "shell-long-owner" : "shell-owner",
+      );
+      const rows = await catalog.listProjects(owner);
+      expect(rows).toHaveLength(mode === "home-many" ? 25 : 6);
+      expect(new Set(rows.map((row) => row.id))).toEqual(
+        new Set(Object.values(projects)),
+      );
+      expect(rows.map((row) => row.id)).toEqual([
+        projects.harbor,
+        projects.ferry,
+        projects.tidal,
+        projects.river,
+        projects.light,
+        projects.salt,
+        ...(mode === "home-many"
+          ? Array.from({ length: 19 }, (_, i) => projects["x" + i])
+          : []),
+      ]);
+      expect(rows.map((row) => row.currentUserRole).slice(0, 6)).toEqual([
+        "owner",
+        "researcher",
+        "owner",
+        "viewer",
+        "administrator",
+        "owner",
+      ]);
+      expect(rows[0]).toMatchObject({
+        name:
+          mode === "home-long-name"
+            ? "Harbor Lights Explainer: How One Tide Sensor Rewrote the Shoreline Flood Map (Long-form Review Cut)"
+            : "Harbor Lights Explainer",
+        memberCount: mode === "home-members-popup" ? 20 : 5,
+      });
+      expect(rows.find((r) => r.id === projects.tidal)).toMatchObject({
+        name: "Tidal Survey Shorts",
+        description: "Six 60-second cuts for the survey launch",
+        memberCount: 3,
+      });
+      const roster = await catalog.listProjectMembers(owner, projects.harbor!);
+      expect(
+        roster.map((m) => [m.displayName, m.verifiedEmail, m.role]).sort(),
+      ).toEqual([...(mode === "home-members-popup" ? long : ordinary)].sort());
+      const editor = await actor("shell-editor");
+      expect(
+        (await catalog.listProjects(editor)).map((r) => r.id).sort(),
+      ).toEqual([projects.harbor, projects.tidal].sort());
+      expect(
+        (await catalog.listProjectMembers(editor, projects.harbor!)).every(
+          (m) => !Object.hasOwn(m, "verifiedEmail"),
+        ),
+      ).toBe(true);
+      await expect(
+        catalog.listProjectMembers(editor, projects.river!),
+      ).rejects.toThrow();
+      expect(
+        await catalog.listProjects(await actor("shell-home-empty")),
+      ).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  },
+);

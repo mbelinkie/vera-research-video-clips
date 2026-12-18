@@ -382,7 +382,12 @@ test("five isolated production Research browser measurements", async ({
         });
 
         const sourcesColdMs = await measure(
-          () => page.goto(PERF_ORIGIN, { waitUntil: "commit" }),
+          // Sign-in lands on Home; opening the project is part of the
+          // ordinary cold path to the Sources catalog.
+          async () => {
+            await page.goto(PERF_ORIGIN, { waitUntil: "commit" });
+            await page.locator(`[data-popen="${projectId}"]`).click();
+          },
           () => waitForPaint(page, unfiltered),
         );
         expect(

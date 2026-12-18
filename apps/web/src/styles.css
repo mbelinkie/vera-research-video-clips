@@ -4344,7 +4344,12 @@ h1 {
   box-sizing: border-box;
 }
 
-.research-frame-page :is(button, input, select, textarea) {
+/* The downtime strip and admin dialog keep their own r2 styles on Home. */
+/* :where keeps the old specificity so :focus-visible below still wins. */
+.research-frame-page
+  :is(button, input, select, textarea):where(
+    :not(.planned-downtime-banner *, .planned-downtime-account *)
+  ) {
   all: revert;
   box-sizing: border-box;
   font: inherit;
