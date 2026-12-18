@@ -49,11 +49,11 @@ const sourceRequest = (slug: string) =>
     },
   });
 
-async function setup() {
+async function setup(now: () => Date = () => new Date()) {
   const db = await createMigratedCloudTestDatabase();
   databases.push(db);
   const store = new MemoryTranscriptObjectStore();
-  const catalog = new SharedProjectCatalog(db, store);
+  const catalog = new SharedProjectCatalog(db, store, now);
   const lib = catalog.library;
   const owner = {
     userId: randomUUID(),
@@ -394,6 +394,7 @@ it("saves a reviewed redraw with a new raster and geometry while retaining exact
     lib.refreshPage(second, project.id, page.id, command),
   ).rejects.toBeInstanceOf(CatalogNotFoundError);
   expect(await getPage(db, project.id, page.id)).toEqual(edited);
+  await lib.setPendingPageCapture(second, project.id, page.id, prep);
   const result = await lib.refreshPage(owner, project.id, page.id, command);
   if (!("revision" in result)) throw Error("Refresh cancelled");
   expect(result.head.revision).toBe(3);
@@ -465,4 +466,293 @@ it("saves a reviewed redraw with a new raster and geometry while retaining exact
       )
     ).rows,
   ).toEqual([{ version: 3, content: result.head }]);
+});
+
+it("keeps current regions and exact history while attaching, replacing and discarding a pending capture", async () => {
+  let now = new Date("2026-01-01T10:00:00.000Z");
+  const { db, lib, owner, second, project, source, page, capture, store } =
+    await setup(() => now);
+  const edit = {
+    expected: page.head,
+    idempotencyKey: "pending-region",
+    edit: {
+      kind: "add_group" as const,
+      groupId: randomUUID(),
+      name: "Current",
+      region: {
+        id: randomUUID(),
+        kind: "box" as const,
+        shape: "box" as const,
+        box: { x: 0, y: 0, width: 1, height: 1 },
+      },
+    },
+  };
+  const current = await lib.editPage(owner, project.id, page.id, edit);
+  now = new Date("2026-01-02T11:22:33.456Z");
+  const firstTime = now.toISOString();
+  const b = await lib.retainPageCapture(
+    owner,
+    project.id,
+    source.id,
+    source.version,
+    { ...raster, bytes: newBytes },
+  );
+  now = new Date("2026-01-03T12:34:56.789Z");
+  const secondTime = now.toISOString();
+  const c = await lib.retainPageCapture(
+    second,
+    project.id,
+    source.id,
+    source.version,
+    raster,
+  );
+  now = new Date("2026-01-04T00:00:00.000Z");
+  const unchanged = async () =>
+    Promise.all(
+      [
+        "library_items",
+        "library_sources",
+        "library_page_heads",
+        "library_page_revisions",
+        "library_page_receipts",
+        "library_page_captures",
+      ].map(
+        async (table) =>
+          (
+            await db.query(
+              `SELECT * FROM ${table} t WHERE project_id=$1 ORDER BY to_jsonb(t)::text`,
+              [project.id],
+            )
+          ).rows,
+      ),
+    );
+  const before = await unchanged();
+  const attach = {
+    expected: current.head,
+    expectedSourceVersion: source.version,
+    capture: b,
+  };
+  const withB = {
+    ...current,
+    pendingCapture: {
+      capture: b,
+      capturedAt: firstTime,
+      baseHead: current.head,
+      sourceVersion: source.version,
+    },
+  };
+  expect(
+    await lib.setPendingPageCapture(owner, project.id, page.id, attach),
+  ).toEqual(withB);
+  expect(
+    await lib.setPendingPageCapture(second, project.id, page.id, attach),
+  ).toEqual(withB);
+  expect(await lib.getPage(second, project.id, page.id)).toEqual(withB);
+  expect(
+    await lib.listPages(owner, project.id, { sourceId: source.id }),
+  ).toEqual([withB]);
+  expect(await lib.editPage(owner, project.id, page.id, edit)).toEqual(current);
+  expect(
+    await lib.createPage(owner, project.id, source.id, {
+      capture,
+      expectedSourceVersion: source.version,
+      idempotencyKey: "create",
+    }),
+  ).toEqual(page);
+  expect(
+    await getPageRevision(
+      db,
+      project.id,
+      page.id,
+      current.head.revision,
+      current.head.revisionHash,
+    ),
+  ).toEqual(current.revision);
+  expect(
+    Buffer.from(
+      (
+        await lib.getPageRaster(
+          owner,
+          project.id,
+          page.id,
+          current.head.revision,
+        )
+      ).bytes,
+    ),
+  ).toEqual(bytes);
+  const withC = {
+    ...current,
+    pendingCapture: {
+      ...withB.pendingCapture,
+      capture: c,
+      capturedAt: secondTime,
+    },
+  };
+  expect(
+    await lib.setPendingPageCapture(second, project.id, page.id, {
+      ...attach,
+      capture: c,
+    }),
+  ).toEqual(withC);
+  expect(
+    (
+      await db.query(
+        "SELECT capture_id FROM library_page_pending_captures WHERE project_id=$1 AND page_id=$2",
+        [project.id, page.id],
+      )
+    ).rows,
+  ).toEqual([{ capture_id: c.captureId }]);
+  await expect(
+    lib.discardPendingPageCapture(owner, project.id, page.id, {
+      expected: current.head,
+      captureId: b.captureId,
+    }),
+  ).rejects.toBeInstanceOf(CatalogConflictError);
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual(withC);
+  expect(await unchanged()).toEqual(before);
+  const discard = { expected: current.head, captureId: c.captureId };
+  expect(
+    await lib.discardPendingPageCapture(owner, project.id, page.id, discard),
+  ).toEqual(current);
+  expect(
+    await lib.discardPendingPageCapture(second, project.id, page.id, discard),
+  ).toEqual(current);
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual(current);
+  expect(await lib.listPages(owner, project.id, {})).toEqual([current]);
+  expect(await unchanged()).toEqual(before);
+  expect(
+    Buffer.from(
+      (await readPageRaster(db, store, project.id, source.id, b)).bytes,
+    ),
+  ).toEqual(newBytes);
+});
+
+it("refuses wrong head number/hash, source version, capture identity and role without mutating pending state", async () => {
+  const { db, catalog, lib, owner, project, source, page, capture, store } =
+    await setup();
+  const viewer = {
+    userId: randomUUID(),
+    externalSubject: "fixture:pending-viewer",
+  };
+  await catalog.registerUser(viewer, "Viewer", "pending_viewer");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    project.id,
+    viewer.userId,
+    "viewer",
+  );
+  const retain = () =>
+    lib.retainPageCapture(owner, project.id, source.id, source.version, {
+      ...raster,
+      bytes: newBytes,
+    });
+  const b = await retain();
+  const c = await retain();
+  const foreignSource = await lib.createSource(
+    owner,
+    project.id,
+    sourceRequest("foreign-pending"),
+  );
+  const foreign = await lib.retainPageCapture(
+    owner,
+    project.id,
+    foreignSource.id,
+    foreignSource.version,
+    raster,
+  );
+  const attach = {
+    expected: page.head,
+    expectedSourceVersion: source.version,
+    capture: b,
+  };
+  const pending = await lib.setPendingPageCapture(
+    owner,
+    project.id,
+    page.id,
+    attach,
+  );
+  const discard = { expected: page.head, captureId: b.captureId };
+  const snapshot = async () =>
+    Promise.all(
+      [
+        "library_items",
+        "library_sources",
+        "library_page_heads",
+        "library_page_revisions",
+        "library_page_receipts",
+        "library_page_pending_captures",
+        "library_page_captures",
+      ].map(
+        async (table) =>
+          (
+            await db.query(
+              `SELECT * FROM ${table} t WHERE project_id=$1 ORDER BY to_jsonb(t)::text`,
+              [project.id],
+            )
+          ).rows,
+      ),
+    );
+  const pinned = await readPageRaster(db, store, project.id, source.id, c);
+  await store.deleteVersion(pinned.key, pinned.versionId);
+  const before = await snapshot();
+  for (const expected of [
+    { ...page.head, revision: page.head.revision + 1 },
+    { ...page.head, revisionHash: "sha256:" + "f".repeat(64) },
+  ]) {
+    await expect(
+      lib.setPendingPageCapture(owner, project.id, page.id, {
+        ...attach,
+        expected,
+      }),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+    await expect(
+      lib.discardPendingPageCapture(owner, project.id, page.id, {
+        ...discard,
+        expected,
+      }),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+  }
+  for (const input of [
+    { ...attach, expectedSourceVersion: source.version + 1 },
+    { ...attach, capture },
+    { ...attach, capture: { ...b, width: b.width + 1 } },
+    { ...attach, capture: c },
+  ])
+    await expect(
+      lib.setPendingPageCapture(owner, project.id, page.id, input),
+    ).rejects.toBeInstanceOf(CatalogConflictError);
+  await expect(
+    lib.setPendingPageCapture(owner, project.id, page.id, {
+      ...attach,
+      capture: foreign,
+    }),
+  ).rejects.toBeInstanceOf(CatalogNotFoundError);
+  expect(await lib.getPage(viewer, project.id, page.id)).toEqual(pending);
+  await expect(
+    lib.setPendingPageCapture(viewer, project.id, page.id, attach),
+  ).rejects.toMatchObject({ statusCode: 403 });
+  await expect(
+    lib.discardPendingPageCapture(viewer, project.id, page.id, discard),
+  ).rejects.toMatchObject({ statusCode: 403 });
+  expect(await snapshot()).toEqual(before);
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual(pending);
+  const edited = await lib.editPage(owner, project.id, page.id, {
+    expected: page.head,
+    idempotencyKey: "edit-with-pending",
+    edit: { kind: "add_group", groupId: randomUUID(), name: "New group" },
+  });
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual({
+    ...edited,
+    pendingCapture: pending.pendingCapture,
+  });
+  await expect(
+    lib.discardPendingPageCapture(owner, project.id, page.id, discard),
+  ).rejects.toBeInstanceOf(CatalogConflictError);
+  expect(
+    await lib.discardPendingPageCapture(owner, project.id, page.id, {
+      ...discard,
+      expected: edited.head,
+    }),
+  ).toEqual(edited);
 });
