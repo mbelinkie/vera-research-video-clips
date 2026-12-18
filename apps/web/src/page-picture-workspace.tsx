@@ -14,6 +14,8 @@ import {
   sameDisplayedHead,
   type DisplayPage,
 } from "./page-workspace-data.ts";
+import { usePageReview } from "./page-review-controller.ts";
+import { ReviewBoxFields, ReviewRaster } from "./page-review-raster.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import { LiftedPageWorkspace } from "./lifted/page-workspace.generated.tsx";
 import {
@@ -116,6 +118,10 @@ export function PagePictureWorkspace({
   captureMessage,
   onBack,
   canWrite,
+  actor,
+  sourceVersion,
+  refresh,
+  onRefresh,
 }: {
   page: DisplayPage | null;
   title: string;
@@ -123,6 +129,10 @@ export function PagePictureWorkspace({
   captureMessage?: string | undefined;
   onBack(): void;
   canWrite: boolean;
+  actor?: string | undefined;
+  sourceVersion: number;
+  refresh: number;
+  onRefresh(): void;
 }) {
   // A read of a newer head is not permission to replace the displayed
   // receipt. Adopt a candidate only after its exact scoped raster decodes.
@@ -257,7 +267,47 @@ export function PagePictureWorkspace({
   }, [request, target, attempt]);
   const active = refused ? null : pinned;
   const switching = !!active && !!target && !sameDisplayedHead(active, target);
-  const latest = page ?? (switching ? target : null);
+  // A successful save receipt is authoritative even while the parent head
+  // reader is still showing its previous poll. Never replace the saved pin
+  // until the new immutable revision raster has decoded.
+  const latest =
+    active &&
+    target &&
+    hasNewerSavedPage(active, target) &&
+    (!page || !hasNewerSavedPage(target, page))
+      ? target
+      : page;
+  const review = usePageReview({
+    page: active,
+    latest,
+    request,
+    actor,
+    sourceVersion,
+    canWrite,
+    refresh,
+    onSaved: (saved) => {
+      inFlight.current?.abort();
+      setTarget(saved);
+      setAttempt((n) => n + 1);
+      setSpot(false);
+    },
+    onRefresh,
+    onNext: (id) => {
+      requestAnimationFrame(() => {
+        const row = Array.from(
+          root.current?.querySelectorAll<HTMLElement>("[data-rv]") ?? [],
+        ).find((element) => element.dataset.rv === id);
+        const next =
+          row?.querySelector<HTMLButtonElement>("[data-rvact]") ??
+          root.current?.querySelector<HTMLButtonElement>('[data-f="userev"]');
+        next?.focus();
+      });
+    },
+  });
+  const reviewing = !!review.view?.entered;
+  useEffect(() => {
+    if (reviewing) setSpot(false);
+  }, [reviewing]);
   const unavailableControls = url
     ? unavailable
     : unavailable + ", [data-rpick]";
@@ -319,6 +369,7 @@ export function PagePictureWorkspace({
   }
   const values = pageWorkspaceValues({
     title,
+    review: review.view,
     page: active,
     latestPage: latest,
     pictureState: active
@@ -328,9 +379,19 @@ export function PagePictureWorkspace({
           ? "unavailable"
           : "loading"
       : undefined,
-    picture: active && url && (
-      <Raster page={active} url={url} groupId={groupId} spot={spot} />
-    ),
+    picture:
+      reviewing && review.view && review.url ? (
+        <ReviewRaster
+          own={review.view.own}
+          url={review.url}
+          decisions={review.view.decisions}
+          draft={review.view.draft}
+          enabled={review.view.verified && !review.view.busy}
+          onDraw={review.draw}
+        />
+      ) : !reviewing && active && url ? (
+        <Raster page={active} url={url} groupId={groupId} spot={spot} />
+      ) : undefined,
     captureMessage: failure
       ? failure + (active ? " Its revision and groups are unchanged." : "")
       : active
@@ -386,6 +447,31 @@ export function PagePictureWorkspace({
       setAttempt((n) => n + 1);
     },
   });
+  // The lift does not expose disabled props for all review controls. Keep
+  // the generated markup and truthfully disable those without a handler.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    for (const [selector, enabled] of [
+      ['[data-f="review"]', !!values.startReview],
+      ['[data-f="keeprev"]', !!values.keepRev],
+      ['[data-f="cancel"]', !!values.cancelBtn],
+    ] as const) {
+      const button = element.querySelector<HTMLButtonElement>(selector);
+      if (button) button.disabled = !enabled;
+    }
+    for (const row of values.rvItems) {
+      const elementRow = Array.from(
+        element.querySelectorAll<HTMLElement>("[data-rv]"),
+      ).find((node) => node.dataset.rv === row.id);
+      for (const action of row.acts) {
+        const button = Array.from(
+          elementRow?.querySelectorAll<HTMLButtonElement>("[data-rvact]") ?? [],
+        ).find((node) => node.dataset.rvact === action.k);
+        if (button) button.disabled = !action.go;
+      }
+    }
+  });
   return (
     <div
       ref={root}
@@ -407,6 +493,12 @@ export function PagePictureWorkspace({
         }
       }}
       onKeyDownCapture={(event) => {
+        if (event.key === "Escape" && review.view?.draft && values.cancelBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          review.view.onCancelDraft();
+          return;
+        }
         if (
           (event.target as Element).closest(unavailableControls) &&
           event.key !== "Tab"
@@ -422,8 +514,34 @@ export function PagePictureWorkspace({
     >
       <LiftedPageWorkspace
         {...values}
+        draftExcerpt={
+          reviewing && review.view?.draft ? (
+            <ReviewBoxFields
+              key={review.view.draft.regionId}
+              draft={review.view.draft}
+              capture={review.view.own.review.capture}
+              enabled={
+                review.view.verified && !review.view.busy && !!review.url
+              }
+              onDraw={review.draw}
+            />
+          ) : (
+            values.draftExcerpt
+          )
+        }
         captureMessage={
-          failure && !url ? (
+          reviewing && review.rasterError ? (
+            <>
+              {review.rasterError} The saved revision is unchanged.{" "}
+              <button
+                type="button"
+                disabled={!review.view?.verified || review.view.busy}
+                onClick={review.retryRaster}
+              >
+                Try replacement picture again
+              </button>
+            </>
+          ) : failure && !url ? (
             <>
               {values.captureMessage}{" "}
               <button type="button" onClick={() => setAttempt((n) => n + 1)}>
@@ -453,6 +571,35 @@ export function PagePictureWorkspace({
           )
         }
       />
+      {(review.readError || review.writeError || review.busy) && (
+        <div
+          className="research-page-review-status"
+          role={review.busy ? "status" : "alert"}
+        >
+          {review.busy ? (
+            "Updating recapture review…"
+          ) : (
+            <>
+              {review.writeError ?? review.readError}{" "}
+              {review.frozen ? (
+                <button type="button" onClick={review.retryWrite}>
+                  Retry {review.frozen.action === "save" ? "save" : "discard"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    review.retryRead();
+                    onRefresh();
+                  }}
+                >
+                  Refresh review
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {tip && (
         <span
           role="tooltip"

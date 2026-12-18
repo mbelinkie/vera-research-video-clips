@@ -611,11 +611,15 @@ export function WebPageWorkspace({
           )}
           {showPageWorkspace && (
             <PagePictureWorkspace
-              key={JSON.stringify([projectId, sourceId])}
+              key={JSON.stringify([projectId, sourceId, userId])}
               page={page.data ?? null}
               title={source.bibliography.title?.value ?? "Page"}
               request={request}
               canWrite={canWrite}
+              actor={userId}
+              sourceVersion={source.version}
+              refresh={refresh + retry}
+              onRefresh={onLogged}
               captureMessage={
                 page.error
                   ? "Page could not be loaded: " + page.error

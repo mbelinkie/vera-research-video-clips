@@ -4626,3 +4626,44 @@ h1 {
 .native-frame-account-dialog {
   width: min(620px, calc(100% - 36px));
 }
+
+/* The lifted prototype's static Found/Proposed explanation does not describe
+   the missing-only review slice; the live toolbar supplies truthful copy. */
+.research-page-workspace [data-f="reviewlist"] > span {
+  display: none;
+}
+.research-page-workspace [data-f="reviewlist"] button:disabled,
+.research-page-workspace [data-f="keeprev"]:disabled {
+  cursor: not-allowed !important;
+}
+.research-page-workspace [data-f="draft"] p:has(.research-review-box-fields) {
+  max-height: none !important;
+}
+.research-review-box-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  font:
+    400 12px/1.4 Inter,
+    sans-serif;
+}
+.research-review-box-fields label {
+  display: grid;
+  min-width: 0;
+}
+.research-review-box-fields input {
+  width: 100%;
+  min-width: 0;
+}
+.research-page-review-status {
+  position: absolute;
+  inset: auto 12px 12px 12px;
+  z-index: 2;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border: 1px solid #c49b50;
+  border-radius: 6px;
+  background: #131519;
+  font-size: 12px;
+}

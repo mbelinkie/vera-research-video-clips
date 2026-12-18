@@ -7,7 +7,12 @@ import {
   type PageEdit,
 } from "@research-video/contracts/page-revision";
 
-export const PAGE_FIXTURE_MODES = ["empty", "grouped", "failed"] as const;
+export const PAGE_FIXTURE_MODES = [
+  "empty",
+  "grouped",
+  "failed",
+  "review",
+] as const;
 export type PageFixtureMode = (typeof PAGE_FIXTURE_MODES)[number];
 type Actor = { userId: string; externalSubject: string };
 

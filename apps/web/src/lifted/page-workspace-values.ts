@@ -396,7 +396,11 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     toolHint: reviewing
       ? draft
         ? "Draw a box on the new picture, then confirm it."
-        : "Decide each earlier region on the replacement picture."
+        : loading
+          ? "Loading the replacement picture; earlier geometry remains saved."
+          : hasPic
+            ? "Decide each earlier region on the replacement picture."
+            : "Replacement picture unavailable; earlier geometry remains saved."
       : spot
         ? "Spotlight preview of " +
           selected?.name +

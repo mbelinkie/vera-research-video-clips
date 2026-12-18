@@ -35,6 +35,7 @@ import {
   seedShellFixture,
 } from "./shell-fixture.ts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import {
   PAGE_FIXTURE_MODES,
   seedPageFixture,
@@ -162,6 +163,26 @@ const pageFixture =
         mode as PageFixtureMode,
       );
 const shellFixture = await seedShellFixture(catalog, catalogNow);
+// Only the isolated review verifier needs a second authenticated writer of
+// the same Page. Other fidelity fixtures retain their original membership.
+if (mode === "review") {
+  const peer = fixtureIdentity("shell-researcher");
+  const peerUser = await catalog.registerVerifiedSubject(
+    peer.subject,
+    "Wren Okafor",
+    {
+      email: peer.email,
+      observedAt: catalogNow(),
+    },
+  );
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    actor,
+    project.id,
+    peerUser.id,
+    "researcher",
+  );
+}
 
 const auth = createBrowserAuth({
   publicOrigin,
