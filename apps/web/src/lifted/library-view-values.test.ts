@@ -11,6 +11,8 @@ function state(patch: Partial<LibraryViewState> = {}): LibraryViewState {
   return {
     filters: { kind: "", topic: "", query: "", logger: "" },
     searchText: "",
+    sort: "new",
+    onSort: vi.fn(),
     userId: "me",
     loggerName: () => "Jun Park",
     total: 16,
@@ -197,18 +199,21 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
     expect(off.onFilter).toHaveBeenLastCalledWith({ logger: "me" });
   });
 
-  it("leaves New and Sort unwired: they look as designed and do nothing", () => {
-    const s = state();
+  it("keeps New deferred and wires only the three valid server orders", () => {
+    const s = state({ sort: "old" });
     const values = liftedLibraryViewValues(s);
     values.acts[1]?.click?.(click);
-    values.setSort?.({ target: { value: "src" } } as never);
     expect(s.onFilter).not.toHaveBeenCalled();
     expect(s.onReset).not.toHaveBeenCalled();
-    expect(values.ls).toBe("new");
-    expect(notAvailableControls(s)).toEqual([
-      '[data-f="act-new"]',
-      '[data-f="sort"]',
-    ]);
+    expect(values.ls).toBe("old");
+    for (const value of ["src", "new", "old", "invalid"])
+      values.setSort?.({ target: { value } } as never);
+    expect(s.onSort).toHaveBeenCalledTimes(3);
+    expect(s.onSort).toHaveBeenNthCalledWith(1, "src");
+    expect(s.onSort).toHaveBeenNthCalledWith(2, "new");
+    expect(s.onSort).toHaveBeenNthCalledWith(3, "old");
+    expect(values.anyFilter).toBe(false);
+    expect(notAvailableControls(s)).toEqual(['[data-f="act-new"]']);
   });
 
   it("leaves Mine unwired when the signed-in member is unknown", () => {

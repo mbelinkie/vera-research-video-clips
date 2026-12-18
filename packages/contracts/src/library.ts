@@ -705,9 +705,13 @@ export const ClipExportStatusSchema = z.enum([
   "canceled",
 ]);
 
+export const LibrarySortSchema = z.enum(["new", "old", "src"]);
+export type LibrarySort = z.infer<typeof LibrarySortSchema>;
+
 export const ItemListQuerySchema = z.strictObject({
   ...ListQueryFields,
   kind: ItemKindSchema.optional(),
+  sort: LibrarySortSchema.optional(),
   logger: IdSchema.optional(),
   sourceId: IdSchema.optional(),
   /** Only legacy clip candidates with this actual export status qualify. */

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   ApiErrorSchema,
+  ItemListQuerySchema,
+  ItemSnapshotQuerySchema,
   TranscriptionItemStateSchema,
   cancelableTranscriptionItemStates,
   isTranscriptionItemCancelable,
@@ -5155,4 +5157,16 @@ describe("shared source Why contract", () => {
       }).success,
     ).toBe(false);
   });
+});
+
+it("accepts only the three Library orders, with omitted sort compatible", () => {
+  for (const sort of ["new", "old", "src"]) {
+    expect(
+      ItemListQuerySchema.parse({ sort, limit: "2", offset: "1" }),
+    ).toMatchObject({ sort, limit: 2, offset: 1 });
+    expect(ItemSnapshotQuerySchema.parse({ sort })).toEqual({ sort });
+  }
+  expect(ItemListQuerySchema.parse({})).toEqual({ limit: 50, offset: 0 });
+  for (const sort of ["recent", "title", "", "old DESC", null])
+    expect(ItemListQuerySchema.safeParse({ sort }).success).toBe(false);
 });

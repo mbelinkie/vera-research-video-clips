@@ -1113,6 +1113,85 @@ describe("project Library API", () => {
     expect(await ids(owner, "hidden=only")).toEqual([]);
   }, 120_000);
 
+  it("globally orders Library pages and known rows by the selected sort", async () => {
+    let now = new Date("2026-12-01T00:00:00Z");
+    const { register } = await createMigratedFixture(() => now);
+    const owner = await register("sort-owner");
+    const outsider = await register("sort-outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Library order",
+    });
+    const base = `/api/projects/${project.id}`;
+    const makeSource = (bibliography: Record<string, unknown>) =>
+      owner.read("POST", `${base}/sources`, { kind: "offline", bibliography });
+    const zulu = await makeSource({ title: confirmed("Zulu") });
+    const alpha = await makeSource({ title: confirmed("alpha") });
+    const fallback = await makeSource({});
+    const url = await makeSource({
+      url: confirmed("https://example.org/archive"),
+    });
+    const quote = (sourceId: string) =>
+      owner.read("POST", `${base}/items`, {
+        kind: "quote",
+        sourceId,
+        content: { text: "Order evidence" },
+      });
+    const z = await quote(zulu.id);
+    const a = await quote(alpha.id);
+    now = new Date("2026-12-02T00:00:00Z");
+    const f = await quote(fallback.id);
+    const u = await quote(url.id);
+    const newest = [f.id, u.id].sort().concat([z.id, a.id].sort());
+    const oldest = [z.id, a.id].sort().concat([f.id, u.id].sort());
+    const sourceOrder = [a.id, u.id, f.id, z.id];
+    type Entry = { id: string; revision: string; row?: VersionedRecord };
+    const list = (query: string) =>
+      owner.read<VersionedRecord[]>("GET", `${base}/items?${query}`);
+    const feed = (query: string) =>
+      owner.read<Entry[]>("GET", `${base}/items?${query}`);
+    const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
+    const known = (await feed("known="))
+      .map((entry) => entry.revision)
+      .join(".");
+    expect(ids(await list(""))).toEqual(newest);
+    for (const [sort, expected] of Object.entries({
+      new: newest,
+      old: oldest,
+      src: sourceOrder,
+    })) {
+      for (const offset of [0, 2]) {
+        const query = `sort=${sort}&offset=${offset}&limit=2`;
+        const page = await list(query);
+        expect(ids(page)).toEqual(expected.slice(offset, offset + 2));
+        expect(
+          (await feed(query + "&known=")).map((entry) => entry.row),
+        ).toEqual(page);
+        const cached = await feed(query + "&known=" + known);
+        expect(ids(cached)).toEqual(ids(page));
+        expect(cached.every((entry) => !entry.row)).toBe(true);
+      }
+    }
+    expect(
+      (await owner.request("GET", `${base}/items?sort=invalid`)).statusCode,
+    ).toBe(400);
+    expect(
+      (await outsider.request("GET", `${base}/items?sort=src&known=`))
+        .statusCode,
+    ).toBe(403);
+    await owner.read("PATCH", `${base}/sources/${zulu.id}`, {
+      expectedVersion: zulu.version,
+      bibliography: { title: confirmed("Aardvark") },
+    });
+    const renamed = await feed("sort=src&known=" + known);
+    expect(ids(renamed)).toEqual([z.id, a.id, u.id, f.id]);
+    expect(renamed.every((entry) => !entry.row)).toBe(true);
+    await owner.read("PUT", `${base}/items/${a.id}/hidden`, { hidden: true });
+    expect(ids(await list("sort=src&hidden=only"))).toEqual([a.id]);
+    expect(
+      ids(await list("sort=src&hidden=exclude&q=Order&kind=quote")),
+    ).toEqual([z.id, u.id, f.id]);
+  }, 120_000);
+
   it("lets all Research writers hide a Library item for the whole project; everyone can list hidden items", async () => {
     const { register } = await createMigratedFixture();
     const owner = await register("item-hide-owner");

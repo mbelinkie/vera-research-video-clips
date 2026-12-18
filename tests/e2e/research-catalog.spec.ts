@@ -626,6 +626,35 @@ async function research(
               (!logger || item.createdBy === logger) &&
               (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
           )
+          .sort((a, b) => {
+            const sort = query.get("sort");
+            if (sort === "src") {
+              const title = (item: LibraryItem) => {
+                const source = scopedSources.find(
+                  (s) => s.id === item.sourceId,
+                );
+                return (
+                  source?.bibliography.title?.value ??
+                  source?.bibliography.url?.value ??
+                  source?.sourceIdentity?.canonicalUrl ??
+                  source?.kind ??
+                  ""
+                ).toLowerCase();
+              };
+              return (
+                title(a).localeCompare(title(b)) ||
+                b.createdAt.localeCompare(a.createdAt) ||
+                a.id.localeCompare(b.id)
+              );
+            }
+            if (sort === "old")
+              return (
+                a.createdAt.localeCompare(b.createdAt) ||
+                a.id.localeCompare(b.id)
+              );
+            // Preserve existing fixture order for the default view.
+            return 0;
+          })
           .slice(offset, offset + limit),
       });
     }
@@ -6485,6 +6514,49 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   expect(manifestRequests[0]).toMatch(/\/stills\/[^/]+\/assets$/u);
 });
 
+test("Library sort is global and starts the new order at page one", async ({
+  page,
+}) => {
+  const { items, itemQueries } = await research(page, { countFixture: true });
+  // Give the last item a different timestamp; the mocked server orders before paging.
+  items[items.length - 1]!.createdAt = "2026-01-01T00:00:00.000Z";
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const sort = library.getByRole("combobox", { name: "Sort", exact: true });
+  const rows = library.getByRole("listbox").getByRole("option");
+  await expect(rows).toHaveCount(30);
+  await library.getByRole("button", { name: "Next" }).click();
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+  await sort.selectOption("old");
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(rows.first()).toHaveAttribute("data-row", items.at(-1)!.id);
+  expect(
+    itemQueries.some((q) => q.get("sort") === "old" && q.get("offset") === "0"),
+  ).toBe(true);
+  const ordered = [...items].sort(
+    (a, b) =>
+      a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
+  for (let index = 0; index < 30; index++)
+    await expect(rows.nth(index)).toHaveAttribute(
+      "data-row",
+      ordered[index]!.id,
+    );
+  await library.getByRole("button", { name: "Next" }).click();
+  await expect(rows.first()).toHaveAttribute("data-row", ordered[30]!.id);
+  await sort.selectOption("src");
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${items.length} items`,
+  );
+  expect(
+    itemQueries.some((q) => q.get("sort") === "src" && q.get("offset") === "0"),
+  ).toBe(true);
+});
+
 test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all (RS-DF-19b)", async ({
   page,
 }) => {
@@ -6564,7 +6636,7 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(shown).toHaveText("All 3 items");
   await expect(search).toBeFocused();
 
-  // New and Sort look as designed but are not wired yet: a hint on hover or
+  // New looks as designed but is not wired yet: a hint on hover or
   // focus, and a click changes nothing. So does Mine here: a development
   // credential has no signed-in member (a unit test covers Mine's filter).
   await expect(tooltip).toHaveCount(0);
@@ -6584,9 +6656,20 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(mine).toHaveAttribute("aria-pressed", "false");
   await expect(shown).toHaveText("All 3 items");
   await sort.focus();
-  await expect(tooltip).toHaveText("Not available yet");
-  await expect(sort).toHaveAttribute("aria-disabled", "true");
-  await sort.press("ArrowDown");
+  await expect(sort).not.toHaveAttribute("aria-disabled", "true");
+  await sort.selectOption("src");
+  await expect(sort).toHaveValue("src");
+  await expect(rows.first()).toContainText("A clip excerpt");
+  expect(
+    itemQueries.some(
+      (query) => query.get("sort") === "src" && query.get("offset") === "0",
+    ),
+  ).toBe(true);
+  await sort.selectOption("old");
+  await expect(sort).toHaveValue("old");
+  await expect(rows).toHaveCount(3);
+  expect(itemQueries.some((query) => query.get("sort") === "old")).toBe(true);
+  await sort.selectOption("new");
   await expect(sort).toHaveValue("new");
   await search.focus();
   await expect(tooltip).toHaveCount(0);
