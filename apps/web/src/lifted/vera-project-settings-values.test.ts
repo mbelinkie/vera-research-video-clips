@@ -468,3 +468,172 @@ describe("versioned Members commands", () => {
     }
   });
 });
+
+describe("#606 Members role views", () => {
+  it.each(["jonah", "wren", "dana"])(
+    "keeps %s roster contact details, menus and stale confirmations private",
+    (selfUserId) => {
+      const onCommand = vi.fn();
+      const v = projectSettingsValues(
+        input({
+          selfUserId,
+          onCommand,
+          ui: {
+            ...SETTINGS_UI,
+            menu: selfUserId,
+            confirm: {
+              command: { kind: "remove", userId: selfUserId, version: 1 },
+              text: "Leave project?",
+              label: "Leave",
+            },
+          },
+        }),
+      );
+      const rows = v.memGroups.flatMap((g) => g.rows);
+      expect(rows).toHaveLength(5);
+      expect(rows.find((row) => row.k === selfUserId)?.n).toMatch(/\(you\)$/);
+      expect(v.canManage).toBe(false);
+      expect(v.ownCan).toBe(false);
+      expect(v.otjRO).toBe(true);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          e: "",
+          plain: true,
+          ctl: false,
+          hasMenu: false,
+          menuOpen: false,
+          confirmOn: false,
+          withdrawOn: false,
+        });
+        expect(row.items).toEqual([]);
+        row.setRole?.({ target: { value: "P" } } as never);
+        row.confirmOk?.({} as never);
+      }
+      v.invite?.({} as never);
+      expect(onCommand).not.toHaveBeenCalled();
+      const searched = projectSettingsValues(
+        input({
+          selfUserId,
+          ui: { ...SETTINGS_UI, memQ: "alex@example.test" },
+        }),
+      );
+      expect(searched.memNoMatch).toBe(true);
+      expect(searched.memGroups).toEqual([]);
+    },
+  );
+
+  it.each(["alex", "mira"])(
+    "retains the real no-account invite error and entered address for %s",
+    (selfUserId) => {
+      const onCommand = vi.fn();
+      const onUi = vi.fn();
+      const error =
+        "No account is available to share with at this address. Ask the person to sign in and complete their profile.";
+      const v = projectSettingsValues(
+        input({
+          selfUserId,
+          onUi,
+          onCommand,
+          inviteError: error,
+          ui: {
+            ...SETTINGS_UI,
+            invEmail: "unknown@example.test",
+            invRole: "R",
+          },
+        }),
+      );
+      expect(v.canManage).toBe(true);
+      expect(v.invErrOn).toBe(true);
+      expect(v.invErrText).toBe(error);
+      expect(v.invInvalid).toBe("true");
+      expect(v.invDesc).toBe("inv-err");
+      expect(v.invEmail).toBe("unknown@example.test");
+      expect(v.invRole).toBe("R");
+      expect(v.memStatusOn).toBe(false);
+      expect(v.memGroups.flatMap((g) => g.rows)).toHaveLength(5);
+      expect(
+        v.memGroups.flatMap((g) => g.rows).some((row) => row.pending),
+      ).toBe(false);
+      expect(onUi).not.toHaveBeenCalled();
+      expect(onCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["demote", "leave"] as const)(
+    "confirms Producer self-%s with the originally captured version and never sends while busy or after losing permission",
+    (operation) => {
+      const onUi = vi.fn();
+      const onCommand = vi.fn();
+      const rowFor = (v: ReturnType<typeof projectSettingsValues>) =>
+        v.memGroups.flatMap((g) => g.rows).find((r) => r.k === "mira")!;
+      const initial = projectSettingsValues(
+        input({ selfUserId: "mira", onUi, onCommand }),
+      );
+      const self = rowFor(initial);
+      expect(self.role).toBe("P");
+      if (operation === "demote") {
+        self.setRole?.({ target: { value: "E" } } as never);
+      } else {
+        expect(self.items.map((item) => item.k)).toEqual(["leave"]);
+        self.items[0]!.go?.({} as never);
+      }
+      expect(onCommand).not.toHaveBeenCalled();
+      const update = onUi.mock.calls[0]![0];
+      const command =
+        operation === "demote"
+          ? { kind: "role", userId: "mira", version: 1, role: "editor" }
+          : { kind: "remove", userId: "mira", version: 1 };
+      expect(update.confirm.command).toEqual(command);
+      const ui = { ...SETTINGS_UI, ...update };
+      const members = HARBOR.map((m) =>
+        m.userId === "mira" ? { ...m, version: 2 } : m,
+      );
+      const refreshed = projectSettingsValues(
+        input({ selfUserId: "mira", members, ui, onUi, onCommand }),
+      );
+      const confirm = rowFor(refreshed);
+      expect(confirm.confirmOn).toBe(true);
+      expect(confirm.role).toBe("P");
+      expect(confirm.confirmLabel).toBe(
+        operation === "demote" ? "Change my role" : "Leave project",
+      );
+      expect(confirm.confirmStyle).toBe(
+        operation === "demote"
+          ? "height:28px;padding:0 10px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap"
+          : "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
+      );
+      if (operation === "demote") {
+        expect(confirm.confirmText).toContain(
+          "Change your own role to Editor?",
+        );
+        expect(confirm.confirmText).toContain("manage members");
+        expect(confirm.confirmText).toContain(
+          "Another Producer would have to restore your role.",
+        );
+      } else {
+        expect(confirm.confirmText).toContain(
+          "A Producer would have to add you again.",
+        );
+      }
+      confirm.confirmCancel?.({} as never);
+      expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
+      expect(onCommand).not.toHaveBeenCalled();
+      const busy = projectSettingsValues(
+        input({ selfUserId: "mira", members, ui, onUi, onCommand, busy: true }),
+      );
+      rowFor(busy).confirmOk?.({} as never);
+      const demoted = members.map((m): SettingsMember =>
+        m.userId === "mira" ? { ...m, role: "editor" } : m,
+      );
+      const revoked = projectSettingsValues(
+        input({ selfUserId: "mira", members: demoted, ui, onUi, onCommand }),
+      );
+      expect(rowFor(revoked).confirmOn).toBe(false);
+      rowFor(revoked).confirmOk?.({} as never);
+      expect(onCommand).not.toHaveBeenCalled();
+      confirm.confirmOk?.({} as never);
+      expect(onCommand).toHaveBeenCalledExactlyOnceWith(command);
+      expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
+    },
+  );
+});

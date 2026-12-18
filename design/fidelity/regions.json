@@ -4402,7 +4402,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 23647 px changed (7.037798%), 751 structure differences; 1024x768: 23642 px changed (7.03631%), 751 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 10384 px / 696 structure at 1280x800; 10350 px / 696 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-researcher-view",
@@ -4471,7 +4471,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 37627 px changed (11.198512%), 536 structure differences; 1024x768: 22702 px changed (6.756548%), 536 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9388 px / 469 structure at 1280x800; 9398 px / 469 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-viewer",
@@ -4540,7 +4540,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 22776 px changed (6.778571%), 325 structure differences; 1024x768: 22702 px changed (6.756548%), 325 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9445 px / 255 structure at 1280x800; 9398 px / 255 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-20",
@@ -4954,7 +4954,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 38975 px changed (11.599702%), 1896 structure differences; 1024x768: 39026 px changed (11.614881%), 1896 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 38625 px / 238 structure at 1280x800; 38664 px / 238 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-no-account-producer",
@@ -5023,7 +5023,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39369 px changed (11.716964%), 1777 structure differences; 1024x768: 39371 px changed (11.71756%), 1777 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 39034 px / 234 structure at 1280x800; 39000 px / 234 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-make-producer",
@@ -5230,7 +5230,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 24051 px changed (7.158036%), 1843 structure differences; 1024x768: 24070 px changed (7.16369%), 1843 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 19347 px / 93 structure at 1280x800; 19260 px / 93 structure at 1024x768. Nonexact: truthful role and confirmation copy; confirmation copy revised to address measured height difference; remeasurement required. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-leave",
@@ -5299,7 +5299,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 33964 px changed (10.108333%), 1925 structure differences; 1024x768: 34003 px changed (10.11994%), 1925 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 33719 px / 212 structure at 1280x800; 33708 px / 212 structure at 1024x768. Nonexact: confirmation copy and 4px content offset; follow-up candidate requires remeasurement. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-owner-protected",
