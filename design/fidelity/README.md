@@ -69,8 +69,10 @@ The full-width Sources locks use the r14 `review` frames (`#F1280` and
 (#251). It focuses the next row's Hide, then Shade's, to scroll the row into
 view on both sides. `research.sources.list` locks the Book-filtered toolbar,
 headings and row (#325). Playwright checks the full list height below the
-live controls. `research.sources.hide-status` locks the full Undo notice,
-including the r14 canvas behind its rounded corners.
+live controls. `research.sources.hide-status` measures the full Undo notice,
+including the r14 canvas behind its rounded corners, but remains `pending`
+(not enforced). `research.sources.hide-status.content` remains `locked` with
+the existing `hide-status-subpixel-text` exception.
 
 For the default list, `research.sources.list.desktop` and
 `research.sources.list.web` measure the list inside the state book's r14
@@ -182,8 +184,9 @@ before the first screenshot: screenshotting at the moment of promotion fixed
 the layer's raster phase at one of two values for a region at a fractional
 offset, so TL1104 at 1024×768 did not render the same three times.
 
-Source comments and hiding (RS-DF-20, #263) has two regions, both measured
-against r14 `app`, like the Sources row. The review page's frames draw the
+Source comments and hiding (RS-DF-20, #263) measures the hidden row and
+full Undo notice against r14 `review`, like the Sources row. The separate
+Undo content region uses r14 `app`. The review page's frames draw the
 view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
 margin (Producer, 2026-12-07, #251), so in the review frames the app is
 always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
@@ -191,10 +194,11 @@ in Show hidden, with "Show in Sources" (Owner and Producers only). It is
 `locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
-note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558): 15 to 19 px
-differ in CI. The
-Sources-only radius-10 frame
-uses the complete 1px border and r14's content-box origin. Measured raw pairs
+note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558):
+[PR #577](https://github.com/mbelinkie/vera-research-video-clips/pull/577)
+records 15 differing pixels at 1280×800 and 19 at 1024×768 in CI, with zero
+structure differences. The Sources-only radius-10 frame uses the complete
+1px border and r14's content-box origin. Earlier measured raw pairs
 at 1264×47 and 1008×47 have zero structure differences and zero differing
 corner pixels. The only 2,177 raw differences at each size are inside the
 already approved text rectangle, translated to x=21, y=17, width=473,
@@ -234,11 +238,11 @@ listed for the Producer in the RS-DF-16 PR; none is in `exceptions.json`.
 
 There are also three overview regions, all `pending`:
 
-| Region                            | Design                               | App                         |
-| --------------------------------- | ------------------------------------ | --------------------------- |
-| `research.sources.overview`       | `research-r14` `app`                 | Sources, signed in          |
-| `research.pages.sources-overview` | `research-pages-r5` `default`        | Sources, signed in          |
-| `research.pages.page-workspace`   | `research-pages-r5` `page-workspace` | not in the app yet (`null`) |
+| Region                            | Design                               | App                                                 |
+| --------------------------------- | ------------------------------------ | --------------------------------------------------- |
+| `research.sources.overview`       | `research-r14` `app`                 | Sources, signed in                                  |
+| `research.pages.sources-overview` | `research-pages-r5` `default`        | Sources, signed in                                  |
+| `research.pages.page-workspace`   | `research-pages-r5` `page-workspace` | `source-page-workspace` (isolated empty saved Page) |
 
 ## The lift tool (RS-DF-04, #252)
 
@@ -329,10 +333,13 @@ content box or the review harness window. TL1104 r2 draws a 1 px border on
 each edge and a 30 px titlebar (including its bottom border). Its 1280 × 800
 and 1024 × 768 frames therefore contain 1278 × 768 and 1022 × 736 of app
 content respectively. The two onboarding regions use the same content size:
-their design root is 1278 × 768 / 1022 × 736, while the app's `[data-onb]`
-root is 50 px shorter because the real Sign out button and its margin sit
-below it. That height difference is a recorded product difference, not a
-capture setting. The 1600 × 1000 review harness is unchanged.
+their design root is 1278 × 768 / 1022 × 736. In #537 the app root was
+50 px shorter because Sign out and its margin sat below it. #573 moves the
+real action inside the captured main; the historical difference was a product
+difference, not a capture setting. Managed Linux measurements on #573 candidate 44f79a60 matched both root
+sizes, but the profile regions remained pending (truthful copy, real Sign out
+and focus outline). The first-project card measured identical at both sizes;
+its lock is checked again after main reconciliation. The 1600 × 1000 review harness is unchanged.
 
 A named region with a design frame may specify `app.contentViewport`, an
 object with exactly one positive integer `{ width, height }` pair per declared
@@ -344,8 +351,8 @@ exception or a crop/mask. Only the four regular sign-in and two profile
 onboarding regions use it initially. State-book overviews, members, the
 in-project expiry notice versus signed-out screen, and the first-project
 card retain their existing configuration. The real onboarding Sign out
-sibling remains present; any resulting root-size or other differences must
-still be reported, not normalized away. Lock only after measured matches
+control remains present inside the main; any root-size or other differences
+must still be reported, not normalized away. Lock only after measured matches
 at both sizes.
 
 An exception (`exceptions.json`):

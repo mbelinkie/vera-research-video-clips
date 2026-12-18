@@ -4346,6 +4346,53 @@ h1 {
   outline-offset: 2px;
 }
 
+/* TL1104 r2 profile setup: keep the genuine account actions inside the
+   captured main, with the design's primary and a secondary sign-out action. */
+.research-frame-page [data-onb] h1 {
+  letter-spacing: normal;
+}
+
+.research-frame-page [data-onb] .onboarding-footer {
+  display: grid;
+  gap: 8px;
+}
+
+.research-frame-page [data-onb] .onboarding-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.research-frame-page [data-onb] .onboarding-actions > [data-onb-go] {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #c3c8d0;
+  font:
+    600 12.5px/1 Inter,
+    sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.research-frame-page [data-onb] .onboarding-actions > [data-onb-go] {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+  font-weight: 700;
+}
+
+.research-frame-page
+  [data-onb]
+  .onboarding-actions
+  > [data-acct-signout]:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 /* TL1104 r2 sign-in titles use normal tracking, not the legacy h1 rule. */
 .research-frame-page--signin-polish [data-signin] [data-si-title] {
   letter-spacing: normal;

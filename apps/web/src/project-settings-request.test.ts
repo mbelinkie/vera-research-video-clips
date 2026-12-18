@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { memberCommandRequest } from "./project-settings-command.ts";
+import {
+  isDuplicateMemberInvite,
+  memberCommandRequest,
+} from "./project-settings-command.ts";
 import { requestProjectSettings } from "./project-settings-request.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
@@ -104,6 +107,36 @@ describe("project settings request transport", () => {
     current = true;
     await expect(read()).rejects.toThrow("Settings closed.");
     expect(bridge).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves duplicate invite metadata through the native bridge", async () => {
+    const bridge = vi.fn(async () => ({
+      status: 409,
+      body: JSON.stringify({
+        error: {
+          code: "conflict",
+          message: "This user is already a project member.",
+          retryable: false,
+        },
+      }),
+    }));
+    vi.stubGlobal("window", { researchVideoDesktop: { request: bridge } });
+    const command = {
+      kind: "invite",
+      email: "member@example.invalid",
+      role: "editor",
+    } as const;
+    const request = memberCommandRequest(command, "key");
+    const error = await requestProjectSettings(
+      projectId,
+      request.path,
+      { method: request.method, body: JSON.stringify(request.body) },
+      auth,
+      new AbortController().signal,
+      () => true,
+    ).catch((error: unknown) => error);
+    expect(isDuplicateMemberInvite(command, error)).toBe(true);
+    expect(error).toMatchObject({ status: 409, code: "conflict" });
   });
 
   it("retains conflict status and does not dispatch an aborted request", async () => {

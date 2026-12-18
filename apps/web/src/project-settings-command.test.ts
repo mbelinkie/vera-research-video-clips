@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { memberCommandRequest } from "./project-settings-command.ts";
+import {
+  isDuplicateMemberInvite,
+  memberCommandRequest,
+  memberRequestError,
+  type MemberCommand,
+} from "./project-settings-command.ts";
 
 describe("real Members commands", () => {
   it("creates a pending invitation, not a direct grant", () => {
@@ -65,5 +70,86 @@ describe("real Members commands", () => {
         confirmOpenToJoin: true,
       },
     });
+  });
+});
+
+describe("Members invite duplicate reply", () => {
+  const invite: MemberCommand = {
+    kind: "invite",
+    email: "person@example.test",
+    role: "editor",
+  };
+  const role: MemberCommand = {
+    kind: "role",
+    userId: "target",
+    version: 2,
+    role: "viewer",
+  };
+  const duplicate = "This user is already a project member.";
+  const envelope = (message = duplicate, code = "conflict") => ({
+    error: { message, code, retryable: false },
+  });
+
+  it("preserves validated reply metadata and recognizes only a duplicate invite", () => {
+    const error = memberRequestError(409, envelope());
+    expect(error).toMatchObject({
+      status: 409,
+      code: "conflict",
+      message: duplicate,
+    });
+    expect(isDuplicateMemberInvite(invite, error)).toBe(true);
+    expect(isDuplicateMemberInvite(role, error)).toBe(false);
+  });
+
+  it("does not mislabel stale writes, pending invitations or other conflicts", () => {
+    for (const message of [
+      "Member version has changed.",
+      "A pending invitation already proposes another role.",
+      "This user is already a project member. Extra detail.",
+      "This account is already a project member; the invitation was not changed.",
+    ]) {
+      const error = memberRequestError(409, envelope(message));
+      expect(error.message).toBe(message);
+      expect(isDuplicateMemberInvite(invite, error)).toBe(false);
+      expect(isDuplicateMemberInvite(role, error)).toBe(false);
+    }
+  });
+
+  it("does not confuse lost access or other statuses and codes with a duplicate", () => {
+    for (const status of [400, 401, 403, 404, 429, 500]) {
+      expect(
+        isDuplicateMemberInvite(invite, memberRequestError(status, envelope())),
+      ).toBe(false);
+    }
+    expect(
+      isDuplicateMemberInvite(
+        invite,
+        memberRequestError(409, envelope(duplicate, "stale_change")),
+      ),
+    ).toBe(false);
+  });
+
+  it("preserves the generic fallback for malformed replies and excludes local errors", () => {
+    for (const payload of [
+      undefined,
+      null,
+      { error: { message: duplicate, code: "conflict" } },
+    ]) {
+      const error = memberRequestError(409, payload);
+      expect(error).toMatchObject({
+        status: 409,
+        message: "Membership request failed.",
+        code: undefined,
+      });
+      expect(isDuplicateMemberInvite(invite, error)).toBe(false);
+    }
+    expect(isDuplicateMemberInvite(invite, new Error(duplicate))).toBe(false);
+    expect(
+      isDuplicateMemberInvite(
+        invite,
+        new Error("Enter a valid registered email address."),
+      ),
+    ).toBe(false);
+    expect(isDuplicateMemberInvite(invite, undefined)).toBe(false);
   });
 });

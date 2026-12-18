@@ -15,6 +15,7 @@ import {
   type Page,
   type Locator,
   type Request,
+  type Response,
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
@@ -32,6 +33,8 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "onboarding573wide"
+  | "onboarding573compact"
   | "profile538"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number];
@@ -75,6 +78,201 @@ async function signIn(
   }
   await expect(signedInAs(page, displayName)).toBeVisible();
   return page;
+}
+
+for (const { width, height, code } of [
+  { width: 1280, height: 800, code: "onboarding573wide" },
+  { width: 1024, height: 768, code: "onboarding573compact" },
+] as const) {
+  test(`573 onboarding real profile and first project at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      let page = await completeLogin(context, code);
+      expect((await session(context)).registered).toBe(false);
+      const main = page.locator("main[data-onb]");
+      const name = main.getByRole("textbox", { name: /Your name/ });
+      const proceed = main.getByRole("button", {
+        name: "Continue",
+        exact: true,
+      });
+      const logout = main.getByRole("button", {
+        name: "Sign out",
+        exact: true,
+      });
+      await expect(logout).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Sign out", exact: true }),
+      ).toHaveCount(1);
+      const bounds = await main.boundingBox();
+      expect(bounds?.height).toBe(height);
+      expect(bounds?.width).toBe(width);
+      const posts: unknown[] = [];
+      page.on("request", (req) => {
+        if (
+          req.method() === "POST" &&
+          new URL(req.url()).pathname === "/cloud-api/api/session/register"
+        )
+          posts.push(req.postDataJSON());
+      });
+      await name.fill("   ");
+      await name.press("Tab");
+      await expect(proceed).toBeFocused();
+      await expect(proceed).toHaveCSS("outline-style", "solid");
+      await proceed.press("Enter");
+      await expect(main.locator("#onb-err")).toHaveText(
+        "Enter the name others will see.",
+      );
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await expect(name).toHaveAttribute("aria-describedby", "onb-err");
+      await expect(name).toBeFocused();
+      expect(posts).toEqual([]);
+      await name.fill("Wren");
+      await expect(main.locator("#onb-err")).toHaveCount(0);
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      await name.press("Tab");
+      await expect(proceed).toBeFocused();
+      await proceed.press("Tab");
+      await expect(logout).toBeFocused();
+      const logoutResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/cloud-api/auth/logout" &&
+          response.request().method() === "POST",
+      );
+      await logout.press("Enter");
+      expect((await logoutResponse).ok()).toBe(true);
+      await expect(
+        page.getByRole("button", { name: "Sign in", exact: true }),
+      ).toBeVisible();
+      expect((await session(context)).authenticated).toBe(false);
+      await page.close();
+
+      // Retry as the same synthetic identity, still unregistered.
+      page = await completeLogin(context, code);
+      expect((await session(context)).registered).toBe(false);
+      const retryMain = page.locator("main[data-onb]");
+      const retryName = retryMain.getByRole("textbox", { name: /Your name/ });
+      const retryContinue = retryMain.getByRole("button", {
+        name: "Continue",
+        exact: true,
+      });
+      const retryLogout = retryMain.getByRole("button", {
+        name: "Sign out",
+        exact: true,
+      });
+      await expect(retryName).toBeVisible();
+      let releaseFailure!: () => void;
+      const failureReleased = new Promise<void>((resolve) => {
+        releaseFailure = resolve;
+      });
+      await page.route(
+        "**/cloud-api/api/session/register",
+        async (route) => {
+          await failureReleased;
+          await route.fulfill({
+            status: 400,
+            json: { error: "synthetic failure" },
+          });
+        },
+        { times: 1 },
+      );
+      await retryName.fill("  Wren  ");
+      try {
+        await retryContinue.click();
+        await expect(
+          retryMain.getByRole("button", { name: "Creating profile…" }),
+        ).toBeVisible();
+        await expect(retryLogout).toBeDisabled();
+      } finally {
+        releaseFailure();
+      }
+      await expect(retryMain.getByRole("alert")).toHaveText(
+        "Unable to create profile. Please retry.",
+      );
+      await expect(retryLogout).toBeEnabled();
+      expect((await session(context)).registered).toBe(false);
+      const registered = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            "/cloud-api/api/session/register" &&
+          response.request().method() === "POST",
+      );
+      await retryContinue.click();
+      const response = await registered;
+      expect(response.ok()).toBe(true);
+      expect(response.request().postDataJSON()).toEqual({
+        displayName: "Wren",
+      });
+      const empty = page.locator("[data-home-empty]");
+      await expect(empty.getByRole("heading")).toHaveText(
+        "You haven’t been added to a project yet",
+      );
+      await expect(
+        empty.getByText(
+          "When a Producer adds you to a project, it appears here. You can also start your own.",
+        ),
+      ).toBeVisible();
+      await expect(
+        empty.getByText("You can invite people once the project exists."),
+      ).toBeVisible();
+      await expect(signedInAs(page, "Wren")).toBeVisible();
+      const header = page.locator("[data-newp-btn]");
+      const cardAction = empty.getByRole("button", { name: "New project" });
+      const dialog = page.getByRole("dialog", { name: "New project" });
+      const projectName = dialog.locator("[data-np-name]");
+      const description = dialog.locator("[data-np-desc]");
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      const create = dialog.getByRole("button", {
+        name: "Create",
+        exact: true,
+      });
+      await cardAction.click();
+      await expect(dialog).toHaveAttribute("aria-modal", "true");
+      await cycleDialogKeys(page, [projectName, description, cancel, create]);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(header).toBeFocused();
+      await header.press("Enter");
+      await expect(projectName).toBeFocused();
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Enter a name for the project.",
+      );
+      await expect(projectName).toBeFocused();
+      await cancel.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(header).toBeFocused();
+      await cardAction.click();
+      const title = `Onboarding 573 ${width}`;
+      await projectName.fill("  " + title + "  ");
+      await description.fill("  Synthetic first project  ");
+      const created = page.waitForResponse(
+        (result) =>
+          new URL(result.url()).pathname === "/cloud-api/api/projects" &&
+          result.request().method() === "POST",
+      );
+      await create.click();
+      const projectResponse = await created;
+      expect(projectResponse.ok()).toBe(true);
+      expect(projectResponse.request().postDataJSON()).toEqual({
+        name: title,
+        description: "Synthetic first project",
+        kind: "shared",
+        visibility: "invitation_only",
+      });
+      await expect(
+        page.getByLabel("Target project").locator("option:checked"),
+      ).toHaveText(title);
+      await expect(empty).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 // Before a project is open the page says "Signed in as …"; once one is, the
@@ -1327,6 +1525,115 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       (member) => member.verifiedEmail === "carol@example.test",
     )!;
 
+    // Bob has accepted: a real duplicate invite for a different role must
+    // neither change his role nor create another pending invitation.
+    const membershipPath = `/cloud-api/api/projects/${projectId}/members`;
+    const invitationsPath = `/cloud-api/api/projects/${projectId}/invitations`;
+    const projectListPath = "/cloud-api/api/projects";
+    const invitationsBefore = await json<Array<{ id: string; state: string }>>(
+      await api(ownerContext, invitationsPath),
+    );
+    expect(invitationsBefore).toHaveLength(2);
+    expect(invitationsBefore.every(({ state }) => state === "accepted")).toBe(
+      true,
+    );
+    const bobRow = owner
+      .locator("[data-mem-row]")
+      .filter({ hasText: "bob@example.test" });
+    const bobRole = bobRow.getByRole("combobox", { name: "Role for bob" });
+    await expect(bobRole).toHaveValue("E");
+    await memberEmail.fill("bob@example.test");
+    const inviteRole = membersPanel.getByLabel("Role for the invitation");
+    await inviteRole.selectOption("R");
+
+    const refreshReads: Response[] = [];
+    let sawDuplicate = false;
+    const observeDuplicateRefresh = (response: Response) => {
+      const path = new URL(response.url()).pathname;
+      if (
+        response.request().method() === "POST" &&
+        path === membershipPath + "/by-email"
+      ) {
+        sawDuplicate = true;
+      } else if (
+        sawDuplicate &&
+        response.request().method() === "GET" &&
+        [membershipPath, invitationsPath, projectListPath].includes(path)
+      ) {
+        refreshReads.push(response);
+      }
+    };
+    owner.on("response", observeDuplicateRefresh);
+    try {
+      const [duplicate] = await Promise.all([
+        owner.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname === membershipPath + "/by-email",
+        ),
+        membersPanel
+          .getByRole("button", { name: "Invite", exact: true })
+          .click(),
+      ]);
+      expect(duplicate.status()).toBe(409);
+      expect(duplicate.request().postDataJSON()).toMatchObject({
+        email: "bob@example.test",
+        role: "researcher",
+      });
+      expect(await duplicate.json()).toMatchObject({
+        error: {
+          code: "conflict",
+          message: "This user is already a project member.",
+          retryable: false,
+        },
+      });
+      const inviteAlert = membersPanel.locator("#inv-err");
+      await expect(
+        inviteAlert,
+        "duplicate uses the inline invite alert",
+      ).toHaveText(
+        "This person is already a project member. To change their access, use their role in the Members list.",
+      );
+      await expect(inviteAlert).toHaveAttribute("role", "alert");
+      await expect(memberEmail).toHaveAttribute("aria-invalid", "true");
+      await expect(memberEmail).toHaveAttribute("aria-describedby", "inv-err");
+      await expect(memberEmail).toHaveValue("bob@example.test");
+      await expect(inviteRole).toHaveValue("R");
+      await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+      await expect(membersPanel.locator("[data-mem-status]")).toHaveCount(0);
+      await expect
+        .poll(
+          () =>
+            refreshReads.map((response) => new URL(response.url()).pathname),
+          {
+            message:
+              "duplicate refreshes roster, invitations and account projects",
+          },
+        )
+        .toEqual(
+          expect.arrayContaining([
+            membershipPath,
+            invitationsPath,
+            projectListPath,
+          ]),
+        );
+      const refreshedMembers = refreshReads.find(
+        (response) => new URL(response.url()).pathname === membershipPath,
+      )!;
+      const refreshedInvitations = refreshReads.find(
+        (response) => new URL(response.url()).pathname === invitationsPath,
+      )!;
+      expect(refreshedMembers.ok()).toBeTruthy();
+      expect(refreshedInvitations.ok()).toBeTruthy();
+      expect(await refreshedMembers.json()).toEqual(members);
+      expect(await refreshedInvitations.json()).toEqual(invitationsBefore);
+      await expect(membersPanel.locator("[data-mem-row]")).toHaveCount(3);
+      await expect(membersPanel.getByText("Invitation pending")).toHaveCount(0);
+      await expect(bobRole).toHaveValue("E");
+    } finally {
+      owner.off("response", observeDuplicateRefresh);
+    }
+
     await editor.reload();
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
     const editorMembership = await json<{ membership: Member }>(
@@ -1356,24 +1663,61 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       { role: "editor", expectedVersion: bobMember.version },
     );
     expect(stale.status()).toBe(409);
-    const bobRow = owner
-      .locator("[data-mem-row]")
-      .filter({ hasText: "bob@example.test" });
-    await bobRow
-      .getByRole("combobox", { name: "Role for bob" })
-      .selectOption("V");
+    const staleEnvelope = {
+      error: {
+        code: "conflict",
+        message: "Member version has changed.",
+        retryable: false,
+      },
+    };
+    expect(await stale.json()).toMatchObject(staleEnvelope);
+    const rolePath =
+      membershipPath + "/" + encodeURIComponent(bobMember.userId);
+    const [staleUi] = await Promise.all([
+      owner.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === rolePath,
+      ),
+      bobRole.selectOption("V"),
+    ]);
+    expect(staleUi.status()).toBe(409);
+    expect(staleUi.request().postDataJSON()).toMatchObject({
+      role: "viewer",
+      expectedVersion: bobMember.version,
+    });
+    expect(await staleUi.json()).toMatchObject(staleEnvelope);
     await expect(
-      owner.getByText(/membership changed in another session/i),
-    ).toBeVisible();
-    await expect(
-      bobRow.getByRole("combobox", { name: "Role for bob" }),
-    ).toBeVisible();
-    await bobRow
-      .getByRole("combobox", { name: "Role for bob" })
-      .selectOption("E");
+      membersPanel.locator("[data-mem-conflict]"),
+      "stale role change uses the panel conflict",
+    ).toHaveText(
+      "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+    );
+    await expect(membersPanel.locator("#inv-err")).toHaveCount(0);
+    await expect(memberEmail).toHaveAttribute("aria-invalid", "false");
+    await expect(memberEmail).not.toHaveAttribute(
+      "aria-describedby",
+      "inv-err",
+    );
+    await expect(bobRole).toHaveValue("V");
+    const [retry] = await Promise.all([
+      owner.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === rolePath,
+      ),
+      bobRole.selectOption("E"),
+    ]);
+    expect(retry.status()).toBe(204);
+    expect(retry.request().postDataJSON()).toMatchObject({
+      role: "editor",
+      expectedVersion: bobMember.version + 1,
+    });
     await expect(membersPanel.locator("[data-mem-status]")).toHaveText(
       "Membership updated.",
     );
+    await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+    await expect(bobRole).toHaveValue("E");
     await membersPanel.locator("[data-set-close]").click();
 
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
@@ -5769,7 +6113,9 @@ test.describe("Research #276 live arrivals", () => {
   test("open still source receives a collaborator crop without resetting selected still or draft", async ({
     browser,
   }) => {
-    const p = await sharedProject(browser);
+    // The duplicate-invite case also consumes Alice’s per-account quota.
+    // Use Bob’s budget here; Alice remains an independent invited editor.
+    const p = await sharedProject(browser, 2, "bob");
     try {
       const [a, b] = p.actors as [Actor, Actor];
       const parent = accepted<SharedItem>(
@@ -5801,7 +6147,7 @@ test.describe("Research #276 live arrivals", () => {
           p.root + "/stills/" + parent.id + "/crop",
           "POST",
           {
-            title: "Bob retained crop",
+            title: "Alice retained crop",
             idempotencyKey: randomUUID(),
             crop: { x: 0, y: 0, width: 0.5, height: 0.5 },
           },
@@ -5813,9 +6159,9 @@ test.describe("Research #276 live arrivals", () => {
         createdBy: b.id,
       });
       const savedAt = Date.now();
-      const arrived = list.getByRole("button", { name: /Bob retained crop/ });
+      const arrived = list.getByRole("button", { name: /Alice retained crop/ });
       await expect(arrived).toBeVisible({ timeout: 10_000 });
-      await expect(arrived).toHaveAccessibleDescription(/saved by bob/i, {
+      await expect(arrived).toHaveAccessibleDescription(/saved by alice/i, {
         timeout: Math.max(1, 10_000 - (Date.now() - savedAt)),
       });
       const arrivalMs = Date.now() - savedAt;

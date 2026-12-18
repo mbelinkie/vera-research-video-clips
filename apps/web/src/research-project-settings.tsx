@@ -14,6 +14,8 @@ import {
 } from "@research-video/contracts";
 
 import {
+  DUPLICATE_MEMBER_INVITE_MESSAGE,
+  isDuplicateMemberInvite,
   memberCommandRequest,
   type MemberCommand,
 } from "./project-settings-command.ts";
@@ -178,11 +180,15 @@ export function ResearchProjectSettings(
         "status" in error &&
         (error.status === 409 || error.status === 403)
       ) {
-        await refresh(controller);
+        const refreshed = await refresh(controller);
         if (active(controller)) {
-          setFailure(
-            "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
-          );
+          if (refreshed && isDuplicateMemberInvite(command, error)) {
+            setInviteError(DUPLICATE_MEMBER_INVITE_MESSAGE);
+          } else {
+            setFailure(
+              "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+            );
+          }
           latest.current.onChanged?.();
         }
       } else {

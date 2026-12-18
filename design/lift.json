@@ -880,6 +880,9 @@
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<main data-onb=\"1\"",
       "component": "LiftedVeraOnboarding",
+      "slots": {
+        "onbActions": "<button type=\"button\" data-onb-go=\"1\""
+      },
       "fills": {
         "Enter the name others will see.</span>": "{{ onbErrText }}</span>"
       }

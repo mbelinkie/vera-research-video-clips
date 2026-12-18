@@ -1,4 +1,4 @@
-import { ApiErrorSchema } from "@research-video/contracts";
+import { memberRequestError } from "./project-settings-command.ts";
 import {
   researchCloudFetch,
   type ResearchAuth,
@@ -34,16 +34,6 @@ export async function requestProjectSettings(
   );
   const payload: unknown = await response.json().catch(() => undefined);
   if (!active()) throw new Error("Settings closed.");
-  if (!response.ok) {
-    const parsed = ApiErrorSchema.safeParse(payload);
-    throw Object.assign(
-      new Error(
-        parsed.success
-          ? parsed.data.error.message
-          : "Membership request failed.",
-      ),
-      { status: response.status },
-    );
-  }
+  if (!response.ok) throw memberRequestError(response.status, payload);
   return payload;
 }
