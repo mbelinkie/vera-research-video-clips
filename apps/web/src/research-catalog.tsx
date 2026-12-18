@@ -1639,6 +1639,13 @@ function LibraryDetail({
         ? `${filePath}/thumbnail`
         : `${projectPath(projectId)}/stills/${item.id}/assets/display`;
   const picture = useResearchImage(request, picturePath);
+  const quotePicture = useResearchImage(
+    request,
+    item.kind === "quote" && source
+      ? `${projectPath(projectId)}/library-reference-pictures/quote/${item.id}/display`
+      : undefined,
+    item.version,
+  );
   // A kept still's manifest carries its alt text (r14 D.alt).
   const keptStill = item.kind === "still" && !!source && !reference;
   const loadManifest = useCallback(
@@ -1905,6 +1912,11 @@ function LibraryDetail({
         media={
           <>
             {copyError && <p role="alert">{copyError}</p>}
+            {quotePicture?.url && (
+              <div className="typed-quotes-picture">
+                <img src={quotePicture.url} alt="Quote photo" />
+              </div>
+            )}
             {item.kind === "still" && asset.status !== "ready" && (
               <p role="status" className="muted">
                 {asset.status === "loading"
@@ -2043,8 +2055,12 @@ function LibraryRow({
 export function useResearchImage(
   request: ResearchRequest,
   path: string | undefined,
+  revision?: number,
 ) {
-  const identity = useMemo(() => ({ request, path }), [request, path]);
+  const identity = useMemo(
+    () => ({ request, path, revision }),
+    [request, path, revision],
+  );
   const [image, setImage] = useState<{
     identity: typeof identity;
     path: string;

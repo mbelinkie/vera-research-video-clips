@@ -15,6 +15,7 @@ import {
   createTypedQuoteRequest,
   emptyTypedQuoteDraft,
   typedQuoteDraftFromItem,
+  typedQuoteSourceMatches,
   updateTypedQuoteRequest,
   updateTypedQuotePersonRequest,
   verifyTypedQuoteUpdate,
@@ -420,6 +421,13 @@ export function TypedQuotesWorkspace({
   }
 
   function chooseSource(source: LibrarySource) {
+    if (
+      !canWrite ||
+      saveRequest.current ||
+      savedPendingPictures.current ||
+      !typedQuoteSourceMatches(source, projectId)
+    )
+      return;
     setSelectedSource(source);
     setSourceMode("existing");
     setError(undefined);
@@ -554,6 +562,10 @@ export function TypedQuotesWorkspace({
 
   async function saveQuote(addAnother: boolean) {
     if (saveRequest.current || editLoading || editConflict || !canWrite) return;
+    if (selectedSource && !typedQuoteSourceMatches(selectedSource, projectId)) {
+      setError("The selected source does not belong to this project.");
+      return;
+    }
     if (
       personOnly &&
       (!editingItem ||
@@ -644,7 +656,7 @@ export function TypedQuotesWorkspace({
         nextSource = LibrarySourceSchema.parse(
           await post(`${base}/sources`, sourceRequestBody),
         );
-        if (nextSource.projectId !== projectId)
+        if (!typedQuoteSourceMatches(nextSource, projectId, true))
           throw new Error("Created source did not match the selected project.");
         if (!isCurrent()) return;
         // Keep a successfully created source even if the subsequent quote fails.

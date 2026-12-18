@@ -12,6 +12,7 @@ import {
   createTypedQuoteRequest,
   emptyTypedQuoteDraft,
   typedQuoteDraftFromItem,
+  typedQuoteSourceMatches,
   updateTypedQuoteRequest,
   updateTypedQuotePersonRequest,
   verifyTypedQuoteUpdate,
@@ -24,6 +25,25 @@ const sourceId = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 const itemId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const userId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
+
+describe("typed quote source admission", () => {
+  it("admits an existing source only in the active project and requires a new receipt to be offline", () => {
+    const source = { projectId, kind: "web_page" as const };
+    expect(typedQuoteSourceMatches(source, projectId)).toBe(true);
+    expect(typedQuoteSourceMatches(source, userId)).toBe(false);
+    expect(typedQuoteSourceMatches(source, projectId, true)).toBe(false);
+    expect(
+      typedQuoteSourceMatches({ projectId, kind: "offline" }, projectId, true),
+    ).toBe(true);
+    expect(
+      typedQuoteSourceMatches(
+        { projectId: userId, kind: "offline" },
+        projectId,
+        true,
+      ),
+    ).toBe(false);
+  });
+});
 
 function sourceDraft(
   overrides: Partial<OfflineSourceDraft> = {},
@@ -115,6 +135,21 @@ describe("Library person correction", () => {
 });
 
 describe("typed quote offline source payload", () => {
+  it.each([
+    "book",
+    "print_article",
+    "interview",
+    "letter",
+    "document",
+    "other",
+  ] as const)("preserves the explicitly chosen %s subtype", (subtype) => {
+    expect(
+      createOfflineSourceRequest(sourceDraft({ subtype }), "fixture-key"),
+    ).toMatchObject({
+      kind: "offline",
+      details: { subtype },
+    });
+  });
   it("uses an explicit offline subtype, title and confirmed bibliographic fields", () => {
     const payload = createOfflineSourceRequest(
       sourceDraft({

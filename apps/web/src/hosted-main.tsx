@@ -2953,23 +2953,25 @@ function App() {
           projects={projects}
         />
       )}
-      <TypedQuotesWorkspace
-        hidden={hideResearchTools}
-        key={JSON.stringify([
-          "quotes",
-          projectId,
-          authorization,
-          session?.authenticated ? session.user?.id : null,
-        ])}
-        authorization={authorization}
-        browserSession={browserMode || managedResearch}
-        csrfToken={csrfToken}
-        onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
-        }
-        projectId={projectId}
-        projects={projects}
-      />
+      {!frameHeader && (
+        <TypedQuotesWorkspace
+          hidden={hideResearchTools}
+          key={JSON.stringify([
+            "quotes",
+            projectId,
+            authorization,
+            session?.authenticated ? session.user?.id : null,
+          ])}
+          authorization={authorization}
+          browserSession={browserMode || managedResearch}
+          csrfToken={csrfToken}
+          onAuthUnavailable={
+            managedResearch ? loseManagedConnection : loseSession
+          }
+          projectId={projectId}
+          projects={projects}
+        />
+      )}
     </main>
   );
 }

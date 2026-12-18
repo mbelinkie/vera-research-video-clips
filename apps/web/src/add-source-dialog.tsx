@@ -148,6 +148,24 @@ export function emptyOfflineDraft(): OfflineSourceDraft {
   };
 }
 
+/** The alternate typed intake is an explicit fresh intent. Do not silently
+ * discard a draft or the receipt of a source that was already created. */
+export function canOpenQuoteSourceChooser(
+  source: OfflineSourceDraft,
+  quote: TypedQuoteDraft,
+  existingSourceId?: string,
+): boolean {
+  return (
+    !existingSourceId &&
+    !Object.entries(source).some(
+      ([field, value]) => field !== "subtype" && value.trim(),
+    ) &&
+    !Object.values(quote).some((value) =>
+      Array.isArray(value) ? value.length > 0 : value.trim(),
+    )
+  );
+}
+
 // Validate both bodies before creating a source; retain its verified ID if
 // the quote write fails, and reuse the same idempotency keys on retry.
 export async function saveAddTyped({
@@ -538,6 +556,11 @@ export function AddSourceDialog({
       }
     }
   }
+  const quoteChooserReady = canOpenQuoteSourceChooser(
+    source,
+    quote,
+    existingSourceId,
+  );
   const compact = typeof window !== "undefined" && window.innerHeight <= 768;
   const values = liftedAddSourceValues({
     // The design names its ids after its frame: F1280, or F1024 compact.
@@ -768,6 +791,33 @@ export function AddSourceDialog({
                   {...values}
                   whyHelp={<LiftedAddSourceWhyHelp />}
                 />
+                {kind === "typed" && (
+                  <div className="research-add-actions">
+                    <button
+                      type="button"
+                      disabled={!canWrite || busy || !quoteChooserReady}
+                      onClick={() => {
+                        if (
+                          canOpenQuoteSourceChooser(
+                            source,
+                            quote,
+                            existingSourceId,
+                          )
+                        )
+                          launch("quote");
+                      }}
+                    >
+                      Choose an existing source or another offline type
+                    </button>
+                    {!quoteChooserReady && (
+                      <p>
+                        {existingSourceId
+                          ? "Finish saving this quote before choosing another source."
+                          : "Clear the typed draft before choosing another source."}
+                      </p>
+                    )}
+                  </div>
+                )}
                 {(error || (kind === "file" && fileState.error)) && (
                   <p role="alert">{error || fileState.error}</p>
                 )}

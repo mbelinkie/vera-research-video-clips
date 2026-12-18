@@ -347,7 +347,9 @@ export function ResearchProject({
   useEffect(() => {
     if (!intake || intake === "web") return;
     const target = document.querySelector<HTMLElement>(
-      '.research-project .research-intake:not([hidden]) :is(input,button:not(:disabled)), .research-project [aria-label="Typed quotes"] button:not(:disabled)',
+      intake === "quote"
+        ? ".research-project .typed-quotes-workspace:not([hidden]) #typed-source-search"
+        : ".research-project .research-intake:not([hidden]) :is(input,button:not(:disabled))",
     );
     target?.focus();
   }, [intake]);

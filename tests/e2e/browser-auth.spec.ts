@@ -2727,6 +2727,148 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
   }
 });
 
+test("signed-in Sources owns typed source search, offline types and saved pictures", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const p = await sharedProject(browser, 1);
+  try {
+    const actor = p.actors[0]!;
+    const page = actor.page;
+    await page.goto("/?projectId=" + p.id);
+    const sources = page.getByRole("region", { name: "Research sources" });
+    const editor = page.getByRole("region", { name: "Typed quotes" });
+    const add = sources.getByRole("button", { name: "+ Add source" });
+    const openChooser = async () => {
+      await add.click();
+      const dialog = page.getByRole("dialog", { name: "Add a source" });
+      await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+      const choose = dialog.getByRole("button", {
+        name: "Choose an existing source or another offline type",
+      });
+      const title = dialog.getByLabel("Article title · required");
+      await title.fill("Retained draft");
+      await expect(choose).toBeDisabled();
+      await title.clear();
+      await choose.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        editor.getByLabel("Search existing sources (including web pages)"),
+      ).toBeFocused();
+    };
+    await expect(editor).toHaveCount(0);
+    await openChooser();
+    await editor.getByRole("button", { name: "New offline source" }).click();
+    const type = editor.getByLabel("Source type");
+    await expect(type.locator("option")).toHaveText([
+      "Book",
+      "Print article",
+      "Interview",
+      "Letter",
+      "Document",
+      "Other",
+    ]);
+    await type.selectOption("letter");
+    const title = "Synthetic letter " + randomUUID();
+    const words = "Exact synthetic letter quotation";
+    await editor.getByLabel("Source title").fill(title);
+    await editor.getByLabel("Quote text").fill(words);
+    const png = Buffer.from(
+      await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 8;
+        const context = canvas.getContext("2d")!;
+        context.fillStyle = "#aabbcc";
+        context.fillRect(0, 0, 8, 8);
+        return Array.from(
+          atob(canvas.toDataURL("image/png").split(",")[1]!),
+          (c) => c.charCodeAt(0),
+        );
+      }),
+    );
+    const picture = { name: "fixture.png", mimeType: "image/png", buffer: png };
+    await editor
+      .getByLabel("Source cover photo (optional)")
+      .setInputFiles(picture);
+    await editor.getByLabel("Quote photo (optional)").setInputFiles(picture);
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(editor.getByText("Quote saved to this source.")).toBeVisible();
+    const [source] = await paged<
+      SharedSource & { details: { subtype: string } }
+    >(actor, p.root + "/sources");
+    const [quote] = await paged<SharedItem>(actor, p.root + "/items");
+    expect(source).toMatchObject({
+      kind: "offline",
+      details: { subtype: "letter" },
+    });
+    expect(quote).toMatchObject({
+      kind: "quote",
+      sourceId: source!.id,
+      content: { text: words },
+    });
+    const pictureRoot = p.root + "/library-reference-pictures/";
+    accepted(
+      await browserWrite(actor, pictureRoot + "source/" + source!.id),
+      200,
+    );
+    accepted(
+      await browserWrite(actor, pictureRoot + "quote/" + quote!.id),
+      200,
+    );
+    await editor.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(add).toBeFocused();
+    await openChooser();
+    await editor
+      .getByLabel("Search existing sources (including web pages)")
+      .fill(title);
+    await editor.getByRole("button", { name: "Search", exact: true }).click();
+    await editor.getByRole("button", { name: new RegExp(title) }).click();
+    await expect(
+      editor.getByAltText("Source cover photo preview"),
+    ).toBeVisible();
+    await editor.getByRole("button", { name: "Edit quote: " + words }).click();
+    await expect(editor.getByAltText("Quote photo preview")).toBeVisible();
+    await editor.getByLabel("Speaker name").fill("Synthetic witness");
+    await editor.getByRole("button", { name: "Save changes" }).click();
+    await expect(editor.getByText("Quote changes saved.")).toBeVisible();
+    expect(await paged<SharedSource>(actor, p.root + "/sources")).toHaveLength(
+      1,
+    );
+    expect(await paged<SharedItem>(actor, p.root + "/items")).toEqual([
+      expect.objectContaining({
+        id: quote!.id,
+        content: expect.objectContaining({
+          text: words,
+          speaker: "Synthetic witness",
+        }),
+      }),
+    ]);
+    await editor.getByRole("button", { name: "Close", exact: true }).click();
+    await sources
+      .locator(`[data-srow="${source!.id}"] [data-f="stitle"]`)
+      .click();
+    await expect(
+      page.getByAltText("Source cover photo", { exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="library"], button:text-is("Library")')
+      .click();
+    await page
+      .getByRole("region", { name: "Research library" })
+      .locator(`[data-row="${quote!.id}"]`)
+      .click();
+    await expect(
+      page
+        .getByRole("region", { name: "Library item detail" })
+        .getByAltText("Quote photo", { exact: true }),
+    ).toBeVisible();
+  } finally {
+    await p.close();
+  }
+});
+
 test.describe("Research #274 native PostgreSQL", () => {
   test.describe.configure({ timeout: 120_000 });
   test.skip(

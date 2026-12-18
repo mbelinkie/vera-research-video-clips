@@ -5,6 +5,7 @@ import {
   type CreateItemRequest,
   type CreateSourceRequest,
   type LibraryItem,
+  type LibrarySource,
   type UpdateItemRequest,
 } from "@research-video/contracts";
 
@@ -35,6 +36,18 @@ export type TypedQuoteDraft = {
 
 export type QuoteItem = Extract<LibraryItem, { kind: "quote" }>;
 export type CreateQuoteRequest = Extract<CreateItemRequest, { kind: "quote" }>;
+
+/** Existing sources may have any kind; a new offline-source receipt may not. */
+export function typedQuoteSourceMatches(
+  source: Pick<LibrarySource, "projectId" | "kind">,
+  projectId: string,
+  createdOffline = false,
+): boolean {
+  return (
+    source.projectId === projectId &&
+    (!createdOffline || source.kind === "offline")
+  );
+}
 
 function optionalText(value: string): string | undefined {
   const trimmed = value.trim();

@@ -6,9 +6,13 @@ import {
   type SyntheticEvent,
 } from "react";
 import type { LibrarySource } from "@research-video/contracts";
-import { listAllItems, type ResearchRequest } from "./research-library-data.ts";
+import {
+  listAllItems,
+  projectPath,
+  type ResearchRequest,
+} from "./research-library-data.ts";
 import { useMemberNames } from "./video-rail-records.ts";
-import { useResearchRead } from "./research-catalog.tsx";
+import { useResearchImage, useResearchRead } from "./research-catalog.tsx";
 import { CitationEditor } from "./web-page-workspace.tsx";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
@@ -76,6 +80,11 @@ export function OfflineSourceWorkspace({
   onLibrary(item: QuoteItem): void;
 }) {
   const { id, projectId } = source;
+  const cover = useResearchImage(
+    request,
+    `${projectPath(projectId)}/library-reference-pictures/source/${id}/display`,
+    refresh,
+  );
   const [retry, setRetry] = useState(0);
   const [tip, setTip] = useState<{ left: number; top: number }>();
   const load = useCallback(
@@ -178,6 +187,11 @@ export function OfflineSourceWorkspace({
         canWrite={canWrite}
         onSourceChange={onSourceChange}
       />
+      {cover?.url && (
+        <div className="typed-quotes-picture">
+          <img src={cover.url} alt="Source cover photo" />
+        </div>
+      )}
       <LiftedOfflineSourceBody
         status={status && <LiftedSourceStatus {...status} />}
         moments={null}
