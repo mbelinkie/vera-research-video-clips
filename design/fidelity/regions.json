@@ -4402,7 +4402,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 23647 px changed (7.037798%), 751 structure differences; 1024x768: 23642 px changed (7.03631%), 751 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 10384 px / 696 structure at 1280x800; 10350 px / 696 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-researcher-view",
@@ -4471,7 +4471,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 37627 px changed (11.198512%), 536 structure differences; 1024x768: 22702 px changed (6.756548%), 536 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9388 px / 469 structure at 1280x800; 9398 px / 469 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-viewer",
@@ -4540,7 +4540,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 22776 px changed (6.778571%), 325 structure differences; 1024x768: 22702 px changed (6.756548%), 325 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9445 px / 255 structure at 1280x800; 9398 px / 255 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-20",
@@ -4885,7 +4885,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 43368 px changed (12.907143%), 2264 structure differences; 1024x768: 43383 px changed (12.911607%), 2264 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 43088 px changed (12.82381%), 742 structure differences; 1024x768: 43081 px changed (12.821726%), 742 structure differences. Stays pending: the remainder is role-description, invite-help and invite-sent notice copy, plus the shared 4px pane shift. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-no-account-admin",
@@ -4954,7 +4954,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 38975 px changed (11.599702%), 1896 structure differences; 1024x768: 39026 px changed (11.614881%), 1896 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 38625 px / 238 structure at 1280x800; 38664 px / 238 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-no-account-producer",
@@ -5023,7 +5023,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39369 px changed (11.716964%), 1777 structure differences; 1024x768: 39371 px changed (11.71756%), 1777 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 39034 px / 234 structure at 1280x800; 39000 px / 234 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-make-producer",
@@ -5161,7 +5161,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 74924 px changed (22.29881%), 2068 structure differences; 1024x768: 75006 px changed (22.323214%), 2068 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 23269 px changed (6.925298%), 186 structure differences; 1024x768: 23287 px changed (6.930655%), 186 structure differences. Stays pending: the remainder is role-description and invite-help copy, plus a 4px left shift of the members pane shared with the other notice states (leave, no-account). The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-self-demote",
@@ -5230,7 +5230,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 24051 px changed (7.158036%), 1843 structure differences; 1024x768: 24070 px changed (7.16369%), 1843 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 19347 px / 93 structure at 1280x800; 19260 px / 93 structure at 1024x768. Nonexact: truthful role and confirmation copy; confirmation copy revised to address measured height difference; remeasurement required. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-leave",
@@ -5299,7 +5299,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 33964 px changed (10.108333%), 1925 structure differences; 1024x768: 34003 px changed (10.11994%), 1925 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 33719 px / 212 structure at 1280x800; 33708 px / 212 structure at 1024x768. Nonexact: confirmation copy and 4px content offset; follow-up candidate requires remeasurement. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-owner-protected",
@@ -5437,7 +5437,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 80227 px changed (23.877083%), 1936 structure differences; 1024x768: 80274 px changed (23.891071%), 1936 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-conflict",
@@ -5506,7 +5506,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 61599 px changed (18.333036%), 1822 structure differences; 1024x768: 61647 px changed (18.347321%), 1822 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 26187 px changed (7.79375%), 114 structure differences; 1024x768: 26211 px changed (7.800893%), 114 structure differences. Stays pending: the remainder is role-description, invite-help and conflict-notice copy. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-first-invite",
@@ -5644,7 +5644,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 62918 px changed (18.725595%), 1947 structure differences; 1024x768: 62990 px changed (18.747024%), 1947 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     }
   ]
 }

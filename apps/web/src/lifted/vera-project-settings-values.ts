@@ -181,8 +181,8 @@ export function projectSettingsValues(
         go: () =>
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
-            `Leave “${input.projectName}”? You lose access at once.`,
-            "Leave",
+            `Leave “${input.projectName}”? You lose access at once. A Producer would have to add you again.`,
+            "Leave project",
           ),
       });
     const rowConfirm =
@@ -217,7 +217,7 @@ export function projectSettingsValues(
           confirm(
             command,
             self
-              ? "Change your own role? You may lose member-management access."
+              ? `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.`
               : `Make ${n} a Producer? They can manage project settings and members. Only the owner can delete the project.`,
             self ? "Change my role" : "Make Producer",
           );
