@@ -101,14 +101,14 @@ frame above it matches the design. Both are listed for the Producer in #262.
 
 The six Add a source regions with an app side (RS-DF-12, #255:
 `research.add.link`, `research.add.typed`, and the whole-overlay
-`research.add.{link,typed}.{1280,1024}`) are measured and stay `pending`.
-The dialog matches structurally (0 structure differences), but every pixel
-that differs comes from outside it, measured on 2026-12-09:
+`research.add.{link,typed}.{1280,1024}`) stay `pending`. In the historical
+2026-12-09 measurement, the dialog matched structurally (0 structure
+differences), and the pixel differences were attributed to:
 
-- **The frame behind the modal.** The whole-overlay regions include the r14
-  app frame under the 70% backdrop, and the r14 top bar draws over the top
-  65 px of the 760 px Typed dialog. The app does not have that frame yet
-  (RS-DF-10, #253), and r14's top bar is superseded by shell r1.
+- **The frame behind the modal.** The whole-overlay regions included the r14
+  app frame under the 70% backdrop, and the r14 top bar drew over the top
+  65 px of the 760 px Typed dialog in the December 9 comparison. This is
+  historical Typed context, not a description of the current hosted frame.
 - **The review page's sub-pixel offset.** The r14 review page puts `#F1280`
   and `#F1024` at y = 938.265625 and 1760.265625, so the dialog lands at a different
   fraction of a pixel than in a real 1280×800 or 1024×768 window. Borders
@@ -119,18 +119,44 @@ that differs comes from outside it, measured on 2026-12-09:
 Each is listed for the Producer in the RS-DF-12 PR; none is in
 `exceptions.json`.
 
-**Add Link remeasurement (2026-12-14, after #372).** The hosted app now
-mounts the shell r2 frame. The preceding 2026-12-09 measurement describes the
-older frame, not today's Link baseline. Against r14, the whole-overlay Link
-regions differ by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
+**Historical Add Link remeasurement (2026-12-14, after #372).** The hosted
+app mounted the shell r2 frame for this comparison. The preceding 2026-12-09
+measurement describes the older frame. Neither measurement is a current Link
+baseline (see the 2026-12-18 paragraph below). Against r14, the whole-overlay
+Link regions differed by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
 with four structure differences at each size: the Link field's four focused
-border colors. The 480×387 dialog alone differs by 6,325 pixels at each size,
-with zero structure differences. The focus-Link route has matching focus and
-ARIA but still differs by 6,325 and 6,331 pixels, respectively. The design
-self-captures are identical. Frame/backdrop, review-page pixel-grid and corner
+border colors. The 480×387 dialog alone differed by 6,325 pixels at each size,
+with zero structure differences. The focus-Link route had matching focus and
+ARIA but still differed by 6,325 and 6,331 pixels, respectively. The design
+self-captures were identical. Frame/backdrop, review-page pixel-grid and corner
 differences remain pending; the focused-border difference is measured, not
 approved. All three Link regions remain `pending`, with no new exception.
 This measurement does not revise the Typed or File evidence.
+
+**Current Add Link measurement (2026-12-18, #601, main 2f3bc1a4).** Linux CI
+`fidelity:verify`, `build:web` and `fidelity:gate` (Design fidelity run
+50224553583, Chromium 151, bundled Inter). The design self-captures are
+identical in all three renders at both sizes, and the focus-Link route's design
+side is identical. Against r14:
+
+| Region                               | Size                | Changed px       | Structure differences    |
+| ------------------------------------ | ------------------- | ---------------- | ------------------------ |
+| `research.add.link.1280` (overlay)   | 1280×800            | 452,236 (44.16%) | 19                       |
+| `research.add.link.1024` (overlay)   | 1024×768            | 338,698 (43.07%) | 19                       |
+| `research.add.link` (480×387 dialog) | 1280×800            | 6,769 (3.64%)    | 15                       |
+| `research.add.link` (480×387 dialog) | 1024×768            | 6,772 (3.65%)    | 15                       |
+| `research.add.link` focus-Link route | 1280×800 / 1024×768 | 6,769 / 6,778    | focus same, ARIA differs |
+
+Fourteen of the structure differences in every row are the PDF tab: the app
+draws an enabled "PDF" tab, while r14 draws a dimmed "PDF · later" (text, width,
+and five color properties on the tab and its label); a fifteenth is the tab
+row's width, 197.33 px against 233.2 px, which follows from that. The overlay
+rows add the Link field's four border colors, because the app focuses the Link
+field when the dialog opens (#c49b50) and the r14 overlay capture is unfocused.
+That focus is intentional and is not changed. The remaining overlay pixels are
+the frame and backdrop behind the modal. Nothing measures 0 px, so all three
+Link regions stay `pending` with no new exception; the PDF tab and frame
+differences are for the Producer.
 
 Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
 state book gives it. `research.local-files.web` is VERA Web's File panel
