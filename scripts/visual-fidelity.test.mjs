@@ -3,7 +3,7 @@
 // handoff note's hash table, the bundled Inter or the locked runtime drifts by
 // a single byte. The browser half runs in the separate "Design fidelity" job.
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -3237,5 +3237,156 @@ test("#570 CLI identifies missing and malformed report.json before reading image
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+const pageEvidenceFiles = [
+  "design.png",
+  "design-repeat-1.png",
+  "design-repeat-2.png",
+  "app.png",
+  "app-diff.png",
+  "app-overlay.png",
+];
+const pageImageRow = {
+  region: "research.page.workspace.reviewed",
+  viewport: "1024x768",
+};
+
+async function withPageImages(targeted, run) {
+  const { createRequire } = await import("node:module");
+  const { spawnSync } = await import("node:child_process");
+  const { PNG } = createRequire(import.meta.url)(
+    "playwright-core/lib/utilsBundle",
+  );
+  const directory = await mkdtemp(path.join(tmpdir(), "vera-page-images-"));
+  const report = pageReportFixture(targeted);
+  const folderFor = (row) => path.join(directory, row.viewport, row.region);
+  const image = (width, height) => {
+    const png = new PNG({ width, height });
+    png.data.fill(255);
+    return PNG.sync.write(png);
+  };
+  const dims = Object.fromEntries(
+    pageEvidenceFiles.map((file) => [
+      file,
+      file.startsWith("design") ? [2, 3] : [4, 5],
+    ]),
+  );
+  const invoke = () =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(
+          REPOSITORY_ROOT,
+          "scripts",
+          "verify-page-fidelity-report.mjs",
+        ),
+        directory,
+        ...(targeted ? ["--targeted"] : []),
+      ],
+      { encoding: "utf8" },
+    );
+  try {
+    for (const row of report.results) {
+      row.selfCheck.summary = "repeatable";
+      row.app.summary = "pending difference";
+      const folder = folderFor(row);
+      await mkdir(folder, { recursive: true });
+      for (const file of pageEvidenceFiles) {
+        await writeFile(path.join(folder, file), image(...dims[file]));
+      }
+    }
+    await writeFile(
+      path.join(directory, "report.json"),
+      JSON.stringify(report),
+    );
+    await run({ report, dims, folderFor, image, invoke });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function assertPageImageFailure(result, file, detail) {
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const expected =
+    pageImageRow.region + " at " + pageImageRow.viewport + ": " + file + ":";
+  const line = result.stderr
+    .split(/\r?\n/)
+    .find((value) => value.includes(expected));
+  assert.ok(line, result.stderr);
+  assert.match(line, detail);
+  assert.doesNotMatch(
+    result.stdout,
+    /Verified \d+ pending Page fidelity rows and image sets\./,
+  );
+}
+
+for (const file of pageEvidenceFiles) {
+  test(
+    "#579 CLI names corrupt " + file + " with exact pair and filename",
+    async () => {
+      await withPageImages(true, async ({ folderFor, invoke }) => {
+        await writeFile(
+          path.join(folderFor(pageImageRow), file),
+          Buffer.from("not a png"),
+        );
+        assertPageImageFailure(invoke(), file, /cannot read or decode PNG/);
+      });
+    },
+  );
+}
+
+test("#579 CLI names missing PNG with exact pair, filename and read error", async () => {
+  await withPageImages(true, async ({ folderFor, invoke }) => {
+    const file = "app-diff.png";
+    await rm(path.join(folderFor(pageImageRow), file));
+    assertPageImageFailure(invoke(), file, /cannot read or decode PNG.*ENOENT/);
+  });
+});
+
+for (const file of ["design-repeat-1.png", "design-repeat-2.png"]) {
+  test(
+    "#579 CLI names mismatched " + file + " and both dimensions",
+    async () => {
+      await withPageImages(true, async ({ folderFor, image, invoke }) => {
+        await writeFile(path.join(folderFor(pageImageRow), file), image(3, 2));
+        assertPageImageFailure(
+          invoke(),
+          file,
+          /dimensions 3x2 differ from design\.png 2x3/,
+        );
+      });
+    },
+  );
+}
+
+test("#579 CLI preserves successful full and targeted output for measured pending differences", async () => {
+  for (const targeted of [true, false]) {
+    await withPageImages(targeted, async ({ report, dims, invoke }) => {
+      const result = invoke();
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, "");
+      const expected = [
+        ...report.results.map((row) =>
+          JSON.stringify({
+            region: row.region,
+            viewport: row.viewport,
+            self: row.selfCheck.summary,
+            app: row.app.summary,
+            pixels: row.app.pixels,
+            structureDifferences: row.app.structure.differenceCount,
+            dimensions: dims,
+          }),
+        ),
+        "Verified " +
+          report.results.length +
+          " pending Page fidelity rows and image sets.",
+        "",
+      ].join("\n");
+      assert.equal(result.stdout, expected);
+    });
   }
 });
