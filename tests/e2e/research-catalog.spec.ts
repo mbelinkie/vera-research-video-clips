@@ -8104,11 +8104,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
     await start.press("Enter");
     await expect(
-      rail
-        .getByRole("status")
-        .filter({
-          hasText: "Retry the unchanged clip before starting another.",
-        }),
+      rail.getByRole("status").filter({
+        hasText: "Retry the unchanged clip before starting another.",
+      }),
     ).toBeVisible();
     await markIn.focus();
     await markIn.press("Enter");
@@ -9757,7 +9755,7 @@ for (const viewport of [
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     await expect(page.getByLabel("Web page URL")).toHaveValue(url);
     await expect(
-      page.getByLabel("Why this source?", { exact: true }),
+      page.getByRole("textbox", { name: "Why this source?", exact: true }),
     ).toHaveValue(text);
     expect(addedSources).toEqual([]);
     expect(writes).toEqual([]);
