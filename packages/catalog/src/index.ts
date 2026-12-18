@@ -39,7 +39,7 @@ import {
   type UpdatePaidServicePolicy,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
-  ProjectMemberSchema,
+  OwnProjectMembershipSchema,
   ProjectMemberConflictCurrentSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
@@ -237,7 +237,7 @@ import {
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
-  type ProjectMember,
+  type OwnProjectMembership,
   type YouTubeCaptureDetails,
   type YouTubeSourceReason,
   type ActiveTranscriptBundle,
@@ -7177,6 +7177,10 @@ export class SharedProjectCatalog {
            SELECT 1 FROM project_members own
            WHERE own.project_id = p.id AND own.user_id = $1
          )
+         AND NOT EXISTS (
+           SELECT 1 FROM revoked_project_member_versions r
+           WHERE r.project_id = p.id AND r.user_id = $1 AND r.open_join_blocked
+         )
        GROUP BY p.id, p.name, p.description
        ORDER BY lower(p.name), p.id LIMIT 100`,
       [actor.userId],
@@ -7312,7 +7316,18 @@ export class SharedProjectCatalog {
           commandType,
           input,
         );
-        if (replay) return ProjectInvitationSchema.parse(replay);
+        if (replay) {
+          const receipt = ProjectInvitationSchema.parse(replay);
+          const current = await tx.query<{ state: string }>(
+            "SELECT state FROM project_invitations WHERE id = $1 AND project_id = $2",
+            [receipt.id, projectId],
+          );
+          if (current.rows[0]?.state === "revoked")
+            throw new CatalogConflictError(
+              "This invitation is no longer pending.",
+            );
+          return receipt;
+        }
         const targetId = await resolveTarget(tx);
         const target = await tx.query<{ admission_disabled: boolean }>(
           "SELECT admission_disabled FROM users WHERE id = $1 FOR SHARE",
@@ -7497,6 +7512,12 @@ export class SharedProjectCatalog {
             actor.userId,
             row.role as AssignableProjectRole,
           );
+          // Only fresh acceptance clears the block, not a historical receipt.
+          await tx.query(
+            `UPDATE revoked_project_member_versions SET open_join_blocked = false
+             WHERE project_id = $1 AND user_id = $2`,
+            [projectId, actor.userId],
+          );
         } else {
           requireProjectDecision({
             operation: "reject",
@@ -7628,6 +7649,13 @@ export class SharedProjectCatalog {
       projectId,
       async (tx, actorRole, project) => {
         const now = this.now().toISOString();
+        const floor = await tx.query<{ open_join_blocked: boolean }>(
+          `SELECT open_join_blocked FROM revoked_project_member_versions
+           WHERE project_id = $1 AND user_id = $2`,
+          [projectId, actor.userId],
+        );
+        if (floor.rows[0]?.open_join_blocked)
+          throw new CatalogNotFoundError("Open project not found.");
         const lockedReplay = await this.readGovernanceReplay(
           actor,
           projectId,
@@ -7635,7 +7663,13 @@ export class SharedProjectCatalog {
           "project.open_join",
           input,
         );
-        if (lockedReplay) return ProjectSummarySchema.parse(lockedReplay);
+        if (lockedReplay) {
+          // Once a floor exists, even fresh acceptance cannot revive an
+          // old open-join receipt. Legacy receipts need no schema rewrite.
+          if (actorRole === undefined || floor.rows[0])
+            throw new CatalogConflictError("This join is no longer current.");
+          return ProjectSummarySchema.parse(lockedReplay);
+        }
         if (project.kind !== "shared" || project.visibility !== "open_to_join")
           throw new CatalogNotFoundError("Open project not found.");
         if (actorRole !== undefined)
@@ -7834,17 +7868,23 @@ export class SharedProjectCatalog {
   async getOwnMembership(
     actor: AuthenticatedActor,
     projectId: string,
-  ): Promise<ProjectMember> {
+  ): Promise<OwnProjectMembership> {
     const found = await this.database.query<DbRow>(
-      `SELECT pm.* FROM project_members pm
+      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch
+       FROM project_members pm
        JOIN users u ON u.id = pm.user_id
+       LEFT JOIN revoked_project_member_versions r
+         ON r.project_id = pm.project_id AND r.user_id = pm.user_id
        WHERE pm.project_id = $1 AND u.id = $2 AND u.external_subject = $3 AND NOT u.admission_disabled`,
       [projectId, actor.userId, actor.externalSubject],
     );
     const row = found.rows[0];
     if (!row)
       throw new AuthorizationError("You do not have access to this project.");
-    return ProjectMemberSchema.parse(memberFields(row));
+    return OwnProjectMembershipSchema.parse({
+      ...memberFields(row),
+      admissionEpoch: Number(row.admission_epoch),
+    });
   }
 
   async listMembers(actor: AuthenticatedActor, projectId: string) {
@@ -8066,10 +8106,11 @@ export class SharedProjectCatalog {
     // so that old PATCH/DELETE/transfer preconditions can never target the
     // new membership, even when the old row has been deleted.
     await tx.query(
-      `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version)
-         VALUES ($1, $2, $3)
+      `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version, open_join_blocked)
+         VALUES ($1, $2, $3, true)
          ON CONFLICT (project_id, user_id) DO UPDATE
-         SET last_version = GREATEST(revoked_project_member_versions.last_version, EXCLUDED.last_version)`,
+         SET last_version = GREATEST(revoked_project_member_versions.last_version, EXCLUDED.last_version),
+             open_join_blocked = true`,
       [projectId, userId, expectedVersion],
     );
     const deleted = await tx.query(
@@ -8078,6 +8119,13 @@ export class SharedProjectCatalog {
     );
     if (!deleted.rows.length)
       throw new CatalogConflictError("Member version has changed.");
+    // Pending invitations issued before removal are not fresh invitations.
+    await tx.query(
+      `UPDATE project_invitations
+       SET state = 'revoked', version = version + 1, updated_at = $3
+       WHERE project_id = $1 AND invitee_user_id = $2 AND state = 'pending'`,
+      [projectId, userId, this.now().toISOString()],
+    );
   }
 
   async transferOwnership(

@@ -443,6 +443,69 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         expect(await membership(raceProject.id, target.userId)).toBeUndefined();
       }
 
+      // #307: removal and old open-join replay serialize on the project.
+      // A replay may win before removal, but cannot resurrect membership.
+      const openProject = await left.createProject(owner, {
+        name: "Removal versus open-join replay",
+      });
+      await left.updateProjectGovernance(owner, openProject.id, {
+        expectedVersion: 1,
+        idempotencyKey: randomUUID(),
+        action: {
+          type: "set_visibility",
+          visibility: "open_to_join",
+          confirmOpenToJoin: true,
+        },
+      });
+      const oldInvite = await left.createProjectInvitation(
+        owner,
+        openProject.id,
+        {
+          handle: targetHandle,
+          role: "editor",
+          expiresInDays: 7,
+          idempotencyKey: randomUUID(),
+        },
+      );
+      const join = { idempotencyKey: randomUUID() };
+      await left.joinOpenProject(target, openProject.id, join);
+      const removalRace = await Promise.allSettled([
+        left.removeMember(owner, openProject.id, target.userId, 1),
+        right.joinOpenProject(target, openProject.id, join),
+        right.decideProjectInvitation(target, oldInvite.id, {
+          decision: "accept",
+          expectedVersion: oldInvite.version,
+          idempotencyKey: randomUUID(),
+        }),
+      ]);
+      expect(removalRace[0]?.status).toBe("fulfilled");
+      expect(removalRace[2]?.status).toBe("rejected");
+      expect(await membership(openProject.id, target.userId)).toBeUndefined();
+      expect(
+        (
+          await second.query(
+            "SELECT last_version, open_join_blocked FROM revoked_project_member_versions WHERE project_id=$1 AND user_id=$2",
+            [openProject.id, target.userId],
+          )
+        ).rows,
+      ).toEqual([{ last_version: 1, open_join_blocked: true }]);
+      await expect(
+        right.joinOpenProject(target, openProject.id, join),
+      ).rejects.toMatchObject({ statusCode: 404 });
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        openProject.id,
+        target.userId,
+        "editor",
+      );
+      expect(
+        await right.getOwnMembership(target, openProject.id),
+      ).toMatchObject({ version: 2, admissionEpoch: 2 });
+      await expect(
+        right.joinOpenProject(target, openProject.id, join),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
       const demotionProject = await left.createProject(owner, {
         name: "Inviter demotion race",
       });

@@ -7665,6 +7665,109 @@ describe("logged export delivery API", () => {
     ).toBe(400);
   });
 
+  it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const id = randomUUID();
+      const headers = { authorization: "Bearer " + id + "|fixture:" + label };
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/session/register",
+            headers,
+            payload: { displayName: label },
+          })
+        ).statusCode,
+      ).toBe(200);
+      return { id, headers };
+    };
+    const owner = await user("307 owner");
+    const target = await user("307 target");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: owner.headers,
+      payload: { name: "Open join fixture" },
+    });
+    expect(created.statusCode).toBe(201);
+    const path = "/api/projects/" + created.json<{ id: string }>().id;
+    expect(
+      (
+        await app.inject({
+          method: "PATCH",
+          url: path + "/governance",
+          headers: owner.headers,
+          payload: {
+            expectedVersion: 1,
+            idempotencyKey: "open",
+            action: {
+              type: "set_visibility",
+              visibility: "open_to_join",
+              confirmOpenToJoin: true,
+            },
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const join = (key: string) =>
+      app.inject({
+        method: "POST",
+        url: path + "/join",
+        headers: target.headers,
+        payload: { idempotencyKey: key },
+      });
+    const own = () =>
+      app.inject({
+        method: "GET",
+        url: path + "/my-membership",
+        headers: target.headers,
+      });
+    expect((await join("initial")).statusCode).toBe(200);
+    expect((await own()).json()).toMatchObject({
+      membership: { admissionEpoch: 1, version: 1 },
+    });
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: path + "/members/" + target.id,
+          headers: owner.headers,
+          payload: { expectedVersion: 1 },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await own()).statusCode).toBe(403);
+    expect((await join("initial")).statusCode).toBe(404);
+    expect((await join("new")).statusCode).toBe(404);
+    const discover = await app.inject({
+      method: "GET",
+      url: "/api/projects/discover",
+      headers: target.headers,
+    });
+    expect(discover.statusCode).toBe(200);
+    expect(discover.json()).toEqual([]);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(app, owner.headers),
+      fixtureHttpRequest(app, target.headers),
+      path,
+      "editor",
+    );
+    expect((await own()).json()).toMatchObject({
+      membership: { admissionEpoch: 2, version: 2, role: "editor" },
+    });
+    expect((await join("initial")).statusCode).toBe(409);
+  });
+
   it("307 returns a scoped stale member conflict on both role-change routes", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(

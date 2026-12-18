@@ -1537,6 +1537,162 @@ describe("safe project membership", () => {
     });
   });
 
+  it("307 blocks removed open-join members and stale invitations until fresh acceptance", async () => {
+    const f = await membershipFixture();
+    const { catalog, owner, project, database } = f;
+    const target = await f.register("Removed member");
+    const outsider = await f.register("Still eligible");
+    const other = await catalog.createProject(owner, { name: "Other project" });
+    for (const id of [project.id, other.id]) {
+      await catalog.updateProjectGovernance(owner, id, {
+        expectedVersion: 1,
+        idempotencyKey: randomUUID(),
+        action: {
+          type: "set_visibility",
+          visibility: "open_to_join",
+          confirmOpenToJoin: true,
+        },
+      });
+    }
+    const handle = (await catalog.getCurrentUser(target)).handle;
+    const invite = (key: string) =>
+      catalog.createProjectInvitation(owner, project.id, {
+        handle,
+        role: "editor",
+        expiresInDays: 7,
+        idempotencyKey: key,
+      });
+    const old = await invite("old-invite");
+    const join = { idempotencyKey: "first-open-join" };
+    expect(await catalog.discoverOpenProjects(target)).toHaveLength(2);
+    const joined = await catalog.joinOpenProject(target, project.id, join);
+    await expect(
+      catalog.joinOpenProject(target, project.id, join),
+    ).resolves.toEqual(joined);
+    expect(await catalog.getOwnMembership(target, project.id)).toMatchObject({
+      version: 1,
+      admissionEpoch: 1,
+    });
+    await catalog.changeMemberRole(
+      owner,
+      project.id,
+      target.userId,
+      "viewer",
+      1,
+    );
+    expect(await catalog.getOwnMembership(target, project.id)).toMatchObject({
+      version: 2,
+      admissionEpoch: 1,
+    });
+    await catalog.removeMember(owner, project.id, target.userId, 2);
+    const floor = async () =>
+      (
+        await database.query(
+          "SELECT last_version, open_join_blocked FROM revoked_project_member_versions WHERE project_id=$1 AND user_id=$2",
+          [project.id, target.userId],
+        )
+      ).rows[0];
+    expect(await floor()).toEqual({ last_version: 2, open_join_blocked: true });
+    expect(await catalog.discoverOpenProjects(target)).toMatchObject([
+      { id: other.id },
+    ]);
+    expect(await catalog.discoverOpenProjects(outsider)).toHaveLength(2);
+    await catalog.joinOpenProject(outsider, project.id, {
+      idempotencyKey: randomUUID(),
+    });
+    await catalog.joinOpenProject(target, other.id, {
+      idempotencyKey: randomUUID(),
+    });
+    await expect(
+      catalog.getOwnMembership(target, project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    for (const input of [join, { idempotencyKey: "new-open-join" }]) {
+      await expect(
+        catalog.joinOpenProject(target, project.id, input),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    }
+    expect(await catalog.listMyProjectInvitations(target)).not.toContainEqual(
+      expect.objectContaining({ id: old.id, state: "pending" }),
+    );
+    expect(
+      (
+        await database.query(
+          "SELECT state, version FROM project_invitations WHERE id=$1",
+          [old.id],
+        )
+      ).rows,
+    ).toEqual([{ state: "revoked", version: 2 }]);
+    await expect(invite("old-invite")).rejects.toMatchObject({
+      statusCode: 409,
+    });
+    await expect(
+      catalog.decideProjectInvitation(target, old.id, {
+        decision: "accept",
+        expectedVersion: old.version,
+        idempotencyKey: "old-accept",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const rejected = await invite("reject-invite");
+    await catalog.decideProjectInvitation(target, rejected.id, {
+      decision: "reject",
+      expectedVersion: rejected.version,
+      idempotencyKey: "reject",
+    });
+    expect(await floor()).toEqual({ last_version: 2, open_join_blocked: true });
+    const fresh = await invite("fresh-invite");
+    const accept = {
+      decision: "accept" as const,
+      expectedVersion: fresh.version,
+      idempotencyKey: "fresh-accept",
+    };
+    // Fail after grant and block clear, at the invitation state CAS.
+    await database.exec(
+      `ALTER TABLE project_invitations ADD CONSTRAINT reject_fixture_accept CHECK (NOT (id = '${fresh.id}'::uuid AND state = 'accepted'))`,
+    );
+    await expect(
+      catalog.decideProjectInvitation(target, fresh.id, accept),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await f.member(target.userId)).toBeUndefined();
+    expect(await floor()).toEqual({ last_version: 2, open_join_blocked: true });
+    expect(
+      (
+        await database.query(
+          "SELECT state, version FROM project_invitations WHERE id=$1",
+          [fresh.id],
+        )
+      ).rows,
+    ).toEqual([{ state: "pending", version: 1 }]);
+    await database.exec(
+      "ALTER TABLE project_invitations DROP CONSTRAINT reject_fixture_accept",
+    );
+    const accepted = await catalog.decideProjectInvitation(
+      target,
+      fresh.id,
+      accept,
+    );
+    expect(await floor()).toEqual({
+      last_version: 2,
+      open_join_blocked: false,
+    });
+    expect(await catalog.getOwnMembership(target, project.id)).toMatchObject({
+      version: 3,
+      admissionEpoch: 3,
+      role: "editor",
+    });
+    await expect(
+      catalog.joinOpenProject(target, project.id, join),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await catalog.removeMember(owner, project.id, target.userId, 3);
+    await expect(
+      catalog.decideProjectInvitation(target, fresh.id, accept),
+    ).resolves.toEqual(accepted);
+    expect(await floor()).toEqual({ last_version: 3, open_join_blocked: true });
+    expect(await f.member(target.userId)).toBeUndefined();
+    expect(await catalog.getOwnMembership(target, other.id)).toMatchObject({
+      admissionEpoch: 1,
+    });
+  });
+
   it("307 refuses stale role edits by two Producers with only the authorized current member", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");

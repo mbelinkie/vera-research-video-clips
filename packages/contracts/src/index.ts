@@ -1015,6 +1015,11 @@ export const ProjectMemberSchema = z.object({
   updatedAt: UtcTimestampSchema,
 });
 
+/** Own-membership only: stable across role edits, increasing across admissions. */
+export const OwnProjectMembershipSchema = ProjectMemberSchema.extend({
+  admissionEpoch: z.number().int().positive(),
+});
+
 /** Scoped current membership for an authorized stale role-change conflict. */
 export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
   projectId: true,
@@ -9512,6 +9517,7 @@ export type UpdateSessionProfileRequest = z.infer<
   typeof UpdateSessionProfileRequestSchema
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
+export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;
