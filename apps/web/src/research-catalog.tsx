@@ -79,6 +79,7 @@ import { LiftedLibraryView } from "./lifted/library-view.generated.tsx";
 import {
   liftedLibraryViewValues,
   notAvailableControls,
+  libraryUnavailableReason,
   type LibraryFilters,
 } from "./lifted/library-view-values.ts";
 import { LiftedSourcesListWithHideStatus } from "./lifted/sources-list-hide-status.generated.tsx";
@@ -608,15 +609,31 @@ export function ResearchCatalog({
       element.dataset.libraryUnavailable = "true";
     }
   });
-  const [tip, setTip] = useState<{ left: number; top: number }>();
-  // "Not available yet" shows only while a control that is not wired yet is
-  // hovered or focused.
+  const [tip, setTip] = useState<{
+    left: number;
+    top: number;
+    reason: string;
+  }>();
+  // Deferred and refused controls explain their respective reasons.
   const pointTo = (event: SyntheticEvent) => {
     const control = (event.target as Element).closest?.(notWired);
     const frame = viewRef.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+    const kind = control.matches('[data-f="act-new"]')
+      ? "new"
+      : control.matches('[data-f="act-mine"]')
+        ? "mine"
+        : control.matches('[data-f="mi-delete"]')
+          ? "delete"
+          : control.matches('[data-f="qp-edit"]')
+            ? "edit"
+            : "menu";
+    setTip({
+      left: box.left - frame.left,
+      top: box.bottom - frame.top + 6,
+      reason: libraryUnavailableReason(kind, canWrite),
+    });
   };
 
   const sourceRows = sources
@@ -1515,7 +1532,7 @@ export function ResearchCatalog({
               className="not-available-tip"
               style={{ left: tip.left, top: tip.top }}
             >
-              Not available yet
+              {tip.reason}
             </span>
           )}
         </div>

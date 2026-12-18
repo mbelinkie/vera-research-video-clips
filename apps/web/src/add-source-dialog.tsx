@@ -740,7 +740,15 @@ export function AddSourceDialog({
         )
         ?.focus();
   }, [search]);
-  // The desktop-opening placeholder is handled in the later control sweep.
+  useLayoutEffect(() => {
+    const button = root.current?.querySelector('[data-f="add-open-desktop"]');
+    button?.setAttribute("aria-disabled", "true");
+    button?.setAttribute(
+      "aria-description",
+      "Open VERA Desktop directly to add local files.",
+    );
+  });
+  // There is no registered browser-to-desktop launch workflow in this view.
   const pointTo = (event: SyntheticEvent) => {
     const why = (event.target as Element).closest?.(
       '[data-f="add-open-desktop"]',
@@ -958,7 +966,7 @@ export function AddSourceDialog({
           className="not-available-tip"
           style={{ left: tip.left, top: tip.top }}
         >
-          Not available yet
+          Open VERA Desktop directly to add local files.
         </span>
       )}
     </div>

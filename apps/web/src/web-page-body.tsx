@@ -296,7 +296,16 @@ export function WebPageBody({
     },
   );
 
-  // "Not available yet" shows only while Show images is hovered or focused.
+  useLayoutEffect(() => {
+    const input = root.current?.querySelector<HTMLInputElement>(
+      '[data-f="showimgs"]',
+    );
+    if (input) {
+      input.setAttribute("aria-disabled", "true");
+      input.setAttribute("aria-description", "Coming later");
+    }
+  });
+  // The deferred checkbox keeps the approved appearance and cannot toggle.
   const pointTo = (event: SyntheticEvent) => {
     const control = (event.target as Element).closest?.(NOT_WIRED);
     const frame = root.current?.getBoundingClientRect();
@@ -311,6 +320,12 @@ export function WebPageBody({
     <div
       ref={root}
       className="web-page-body-frame"
+      onClickCapture={(event) => {
+        if ((event.target as Element).closest(NOT_WIRED)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
       onFocus={pointTo}
@@ -322,7 +337,7 @@ export function WebPageBody({
       </p>
       {tip && (
         <span role="tooltip" className="not-available-tip" style={tip}>
-          Not available yet
+          Coming later
         </span>
       )}
     </div>

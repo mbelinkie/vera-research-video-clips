@@ -19,6 +19,7 @@ import { LiftedVeraAccountMenu } from "./lifted/vera-account-menu.generated.tsx"
 import { LiftedVeraHeader } from "./lifted/vera-header.generated.tsx";
 import {
   veraHeaderValues,
+  headerControlReason,
   type ResearchTabKey,
   type VeraHeaderUi,
 } from "./lifted/vera-header-values.ts";
@@ -36,7 +37,8 @@ import {
 import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
-const NOT_WIRED = "[data-vs-btn]";
+const HEADER_CONTROLS =
+  '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear]';
 /** Each popover's button, where focus returns when it closes. */
 const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
@@ -127,7 +129,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   useEffect(() => {
     setProjectAction(undefined);
   }, [actions?.scopeKey]);
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const [tip, setTip] = useState<{
+    left: number;
+    right: number;
+    top: number;
+    reason: string;
+    authoring: boolean;
+  }>();
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
 
@@ -173,19 +181,44 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       ?.focus();
   }, [ui.open]);
 
-  // "Not available yet" shows only while a control that is not wired yet is
-  // hovered or focused.
+  const reasonFor = (control: Element) =>
+    control.matches('[data-mode="authoring"]')
+      ? headerControlReason("authoring", false)
+      : control.matches("[data-vs-btn]")
+        ? headerControlReason("view", false)
+        : control.matches("[data-gear]")
+          ? headerControlReason("gear", !!props.settings)
+          : headerControlReason("home", !!props.onGoHome || !!props.home);
+  useLayoutEffect(() => {
+    for (const control of root.current?.querySelectorAll(HEADER_CONTROLS) ??
+      []) {
+      const reason = reasonFor(control);
+      if (reason) {
+        control.setAttribute("aria-disabled", "true");
+        if (!control.matches('[data-mode="authoring"]'))
+          control.setAttribute("aria-description", reason);
+      } else {
+        control.removeAttribute("aria-disabled");
+        control.removeAttribute("aria-description");
+      }
+    }
+  });
+  // Keep the generated control styles and use one truthful tooltip.
   const pointTo = (event: SyntheticEvent) => {
-    const unwired = [
-      NOT_WIRED,
-      ...(!props.onGoHome && !props.home ? ["[data-vera-home]"] : []),
-      ...(!props.settings ? ["[data-gear]"] : []),
-    ].join(", ");
-    const control = (event.target as Element).closest?.(unwired);
+    const control = (event.target as Element).closest?.(HEADER_CONTROLS);
     const frame = root.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
+    const reason = reasonFor(control);
+    if (!reason) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+    const authoring = control.matches('[data-mode="authoring"]');
+    setTip({
+      left: box.left - frame.left,
+      right: frame.right - box.right,
+      top: box.bottom - frame.top + (authoring ? 8 : 6),
+      reason,
+      authoring,
+    });
   };
 
   const values = veraHeaderValues({
@@ -199,6 +232,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     <div
       ref={root}
       className="research-frame-header"
+      onClickCapture={(event) => {
+        const control = (event.target as Element).closest(HEADER_CONTROLS);
+        if (control && reasonFor(control)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
       onFocus={pointTo}
@@ -206,8 +246,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     >
       <LiftedVeraHeader
         {...values}
-        // Without settings the gear is not wired yet: it shows "Not available
-        // yet" on hover and focus instead of the design's own tooltip.
+        // Without a mounted settings context, show the refusal instead.
         gearTip={props.settings ? values.gearTip : false}
         settingsPanel={
           props.settings && ui.open === "settings" ? (
@@ -361,14 +400,38 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           onClose={closeProjectAction}
         />
       )}
+      {!tip?.authoring && !props.home && (
+        <span id="na-tip" className="visually-hidden">
+          Coming later
+        </span>
+      )}
       {tip && (
         <span
           role="tooltip"
+          id={tip.authoring ? "na-tip" : undefined}
           className="not-available-tip"
-          // Above the header's popovers (z-index 85–95), for their controls.
-          style={{ left: tip.left, top: tip.top, zIndex: 100 }}
+          // The Authoring tooltip retains the generated design's dimensions and alignment.
+          style={
+            tip.authoring
+              ? {
+                  right: tip.right,
+                  top: tip.top,
+                  zIndex: 100,
+                  width: "max-content",
+                  maxWidth: 260,
+                  padding: "8px 10px",
+                  border: "1px solid #4a5260",
+                  borderRadius: 6,
+                  background: "#0f1116",
+                  color: "#f2efe8",
+                  font: "500 12.5px/1.45 Inter,sans-serif",
+                  whiteSpace: "normal",
+                  boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
+                }
+              : { left: tip.left, top: tip.top, zIndex: 100 }
+          }
         >
-          Not available yet
+          {tip.reason}
         </span>
       )}
     </div>

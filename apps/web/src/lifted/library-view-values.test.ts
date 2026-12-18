@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   libraryShownLabel,
+  libraryUnavailableReason,
   liftedLibraryViewValues,
   notAvailableControls,
   type LibraryViewState,
@@ -227,4 +228,11 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
     const values = liftedLibraryViewValues(state({ searchText: "tre" }));
     expect(values.lq).toBe("tre");
   });
+});
+
+it("distinguishes deferred New from unavailable account identity and role refusals", () => {
+  expect(libraryUnavailableReason("new", true)).toBe("Coming later");
+  expect(libraryUnavailableReason("mine", true)).toContain("Sign in");
+  expect(libraryUnavailableReason("menu", false)).toContain("Read-only");
+  expect(libraryUnavailableReason("delete", true)).toContain("item type");
 });

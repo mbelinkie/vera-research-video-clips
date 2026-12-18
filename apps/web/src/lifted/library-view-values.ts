@@ -88,6 +88,20 @@ export function libraryShownLabel({
     : `All ${total} items`;
 }
 
+/** Refuse by actual prerequisite rather than implying every control is deferred. */
+export function libraryUnavailableReason(
+  control: "new" | "mine" | "menu" | "delete" | "edit",
+  canWrite: boolean,
+): string {
+  if (control === "new") return "Coming later";
+  if (control === "mine") return "Sign in to filter by your own items.";
+  if (!canWrite)
+    return "Read-only — you cannot change Library items in this project.";
+  return control === "delete"
+    ? "Deleting this item type is not supported."
+    : "This Library action is unavailable for the selected item.";
+}
+
 /** Selectors of the toolbar controls that are not wired yet. */
 export function notAvailableControls(state: Pick<LibraryViewState, "userId">) {
   return [
@@ -159,7 +173,7 @@ export function liftedLibraryViewValues(
   const acts = (
     [
       ["all", "All", !anyFilter, state.onReset],
-      // New needs unread data the catalog does not have (Not available yet).
+      // New is deferred until the unread filter lands.
       ["new", "New", false, () => undefined],
       [
         "mine",

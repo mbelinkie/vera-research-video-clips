@@ -3332,12 +3332,17 @@ for (const viewport of [
     });
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await openDesktop.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Open VERA Desktop directly to add local files.",
+    );
     await page.mouse.move(2, 2);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await openDesktop.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await openDesktop.click();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Open VERA Desktop directly to add local files.",
+    );
+    await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await openDesktop.press("Enter");
     await expect(webFile.getByRole("status")).toHaveText("");
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(
@@ -4317,16 +4322,20 @@ for (const viewport of [
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
       const retry = page.getByRole("button", { name: "Try reading it again" });
-      // As designed it looks enabled; it says Not available yet.
-      await expect(retry).not.toHaveAttribute("aria-disabled");
+      // Preserve the approved control appearance while refusing an unmounted action.
+      await expect(retry).toHaveAttribute("aria-disabled", "true");
       await retry.focus();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "No same-source extraction retry is available. Type a quote instead.",
+      );
       await retry.press("Enter");
       const original = page.getByRole("button", { name: "Open original" });
-      // As designed it looks enabled; it says Not available yet.
-      await expect(original).not.toHaveAttribute("aria-disabled");
+      // Preserve the approved control appearance while refusing an unmounted action.
+      await expect(original).toHaveAttribute("aria-disabled", "true");
       await original.focus();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "Opening the original is not wired in this view.",
+      );
       await original.press("Enter");
       expect(writes).toEqual([]);
 
@@ -4728,7 +4737,9 @@ for (const viewport of [
     );
     const wordControl = panel.locator('[data-f="m-box"]');
     await wordControl.focus();
-    await expect(panel.getByRole("tooltip")).toHaveText("Not available yet");
+    await expect(panel.getByRole("tooltip")).toHaveText(
+      "This Page editing workflow is not mounted.",
+    );
     await wordControl.press("Enter");
     await expect(wordControl).toHaveAttribute("aria-pressed", "false");
     await panel.locator('[data-f="page"]').click();
@@ -6641,7 +6652,7 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   // credential has no signed-in member (a unit test covers Mine's filter).
   await expect(tooltip).toHaveCount(0);
   await fresh.hover();
-  await expect(tooltip).toHaveText("Not available yet");
+  await expect(tooltip).toHaveText("Coming later");
   await expect(fresh).toHaveAttribute("aria-disabled", "true");
   await fresh.press("Enter");
   await expect(fresh).toHaveAttribute("aria-pressed", "false");
@@ -6650,7 +6661,7 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await page.mouse.move(0, 0);
   await expect(tooltip).toHaveCount(0);
   await mine.focus();
-  await expect(tooltip).toHaveText("Not available yet");
+  await expect(tooltip).toHaveText("Sign in to filter by your own items.");
   await expect(mine).toHaveAttribute("aria-disabled", "true");
   await mine.press("Enter");
   await expect(mine).toHaveAttribute("aria-pressed", "false");
@@ -6741,7 +6752,9 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   const remove = menu.getByRole("menuitem", { name: /^Delete/ });
   await expect(remove).toBeFocused();
   // Non-quote deletion remains unavailable: the hint, and a click does nothing.
-  await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
+  await expect(library.getByRole("tooltip")).toHaveText(
+    "Deleting this item type is not supported.",
+  );
   await expect(remove).toHaveAttribute("aria-disabled", "true");
   await remove.press("Enter");
   await expect(menu).toBeVisible();
@@ -6900,7 +6913,9 @@ test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", a
   const detail = library.getByRole("region", { name: "Library item detail" });
   const more = detail.locator('[data-f="item-menu"]');
   await more.focus();
-  await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
+  await expect(library.getByRole("tooltip")).toHaveText(
+    "Read-only — you cannot change Library items in this project.",
+  );
   await expect(more).toHaveAttribute("aria-disabled", "true");
   await more.press("Enter");
   await expect(detail.getByRole("menu")).toHaveCount(0);
