@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type UserConfig } from "vite";
+import { hostedYouTubeCspPlugin } from "./hosted-csp.ts";
 import {
   managedResearchPlugin,
   managedResearchProxyOptions,
@@ -25,52 +26,57 @@ const proxySettings = {
   webPort,
 };
 
-export default defineConfig({
-  root: fileURLToPath(new URL(".", import.meta.url)),
-  base: "./",
-  plugins: [
-    react(),
-    ...(managed ? [managedResearchPlugin(proxySettings)] : []),
-  ],
-  server: {
-    host: "127.0.0.1",
-    port: webPort,
-    strictPort: true,
-    cors: { origin: `http://127.0.0.1:${webPort}` },
-    proxy: {
-      ...(managed
-        ? {
-            "/extension/v1/": {
-              target: `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
+export function webConfig(target: "hosted" | "desktop"): UserConfig {
+  return {
+    root: fileURLToPath(new URL(".", import.meta.url)),
+    base: "./",
+    plugins: [
+      react(),
+      ...(target === "hosted" && !managed ? [hostedYouTubeCspPlugin()] : []),
+      ...(managed ? [managedResearchPlugin(proxySettings)] : []),
+    ],
+    server: {
+      host: "127.0.0.1",
+      port: webPort,
+      strictPort: true,
+      cors: { origin: `http://127.0.0.1:${webPort}` },
+      proxy: {
+        ...(managed
+          ? {
+              "/extension/v1/": {
+                target: `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
+                changeOrigin: false,
+              },
+            }
+          : {}),
+        "/local-agent": managed
+          ? managedResearchProxyOptions(
+              `http://127.0.0.1:${process.env.LOCAL_AGENT_PORT ?? 43110}`,
+              proxySettings,
+            )
+          : {
+              target: "http://127.0.0.1:43110",
               changeOrigin: false,
+              rewrite: (path) => path.replace(/^\/local-agent/, ""),
             },
-          }
-        : {}),
-      "/local-agent": managed
-        ? managedResearchProxyOptions(
-            `http://127.0.0.1:${process.env.LOCAL_AGENT_PORT ?? 43110}`,
-            proxySettings,
-          )
-        : {
-            target: "http://127.0.0.1:43110",
-            changeOrigin: false,
-            rewrite: (path) => path.replace(/^\/local-agent/, ""),
-          },
-      "/cloud-api": managed
-        ? managedResearchProxyOptions(
-            `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
-            proxySettings,
-          )
-        : {
-            target: "http://127.0.0.1:43111",
-            changeOrigin: false,
-            rewrite: (path) => path.replace(/^\/cloud-api/, ""),
-          },
+        "/cloud-api": managed
+          ? managedResearchProxyOptions(
+              `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
+              proxySettings,
+            )
+          : {
+              target: "http://127.0.0.1:43111",
+              changeOrigin: false,
+              rewrite: (path) => path.replace(/^\/cloud-api/, ""),
+            },
+      },
     },
-  },
-  build: {
-    outDir: "../../dist/web",
-    emptyOutDir: true,
-    manifest: true,
-  },
-});
+    build: {
+      outDir: target === "hosted" ? "../../dist/web" : "../../dist/desktop-web",
+      emptyOutDir: true,
+      manifest: true,
+    },
+  };
+}
+
+export default defineConfig(webConfig("hosted"));

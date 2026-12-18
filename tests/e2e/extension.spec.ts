@@ -1203,9 +1203,8 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       ).toEqual([]);
 
       const sourceView = await context.newPage();
-      // The page's CSP (script-src 'self') refuses the hosted YouTube API
-      // script, so the stand-in below loads only with CSP bypassed. The app's
-      // CSP is unchanged; research-catalog.spec.ts does the same for its stub.
+      // Managed-local retains the strict CSP. Only this managed fixture
+      // bypasses it for the local player stand-in; hosted tests enforce CSP.
       await (
         await context.newCDPSession(sourceView)
       ).send("Page.setBypassCSP", { enabled: true });

@@ -46,6 +46,11 @@ type FakeCode =
   | (typeof role285Codes)[number];
 
 async function completeLogin(context: BrowserContext, code: FakeCode) {
+  // Production CSP now permits the hosted API. Synthetic signed-in tests
+  // must not contact YouTube unless a test supplies its own offline page route.
+  await context.route("https://www.youtube.com/iframe_api", (route) =>
+    route.abort(),
+  );
   // A fake IdP with a nonresolving DNS name cannot be reliably intercepted
   // after an HTTP 303 navigation. The browser context's request client shares
   // cookies with its pages: retain the real login transaction, then complete

@@ -48,6 +48,14 @@ jobs:
         run: npm run check
       - name: Install locked Playwright Chromium
         run: npx --no-install playwright install --with-deps chromium
+      - name: Hosted YouTube CSP (production preview, offline)
+        run: |
+          npm run build:web
+          npx --no-install playwright test --config playwright.hosted-youtube.config.ts
+        env:
+          VERA_RUNTIME_MODE: ""
+          VITE_BROWSER_AUTH: "false"
+          VITE_MANAGED_RESEARCH: "false"
       - name: Concurrent contributor adds and source navigation (#275)
         run: npm run test:source-dedup:browser
       - name: Workspace browser tests

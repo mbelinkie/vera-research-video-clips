@@ -70,6 +70,15 @@ function generatedAudio(seconds = 12) {
   bytes.writeUInt32LE(bytes.length - 44, 40);
   return bytes;
 }
+// All synthetic catalog tests remain offline for YouTube. Explicit later
+// routes can fulfill the exact API URL with a local stand-in.
+test.beforeEach(async ({ page }) => {
+  await page.route(
+    /^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com(?:\/|$)/u,
+    (route) => route.abort(),
+  );
+});
+
 const retryOriginalAudio = generatedAudio(12);
 const retryPreviewAudio = generatedAudio(2);
 const retryAudioIdentity = {
@@ -6836,12 +6845,193 @@ test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", a
   await expect(detail.locator('[data-f="unhide"]')).toBeHidden();
 });
 
-test.describe("video source player and transport (RS-DF-13b)", () => {
-  // The page's CSP (script-src 'self') refuses the hosted YouTube API script,
-  // so the stand-in above can only load with CSP bypassed. The app's CSP is
-  // unchanged; this exercises the transport against the stubbed player.
-  test.use({ bypassCSP: true });
+// This regression runs with ordinary enforced CSP. The two synthetic
+// script responses exercise the browser's actual parent-document CSP.
+test("Research #489 hosted YouTube CSP permits only required scripts", async ({
+  page,
+  baseURL,
+}, testInfo) => {
+  if (!baseURL) throw new Error("The hosted CSP regression needs a baseURL.");
+  const appOrigin = new URL(baseURL).origin;
+  const bootstrap = "https://www.youtube.com/iframe_api";
+  const widget = "https://www.youtube.com/vera-test-widget.js";
+  const denied = "https://not-allowed.invalid/vera-csp-test.js";
+  let bootstrapHits = 0;
+  let widgetHits = 0;
+  let deniedHits = 0;
+  let documentCsp: string | null = null;
+  page.on("response", (response) => {
+    if (
+      response.request().isNavigationRequest() &&
+      response.frame() === page.mainFrame() &&
+      new URL(response.url()).origin === appOrigin
+    ) {
+      documentCsp = response.headers()["content-security-policy"] ?? null;
+    }
+  });
+  // No external provider traffic. The later exact URL routes take precedence.
+  await page.route(/^https?:\/\//u, async (route) => {
+    if (new URL(route.request().url()).origin === appOrigin)
+      await route.fallback();
+    else await route.abort();
+  });
+  await page.route(bootstrap, (route) => {
+    bootstrapHits++;
+    return route.fulfill({
+      contentType: "application/javascript",
+      body:
+        "const s=document.createElement('script');s.src=" +
+        JSON.stringify(widget) +
+        ";document.head.append(s);",
+    });
+  });
+  await page.route(widget, (route) => {
+    widgetHits++;
+    return route.fulfill({
+      contentType: "application/javascript",
+      body: youtubeApiStub,
+    });
+  });
+  await page.route(denied, (route) => {
+    deniedHits++;
+    return route.fulfill({
+      contentType: "application/javascript",
+      body: "window.__veraForbiddenScriptRan=true;",
+    });
+  });
+  type Violation = {
+    directive: string;
+    blocked: string;
+    disposition: string;
+  };
+  await page.addInitScript(() => {
+    const events: Violation[] = [];
+    Reflect.set(window, "__veraCspEvents", events);
+    document.addEventListener("securitypolicyviolation", (event) => {
+      events.push({
+        directive: event.effectiveDirective,
+        blocked: event.blockedURI,
+        disposition: event.disposition,
+      });
+    });
+  });
+  const events = () =>
+    page.evaluate(() => Reflect.get(window, "__veraCspEvents") as Violation[]);
+  const enforcedScript = (event: Violation, origin: string) =>
+    event.disposition === "enforce" &&
+    event.directive.startsWith("script-src") &&
+    (event.blocked === origin || event.blocked.startsWith(origin + "/"));
 
+  try {
+    // Production always uses the browser-session path (import.meta.env.PROD),
+    // even when VITE_BROWSER_AUTH is false. Keep the normal dev fixture too.
+    await research(
+      page,
+      testInfo.project.name === "chromium-hosted-youtube"
+        ? {
+            attribution: {
+              browserSession: true,
+              roster: async (scope) => [
+                {
+                  projectId: scope,
+                  userId,
+                  role: "owner",
+                  version: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  user: {
+                    id: userId,
+                    handle: "fixture",
+                    displayName: "Fixture Owner",
+                  },
+                },
+              ],
+            },
+          }
+        : {},
+    );
+    expect(
+      await page.evaluate(() => Reflect.get(window, "researchVideoDesktop")),
+    ).toBeUndefined();
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    const rail = page.getByRole("complementary", { name: "Player" });
+    // Report actual CSP evidence on strict baseline, not a generic
+    // readiness timeout. Ready remains independently required.
+    await expect
+      .poll(async () => {
+        const blocked = (await events()).filter((event) =>
+          enforcedScript(event, "https://www.youtube.com"),
+        );
+        if (blocked.length) return { blocked };
+        return {
+          blocked,
+          state: await rail
+            .locator(".video-rail-embed")
+            .getAttribute("data-player-state", { timeout: 1000 })
+            .catch(() => null),
+        };
+      })
+      .toEqual({ blocked: [], state: "ready" });
+    await expect(
+      rail.locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    expect(bootstrapHits).toBe(1);
+    expect(widgetHits).toBe(1);
+    await expect(rail.getByRole("slider", { name: "Seek" })).toHaveAttribute(
+      "aria-valuemax",
+      "600",
+    );
+    await rail.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(
+      rail.getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
+    expect(
+      (await events()).filter((event) =>
+        enforcedScript(event, "https://www.youtube.com"),
+      ),
+    ).toEqual([]);
+
+    await page.evaluate((url) => {
+      const script = document.createElement("script");
+      script.src = url;
+      document.head.append(script);
+    }, denied);
+    await expect
+      .poll(async () =>
+        (await events()).some((event) =>
+          enforcedScript(event, "https://not-allowed.invalid"),
+        ),
+      )
+      .toBe(true);
+    expect(
+      await page.evaluate(() =>
+        Reflect.get(window, "__veraForbiddenScriptRan"),
+      ),
+    ).toBeUndefined();
+    expect(deniedHits).toBe(0);
+  } finally {
+    const evidence = {
+      bootstrapHits,
+      widgetHits,
+      deniedHits,
+      documentCsp,
+      violations: await events().catch(() => null),
+      meta: await page
+        .locator('meta[http-equiv="Content-Security-Policy"]')
+        .getAttribute("content", { timeout: 1000 })
+        .catch(() => null),
+    };
+    await testInfo.attach("hosted-csp-evidence", {
+      body: JSON.stringify(evidence, null, 2),
+      contentType: "application/json",
+    });
+    console.log("Research #489 CSP evidence:", JSON.stringify(evidence));
+  }
+});
+
+test.describe("video source player and transport (RS-DF-13b)", () => {
   test("plays, seeks and mutes a YouTube source from the lifted transport", async ({
     page,
   }) => {
@@ -7269,9 +7459,6 @@ test("keeps the design's player placeholder when the YouTube player cannot load 
 });
 
 test.describe("Library detail panel (RS-DF-19c)", () => {
-  // The YouTube stand-in loads only with CSP bypassed, as in RS-DF-13b.
-  test.use({ bypassCSP: true });
-
   test("export filter opens the exact clip rather than another clip of the same source", async ({
     page,
   }) => {
@@ -7730,9 +7917,6 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
 });
 
 test.describe("video source transcript column (RS-DF-13d)", () => {
-  // As RS-DF-13b: the stubbed YouTube player loads only with CSP bypassed.
-  test.use({ bypassCSP: true });
-
   const lines = [
     { startMs: 14_000, text: "We measured canopy cover" },
     { startMs: 36_000, text: "Heat island data" },
